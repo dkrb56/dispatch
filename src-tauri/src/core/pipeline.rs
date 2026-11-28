@@ -8199,9 +8199,13 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // wrote files that this read did not list: `moved` makes `task_list` read again.
     let mut moved = false;
     if !work_live {
-        match commit_and_join_tasks(project) {
-            Ok((_, joined)) => moved = joined,
-            Err(error) => eprintln!("task files not committed: {error}"),
+        let result = commit_and_join_tasks(project);
+        if let Ok((_, joined)) = result {
+            moved = joined;
+        }
+        // One line per project and reason, not one per read (ticket task-files-are-not-committed-git-add).
+        if let Some(line) = task_commit_failure_line(&project.root, result.as_ref().map(|_| ()).map_err(String::as_str)) {
+            eprintln!("{line}");
         }
     }
     // Task branches: the branch of each task, and the way back to the base after a work run. Only
@@ -9224,6 +9228,26 @@ fn keep_tasks_committed(project: &Project) -> Result<usize, String> {
     commit_and_join_tasks(project).map(|(count, _)| count)
 }
 
+/// The last logged error of the commit of the task files, per project root.
+static TASK_COMMIT_ERRORS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, String>>> = std::sync::OnceLock::new();
+
+/// The log line of the task read for the result of the commit of the task files (ticket
+/// task-files-are-not-committed-git-add, user decision 1): a failure logs once per project and
+/// again only with a new error, and a success after a logged failure logs its end once.
+fn task_commit_failure_line(root: &Path, result: Result<(), &str>) -> Option<String> {
+    let mut errors = TASK_COMMIT_ERRORS.get_or_init(Default::default).lock().ok()?;
+    match result {
+        Err(error) => {
+            if errors.get(root).is_some_and(|last| last == error) {
+                return None;
+            }
+            errors.insert(root.to_path_buf(), error.to_string());
+            Some(format!("task files not committed in {}: {error}", root.display()))
+        }
+        Ok(()) => errors.remove(root).map(|_| format!("task files committed again in {}", root.display())),
+    }
+}
+
 /// The body of `keep_tasks_committed`: the commit of the task files, then the join of the remote copy
 /// of `dispatch/tasks`, then the notes commit, under the same guards. Gives the number of committed
 /// files and whether the join wrote or removed a file of the disk (the task read reads again then).
@@ -9417,6 +9441,13 @@ fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
             map.insert(root.clone(), (tip, files));
         }
     };
+    // No branch and no task file (ticket task-files-are-not-committed-git-add): the add of the empty
+    // index would match nothing and fail on each read. With a tip the index holds its files, so a
+    // removal of all task files still becomes a commit.
+    if tip.is_none() && look.1.is_empty() {
+        remember(look.0, look.1);
+        return Ok(0);
+    }
     let index = repo.common_dir.join("dispatch-tasks.index");
     let in_index = |args: &[&str]| run_git_index(root, Some(&index), args);
     match &tip {
@@ -13480,6 +13511,51 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(git(&["rev-parse", "HEAD"]), head);
         assert!(git(&["status", "--porcelain"]).contains("A  staged.txt"));
         clean(&project);
+    }
+
+    /// Ticket task-files-are-not-committed-git-add: a git project with no branch `dispatch/tasks` and
+    /// no task file to commit (no `.dispatch`, an empty one, or only excluded folders) commits nothing
+    /// and gives no error; before, the add of the empty index failed on each read.
+    #[test]
+    fn tasks_branch_without_task_files_commits_nothing() {
+        let project = git_scratch("tasks-none");
+        let root = project.root.clone();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        write_file(&root.join("README.md"), "the project\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "the project"]);
+        let _ = fs::remove_dir_all(root.join(TASKS_DIR));
+        let forget = || {
+            if let Ok(mut map) = TASKS_LOOKS.get_or_init(Default::default).lock() {
+                map.remove(&root);
+            }
+        };
+        assert_eq!(keep_tasks_committed(&project), Ok(0), "no .dispatch folder");
+        forget();
+        fs::create_dir_all(root.join(TASKS_DIR)).unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(0), "an empty .dispatch folder");
+        forget();
+        write_file(&root.join(TASKS_DIR).join("checks").join("x.log"), "a check\n").unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(0), "only excluded folders");
+        assert_eq!(branch_hash(&project, TASKS_BRANCH), None);
+        clean(&project);
+    }
+
+    /// Ticket task-files-are-not-committed-git-add, user decision 1: a failure that repeats gives one
+    /// line with the project, a new error another, and a success after it one line "committed again".
+    #[test]
+    fn task_commit_failure_line_names_the_project_once() {
+        let root = scratch("commit-line").root;
+        let shown = root.display().to_string();
+        assert_eq!(task_commit_failure_line(&root, Ok(())), None);
+        let first = task_commit_failure_line(&root, Err("git add failed: one")).unwrap();
+        assert!(first.contains(&shown) && first.contains("git add failed: one"), "{first}");
+        assert_eq!(task_commit_failure_line(&root, Err("git add failed: one")), None);
+        let second = task_commit_failure_line(&root, Err("git add failed: two")).unwrap();
+        assert!(second.contains(&shown) && second.contains("git add failed: two"), "{second}");
+        assert_eq!(task_commit_failure_line(&root, Ok(())), Some(format!("task files committed again in {shown}")));
+        assert_eq!(task_commit_failure_line(&root, Ok(())), None);
+        let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[test]
