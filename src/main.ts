@@ -3114,6 +3114,33 @@ const busyTasks = new Set<string>();
 const actionErrors = new Map<string, string>();
 /** A render was skipped while the user typed in a card. The box's blur renders then. */
 let renderSkipped = false;
+/** A mouse or pen button is down (ticket send-back-on-a-plan-card-loses-the-first). */
+let pointerDown = false;
+
+/**
+ * The blur of a card box runs the render that waited. A press blurs the box before its click: a
+ * render then would replace the button under the pointer, and the click would go to no button.
+ * So with a button down, the render waits for the release and one task, after the click.
+ */
+function renderAfterBlur(): void {
+  if (!renderSkipped) return;
+  if (!pointerDown) {
+    renderSkipped = false;
+    renderChats();
+    return;
+  }
+  const after = (): void => {
+    window.removeEventListener("pointerup", after, true);
+    window.removeEventListener("pointercancel", after, true);
+    setTimeout(() => {
+      if (!renderSkipped) return;
+      renderSkipped = false;
+      renderChats();
+    }, 0);
+  };
+  window.addEventListener("pointerup", after, true);
+  window.addEventListener("pointercancel", after, true);
+}
 
 /** The eye at the start of a row that opens something to look at: a plan, a report, a run. */
 function eyeIcon(): SVGSVGElement {
@@ -5930,11 +5957,7 @@ function workElement(task: Task, busy: boolean): HTMLElement {
       mark.hidden = !workIsAdvice(advice, chosen);
       select.blur();
     });
-    select.addEventListener("blur", () => {
-      if (!renderSkipped) return;
-      renderSkipped = false;
-      renderChats();
-    });
+    select.addEventListener("blur", renderAfterBlur);
   }
   row.append(name, model, effort, mark);
   return row;
@@ -6181,11 +6204,7 @@ function planCard(task: Task): HTMLElement {
     reason.value = draft;
     reason.disabled = locked;
     reason.addEventListener("input", () => rejectDrafts.set(task.name, reason.value));
-    reason.addEventListener("blur", () => {
-      if (!renderSkipped) return;
-      renderSkipped = false;
-      renderChats();
-    });
+    reason.addEventListener("blur", renderAfterBlur);
     const send = document.createElement("button");
     send.textContent = "Send back";
     send.title = "Send the reason to the planner, which revises the plan";
@@ -7428,11 +7447,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
     draft.text = words.value;
     wordsOnly.disabled = busy || !hasOwnWords(draft.text, draft.images.map((image) => image.path));
   });
-  words.addEventListener("blur", () => {
-    if (!renderSkipped) return;
-    renderSkipped = false;
-    renderChats();
-  });
+  words.addEventListener("blur", renderAfterBlur);
   pastePictures(words, () => taskHost(task), (image) => {
     // A new report while the picture was saved: the draft went, and the picture with it.
     if (answerDrafts.get(task.name) !== draft) return URL.revokeObjectURL(image.url);
@@ -7492,11 +7507,7 @@ function confirmCard(task: Task, question: Question): HTMLElement {
   changes.value = confirmDrafts.get(task.name) ?? "";
   changes.disabled = busy;
   changes.addEventListener("input", () => confirmDrafts.set(task.name, changes.value));
-  changes.addEventListener("blur", () => {
-    if (!renderSkipped) return;
-    renderSkipped = false;
-    renderChats();
-  });
+  changes.addEventListener("blur", renderAfterBlur);
   // Ctrl+V adds a picture to the changes (ticket worker-questions-no-text-box-refused, decision 1).
   const pictures = mapElement("div", "chat-images answer-images");
   const showPictures = (): void =>
@@ -20592,6 +20603,8 @@ async function start(): Promise<void> {
         lastInput = Date.now();
         // The redraws of the polls wait while the user types (ticket dispatch-lags).
         if (event.type === "keydown") lastKeyAt = lastInput;
+        // The blur of a card box waits for the release (`renderAfterBlur`).
+        else pointerDown = true;
         // The chime may sound only after an input of the user (alerts-options).
         startChimeAudio();
         // The window that the user used last drives the automatic actions (remote-shared-state).
@@ -20600,6 +20613,7 @@ async function start(): Promise<void> {
       true,
     );
   }
+  for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => (pointerDown = false), true);
   void pollTriage();
   void pollChatViews();
   // The Listen button of Options says one sample line in the chosen voice; its click allows the sound.
