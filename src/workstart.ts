@@ -210,6 +210,15 @@ export function mergeRefusal(text: string): string | null {
   return /a merge of this project runs \(task ([^)]+)\)/.exec(text)?.[1] ?? null;
 }
 
+/**
+ * The card text of a start that prepares a work folder (ticket approve-in-the-decisions-window-stays-on):
+ * the title with the folder number, and the last line of the set-up log, or a plain line without one.
+ */
+export function startingText(folder: number, line: string): { title: string; line: string } {
+  const last = line.trim();
+  return { title: `Starting · preparing work folder ${folder}`, line: last ? `Set-up: ${last}` : "Set-up command runs" };
+}
+
 /** A task of the project as the choice of a start sees it. */
 export interface StartCandidate {
   name: string;

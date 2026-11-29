@@ -2607,6 +2607,10 @@ function Enter-WorkFolder([string]$Use, $Worker) {
   } finally {
     Exit-Lock $pick
   }
+  # The error of an earlier failed set-up of this task goes with a new start (ticket
+  # approve-in-the-decisions-window-stays-on); a failure below writes it again.
+  $setupError = Join-Path $Reports "work\$Id.setup-error"
+  if ($Use -ne 'merge' -and (Test-Path -LiteralPath $setupError)) { Remove-Item -LiteralPath $setupError -Force -ErrorAction SilentlyContinue }
   $folder = Work-Folder
   $info = if ($Use -eq 'merge') { Read-BranchFile $Id } else { Ensure-BranchFile }
   # A task of the old path (ticket moving-a-project): git checks out a branch in one folder only, and
@@ -2638,6 +2642,8 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       Invoke-Git @('worktree', 'remove', '--force', $folder) | Out-Null
       if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue }
       Invoke-Git @('worktree', 'prune') | Out-Null
+      # The task card shows the error also after the window closed or Dispatch restarted.
+      try { [IO.File]::WriteAllText($setupError, "${failed} ($((Get-Date).ToString('o')))") } catch { }
       Refuse "${failed}; Dispatch removed the work folder, and the next start makes it again"
     }
   }
@@ -6894,6 +6900,65 @@ pub struct TaskInfo {
     /// damaged-task-files-no-commit-and-a), as `.dispatch/<ticket>.<kind>`, sorted. Dispatch does
     /// not commit them, and the task card names them.
     damaged: Vec<String>,
+    /// A start of this task that prepares a work folder (ticket approve-in-the-decisions-window-stays-on):
+    /// a record `use: start` of this ticket whose script still runs. None else.
+    starting: Option<Starting>,
+    /// The error of the last failed set-up of a new work folder for this task (`work/<ticket>.setup-error`),
+    /// until the next start removes it. None without the file.
+    #[serde(rename = "setupError")]
+    setup_error: Option<String>,
+}
+
+/// A start that prepares a work folder: its number, the time of the record and the last line of its
+/// set-up log (empty without a log of this start).
+#[derive(Serialize, Clone, PartialEq, Debug)]
+pub struct Starting {
+    folder: u8,
+    since: String,
+    line: String,
+}
+
+/// The last non-empty line of the last 4 KB of a log, cut to 300 characters; empty when it cannot be read.
+fn last_log_line(path: &Path) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = fs::File::open(path) else { return String::new() };
+    let length = file.metadata().map_or(0, |meta| meta.len());
+    if file.seek(SeekFrom::Start(length.saturating_sub(4096))).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or_default();
+    line.chars().take(300).collect()
+}
+
+/// The start of the ticket that prepares a work folder: the first folder whose record names the ticket
+/// with `use: start` and whose script still runs. The set-up log counts only when it is not older
+/// than the record: an older log is of an earlier set-up.
+fn task_starting(project: &Project, ticket: &str) -> Option<Starting> {
+    (1..=MAX_WORK_FOLDERS).find_map(|n| {
+        let path = project.folder_record(n);
+        let text = fs::read_to_string(&path).ok()?;
+        let field = |key: &str| text.lines().find_map(|line| line.trim().strip_prefix(key)).map(|value| value.trim().to_string()).unwrap_or_default();
+        if field("ticket:") != ticket || field("use:") != "start" {
+            return None;
+        }
+        let since = field("since:");
+        let pid = field("pid:").parse::<u32>().ok()?;
+        if !lock_owner_runs(pid, &since) {
+            return None;
+        }
+        let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+        let log = project.work_dir().join(format!("{n}-setup.log"));
+        let line = match (modified(&log), modified(&path)) {
+            (Some(log_time), Some(record_time)) if log_time >= record_time => last_log_line(&log),
+            _ => String::new(),
+        };
+        Some(Starting { folder: n, since, line })
+    })
 }
 
 /// A reply that the worker script kept for a busy project (`<ticket>.reply`): the text, the time of
@@ -7919,6 +7984,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             kept: None,
             pictures: Vec::new(),
             damaged: Vec::new(),
+            starting: None,
+            setup_error: None,
         });
         tasks.len() - 1
     }
@@ -8188,6 +8255,15 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             .map(|name| format!("{TASKS_DIR}/{name}"))
             .collect();
         task.damaged.sort();
+    }
+    // A start that prepares a work folder, and the error of a failed set-up (ticket
+    // approve-in-the-decisions-window-stays-on): from the disk, so a restart of Dispatch keeps them.
+    for task in tasks.iter_mut() {
+        task.starting = task_starting(project, &task.name);
+        task.setup_error = fs::read_to_string(project.work_dir().join(format!("{}.setup-error", task.name)))
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
     }
     // Dispatch commits the task files, but not while a work run may commit itself: a task approved
     // or working without a report. A run of another computer does not hold the commit (ticket
@@ -11819,6 +11895,8 @@ Blockers: none
             kept: None,
             pictures: Vec::new(),
             damaged: Vec::new(),
+            starting: None,
+            setup_error: None,
         };
         let planning = task("t-plan", "planning");
         let ready = TaskInfo { plan: entry(), hold: true, ..task("t-ready", "planning") };
@@ -15351,10 +15429,17 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(!folder.exists());
         assert_eq!(git_out(&project, &["worktree", "list", "--porcelain"]).lines().filter(|line| line.starts_with("worktree ")).count(), 1);
         assert_eq!(read(&project.reports.join("t-1.state")).trim(), "planning");
+        // Ticket approve-in-the-decisions-window-stays-on: the error stays on the disk for the task card.
+        let setup_error = project.work_dir().join("t-1.setup-error");
+        assert!(read(&setup_error).contains("the set-up command of the work folder failed with exit code 3"), "{}", read(&setup_error));
+        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+        let shown = list.tasks.iter().find(|task| task.name == "t-1").and_then(|task| task.setup_error.clone()).unwrap_or_default();
+        assert!(shown.contains("the set-up command of the work folder failed with exit code 3"), "{shown}");
         // A set-up command that passes runs once, in the new work folder.
         write_file(&project.work_setup_file(), "# limit 60\ncd\n").unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
         assert_eq!(code, 0, "{out}");
+        assert!(!setup_error.exists(), "the next start keeps the old set-up error");
         let setup_log = read(&project.reports.join("work").join("1-setup.log"));
         assert!(same_folder(&setup_log, &folder), "{setup_log}");
         assert!(same_folder(&read(&fake.join("cwd.txt")), &folder), "{} is not {}", read(&fake.join("cwd.txt")), folder.display());
@@ -15399,6 +15484,41 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(git_out(&project, &["log", "-1", "--format=%s", "task/t-2"]), "t-2 work");
         assert_eq!(current_branch(&project).as_deref(), Some(base.as_str()));
         assert!(read(&project.work_record()).starts_with("ticket: t-2\nuse: work\n"));
+        clean(&project);
+    }
+
+    /// Ticket approve-in-the-decisions-window-stays-on: a record `use: start` of the task whose process
+    /// runs gives `starting` with the folder and the last line of a set-up log of this start; a dead
+    /// process, another ticket or `use: work` give none.
+    #[test]
+    fn starting_shows_a_start_that_prepares_a_work_folder() {
+        let project = scratch("starting");
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        fs::create_dir_all(project.work_dir()).unwrap();
+        let now = crate::core::tickets::iso(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64);
+        let record = |ticket: &str, usage: &str, pid: u32| format!("ticket: {ticket}\nuse: {usage}\npid: {pid}\njob: -\nsince: {now}\n");
+        let starting = |project: &Project| {
+            let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+            list.tasks.iter().find(|task| task.name == "t-1").and_then(|task| task.starting.clone())
+        };
+        let log = project.work_dir().join("2-setup.log");
+        // A start of t-1 in folder 2 with a live process and a log of this start.
+        write_file(&project.folder_record(2), &record("t-1", "start", std::process::id())).unwrap();
+        write_file(&log, "build starts\r\nrun lock: 'build' waits since 14:57:04\r\n\r\n").unwrap();
+        let shown = starting(&project).expect("the start is not shown");
+        assert_eq!((shown.folder, shown.since.as_str(), shown.line.as_str()), (2, now.as_str(), "run lock: 'build' waits since 14:57:04"));
+        // A log older than the record is of an earlier set-up: no line.
+        let old = SystemTime::now() - std::time::Duration::from_secs(120);
+        fs::File::options().write(true).open(&log).unwrap().set_modified(old).unwrap();
+        assert_eq!(starting(&project).map(|shown| shown.line), Some(String::new()));
+        // The process of the record ended: no start.
+        write_file(&project.folder_record(2), &record("t-1", "start", u32::MAX - 1)).unwrap();
+        assert_eq!(starting(&project), None);
+        // A start of another ticket, and a work run of t-1: no start of t-1.
+        write_file(&project.folder_record(2), &record("t-2", "start", std::process::id())).unwrap();
+        assert_eq!(starting(&project), None);
+        write_file(&project.folder_record(2), &record("t-1", "work", std::process::id())).unwrap();
+        assert_eq!(starting(&project), None);
         clean(&project);
     }
 

@@ -162,7 +162,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, logName, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, folderRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
@@ -2491,6 +2491,10 @@ interface TaskInfo {
   checksOpen?: boolean;
   /** The small task files that are empty or zero-filled, as `.dispatch/<ticket>.<kind>`: Dispatch does not commit them (ticket damaged-task-files-no-commit-and-a). Absent from an older host. */
   damaged?: string[];
+  /** A start of this task that prepares a work folder: its number, the record time and the last set-up log line (ticket approve-in-the-decisions-window-stays-on). Null or absent without one. */
+  starting?: { folder: number; since: string; line: string } | null;
+  /** The error of the last failed set-up of a new work folder for this task, until the next start. Null or absent without one. */
+  setupError?: string | null;
 }
 
 /** One part of the section Parts of a plan (ticket subtickets). */
@@ -3264,7 +3268,10 @@ function approvePlans(): void {
     // flight holds the project like a running work run. A pause holds every start (ticket pause-tasks).
     // An uncommitted change holds only the task whose files it touches (ticket leftover-files-block-tasks).
     // With several work folders up to that many work runs run at the same time (ticket the-page-lets-more-than-one-work-run).
-    const busy = { merging: project.merging, ...runFacts(project, tasks), leased: startHolder(project.host, project.cwd), paused: project.paused };
+    // After a restart the lease of a start is gone: a start that prepares a work folder holds the project
+    // in its place (ticket approve-in-the-decisions-window-stays-on, user decision 2).
+    const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task))?.name ?? null;
+    const busy = { merging: project.merging, ...runFacts(project, tasks), leased, paused: project.paused };
     // The scheduled full run of every check waits for a free project, and while it runs no merge and
     // no work run starts there (ticket scheduled-full-run-of-all-checks, user decision 2). With several
     // work folders it still waits until no work run runs (ticket the-page-lets-more-than-one-work-run, user decision 2).
@@ -3324,7 +3331,7 @@ function approvePlans(): void {
         ready: planReady(task),
         hold: !!task.info?.hold,
         // A start that the worker script refused for a work folder waits 60 s.
-        busy: busyTasks.has(task.name) || startRefused(task),
+        busy: busyTasks.has(task.name) || startRefused(task) || startingOf(task) !== null,
         planTime: task.info?.plan?.modified ?? null,
         tried: autoApproved.get(task.name),
         auto: !!task.info?.auto,
@@ -6029,7 +6036,10 @@ function checksRow(checks: CheckInfo[]): HTMLElement | null {
  * state lives outside the card.
  */
 function planCard(task: Task): HTMLElement {
-  const busy = busyTasks.has(task.name);
+  // A start that prepares a work folder holds the card like a running click, also after a restart.
+  const starting = startingOf(task);
+  const shown = starting ? startingText(starting.folder, starting.line) : null;
+  const busy = busyTasks.has(task.name) || starting !== null;
   const queued = queuedApprovals.has(queueKey(task));
   // An approval that waits locks the card; only Cancel approval stays (the ticket pencil is outside).
   const locked = busy || queued;
@@ -6081,6 +6091,7 @@ function planCard(task: Task): HTMLElement {
     card.classList.add("approved");
     title.classList.add("approved");
   }
+  if (shown) title.textContent = shown.title;
   const wait = approveWait(task);
   const approve = document.createElement("button");
   approve.className = queued ? "" : "primary";
@@ -6185,6 +6196,15 @@ function planCard(task: Task): HTMLElement {
       reason.append(commit);
     }
     card.append(reason);
+  }
+  // What the set-up of the new work folder does now, or the error of the last failed set-up
+  // (ticket approve-in-the-decisions-window-stays-on): both come from the disk, so a restart keeps them.
+  const setupLine = shown?.line ?? (actionErrors.has(task.name) ? "" : (task.info?.setupError ?? ""));
+  if (setupLine) {
+    const note = document.createElement("div");
+    note.className = "card-reason";
+    note.textContent = setupLine;
+    card.append(note);
   }
   approve.addEventListener("click", () => {
     if (queued) return cancelQueued(task);
@@ -6324,16 +6344,21 @@ async function writeDecisionLines(task: Task, choices: DecisionAnswer[]): Promis
 /**
  * Approve of the user: starts the work run now, or, while the project is not free, writes the
  * decisions into the plan and queues the approval; `approvePlans` starts it when the project is
- * free. Gives `true` when the plan is approved or queued.
+ * free. Gives `true` when the plan is approved or queued. `saved` runs once the choices are in the
+ * plan (ticket approve-in-the-decisions-window-stays-on): the Decisions window closes then.
  */
-async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string): Promise<boolean> {
-  if (busyTasks.has(task.name)) return false;
+async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string, saved?: () => void): Promise<boolean> {
+  if (busyTasks.has(task.name) || startingOf(task)) return false;
   const wait = approveWait(task);
   if (!wait) {
     // A merge that the list did not show yet refuses the start (ticket
     // approve-during-a-merge-is-refused-by-the): the click waits in the queue for it, as below.
     let written = null as number | null;
-    if (await approveWithDecisions(task, choices, how, (time) => (written = time))) return true;
+    const wrote = (time: number) => {
+      written = time;
+      saved?.();
+    };
+    if (await approveWithDecisions(task, choices, how, wrote)) return true;
     const merge = mergeRefusal(actionErrors.get(task.name) ?? "");
     // A work folder refused it (ticket the-page-lets-more-than-one-work-run): it waits in the queue too.
     if (written === null || (merge === null && !folderOrFilesRefusal(task))) return false;
@@ -6356,6 +6381,7 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
   const written = await writeDecisions(task, choices);
   busyTasks.delete(task.name);
   if (written === null) return false;
+  saved?.();
   queuedApprovals.delete(queueKey(task));
   queuedApprovals.set(queueKey(task), written);
   queuedApprovalTimes.set(queueKey(task), Date.now());
@@ -6413,6 +6439,15 @@ let askTask: string | null = null;
  */
 function approveWait(task: Task): string {
   return waitReason(waitFacts(task))?.full ?? "";
+}
+
+/**
+ * The start of a task that prepares a work folder, from the task read (ticket
+ * approve-in-the-decisions-window-stays-on), or null. It holds the task like a running click, also
+ * after a restart of Dispatch.
+ */
+function startingOf(task: Task): { folder: number; since: string; line: string } | null {
+  return task.info?.starting ?? null;
 }
 
 /**
@@ -6834,11 +6869,15 @@ function decisionAnswers(task: Task): DecisionAnswer[] {
 /** Shows why Approve waits, and greys it. It runs at the start and after each refresh of the tasks. */
 function updateDecisionsFooter(): void {
   if (!decisionsTask || !decisionsDialog.open) return;
-  const busy = busyTasks.has(decisionsTask.name) || decisionsSending;
+  const starting = startingOf(decisionsTask);
+  const busy = busyTasks.has(decisionsTask.name) || decisionsSending || starting !== null;
   const picks = new Map(decisionAnswers(decisionsTask).filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer]));
   const wait = (holdWaitOf(decisionsTask, picks)?.full ?? "").replace(/^Its work run starts/, "Approve now: the work run starts");
   const error = actionErrors.get(decisionsTask.name) ?? "";
-  document.querySelector("#decisions-reason")!.textContent = [busy ? "A click of this task is still running." : wait, error].filter(Boolean).join("\n");
+  // A start that prepares a work folder says what it waits for (ticket approve-in-the-decisions-window-stays-on).
+  const shown = starting ? startingText(starting.folder, starting.line) : null;
+  const running = shown ? `${shown.title}. ${shown.line}` : "A click of this task is still running.";
+  document.querySelector("#decisions-reason")!.textContent = [busy ? running : wait, error].filter(Boolean).join("\n");
   // Text in the question box: only Ask may send it, so Approve and Revise wait.
   const asking = questionPending(askBoxText());
   footerButton("#decisions-approve", busy || asking, asking ? ASK_FIRST : "");
@@ -7355,8 +7394,13 @@ function initDecisions(): void {
   approveButton.addEventListener("click", () => {
     const task = decisionsTask;
     if (decisionsSending) return;
-    if (!task || busyTasks.has(task.name)) return updateDecisionsFooter();
-    send(approveButton, "Approving…", () => approveOrQueue(task, decisionAnswers(task), "with the decisions of the user"));
+    if (!task || busyTasks.has(task.name) || startingOf(task)) return updateDecisionsFooter();
+    // The window closes when the choices are in the plan (ticket approve-in-the-decisions-window-stays-on,
+    // user decision 1): the start, with the set-up of a new work folder, goes on and the plan card shows it.
+    // A failure before that keeps the window open with the choices.
+    send(approveButton, "Approving…", () => new Promise<boolean>((resolve) => {
+      approveOrQueue(task, decisionAnswers(task), "with the decisions of the user", () => resolve(true)).then(resolve, () => resolve(false));
+    }));
   });
   const reviseButton = document.querySelector<HTMLButtonElement>("#decisions-revise")!;
   reviseButton.addEventListener("click", () => {

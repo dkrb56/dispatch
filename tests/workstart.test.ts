@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, projectBusy, type QueuedFacts, StartLeases, folderUse, folderUseLabel,ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, projectBusy, type QueuedFacts, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -605,11 +605,12 @@ const body = (name: string) => {
 
 test("main.ts: the poll counts the runs against the work folders and holds no task for the same files", () => {
   const poll = body("approvePlans");
-  assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased: startHolder\(project\.host, project\.cwd\), paused: project\.paused \};/);
+  assert.match(poll, /const leased = startHolder\(project\.host, project\.cwd\) \?\? tasks\.find\(\(task\) => startingOf\(task\)\)\?\.name \?\? null;/, "a start that prepares a work folder holds the project after a restart");
+  assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased, paused: project\.paused \};/);
   assert.match(poll, /startFullRun\(project, projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
   assert.doesNotMatch(poll, /planFiles/, "no candidate and no reply carries the files of its plan");
   assert.match(poll, /return \{ task: name, at: reply\.at, folder: task \? replyHolder\(task, busy\.runs\) : null \};/, "the folder of a reply");
-  assert.match(poll, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\),/);
+  assert.match(poll, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
   const facts = body("runFacts");
   assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name \}\)\)/);
   assert.match(facts, /slots: slotsOf\(project\)/);
@@ -735,4 +736,17 @@ test("main.ts: the plan card shows the folder note", () => {
   const of = MAIN.slice(MAIN.indexOf("function answerFolderOf("), MAIN.indexOf("function folderLabel("));
   assert.match(of, /if \(!project\?\.workFolders\) return null;/);
   assert.match(of, /reportWaits\(other\) \|\| !!queuedReplyOf\(other\) \|\| !!mergeWaitOf\(other\)/);
+});
+
+test("a start that prepares a work folder: the card text and no second start of the task", () => {
+  assert.deepEqual(startingText(3, "run lock: 'build StarminerEditor Development' waits since 14:57:04"), {
+    title: "Starting · preparing work folder 3",
+    line: "Set-up: run lock: 'build StarminerEditor Development' waits since 14:57:04",
+  });
+  assert.deepEqual(startingText(1, "  "), { title: "Starting · preparing work folder 1", line: "Set-up command runs" });
+  // After a restart the start is only on the disk: the task is busy, and the project stays held by it.
+  const starting = { ...candidate(NIGHT_PLAN), busy: true };
+  const base: StartFacts = { merging: null, runs: [], leased: null, queued: null, auto: true, night: true, plain: true, tasks: [starting] };
+  assert.equal(chooseStart(base), null, "the starting task does not start again");
+  assert.equal(chooseStart({ ...base, leased: NIGHT_PLAN, tasks: [candidate("other")] }), null, "another task waits for the end of the set-up");
 });
