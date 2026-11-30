@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.3 (2026-11-30)
+- The Decisions window closes when the choices are saved; the plan card shows a start that prepares a work folder with the last set-up line, and a failed set-up with its error, also after a restart.
+- A merge refused for a conflict sends the work run one follow-up per pair of base and branch commits; the run joins the base on its branch (checkout or work folder) and the next merge goes through.
+- The Mac window reaches a dispatch-host again.
+- The Mac window finds Claude Code in ~/.local/bin.
+
 ## 0.2.2 (2026-11-29)
 - A render that waited while the user typed in a card box runs after the mouse release, not at the blur, so the first click on Send back, Send only my words, Confirm and Approve reaches its button.
 - A project with no dispatch/tasks branch and no task file commits nothing instead of a failing git add on each read; a repeated commit failure logs once per project and reason, and its end once.
