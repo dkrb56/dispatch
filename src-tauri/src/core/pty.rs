@@ -115,22 +115,49 @@ fn login_shell(core: &Core, start: &str) -> Result<CommandBuilder, String> {
 
 /// An app that the Finder starts has only the system folders in its `PATH`. The login shell of
 /// the user knows the folders of `claude`, `gh` and `git`; the app takes its `PATH` once at start.
+/// The folder of the installer of Claude Code is added after it (`with_local_bin`).
 #[cfg(not(windows))]
 pub fn take_login_path() {
+    let mut path = login_shell_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        path = with_local_bin(&path, Path::new(&home));
+    }
+    if !path.is_empty() {
+        // SAFETY: no other thread runs at this time.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
+/// The `PATH` of the login shell of the user, or `None` when the shell does not start or prints nothing.
+#[cfg(not(windows))]
+fn login_shell_path() -> Option<String> {
     let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".to_string());
-    let Ok(output) = std::process::Command::new(&shell)
+    let output = std::process::Command::new(&shell)
         .args(["-l", "-c", "echo $PATH"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output()
-    else {
-        return;
-    };
+        .ok()?;
     // The last line: a profile can print text before it.
     let text = String::from_utf8_lossy(&output.stdout);
-    if let Some(path) = text.lines().map(str::trim).filter(|line| !line.is_empty()).last() {
-        // SAFETY: no other thread runs at this time.
-        unsafe { std::env::set_var("PATH", path) };
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).last().map(str::to_string)
+}
+
+/// `path` with `<home>/.local/bin` at its end, when that folder exists and `path` does not name it.
+/// The installer of Claude Code puts `claude` there and adds the folder to `PATH` in `~/.zshrc`,
+/// which a login shell without `-i` does not read: without this the bar says "Claude Code not
+/// found" (macos-claude-not-found). At the end, so the order of the login shell wins.
+#[cfg(not(windows))]
+fn with_local_bin(path: &str, home: &Path) -> String {
+    let local_bin = home.join(".local").join("bin");
+    if !local_bin.is_dir() || std::env::split_paths(path).any(|dir| dir == local_bin) {
+        return path.to_string();
+    }
+    // An empty `path` splits into one empty folder, which would mean the current folder.
+    let dirs: Vec<PathBuf> = if path.is_empty() { Vec::new() } else { std::env::split_paths(path).collect() };
+    match std::env::join_paths(dirs.into_iter().chain([local_bin])) {
+        Ok(joined) => joined.to_string_lossy().into_owned(),
+        Err(_) => path.to_string(),
     }
 }
 
@@ -426,3 +453,49 @@ pub fn close_terminals(core: &Core) {
 static EXITING: AtomicBool = AtomicBool::new(false);
 /// How long the exit waits for the pseudo consoles to close.
 const CLOSE_WAIT: Duration = Duration::from_millis(1500);
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    /// A home folder in the temp folder, with `.local/bin` when `local_bin` is true.
+    fn home(name: &str, local_bin: bool) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("dispatch-local-bin-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        if local_bin {
+            fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+        }
+        home
+    }
+
+    #[test]
+    fn the_folder_of_the_claude_installer_comes_after_the_login_path() {
+        let home = home("added", true);
+        let bin = home.join(".local").join("bin");
+        assert_eq!(with_local_bin("/usr/bin:/bin", &home), format!("/usr/bin:/bin:{}", bin.display()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_path_that_names_the_folder_stays_as_it_is() {
+        let home = home("named", true);
+        let path = format!("/usr/bin:{}/", home.join(".local").join("bin").display());
+        assert_eq!(with_local_bin(&path, &home), path);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn without_the_folder_the_path_stays_as_it_is() {
+        let home = home("missing", false);
+        assert_eq!(with_local_bin("/usr/bin:/bin", &home), "/usr/bin:/bin");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_empty_path_gets_only_the_folder() {
+        let home = home("empty", true);
+        assert_eq!(with_local_bin("", &home), home.join(".local").join("bin").display().to_string());
+        let _ = fs::remove_dir_all(&home);
+    }
+}
