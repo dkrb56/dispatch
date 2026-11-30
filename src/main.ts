@@ -19,7 +19,7 @@ import { chooseFolder } from "./folderchooser";
 import { initHostMode, initOwnHostBar, reachable, showStrayBar, titleBase } from "./hostmode";
 import { type FolderItem, keyHost, keyPath, mergeLists, pathKey, projectFolderOf, projectKey, projectLabel, type ProjectRef, readDue, strayItems } from "./hosts";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, message as messageBox } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import { FitAddon } from "@xterm/addon-fit";
@@ -20862,7 +20862,13 @@ async function start(): Promise<void> {
     for (const ref of [...focusProjects, ...workspaceRefs(), ...remembered]) rememberProject(ref);
     saveRailProjects();
   }
-  railAddEl.addEventListener("click", () => void addFocusProject().catch((error) => console.error("focus project failed", error)));
+  // A failed add says why in a message box; before, nothing happened on the screen (ticket mac-worker-pipeline).
+  railAddEl.addEventListener("click", () =>
+    void addFocusProject().catch((error) => {
+      console.error("focus project failed", error);
+      void messageBox(`The project was not added: ${error}`, { title: "Add project", kind: "error" });
+    }),
+  );
   // Before the first columns, so they already take the shares of this layout.
   showFocusSplit();
   await setView(savedView(mode));

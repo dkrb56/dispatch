@@ -1218,6 +1218,12 @@ mod tests {
         Step::Command { command: text.to_string(), limit: None }
     }
 
+    /// A step command of a test: the Windows line for cmd.exe, the Mac line for sh (ticket
+    /// mac-worker-pipeline).
+    fn shell(windows: &'static str, mac: &'static str) -> &'static str {
+        if cfg!(windows) { windows } else { mac }
+    }
+
     fn save(cwd: &str, id: &str, steps: Vec<Step>) -> Action {
         let action = Action { id: id.to_string(), name: format!("Action {id}"), steps };
         action_save(cwd.to_string(), action.clone()).unwrap();
@@ -1289,7 +1295,7 @@ mod tests {
         let cwd = cwd_of(&project);
         // stdout and stderr together, and the exit code; a failed step ends the run.
         // The command waits for go.txt (at most 60 s), so it still runs during the checks below.
-        save(&cwd, "fail", vec![command("echo first&& echo second 1>&2&& (for /l %i in (1,1,60) do @if not exist go.txt @ping -n 2 127.0.0.1 >nul)& exit /b 3"),command("echo never> never.txt")]);
+        save(&cwd, "fail", vec![command(shell("echo first&& echo second 1>&2&& (for /l %i in (1,1,60) do @if not exist go.txt @ping -n 2 127.0.0.1 >nul)& exit /b 3", "echo first && echo second 1>&2 && (i=0; while [ ! -e go.txt ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done); exit 3")),command("echo never> never.txt")]);
         let run = action_run(cwd.clone(), "fail".to_string()).unwrap();
         assert_eq!((run.state.as_str(), run.steps[0].state.as_str(), run.steps[0].owner), ("running", "running", Some(std::process::id())));
         assert!(action_step(cwd.clone(), run.id.clone()).unwrap_err().contains("step 1 still runs"));
@@ -1314,7 +1320,7 @@ mod tests {
         assert_eq!((run.state.as_str(), run.steps[1].output.as_str()), ("done", ""));
         assert!(project.root.join("two.txt").is_file());
         // The output tail: the last 200 lines.
-        save(&cwd, "long", vec![command("for /l %i in (1,1,250) do @echo line %i")]);
+        save(&cwd, "long", vec![command(shell("for /l %i in (1,1,250) do @echo line %i", "i=1; while [ $i -le 250 ]; do echo line $i; i=$((i+1)); done"))]);
         let run = action_run(cwd.clone(), "long".to_string()).unwrap();
         let run = wait_step(&cwd, &run.id, 0);
         let lines: Vec<&str> = run.steps[0].output.lines().collect();
@@ -1323,7 +1329,7 @@ mod tests {
         // 15 minutes; the bound of 5 minutes proves that the limit stopped the step long before the
         // command could end by itself. The span also holds about 9 process starts (git, cmd, ping,
         // taskkill), and one start took up to 11 s on a busy computer, so the bound keeps a wide margin.
-        let action = Action { id: "slow".to_string(), name: "Slow".to_string(), steps: vec![Step::Command { command: "ping -n 900 127.0.0.1 >nul".to_string(), limit: Some(1) }] };
+        let action = Action { id: "slow".to_string(), name: "Slow".to_string(), steps: vec![Step::Command { command: shell("ping -n 900 127.0.0.1 >nul", "sleep 899").to_string(), limit: Some(1) }] };
         action_save(cwd.clone(), action).unwrap();
         let began = Instant::now();
         let bound = Duration::from_secs(300);
@@ -1503,10 +1509,10 @@ mod tests {
         write_file(&root.join(".git").join("info").join("exclude"), "go.txt\nnext.txt\n").unwrap();
         commit(&root, "start.txt", "start");
         git_ok(&root, &["tag", "v1.0.0"]);
-        save(&cwd, "rel", vec![command("echo one"), command("if exist go.txt (exit /b 0) else (exit /b 4)"), command("echo {next}> next.txt")]);
+        save(&cwd, "rel", vec![command("echo one"), command(shell("if exist go.txt (exit /b 0) else (exit /b 4)", "if [ -e go.txt ]; then exit 0; else exit 4; fi")), command("echo {next}> next.txt")]);
         let resume = |run: &str, anyway: bool| resume_with(&cwd, run, anyway, &script_start);
         // Step 1 fails: no start at step 1.
-        save(&cwd, "first", vec![command("exit /b 5"), command("echo never")]);
+        save(&cwd, "first", vec![command(shell("exit /b 5", "exit 5")), command("echo never")]);
         let first = action_run(cwd.clone(), "first".to_string()).unwrap();
         let first = wait_step(&cwd, &first.id, 0);
         assert_eq!((first.state.as_str(), first.step), ("failed", 0));

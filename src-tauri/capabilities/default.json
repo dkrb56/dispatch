@@ -15,6 +15,7 @@
       "allow": [{ "path": "**" }, { "path": "**/.*" }, { "path": "**/.*/**" }]
     },
     "dialog:allow-open",
+    "dialog:allow-message",
     "notification:default"
   ]
 }

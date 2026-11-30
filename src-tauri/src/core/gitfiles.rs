@@ -36,9 +36,16 @@ fn is_hash(text: &str) -> bool {
     (text.len() == 40 || text.len() == 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// The path in the form of the code on this system: `windows_form` on Windows, `unix_form` on a Mac
+/// (ticket mac-worker-pipeline: with backslashes a Mac path names no folder, so no repository was found).
+fn native_form(path: &Path) -> PathBuf {
+    if cfg!(windows) { windows_form(path) } else { unix_form(path) }
+}
+
 /// The path as git prints it on Windows, in the form of the code: backslashes, the drive letter in
 /// upper case, no separator at the end, and the parts `.` and `..` folded (`commondir` of a worktree
 /// says `../..`). `fs::canonicalize` is not used: it adds `\\?\`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_form(path: &Path) -> PathBuf {
     let text = path.to_string_lossy().replace('/', "\\");
     let mut parts: Vec<&str> = Vec::new();
@@ -68,6 +75,31 @@ fn windows_form(path: &Path) -> PathBuf {
     PathBuf::from(String::from_utf8(bytes).unwrap_or_default())
 }
 
+/// The path as git prints it on a Mac, in the form of the code: forward slashes, no separator at the
+/// end, and the parts `.` and `..` folded as in `windows_form`; the root stays, and a relative path
+/// keeps a leading `..`.
+#[cfg_attr(windows, allow(dead_code))]
+fn unix_form(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let absolute = text.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => match parts.last() {
+                Some(last) if *last != ".." => {
+                    parts.pop();
+                }
+                None if absolute => {}
+                _ => parts.push(part),
+            },
+            part => parts.push(part),
+        }
+    }
+    let joined = parts.join("/");
+    PathBuf::from(if absolute { format!("/{joined}") } else { joined })
+}
+
 /// The folder that a `.git` entry names: the folder itself, or the folder of a worktree that the
 /// file `.git` names with `gitdir: <path>` (relative to the folder of the file, forward slashes).
 /// None for a git folder without `HEAD`.
@@ -82,7 +114,7 @@ fn git_dir_of(dot_git: &Path) -> Option<PathBuf> {
             return None;
         }
         let target = Path::new(target);
-        if target.is_absolute() { windows_form(target) } else { windows_form(&dot_git.parent()?.join(target)) }
+        if target.is_absolute() { native_form(target) } else { native_form(&dot_git.parent()?.join(target)) }
     };
     dir.join("HEAD").is_file().then_some(dir)
 }
@@ -91,13 +123,13 @@ impl Repo {
     /// The repository of a folder: the nearest ancestor of `cwd` (`cwd` first) with a `.git` entry.
     /// None outside a work tree, as `git rev-parse --show-toplevel` fails there.
     pub(crate) fn find(cwd: &Path) -> Option<Repo> {
-        let mut folder = Some(windows_form(cwd));
+        let mut folder = Some(native_form(cwd));
         while let Some(dir) = folder {
             if let Some(git_dir) = git_dir_of(&dir.join(".git")) {
                 let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
                     Ok(text) => {
                         let common = Path::new(text.trim());
-                        if common.is_absolute() { windows_form(common) } else { windows_form(&git_dir.join(common)) }
+                        if common.is_absolute() { native_form(common) } else { native_form(&git_dir.join(common)) }
                     }
                     Err(_) => git_dir.clone(),
                 };
@@ -149,7 +181,8 @@ impl Repo {
         if steps == 0 || name.is_empty() || name.contains("..") {
             return None;
         }
-        let file = self.ref_folder(name).join(name.replace('/', "\\"));
+        // The separator of this system: `\` on Windows, `/` on a Mac (ticket mac-worker-pipeline).
+        let file = self.ref_folder(name).join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
         match fs::read_to_string(&file) {
             Ok(text) => {
                 let line = text.lines().next()?.trim();
@@ -598,11 +631,11 @@ mod tests {
     /// Every fact of the files against the answer of git, in one checkout.
     fn same_as_git(cwd: &Path, label: &str) -> Repo {
         let repo = Repo::find(cwd).unwrap_or_else(|| panic!("{label}: no repository at {}", cwd.display()));
-        let top = windows_form(Path::new(&ask(cwd, &["rev-parse", "--show-toplevel"]).unwrap()));
+        let top = native_form(Path::new(&ask(cwd, &["rev-parse", "--show-toplevel"]).unwrap()));
         assert_eq!(repo.top, top, "{label}: the top folder");
-        let git_dir = windows_form(Path::new(&ask(cwd, &["rev-parse", "--absolute-git-dir"]).unwrap()));
+        let git_dir = native_form(Path::new(&ask(cwd, &["rev-parse", "--absolute-git-dir"]).unwrap()));
         assert_eq!(repo.git_dir, git_dir, "{label}: the git folder");
-        let common = windows_form(Path::new(&ask(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).unwrap()));
+        let common = native_form(Path::new(&ask(cwd, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).unwrap()));
         assert_eq!(repo.common_dir, common, "{label}: the common folder");
         assert_eq!(repo.head_branch(), ask(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).filter(|name| !name.is_empty()), "{label}: the branch");
         assert_eq!(repo.head_hash(), ask(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"]), "{label}: the hash of HEAD");
@@ -799,6 +832,17 @@ mod tests {
         assert_eq!(varint(&[0x80, 0x00]), Some((128, 2)));
         assert_eq!(varint(&[0x81, 0x00]), Some((256, 2)));
         assert_eq!(varint(&[0x80]), None, "a varint that does not end");
+    }
+
+    #[test]
+    fn gitfiles_mac_paths_keep_their_slashes() {
+        assert_eq!(unix_form(Path::new("/Users/a/b/")), PathBuf::from("/Users/a/b"));
+        assert_eq!(unix_form(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(unix_form(Path::new("relative/x")), PathBuf::from("relative/x"));
+        assert_eq!(unix_form(Path::new("/a/.git/worktrees/1/../..")), PathBuf::from("/a/.git"));
+        assert_eq!(unix_form(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
+        assert_eq!(unix_form(Path::new("/..")), PathBuf::from("/"));
+        assert_eq!(unix_form(Path::new("../../x")), PathBuf::from("../../x"));
     }
 
     #[test]

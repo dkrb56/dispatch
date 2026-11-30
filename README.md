@@ -21,8 +21,9 @@ You never sit in a terminal answering prompts: questions, permissions and plans 
 
 ## Requirements
 
-- Windows 10 or 11, or macOS 11 or newer (Apple silicon or Intel). The Mac build is new: GitHub builds it, and it was not yet run on a Mac by the project. On a Mac the worker pipeline (Setup pipeline and the tasks) does not run yet; the terminals, chats, side panel and update check do.
-- [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) on the `PATH` as `claude`, with a login. Dispatch was built against Claude Code 2.1.x: it uses `claude agents`, background sessions and the session files in `%USERPROFILE%\.claude\projects`.
+- Windows 10 or 11, or macOS 11 or newer (Apple silicon or Intel). The Mac build is new: GitHub builds it, and the project has run its tests on a Mac.
+- On a Mac, for the worker pipeline (Setup pipeline and the tasks): [PowerShell 7](https://aka.ms/powershell-release?tag=stable) on the `PATH` as `pwsh`. The worker script is the same on Windows and on a Mac. Without PowerShell 7 the step "Worker script" of Setup pipeline waits and says so; the terminals, chats, side panel and update check work without it.
+- [Claude Code](https://docs.claude.com/en/docs/claude-code/setup) on the `PATH` as `claude`, with a login. Dispatch was built against Claude Code 2.1.x: it uses `claude agents`, background sessions and the session files in `%USERPROFILE%\.claude\projects` (`~/.claude/projects` on a Mac). On a Mac, Dispatch also finds `claude` in `~/.local/bin`, where its installer puts it.
 - Git, for the projects.
 - Optional, to work on another computer: [Tailscale](https://tailscale.com) on both computers.
 

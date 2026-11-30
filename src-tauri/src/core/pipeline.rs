@@ -228,16 +228,59 @@ thread_local! {
     static KEEP_SAVED_NO_TRIAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The command that runs the worker script. `reports` is the reports folder with `/`.
+/// The PowerShell that runs the worker script on this computer: Windows PowerShell on Windows,
+/// PowerShell 7 (`pwsh`) on macOS (ticket mac-worker-pipeline). Both take the same options.
+pub(crate) const POWERSHELL: &str = if cfg!(windows) { "powershell" } else { "pwsh" };
+
+/// The command that runs the worker script on this computer. `reports` is the reports folder with
+/// `/`. The permission rules and the texts that stay on this computer take it; the texts that a
+/// project commits take `shared_script_command`.
 fn script_command(reports: &str) -> String {
+    format!("{POWERSHELL} -ExecutionPolicy Bypass -File {reports}/{SCRIPT_NAME}")
+}
+
+/// The command of the worker script in the texts that a project commits (the section of CLAUDE.md and
+/// the triage role): the same on each system, so a project that a Windows computer and a Mac share
+/// keeps one text, and `MAC_COMMAND` says how a Mac runs it.
+fn shared_script_command(reports: &str) -> String {
     format!("powershell -ExecutionPolicy Bypass -File {reports}/{SCRIPT_NAME}")
+}
+
+/// The rules of a committed options file for the worker script with `tail` after its command: one
+/// for Windows (`powershell`) and one for a Mac (`pwsh`), so both computers write the same lines
+/// (ticket mac-worker-pipeline). A rule of the other system does nothing.
+fn shared_script_rules(reports: &str, tail: &str) -> String {
+    ["powershell", "pwsh"].map(|program| format!("Bash({program} -ExecutionPolicy Bypass -File {reports}/{SCRIPT_NAME} {tail})")).join(",")
+}
+
+/// The sentence of the committed texts for a Mac (ticket mac-worker-pipeline).
+const MAC_COMMAND: &str = "On macOS each command of this script starts with `pwsh` in place of `powershell`.";
+
+/// The program that runs a measuring command on this computer, as the texts name it.
+const MEASURE_SHELL: &str = if cfg!(windows) { "cmd.exe" } else { "sh" };
+
+/// Whether this computer has the PowerShell of the worker script. Windows always has it; a Mac has
+/// `pwsh` only after the user installed PowerShell 7. Looks through `PATH` and starts nothing.
+pub(crate) fn powershell_found() -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    let Some(path) = std::env::var_os("PATH") else { return false };
+    std::env::split_paths(&path).any(|dir| dir.join(POWERSHELL).is_file())
+}
+
+/// Why the step "Worker script" waits on a Mac without PowerShell 7, or None.
+fn powershell_missing() -> Option<String> {
+    (!powershell_found()).then(|| {
+        "Waits: PowerShell 7 is not installed on this Mac, and the worker script needs it. Install it from https://aka.ms/powershell-release?tag=stable (the .pkg for your Mac), then restart Dispatch and open Setup pipeline again.".to_string()
+    })
 }
 
 /// The line of the "Background workers" section for a project with "Measure before the plan" on.
 /// `reports` is the reports folder with `/`, `script` the command of the worker script.
 fn measure_rule(reports: &str, script: &str) -> String {
     format!(
-        "- Measure before the plan is on in this project. Before it writes the plan, the plan run may run the commands of `{reports}/measure-commands.txt`, and only these, each with `{script} measure <ticket-id> <n>`: `<n>` is the number of the command in that list (1 for the first command; empty lines and lines that start with `#` do not count). The script runs each command with cmd.exe in the project folder, one measuring at a time per project, and ends a command after its time limit (exit code 124). It writes the output to `{reports}/measure/<ticket-id>/<n>.log`, prints its last 40 lines and ends with the exit code of the command. `{{measure}}` in a listed command stands for the folder `{reports}/measure/<ticket-id>`; the plan run may write throw-away scripts there, and git ignores the folder. A failed or stopped command is a result, not an end. The plan then has the section Measured after TL;DR: each command, what it showed and what it means for the plan; a fault that did not reproduce is marked \"not reproduced\" in plain words, and a stopped command \"stopped after N s\". The plan run runs no other command, edits no project file, and writes only its plan and into its measure folder.
+        "- Measure before the plan is on in this project. Before it writes the plan, the plan run may run the commands of `{reports}/measure-commands.txt`, and only these, each with `{script} measure <ticket-id> <n>`: `<n>` is the number of the command in that list (1 for the first command; empty lines and lines that start with `#` do not count). The script runs each command with cmd.exe (with sh on macOS) in the project folder, one measuring at a time per project, and ends a command after its time limit (exit code 124). It writes the output to `{reports}/measure/<ticket-id>/<n>.log`, prints its last 40 lines and ends with the exit code of the command. `{{measure}}` in a listed command stands for the folder `{reports}/measure/<ticket-id>`; the plan run may write throw-away scripts there, and git ignores the folder. A failed or stopped command is a result, not an end. The plan then has the section Measured after TL;DR: each command, what it showed and what it means for the plan; a fault that did not reproduce is marked \"not reproduced\" in plain words, and a stopped command \"stopped after N s\". The plan run runs no other command, edits no project file, and writes only its plan and into its measure folder.
 "
     )
 }
@@ -347,28 +390,22 @@ fn confirm_rule() -> String {
 ".to_string()
 }
 
-/// The worker script is PowerShell, so the pipeline stops on other systems. `plan` calls this
-/// first; Apply starts from a plan.
-fn windows_only() -> Result<(), String> {
-    if cfg!(not(windows)) {
-        return Err("the worker pipeline runs on Windows only in this version".to_string());
-    }
-    Ok(())
-}
-
-/// A folder with `/` as a permission rule writes it: `D:/folder` is `//d/folder`. The rules of
-/// this version name the task folder relative to the project (ticket second-computer); this form
-/// only finds the absolute rules of an older version, which Apply removes.
+/// A folder with `/` as a permission rule writes it: `D:/folder` is `//d/folder`, and on a Mac
+/// `/Users/folder` is `//Users/folder`. The rules of this version name the task folder relative to
+/// the project (ticket second-computer); this form only finds the absolute rules of an older
+/// version, which Apply removes.
 fn rule_form(path: &str) -> Result<String, String> {
     match path.split_once(":/") {
         Some((drive, rest)) if drive.len() == 1 => Ok(format!("//{}/{rest}", drive.to_ascii_lowercase())),
+        _ if path.starts_with('/') && !path.starts_with("//") => Ok(format!("/{path}")),
         _ => Err(format!("the project is not on a drive: {path}")),
     }
 }
 
 /// The content of `.claude/triage.md` for the settings of a project.
 fn triage_prompt(options: Options, reports: &str) -> String {
-    let script = script_command(reports);
+    // A committed file: the same text on Windows and on a Mac.
+    let script = shared_script_command(reports);
     // "Tickets start their plan" (ticket simpler-process-tickets): off, the line is empty and the
     // role is the text of the version before.
     let tickets = if options.tickets_start_plans {
@@ -383,7 +420,7 @@ fn triage_prompt(options: Options, reports: &str) -> String {
 You are the triage session of this project. The user types tasks here.
 
 - Follow the section \"Background workers\" in CLAUDE.md. You are \"triage\" in that section.
-- You do no implementation. For each task, you classify it, write a brief, start the plan run with `{script} plan <ticket-id>`, tell the user when the plan is ready, check the result and report to the user. The user approves or rejects a plan in the task card of Dispatch, never here; Dispatch writes one line into this chat when that happened. Never run `{script} approve` yourself.
+- You do no implementation. For each task, you classify it, write a brief, start the plan run with `{script} plan <ticket-id>`, tell the user when the plan is ready, check the result and report to the user. The user approves or rejects a plan in the task card of Dispatch, never here; Dispatch writes one line into this chat when that happened. Never run `{script} approve` yourself. {MAC_COMMAND}
 {tickets}- When you need a decision from the user, ask with the tool `AskUserQuestion`: one question, 2 to 4 options, the option that you recommend first. The chat window shows the options as buttons. Use a text question only when the options are not known.
 - A worker has no question tool. When a report says `needs: decision` or `needs: permission`, tell the user that the task card of Dispatch shows the question with its options, or the Continue button; the user answers there, and the answer reaches the worker word for word. Never answer for the user. A permission prompt of a worker is different: tell the user to open that worker in the agent view.
 ",
@@ -1142,7 +1179,9 @@ impl Project {
     /// folder of the images that the user pastes into Dispatch: Claude Code gets their paths as
     /// text and reads them (2026-11-08: a prompt for each pasted image).
     fn extra_directories(&self) -> Vec<String> {
-        let mut dirs: Vec<String> = std::env::var("USERPROFILE")
+        // The home folder: USERPROFILE on Windows, HOME on a Mac (ticket mac-worker-pipeline).
+        let home = if cfg!(windows) { std::env::var("USERPROFILE") } else { std::env::var("HOME") };
+        let mut dirs: Vec<String> = home
             .map(|home| vec![Path::new(&home).join(".claude").join("jobs").to_string_lossy().into_owned()])
             .unwrap_or_default();
         if let Some(pasted) = PASTED_DIR.get() {
@@ -1167,7 +1206,8 @@ impl Project {
     /// The text of the section under its heading and its mark line.
     pub(crate) fn section_body(&self) -> String {
         let reports = self.reports_text();
-        let script = script_command(&reports);
+        // A committed file: the same text on Windows and on a Mac.
+        let script = shared_script_command(&reports);
         // With the switch off this line is empty, so the section is the text of the version before.
         let measure = if self.options().measure_before_plan { measure_rule(&reports, &script) } else { String::new() };
         // The same for "Task branches": off, the section is the text of the version before.
@@ -1217,7 +1257,7 @@ impl Project {
             format!("Dispatch commits the files of `{reports}/` itself on the branch `{TASKS_BRANCH}`; git ignores the folder on the other branches")
         };
         format!(
-            "- A task is two runs of one worker. The plan run reads the code and writes a plan. The work run is a new session that reads the brief and the approved plan and executes the plan. Triage starts and resumes a worker only with the script `{reports}/{SCRIPT_NAME}`, never with `claude --bg` or `claude --resume` directly. {worker_place}
+            "- A task is two runs of one worker. The plan run reads the code and writes a plan. The work run is a new session that reads the brief and the approved plan and executes the plan. Triage starts and resumes a worker only with the script `{reports}/{SCRIPT_NAME}`, never with `claude --bg` or `claude --resume` directly. {MAC_COMMAND} {worker_place}
 - Triage writes each brief to `{reports}/briefs/<ticket-id>.md`: the user's words, the constraints, and the command that proves the work. The brief says nothing about the approach; the plan run decides that. A ticket message with the block `Part N of M of ticket <id>` is a part of that ticket: triage copies the block into the brief as the section `## Parent and earlier parts`, after the user's words.
 - A message that Dispatch sends from its tickets board starts with the line `Ticket <id>: <title>`. Triage uses that id as the ticket id of the task. Dispatch keeps the tickets file `{reports}/tickets.jsonl`; triage and the workers do not edit it.
 {tickets}{no_triage}- `{script} plan <ticket-id>` starts the plan run on the options in `{reports}/plan-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them (the level of the ticket): without the Edit tool, without the Agent tool and without a prompt; its Write tool may write only into `{reports}/plans/`. The plan run writes the plan to `{reports}/plans/<ticket-id>.md`, changes nothing else, and ends its turn.
@@ -1747,6 +1787,9 @@ $ErrorActionPreference = 'Stop'
 $Reports = $PSScriptRoot
 # The reports folder is the folder .dispatch of the project.
 $Project = Split-Path -Parent $Reports
+# The system: Windows PowerShell 5.1 has no $IsWindows, and only Windows sets OS to Windows_NT. On a
+# Mac the script runs in PowerShell 7 (ticket mac-worker-pipeline).
+$OnWindows = $env:OS -eq 'Windows_NT'
 
 function Refuse([string]$Why) {
   [Console]::Error.WriteLine("refused: $Why")
@@ -1785,7 +1828,9 @@ function Read-Flags([string]$Name) {
   if (-not (Test-Path -LiteralPath $file)) { Refuse "$file is missing; run Setup pipeline" }
   $lines = @(Get-Content -LiteralPath $file | Where-Object { $_.Trim() -ne '' })
   $root = $Project -replace '\\', '/'
-  $rulePrefix = if ($root -match '^([A-Za-z]):/(.*)$') { '//' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2].TrimEnd('/') } else { '' }
+  # On a Mac /Users/p gives //Users/p (ticket mac-worker-pipeline).
+  $rulePrefix = if ($root -match '^([A-Za-z]):/(.*)$') { '//' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2].TrimEnd('/') }
+    elseif ($root -match '^/[^/]') { '/' + $root.TrimEnd('/') } else { '' }
   for ($at = 1; $at -lt $lines.Count; $at++) {
     $value = $lines[$at].Trim()
     $option = $lines[$at - 1].Trim()
@@ -1879,8 +1924,10 @@ function Worker-State($Worker) {
 # background work can still go on by itself. A missing or bad file counts as nothing in flight.
 function Job-InFlight($Worker) {
   $jobId = "$($Worker.id)"
-  if ($jobId -notmatch '^[A-Za-z0-9-]+$' -or -not $env:USERPROFILE) { return $false }
-  $file = Join-Path $env:USERPROFILE ".claude\jobs\$jobId\state.json"
+  # The home folder: USERPROFILE on Windows, HOME on a Mac.
+  $userHome = if ($OnWindows) { $env:USERPROFILE } else { $env:HOME }
+  if ($jobId -notmatch '^[A-Za-z0-9-]+$' -or -not $userHome) { return $false }
+  $file = [IO.Path]::Combine($userHome, '.claude', 'jobs', $jobId, 'state.json')
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
   try { $job = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { return $false }
   $flight = $job.inFlight
@@ -2430,14 +2477,24 @@ function Record-Holder([int]$N = $script:FolderNo) {
   $null
 }
 
+# A path in the form of this system for a comparison: on Windows with \ and without the prefix \\?\,
+# on a Mac with / (ticket mac-worker-pipeline).
+$Sep = [string][IO.Path]::DirectorySeparatorChar
+function Compare-Form([string]$Path) {
+  if (-not $OnWindows) { return "$Path" -replace '\\', '/' }
+  $path = "$Path" -replace '/', '\'
+  if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
+  $path
+}
+
 # The number of the work folder of this project that the folder $Path is, or 0 (ticket
 # up-to-4-work-folders-more-than-one-task): <project>\.dispatch\work\<n>, with / or \, also with the
 # prefix \\?\, without case.
 function Folder-Number([string]$Path) {
-  $path = "$Path" -replace '/', '\'
-  if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
-  $work = [IO.Path]::GetFullPath((Join-Path $Reports 'work')).TrimEnd('\')
-  if ($path -match ('^' + [regex]::Escape($work) + '\\([1-4])\\?$')) { return [int]$Matches[1] }
+  $path = Compare-Form $Path
+  $work = [IO.Path]::GetFullPath((Join-Path $Reports 'work')).TrimEnd($Sep)
+  $sepPattern = [regex]::Escape($Sep)
+  if ($path -match ('^' + [regex]::Escape($work) + $sepPattern + '([1-4])' + $sepPattern + '?$')) { return [int]$Matches[1] }
   0
 }
 
@@ -2448,10 +2505,9 @@ function Own-Worker($Worker) {
   $cwd = "$($Worker.cwd)"
   if (-not $cwd) { return $true }
   if ((Folder-Number $cwd) -gt 0) { return $true }
-  $path = $cwd -replace '/', '\'
-  if ($path.StartsWith('\\?\')) { $path = $path.Substring(4) }
-  try { $path = [IO.Path]::GetFullPath($path).TrimEnd('\') } catch { return $false }
-  $path -eq [IO.Path]::GetFullPath($Project).TrimEnd('\')
+  $path = Compare-Form $cwd
+  try { $path = [IO.Path]::GetFullPath($path).TrimEnd($Sep) } catch { return $false }
+  $path -eq [IO.Path]::GetFullPath($Project).TrimEnd($Sep)
 }
 
 # The work folder where the session of the work run of the task runs: the number in the cwd of its
@@ -3339,8 +3395,10 @@ function Push-Base([string]$Base) {
   $folder = Join-Path $Reports 'merge'
   if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
   $log = Join-Path $folder "$Id-push.log"
-  # cmd.exe reads % in a batch file as a variable; a git name can hold one.
-  $command = "git push `"$remote`" `"refs/heads/${Base}:$target`"".Replace('%', '%%')
+  # cmd.exe reads % in a batch file as a variable; a git name can hold one. sh on a Mac takes each
+  # name in single quotes, so a $ or a ` in a name stays plain text (ticket mac-worker-pipeline).
+  $command = if ($OnWindows) { "git push `"$remote`" `"refs/heads/${Base}:$target`"".Replace('%', '%%') }
+    else { "git push " + (Sh-Quote $remote) + ' ' + (Sh-Quote "refs/heads/${Base}:$target") }
   $before = @{ GIT_TERMINAL_PROMPT = $env:GIT_TERMINAL_PROMPT; GCM_INTERACTIVE = $env:GCM_INTERACTIVE }
   $env:GIT_TERMINAL_PROMPT = '0'
   $env:GCM_INTERACTIVE = 'never'
@@ -3685,6 +3743,7 @@ function Sync-Note {
 function Run-Measured([string]$Command, [string]$Log, [int]$Limit, [string]$RunIn) {
   # A command of the project can write any file: the look at the uncommitted changes ends here (Dirty-Lines).
   $script:Dirty = $null
+  if (-not $OnWindows) { return Run-Measured-Sh $Command $Log $Limit $RunIn }
   $batch = [IO.Path]::ChangeExtension($Log, '.cmd')
   [IO.File]::WriteAllText($batch, "@echo off`r`n$Command`r`n")
   $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -3703,6 +3762,35 @@ function Run-Measured([string]$Command, [string]$Log, [int]$Limit, [string]$RunI
   $process.WaitForExit(10000) | Out-Null
   try { [IO.File]::AppendAllText($Log, "`nstopped after $Limit s: the time limit of the measuring commands`n") } catch { }
   124
+}
+
+# Run-Measured on a Mac (ticket mac-worker-pipeline): sh runs the command from a file next to the log,
+# so a redirect of its own stays its own, and the output goes into the log. The file and the log come
+# to sh as arguments, so no quoting of a path is needed. A command that runs longer than the limit
+# is ended with its process tree; the result is then 124.
+function Run-Measured-Sh([string]$Command, [string]$Log, [int]$Limit, [string]$RunIn) {
+  $file = [IO.Path]::ChangeExtension($Log, '.sh')
+  [IO.File]::WriteAllText($file, "$Command`n")
+  $info = New-Object System.Diagnostics.ProcessStartInfo
+  $info.FileName = '/bin/sh'
+  foreach ($argument in @('-c', 'exec /bin/sh "$0" > "$1" 2>&1', $file, $Log)) { $info.ArgumentList.Add($argument) }
+  $info.WorkingDirectory = if ($RunIn) { $RunIn } else { $Project }
+  $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $process = [Diagnostics.Process]::Start($info)
+  if ($process.WaitForExit($Limit * 1000)) {
+    $process.WaitForExit()
+    return $process.ExitCode
+  }
+  try { $process.Kill($true) } catch { }
+  $process.WaitForExit(10000) | Out-Null
+  try { [IO.File]::AppendAllText($Log, "`nstopped after $Limit s: the time limit of the measuring commands`n") } catch { }
+  124
+}
+
+# A text in single quotes for sh: a quote inside it ends the quotes, adds \' and opens them again.
+function Sh-Quote([string]$Text) {
+  "'" + $Text.Replace("'", "'\''") + "'"
 }
 
 # The lines of <ticket-id>.checks: the name, a tab and the command of each check that runs (Pick the
@@ -4120,7 +4208,7 @@ switch ($Verb) {
       $folder = Join-Path $Reports 'checks\full'
       $list = Join-Path $folder 'checks'
       if (-not (Test-Path -LiteralPath $list)) { Refuse "the full run has no list of checks at $list; Dispatch writes it when the run is due" }
-      Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.cmd' } | Remove-Item -Force -ErrorAction SilentlyContinue
+      Get-ChildItem -LiteralPath $folder -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.log' -or $_.Extension -eq '.cmd' -or $_.Extension -eq '.sh' } | Remove-Item -Force -ErrorAction SilentlyContinue
       $limit = Command-Limit 'checks.txt' 14400
       Enter-Lock (Lock-Path) $limit 'full check run'
       try {
@@ -4453,7 +4541,6 @@ fn move_old_reports(project: &Project) -> Result<usize, String> {
 }
 
 fn plan(project: &Project) -> Result<Plan, String> {
-    windows_only()?;
     // A clone opened in Setup pipeline first gets its task files back too (ticket
     // dispatch-commits-the-task-files-on-its); the steps then see them.
     if let Err(error) = restore_tasks_branch(project) {
@@ -4590,14 +4677,18 @@ fn plan(project: &Project) -> Result<Plan, String> {
             rules: if rules_done { None } else { Some(RULES.to_vec()) },
             blocked: None,
         },
-        Step {
-            title: "Worker script",
-            target: show(project.script()),
-            done: script_done,
-            detail: WORKER_SCRIPT.to_string(),
-            rules: None,
-            blocked: None,
-        },
+        // A Mac without PowerShell 7 cannot run the script: the step waits and says what to install.
+        with_blocked(
+            Step {
+                title: "Worker script",
+                target: show(project.script()),
+                done: script_done,
+                detail: WORKER_SCRIPT.to_string(),
+                rules: None,
+                blocked: None,
+            },
+            powershell_missing(),
+        ),
         Step {
             title: "Triage role",
             target: show(project.triage_prompt()),
@@ -5017,7 +5108,7 @@ fn measure_step(project: &Project, on: bool) -> Result<Step, String> {
         target,
         done: !commands.is_empty() && project.measure_ignored(),
         detail: format!(
-            "The plan run may run these commands before it writes the plan, and no other one:\n{list}\n\nEach runs with cmd.exe in the project folder through {script} measure <ticket-id> <n>, one at a time per project, for at most {limit} s (a first line \"# limit <seconds>\" of the list changes that). The output and the throw-away scripts go into {reports}/measure/<ticket-id>/; {{measure}} in a command stands for that folder. Apply adds the line {MEASURE_IGNORE} to {reports}/.gitignore, so git ignores the folder. The plan gets the section Measured. The options of the plan run (step Task files) and the section in CLAUDE.md say so.",
+            "The plan run may run these commands before it writes the plan, and no other one:\n{list}\n\nEach runs with {MEASURE_SHELL} in the project folder through {script} measure <ticket-id> <n>, one at a time per project, for at most {limit} s (a first line \"# limit <seconds>\" of the list changes that). The output and the throw-away scripts go into {reports}/measure/<ticket-id>/; {{measure}} in a command stands for that folder. Apply adds the line {MEASURE_IGNORE} to {reports}/.gitignore, so git ignores the folder. The plan gets the section Measured. The options of the plan run (step Task files) and the section in CLAUDE.md say so.",
             script = script_command(&reports),
             limit = project.measure_limit(),
         ),
@@ -5096,17 +5187,18 @@ const WORK_DEFAULT: (&str, &str) = ("opus", "xhigh");
 /// changes nothing here: the plan run has no Agent tool.
 fn plan_fixed_lines(project: &Project) -> Result<Vec<String>, String> {
     let rule_path = project.rule_path();
-    let script = script_command(&project.reports_text());
+    let reports = project.reports_text();
+    let script_rules = |tail: &str| shared_script_rules(&reports, tail);
     let plans = format!("Edit({rule_path}/plans/**)");
     let briefs = format!("Edit({rule_path}/briefs/**)");
     let (allowed, denied) = if project.options().measure_before_plan {
-        let verbs = ["plan", "approve", "reply", "status", "stop", "resume", "merge"].map(|verb| format!("Bash({script} {verb} *)")).join(",");
+        let verbs = ["plan", "approve", "reply", "status", "stop", "resume", "merge"].map(|verb| script_rules(&format!("{verb} *"))).join(",");
         (
-            format!("Bash({script} measure *),WebFetch,{plans},Edit({rule_path}/measure/**)"),
-            format!("{briefs},{verbs},Bash({script} -*),Bash({script} * -*)"),
+            format!("{},WebFetch,{plans},Edit({rule_path}/measure/**)", script_rules("measure *")),
+            format!("{briefs},{verbs},{},{}", script_rules("-*"), script_rules("* -*")),
         )
     } else {
-        (format!("WebFetch,{plans}"), format!("{briefs},Bash({script} *)"))
+        (format!("WebFetch,{plans}"), format!("{briefs},{}", script_rules("*")))
     };
     let mut lines = vec![
         "--permission-mode".to_string(),
@@ -8544,7 +8636,7 @@ pub(crate) fn check_ticket(id: &str) -> Result<(), String> {
 pub(crate) fn run_script(project: &Project, args: &[&str]) -> Result<String, String> {
     // The merge verb refuses a caller with this variable: Claude Code sets it in its sessions. Dispatch
     // is no such session, also when a session started it (`session_variables` removes it there too).
-    let output = Command::new("powershell")
+    let output = Command::new(POWERSHELL)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(project.script())
         .args(args)
@@ -8552,7 +8644,10 @@ pub(crate) fn run_script(project: &Project, args: &[&str]) -> Result<String, Str
         .stdin(Stdio::null())
         .no_window()
         .output()
-        .map_err(err)?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => format!("{POWERSHELL} was not found: the worker script needs PowerShell 7 on a Mac (https://aka.ms/powershell-release?tag=stable)"),
+            _ => err(error),
+        })?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
@@ -10303,7 +10398,12 @@ pub(crate) mod tests {
     /// repository, thus `Project::find` would not take a parent folder in its place.
     fn scratch(name: &str) -> Project {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let base = std::env::temp_dir().join(format!("dispatch-test-{name}-{nanos}"));
+        // On a Mac `/var` is a link to `/private/var`, and git prints the resolved path, so the tests
+        // take the resolved temp folder (ticket mac-worker-pipeline). Windows keeps the temp folder as
+        // it is: `canonicalize` adds `\\?\` there.
+        let temp = std::env::temp_dir();
+        let temp = if cfg!(windows) { temp } else { fs::canonicalize(&temp).unwrap_or(temp) };
+        let base = temp.join(format!("dispatch-test-{name}-{nanos}"));
         let root = base.join("proj");
         fs::create_dir_all(&root).unwrap();
         Project { reports: root.join(TASKS_DIR), root, in_git: false, repo: None }
@@ -10417,7 +10517,15 @@ pub(crate) mod tests {
 
     /// The deny list of a plan run with "Measure before the plan" off.
     fn plan_denied(project: &Project) -> String {
-        format!("Edit({}/briefs/**),Bash({} *)", project.rule_path(), script_command(&project.reports_text()))
+        format!("Edit({}/briefs/**),{}", project.rule_path(), both_scripts(&project.reports_text(), "*"))
+    }
+
+    /// The two rules of the worker script in a committed options file: Windows, then a Mac (ticket
+    /// mac-worker-pipeline). Written out here, so the test checks the text and not the helper of the code.
+    fn both_scripts(reports: &str, tail: &str) -> String {
+        format!(
+            "Bash(powershell -ExecutionPolicy Bypass -File {reports}/worker.ps1 {tail}),Bash(pwsh -ExecutionPolicy Bypass -File {reports}/worker.ps1 {tail})"
+        )
     }
 
     /// A rule list of an options file as the worker script gives it to claude: each `Edit` rule with
@@ -10460,11 +10568,12 @@ pub(crate) mod tests {
         // Triage may run every verb of the script except approve: the Approve button of Dispatch runs that.
         let deny: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().map(|rule| rule.as_str().unwrap()).collect();
         assert_eq!(deny.len(), 1, "{deny:?}");
-        assert!(deny[0].starts_with("Bash(powershell -ExecutionPolicy Bypass -File ") && deny[0].ends_with("/worker.ps1 approve *)"), "{deny:?}");
+        // The local settings stay on this computer: its own PowerShell (ticket mac-worker-pipeline).
+        assert!(deny[0].starts_with(&format!("Bash({POWERSHELL} -ExecutionPolicy Bypass -File ")) && deny[0].ends_with("/worker.ps1 approve *)"), "{deny:?}");
         // Triage may read the job folders of the workers (their screenshots) without a prompt.
         let dirs: Vec<&str> = settings["permissions"]["additionalDirectories"].as_array().unwrap().iter().map(|dir| dir.as_str().unwrap()).collect();
         assert_eq!(dirs.len(), 1, "{dirs:?}");
-        assert!(dirs[0].ends_with("\\.claude\\jobs"), "{dirs:?}");
+        assert!(dirs[0].ends_with(shell("\\.claude\\jobs", "/.claude/jobs")), "{dirs:?}");
         assert!(rule_changes(&project).unwrap().none(), "a second Apply adds nothing");
 
         let claude_md = read(&project.instructions());
@@ -12010,6 +12119,9 @@ exit /b 0
 node "%~dp0fake-claude.js" %*
 "#;
         write_file(&dir.join("claude.cmd"), &batch.replace('\n', "\r\n")).unwrap();
+        // On a Mac the fake is a shell script that hands every call to the Node part; the fast path
+        // of `claude.cmd` stays a Windows saving.
+        node_shim(&dir, "claude", "fake-claude.js");
         write_file(
             &dir.join("fake-claude.js"),
             "const fs = require('fs');
@@ -12047,7 +12159,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     const brief = /Read the brief (.+?)\\. Write/.exec(args[0])[1];
     const id = /Plan ticket (\\S+)\\./.exec(args[0])[1];
     const script = path.join(path.dirname(path.dirname(brief)), 'worker.ps1');
-    const run = require('child_process').spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, 'measure', id, '1'], { encoding: 'utf8' });
+    const run = require('child_process').spawnSync(process.platform === 'win32' ? 'powershell' : 'pwsh', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, 'measure', id, '1'], { encoding: 'utf8' });
     fs.appendFileSync(__dirname + '/args.txt', JSON.stringify(['(planner)', 'measure', id, '1', String(run.status)]) + '\\n');
     text = '# ' + id + ': plan\\n\\n## Measured\\n- Command 1 ended with exit code ' + run.status + '.\\n\\n' + run.stdout;
   }
@@ -12069,6 +12181,35 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         dir
     }
 
+    /// On a Mac: the command `name` in `dir`, a shell script that hands each call to the Node file
+    /// `js` next to it, as the `.cmd` file of a fake does on Windows (ticket mac-worker-pipeline).
+    /// Nothing on Windows.
+    fn node_shim(dir: &Path, name: &str, js: &str) {
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let shim = dir.join(name);
+            write_file(&shim, &format!("#!/bin/sh\nexec node \"$(dirname \"$0\")/{js}\" \"$@\"\n")).unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(windows)]
+        let _ = (dir, name, js);
+    }
+
+    /// PATH with these folders in front, joined as this system joins it: `;` on Windows, `:` on a
+    /// Mac (ticket mac-worker-pipeline).
+    fn path_with(first: &[&Path]) -> String {
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let dirs = first.iter().map(|dir| dir.to_path_buf()).chain(std::env::split_paths(&current));
+        std::env::join_paths(dirs).unwrap().to_string_lossy().into_owned()
+    }
+
+    /// A command line of a test for a measuring, a check, a gate or a set-up command: the Windows
+    /// line for cmd.exe, the Mac line for sh (ticket mac-worker-pipeline).
+    fn shell(windows: &'static str, mac: &'static str) -> &'static str {
+        if cfg!(windows) { windows } else { mac }
+    }
+
     /// Runs the script with the fake `claude` first on PATH. Gives the exit code and both outputs.
     /// `state` is the state of the fake worker; `blocked/waiting` gives it the status `waiting` too.
     fn run_script(project: &Project, fake: &Path, state: &str, args: &[&str]) -> (i32, String) {
@@ -12077,9 +12218,11 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 
     /// `run_script` with more variables for the script.
     fn run_script_env(project: &Project, fake: &Path, state: &str, args: &[&str], extra: &[(&str, &str)]) -> (i32, String) {
-        let path = format!("{};{}", fake.display(), std::env::var("PATH").unwrap_or_default());
+        // The separator of PATH of this system: `;` on Windows, `:` on a Mac (ticket mac-worker-pipeline).
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(fake.to_path_buf()).chain(std::env::split_paths(&current))).unwrap();
         let (state, status) = state.split_once('/').unwrap_or((state, ""));
-        let output = Command::new("powershell")
+        let output = Command::new(POWERSHELL)
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(project.script())
             .args(args)
@@ -12113,9 +12256,12 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     /// other verb and each option of the script in the denied list.
     fn plan_lines_measuring(project: &Project, choice_lines: &str) -> String {
         let rule = project.rule_path();
-        let script = script_command(&project.reports_text());
+        let reports = project.reports_text();
+        let both = |tail: &str| both_scripts(&reports, tail);
+        let verbs = ["plan *", "approve *", "reply *", "status *", "stop *", "resume *", "merge *", "-*", "* -*"].map(|tail| both(tail)).join(",");
         format!(
-            "{choice_lines}--permission-mode\ndontAsk\n--tools\nRead,Grep,Glob,Bash,WebFetch,Write\n--allowedTools\nBash({script} measure *),WebFetch,Edit({rule}/plans/**),Edit({rule}/measure/**)\n--disallowedTools\nEdit({rule}/briefs/**),Bash({script} plan *),Bash({script} approve *),Bash({script} reply *),Bash({script} status *),Bash({script} stop *),Bash({script} resume *),Bash({script} merge *),Bash({script} -*),Bash({script} * -*)\n{SETTINGS}"
+            "{choice_lines}--permission-mode\ndontAsk\n--tools\nRead,Grep,Glob,Bash,WebFetch,Write\n--allowedTools\n{},WebFetch,Edit({rule}/plans/**),Edit({rule}/measure/**)\n--disallowedTools\nEdit({rule}/briefs/**),{verbs}\n{SETTINGS}",
+            both("measure *")
         )
     }
 
@@ -12216,7 +12362,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let project = git_scratch("measure-refuse");
         apply(&project, &[0]).unwrap();
         set_measure(&project, true);
-        write_file(&project.measure_commands_file(), "# the commands of the scratch project\ncmd /c echo measured-one\necho made> made.txt\n").unwrap();
+        write_file(&project.measure_commands_file(), shell("# the commands of the scratch project\ncmd /c echo measured-one\necho made> made.txt\n", "# the commands of the scratch project\necho measured-one\necho made> made.txt\n")).unwrap();
         apply(&project, &[]).unwrap();
         let fake = fake_claude(project.root.parent().unwrap());
         write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
@@ -12233,7 +12379,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // A listed command runs, and its output reaches the log and the planner.
         let (code, out) = run_script(&project, &fake, "done", &["measure", "t-1", "1"]);
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains("command 1 (cmd /c echo measured-one) ended with exit code 0") && out.contains("measured-one"), "{out}");
+        assert!(out.contains(&format!("command 1 ({}) ended with exit code 0", shell("cmd /c echo measured-one", "echo measured-one"))) && out.contains("measured-one"), "{out}");
         assert!(read(&log(1)).contains("measured-one"));
         assert!(!project.measure_dir().join("t-1").join("changed.txt").exists(), "the command changed nothing");
 
@@ -12290,7 +12436,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 
         // Two measurings at once: the second waits until the first one ends. The second starts once
         // the first holds the lock; the limit of 300 s only guards a hang.
-        write_file(&project.measure_commands_file(), "# limit 300\nping -n 4 127.0.0.1\ncmd /c echo second\n").unwrap();
+        write_file(&project.measure_commands_file(), shell("# limit 300\nping -n 4 127.0.0.1\ncmd /c echo second\n", "# limit 300\nsleep 3\necho second\n")).unwrap();
         let start = std::time::Instant::now();
         let (first, second) = std::thread::scope(|scope| {
             let first = scope.spawn(|| (run_script(&project, &fake, "done", &["measure", "t-1", "1"]), start.elapsed()));
@@ -12308,7 +12454,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(!lock.exists(), "each measuring removed its lock");
 
         // A lock of a process that runs: refused after the limit, with the name of the other task.
-        write_file(&project.measure_commands_file(), "# limit 2\nping -n 30 127.0.0.1\ncmd /c echo second\n").unwrap();
+        write_file(&project.measure_commands_file(), shell("# limit 2\nping -n 30 127.0.0.1\ncmd /c echo second\n", "# limit 2\nsleep 29\necho second\n")).unwrap();
         write_file(&lock, &format!("{}\tt-other\t{}\n", std::process::id(), now_iso())).unwrap();
         let start = std::time::Instant::now();
         let (code, out) = run_script(&project, &fake, "done", &["measure", "t-1", "2"]);
@@ -12318,8 +12464,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(lock.exists(), "the lock of the other task stays");
 
         // A lock whose process is gone is removed, and the command runs (within a limit that only guards a hang).
-        write_file(&project.measure_commands_file(), "# limit 300\nping -n 300 127.0.0.1\ncmd /c echo second\n").unwrap();
-        let mut gone = Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        write_file(&project.measure_commands_file(), shell("# limit 300\nping -n 300 127.0.0.1\ncmd /c echo second\n", "# limit 300\nsleep 299\necho second\n")).unwrap();
+        let mut gone = if cfg!(windows) { Command::new("cmd").args(["/c", "exit"]).spawn() } else { Command::new("true").spawn() }.unwrap();
         gone.wait().unwrap();
         write_file(&lock, &format!("{}\tt-gone\t2026-11-12T22:00:00\n", gone.id())).unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["measure", "t-1", "2"]);
@@ -12335,7 +12481,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // A command over the time limit is stopped with its process tree: exit code 124, log kept.
         // The limit of 20 s gives ping the time to start and print on a busy computer; ping alone
         // runs about 5 minutes, and the bound of 150 s proves the stop at the limit.
-        write_file(&project.measure_commands_file(), "# limit 20\nping -n 300 127.0.0.1\ncmd /c echo second\n").unwrap();
+        write_file(&project.measure_commands_file(), shell("# limit 20\nping -n 300 127.0.0.1\ncmd /c echo second\n", "# limit 20\necho 127.0.0.1; sleep 299\necho second\n")).unwrap();
         let start = std::time::Instant::now();
         let (code, out) = run_script(&project, &fake, "done", &["measure", "t-1", "1"]);
         let took = start.elapsed();
@@ -12368,7 +12514,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         write_file(&on.root.join("README.md"), "scratch project\n").unwrap();
         apply(&on, &[0]).unwrap();
         set_measure(&on, true);
-        write_file(&on.measure_commands_file(), "cmd /c echo measured-by-the-proof\n").unwrap();
+        write_file(&on.measure_commands_file(), shell("cmd /c echo measured-by-the-proof\n", "echo measured-by-the-proof\n")).unwrap();
         apply(&on, &[]).unwrap();
         run_git(&on.root, &["add", "--all"]).unwrap();
         run_git(&on.root, &["commit", "-q", "-m", "scratch setup"]).unwrap();
@@ -12381,7 +12527,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         apply(&off, &[0]).unwrap();
         fs::copy(off.plan_flags(), dir.join("plan-flags.first.txt")).unwrap();
         set_measure(&off, true);
-        write_file(&off.measure_commands_file(), "cmd /c echo x\n").unwrap();
+        write_file(&off.measure_commands_file(), shell("cmd /c echo x\n", "echo x\n")).unwrap();
         apply(&off, &[]).unwrap();
         fs::copy(off.plan_flags(), dir.join("plan-flags.on.txt")).unwrap();
         set_measure(&off, false);
@@ -12412,7 +12558,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             apply(&project, &[]).unwrap();
             if measure {
                 set_measure(&project, true);
-                write_file(&project.measure_commands_file(), "cmd /c echo measured-by-the-proof\n").unwrap();
+                write_file(&project.measure_commands_file(), shell("cmd /c echo measured-by-the-proof\n", "echo measured-by-the-proof\n")).unwrap();
                 apply(&project, &[]).unwrap();
             }
             write_file(&project.briefs().join("t-1.md"), "# t-1: a scratch task\n").unwrap();
@@ -12499,7 +12645,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let project = scratch("absolute-rules");
         apply(&project, &[]).unwrap();
         set_measure(&project, true);
-        write_file(&project.measure_commands_file(), "cmd /c echo measured\n").unwrap();
+        write_file(&project.measure_commands_file(), shell("cmd /c echo measured\n", "echo measured\n")).unwrap();
         apply(&project, &[]).unwrap();
         write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
         let fake = fake_claude(project.root.parent().unwrap());
@@ -12514,12 +12660,12 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let lines: Vec<&str> = flags.lines().collect();
         let after = |option: &str| lines[lines.iter().position(|line| *line == option).unwrap() + 1];
         let prefix = rule_form(&project.root.to_string_lossy().replace('\\', "/")).unwrap();
-        let script = script_command(&project.reports_text());
+        let reports = project.reports_text();
         let allowed = &call[call.iter().position(|arg| arg == "--allowedTools").unwrap() + 1];
         let denied = &call[call.iter().position(|arg| arg == "--disallowedTools").unwrap() + 1];
-        assert_eq!(allowed, &format!("Bash({script} measure *),WebFetch,Edit({prefix}/.dispatch/plans/**),Edit({prefix}/.dispatch/measure/**)"));
+        assert_eq!(allowed, &format!("{},WebFetch,Edit({prefix}/.dispatch/plans/**),Edit({prefix}/.dispatch/measure/**)", both_scripts(&reports, "measure *")));
         assert_eq!(allowed, &absolute_rules(&project, after("--allowedTools")));
-        assert!(denied.starts_with(&format!("Edit({prefix}/.dispatch/briefs/**),Bash({script} plan *),")), "{denied}");
+        assert!(denied.starts_with(&format!("Edit({prefix}/.dispatch/briefs/**),{},", both_scripts(&reports, "plan *"))), "{denied}");
         assert_eq!(denied, &absolute_rules(&project, after("--disallowedTools")));
         assert!(after("--allowedTools").contains(",Edit(.dispatch/plans/**),"), "the options file stays relative");
         // A rule that is already absolute, or that starts at the home folder, stays as it is.
@@ -12594,7 +12740,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             "$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$e); $e.Count",
             project.script().display()
         );
-        let parse = Command::new("powershell").args(["-NoProfile", "-Command", &check]).output().unwrap();
+        let parse = Command::new(POWERSHELL).args(["-NoProfile", "-Command", &check]).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&parse.stdout).trim(), "0", "{}", String::from_utf8_lossy(&parse.stderr));
 
         // approve before any plan run: refused, no plan file.
@@ -12718,8 +12864,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         set_pick(&project, true);
         let (code, out) = run_script(&project, &fake, "done", &["check", "t-1"]);
         assert!(code == 2 && out.contains("has no chosen checks"), "{out}");
-        write_file(&project.checks_file(), "# limit 2\none | cmd /c echo one & exit 0\ntwo | cmd /c echo two & exit 3\n").unwrap();
-        write_file(&project.task_checks_file("t-1"), "one\tcmd /c echo one & exit 0\ntwo\tcmd /c echo two & exit 3\n").unwrap();
+        write_file(&project.checks_file(), shell("# limit 2\none | cmd /c echo one & exit 0\ntwo | cmd /c echo two & exit 3\n", "# limit 2\none | echo one; exit 0\ntwo | echo two; exit 3\n")).unwrap();
+        write_file(&project.task_checks_file("t-1"), shell("one\tcmd /c echo one & exit 0\ntwo\tcmd /c echo two & exit 3\n", "one\techo one; exit 0\ntwo\techo two; exit 3\n")).unwrap();
         // The measure lock of another run holds it: the check run waits for the limit, then is refused.
         write_file(&project.measure_dir().join("lock"), &format!("{}\tt-9\tnow\n", std::process::id())).unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["check", "t-1"]);
@@ -12727,7 +12873,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(!project.checked_file("t-1").exists(), "a refused run writes no result");
         fs::remove_file(project.measure_dir().join("lock")).unwrap();
         // The checks run within a limit that only guards a hang: a busy computer starts a cmd slowly.
-        write_file(&project.checks_file(), "# limit 300\none | cmd /c echo one & exit 0\ntwo | cmd /c echo two & exit 3\n").unwrap();
+        write_file(&project.checks_file(), shell("# limit 300\none | cmd /c echo one & exit 0\ntwo | cmd /c echo two & exit 3\n", "# limit 300\none | echo one; exit 0\ntwo | echo two; exit 3\n")).unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["check", "t-1"]);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("one: exit 0") && out.contains("two: exit 3"), "{out}");
@@ -12748,7 +12894,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // results go to checks/full/checked with the place full, old logs go, and the lock is free.
         let (code, out) = run_script(&project, &fake, "done", &["check", "full"]);
         assert!(code == 2 && out.contains("the full run has no list of checks"), "{out}");
-        write_file(&project.full_dir().join("checks"), "one\tcmd /c echo one & exit 0\ntwo\tcmd /c echo two & exit 3\n").unwrap();
+        write_file(&project.full_dir().join("checks"), shell("one\tcmd /c echo one & exit 0\ntwo\tcmd /c echo two & exit 3\n", "one\techo one; exit 0\ntwo\techo two; exit 3\n")).unwrap();
         write_file(&project.full_dir().join("9.log"), "old\n").unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["check", "full"]);
         assert_eq!(code, 0, "{out}");
@@ -12763,7 +12909,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(!project.measure_dir().join("lock").exists(), "the full run freed the lock");
         let run = read_full_checked(&project).unwrap();
         assert!(run.place == "full" && run.ended.is_some(), "{full}");
-        assert_eq!(run.results.iter().map(|result| (result.name.as_str(), result.command.as_str(), result.exit, result.log.is_some())).collect::<Vec<_>>(), vec![("one", "cmd /c echo one & exit 0", 0, true), ("two", "cmd /c echo two & exit 3", 3, true)]);
+        assert_eq!(run.results.iter().map(|result| (result.name.as_str(), result.command.as_str(), result.exit, result.log.is_some())).collect::<Vec<_>>(), vec![("one", shell("cmd /c echo one & exit 0", "echo one; exit 0"), 0, true), ("two", shell("cmd /c echo two & exit 3", "echo two; exit 3"), 3, true)]);
         assert_eq!(read(&project.checked_file("t-1")), checked, "the run of the task stays as it was");
         fs::remove_dir_all(project.full_dir()).unwrap();
         fs::remove_file(project.checks_file()).unwrap();
@@ -13311,7 +13457,9 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // of `task_files` (both outside this ticket; see its report).
         set_branches(&project, true);
         run_git(&project.root, &["branch", "task/t-1"]).unwrap();
-        write_file(&project.branch_file("t-1"), "branch: task/t-1\nbase: master\nmerge: \n").unwrap();
+        // The base is the branch of the checkout: git names it master or main, after its settings.
+        let base = current_branch(&project).unwrap();
+        write_file(&project.branch_file("t-1"), &format!("branch: task/t-1\nbase: {base}\nmerge: \n")).unwrap();
         let list = task_list(cwd.clone()).unwrap();
         let branch = list.tasks[0].branch.as_ref().expect("the branch of the task");
         assert!(branch.exists && !branch.base_head.is_empty(), "{branch:?}");
@@ -14706,7 +14854,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let project = scratch("full-run");
         apply(&project, &[]).unwrap();
         let cwd = project.root.to_string_lossy().into_owned();
-        write_file(&project.checks_file(), "ok | cmd /c echo ok & exit 0\nnet | cmd /c echo net down & exit 1\n").unwrap();
+        write_file(&project.checks_file(), shell("ok | cmd /c echo ok & exit 0\nnet | cmd /c echo net down & exit 1\n", "ok | echo ok; exit 0\nnet | echo net down; exit 1\n")).unwrap();
         // Without a schedule the call does nothing.
         let day1 = 20_000 * DAY;
         assert_eq!(full_check_run_at(&project, day1, 0).unwrap(), "off");
@@ -14728,7 +14876,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let ticket = &opened[0];
         assert_eq!(ticket.status, "new");
         assert!(ticket.title.contains("net"), "{}", ticket.title);
-        assert!(ticket.summary.contains("cmd /c echo net down & exit 1") && ticket.summary.contains("\nnet down") && ticket.summary.contains("Exit code 1."), "{}", ticket.summary);
+        assert!(ticket.summary.contains(shell("cmd /c echo net down & exit 1", "echo net down; exit 1")) && ticket.summary.contains("\nnet down") && ticket.summary.contains("Exit code 1."), "{}", ticket.summary);
         let info = read_full_run(&project).unwrap();
         assert_eq!(info.started, day1 + 121 * MINUTE);
         assert!(!info.running && info.run.as_ref().unwrap().results.len() == 2);
@@ -14773,7 +14921,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(project.section_body(), without_list, "no list: no line, whatever the switch says");
         set_pick(&project, false);
         set_checks(cwd.clone(), "unit | cargo test --lib | always | covers: the Rust core\nnet | node net.mjs\n".to_string()).unwrap();
-        let (reports, script) = (project.reports_text(), script_command(&project.reports_text()));
+        let (reports, script) = (project.reports_text(), shared_script_command(&project.reports_text()));
         let off = project.section_body();
         assert!(off.contains(&checks_rule(&reports)) && !off.contains("Pick the checks after the work run"), "{off}");
         set_pick(&project, true);
@@ -14959,7 +15107,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let project = scratch("tickets-section");
         apply_with_triage(&project);
         let reports = project.reports_text();
-        let script = script_command(&reports);
+        let script = shared_script_command(&reports);
         let files = [project.script(), project.plan_flags(), project.work_flags()];
         let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
         // Off: the section and the role of the version before.
@@ -15197,7 +15345,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let project = scratch("no-triage-section");
         apply_with_triage(&project);
         let reports = project.reports_text();
-        let script = script_command(&reports);
+        let script = shared_script_command(&reports);
         let files = [project.script(), project.plan_flags(), project.work_flags()];
         let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
         // Off: the section and the role of the version before.
@@ -15359,7 +15507,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(project.work_folders_on());
         let body = project.section_body();
         let rule = work_folders_rule(".dispatch");
-        let script = script_command(".dispatch");
+        let script = shared_script_command(".dispatch");
         assert!(body.contains(&format!("{}{rule}- A worker ends with a report", branches_rule(".dispatch", &script))), "{body}");
         assert!(body.contains(new_place) && !body.contains(old_place), "{body}");
         assert_eq!(body.replacen(&rule, "", 1).replacen(new_place, old_place, 1), branches);
@@ -15435,14 +15583,14 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let base_head = git_out(&project, &["rev-parse", &base]);
         let folder = project.work_folder();
         // User decision 1: a failed set-up command removes the new work folder, and the next Approve tries again.
-        write_file(&project.work_setup_file(), "cmd /c exit 3\n").unwrap();
+        write_file(&project.work_setup_file(), shell("cmd /c exit 3\n", "exit 3\n")).unwrap();
         write_file(&project.briefs().join("t-1.md"), "# t-1: a scratch task\n").unwrap();
         write_file(&project.reports.join("fake-name.txt"), "t-1").unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
         assert_eq!(code, 0, "{out}");
         let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
         assert_eq!(code, 2, "{out}");
-        assert!(out.contains("the set-up command of the work folder failed with exit code 3 (cmd /c exit 3; the log is ") && out.contains("Dispatch removed the work folder"), "{out}");
+        assert!(out.contains(&format!("the set-up command of the work folder failed with exit code 3 ({}; the log is ", shell("cmd /c exit 3", "exit 3"))) && out.contains("Dispatch removed the work folder"), "{out}");
         assert!(!folder.exists());
         assert_eq!(git_out(&project, &["worktree", "list", "--porcelain"]).lines().filter(|line| line.starts_with("worktree ")).count(), 1);
         assert_eq!(read(&project.reports.join("t-1.state")).trim(), "planning");
@@ -15453,7 +15601,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let shown = list.tasks.iter().find(|task| task.name == "t-1").and_then(|task| task.setup_error.clone()).unwrap_or_default();
         assert!(shown.contains("the set-up command of the work folder failed with exit code 3"), "{shown}");
         // A set-up command that passes runs once, in the new work folder.
-        write_file(&project.work_setup_file(), "# limit 60\ncd\n").unwrap();
+        write_file(&project.work_setup_file(), shell("# limit 60\ncd\n", "# limit 60\npwd\n")).unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
         assert_eq!(code, 0, "{out}");
         assert!(!setup_error.exists(), "the next start keeps the old set-up error");
@@ -15587,7 +15735,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 
         // The checks of the task run in the work folder.
         set_pick(&project, true);
-        set_checks(cwd.clone(), "where | cd\n".to_string()).unwrap();
+        set_checks(cwd.clone(), shell("where | cd\n", "where | pwd\n").to_string()).unwrap();
         task_pick_choice(cwd.clone(), "t-1".into(), vec!["where".into()]).unwrap();
         ignore_line(&project, CHECKS_IGNORE).unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["check", "t-1"]);
@@ -15766,7 +15914,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         plan_and_approve(&project, &fake, "t-1");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
-        set_merge_gate(cwd, "cd & echo EVIDENCE>> logs\\gate.md & ping -n 3 127.0.0.1 >nul\n".to_string()).unwrap();
+        set_merge_gate(cwd, shell("cd & echo EVIDENCE>> logs\\gate.md & ping -n 3 127.0.0.1 >nul\n", "pwd; echo EVIDENCE >> logs/gate.md; sleep 2\n").to_string()).unwrap();
         let old = git_out(&project, &["rev-parse", &base]);
         let tip = git_out(&project, &["rev-parse", "task/t-1"]);
 
@@ -15858,7 +16006,9 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         git_out(&project, &["checkout", "--", "work-t-1.txt"]);
 
         // A change during the gate: the gate passes, and the move stops before it starts.
-        set_merge_gate(cwd.clone(), format!("{counter} & echo a change of the user> \"{}\"\n", user_file.display())).unwrap();
+        // `;` on a Mac: `&` would start the counter in the background (ticket mac-worker-pipeline).
+        let then = if cfg!(windows) { " & " } else { "; " };
+        set_merge_gate(cwd.clone(), format!("{counter}{then}echo a change of the user> \"{}\"\n", user_file.display())).unwrap();
         let head = git_out(&project, &["rev-parse", &base]);
         let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
         assert_eq!(code, 2, "{out}");
@@ -15900,7 +16050,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(!listed_branch(&project, "t-1").checked_out);
         // The gate runs about 15 minutes, longer than the wait below, which only guards a hang: the
         // kill always comes while the gate runs, also on a busy computer.
-        set_merge_gate(cwd.clone(), "ping -n 900 127.0.0.1 >nul\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("ping -n 900 127.0.0.1 >nul\n", "sleep 899\n").to_string()).unwrap();
         let head = git_out(&project, &["rev-parse", &base]);
         let log = project.merge_dir().join("t-1.log");
         let mut child = spawn_merge(&project, &fake, "t-1");
@@ -15930,7 +16080,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_no_merge_left(&project);
 
         // The next Merge cleans the work folder, merges and clears the reason.
-        set_merge_gate(cwd.clone(), "cmd /c exit 0\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
         let merged = task_merge(cwd, "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
         assert!(!project.merge_dir().join("t-1.aborted").exists());
@@ -15954,10 +16104,18 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert!(!listed_branch(&project, "t-1").checked_out);
             let seen = project.merge_dir().join("gate-seen.txt");
             // The script runs the first line of the gate file only.
-            let gate = format!(
-                "git rev-parse -q --verify MERGE_HEAD >> \"{0}\" && git rev-parse HEAD >> \"{0}\" && if exist work-t-1.txt (exit 0) else (exit 1)\n",
-                seen.display()
-            );
+            // sh on a Mac (ticket mac-worker-pipeline).
+            let gate = if cfg!(windows) {
+                format!(
+                    "git rev-parse -q --verify MERGE_HEAD >> \"{0}\" && git rev-parse HEAD >> \"{0}\" && if exist work-t-1.txt (exit 0) else (exit 1)\n",
+                    seen.display()
+                )
+            } else {
+                format!(
+                    "git rev-parse -q --verify MERGE_HEAD >> \"{0}\" && git rev-parse HEAD >> \"{0}\" && if [ -e work-t-1.txt ]; then exit 0; else exit 1; fi\n",
+                    seen.display()
+                )
+            };
             set_merge_gate(cwd.clone(), gate).unwrap();
             let tip = git_out(&project, &["rev-parse", "task/t-1"]);
 
@@ -15993,7 +16151,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         plan_and_approve(&project, &fake, "t-2");
         write_report(&project, "t-2");
         assert!(!listed_branch(&project, "t-1").checked_out);
-        set_merge_gate(cwd, "cmd /c exit 0\n".to_string()).unwrap();
+        set_merge_gate(cwd, shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
         git_out(&project, &["checkout", "-q", "-b", "side"]);
         let side = git_out(&project, &["rev-parse", "side"]);
         let old = git_out(&project, &["rev-parse", &base]);
@@ -16038,7 +16196,13 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let counter = gate_counter(&project);
         let root = project.root.display().to_string();
         let once = project.merge_dir().join("moved-1.txt").display().to_string();
-        set_merge_gate(cwd.clone(), format!("{counter} & if not exist \"{once}\" (git -C \"{root}\" commit -q --allow-empty -m moved & echo x> \"{once}\")\n")).unwrap();
+        // sh on a Mac (ticket mac-worker-pipeline).
+        let gate = if cfg!(windows) {
+            format!("{counter} & if not exist \"{once}\" (git -C \"{root}\" commit -q --allow-empty -m moved & echo x> \"{once}\")\n")
+        } else {
+            format!("{counter}; if [ ! -e \"{once}\" ]; then git -C \"{root}\" commit -q --allow-empty -m moved; echo x> \"{once}\"; fi\n")
+        };
+        set_merge_gate(cwd.clone(), gate).unwrap();
         let old = git_out(&project, &["rev-parse", &base]);
         let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
         assert_eq!(code, 0, "{out}");
@@ -16052,7 +16216,12 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 
         // Other code: the gate runs again on the merge with the new tip.
         let twice = project.merge_dir().join("moved-2.txt").display().to_string();
-        set_merge_gate(cwd, format!("{counter} & if not exist \"{twice}\" (echo more>> \"{root}\\README.md\" & git -C \"{root}\" commit -q -m moved -- README.md & echo x> \"{twice}\")\n")).unwrap();
+        let gate = if cfg!(windows) {
+            format!("{counter} & if not exist \"{twice}\" (echo more>> \"{root}\\README.md\" & git -C \"{root}\" commit -q -m moved -- README.md & echo x> \"{twice}\")\n")
+        } else {
+            format!("{counter}; if [ ! -e \"{twice}\" ]; then echo more>> \"{root}/README.md\"; git -C \"{root}\" commit -q -m moved -- README.md; echo x> \"{twice}\"; fi\n")
+        };
+        set_merge_gate(cwd, gate).unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["merge", "t-2"]);
         assert_eq!(code, 0, "{out}");
         assert_eq!(gate_runs(&project), 3, "the gate did not run again on other code");
@@ -16074,7 +16243,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         plan_and_approve(&project, &fake, "t-2");
         write_report(&project, "t-2");
         assert!(!listed_branch(&project, "t-2").checked_out);
-        set_merge_gate(cwd, "cmd /c exit 0\n".to_string()).unwrap();
+        set_merge_gate(cwd, shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
         // The work run of t-1 uses the work folder again.
         write_file(&project.work_record(), &format!("ticket: t-1\nuse: work\npid: {NO_PROCESS}\njob: -\nsince: 2026-11-22T10:00:00\n")).unwrap();
         let head = git_out(&project, &["rev-parse", &base]);
@@ -16236,7 +16405,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             let (project, fake, _base) = work_project("work-same-moment");
             set_work_folder_count(&project, 2);
             let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
-            write_file(&project.work_setup_file(), "# limit 60\nping -n 6 127.0.0.1 >nul\n").unwrap();
+            write_file(&project.work_setup_file(), shell("# limit 60\nping -n 6 127.0.0.1 >nul\n", "# limit 60\nsleep 5\n")).unwrap();
             plan_only(&project, &fake, "t-1");
             plan_only(&project, &fake, "t-2");
             let (first, second) = std::thread::scope(|scope| {
@@ -16301,7 +16470,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             let (project, fake, _base) = work_project("work-stale-same-moment");
             set_work_folder_count(&project, 2);
             let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
-            write_file(&project.work_setup_file(), "# limit 60\nping -n 6 127.0.0.1 >nul\n").unwrap();
+            write_file(&project.work_setup_file(), shell("# limit 60\nping -n 6 127.0.0.1 >nul\n", "# limit 60\nsleep 5\n")).unwrap();
             plan_only(&project, &fake, "t-1");
             plan_only(&project, &fake, "t-2");
             write_file(&project.reports.join("work").join("lock"), &format!("{NO_PROCESS}\tt-9\t2026-01-01T00:00:00.0000000+00:00\n")).unwrap();
@@ -16381,17 +16550,20 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
             let record = read(&project.folder_record(2));
             assert!(record.starts_with("ticket: t-2\nuse: work\n") && record.contains("\njob: bg-1\n"), "{record}");
-            // Claude Code may give the folder with / and the prefix \\?\: the same folder.
-            let odd = format!("\\\\?\\{}", two_text.replace('\\', "/"));
-            fs::remove_file(fake.join("cwd.txt")).unwrap();
-            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-2", "go on"], &[("FAKE_NAME", "t-2 [work]"), ("FAKE_CWD", odd.as_str())]);
-            assert_eq!(code, 0, "{out}");
-            assert!(last_call(&fake).contains(&"--resume".to_string()), "a new session in place of the resume");
-            assert!(same_folder(&read(&fake.join("cwd.txt")), &two), "{}", read(&fake.join("cwd.txt")));
+            // Claude Code may give the folder with / and the prefix \\?\: the same folder. Windows only:
+            // a Mac path has neither form (ticket mac-worker-pipeline).
+            if cfg!(windows) {
+                let odd = format!("\\\\?\\{}", two_text.replace('\\', "/"));
+                fs::remove_file(fake.join("cwd.txt")).unwrap();
+                let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-2", "go on"], &[("FAKE_NAME", "t-2 [work]"), ("FAKE_CWD", odd.as_str())]);
+                assert_eq!(code, 0, "{out}");
+                assert!(last_call(&fake).contains(&"--resume".to_string()), "a new session in place of the resume");
+                assert!(same_folder(&read(&fake.join("cwd.txt")), &two), "{}", read(&fake.join("cwd.txt")));
+            }
 
             // The check run of t-2 goes there too.
             set_pick(&project, true);
-            set_checks(cwd.clone(), "where | cd\n".to_string()).unwrap();
+            set_checks(cwd.clone(), shell("where | cd\n", "where | pwd\n").to_string()).unwrap();
             task_pick_choice(cwd.clone(), "t-2".into(), vec!["where".into()]).unwrap();
             ignore_line(&project, CHECKS_IGNORE).unwrap();
             let (code, out) = run_script_env(&project, &fake, "done", &["check", "t-2"], &[("FAKE_NAME", "t-2 [work]"), ("FAKE_CWD", two_text.as_str())]);
@@ -16496,7 +16668,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             // The run of t-1 has ended: t-2 takes folder 1.
             plan_and_approve(&project, &fake, "t-2");
             assert_eq!(folder_branch(&one), "task/t-2");
-            set_merge_gate(cwd, "cd\n".to_string()).unwrap();
+            set_merge_gate(cwd, shell("cd\n", "pwd\n").to_string()).unwrap();
 
             // The work run of t-2 runs in folder 1; the merge of t-1 takes folder 2.
             let (code, out) = run_script_env(&project, &fake, "working", &["merge", "t-1"], &[("FAKE_NAME", "t-2 [work]")]);
@@ -16827,7 +16999,7 @@ the line of t-2");
         assert!(project.options().no_triage);
         let file = read(&project.options_file());
         assert!(file.contains("\"noTriage\": true"), "{file}");
-        let rule = no_triage_rule(&project.reports_text(), &script_command(&project.reports_text()));
+        let rule = no_triage_rule(&project.reports_text(), &shared_script_command(&project.reports_text()));
         assert!(project.section_body().contains(&rule));
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
         clean(&project);
@@ -17139,7 +17311,7 @@ the line of t-2");
         assert!(!prompt.contains("Checks at the gate"), "{prompt}");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
-        set_merge_gate(cwd, "cmd /c exit 0\n".to_string()).unwrap();
+        set_merge_gate(cwd, shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
         let prompt = approve("t-2");
         assert!(prompt.contains(" The user chose these checks: unit. Checks at the gate is on: the gate command runs them once, at the merge, so this run does not run them and needs no Verification claim for them."), "{prompt}");
         assert!(!prompt.contains("Run each with the command"), "{prompt}");
@@ -17212,9 +17384,15 @@ the line of t-2");
         let branch = listed_branch(&project, "t-1");
         assert!(branch.merge.starts_with("done ") && branch.push.starts_with("failed "), "{branch:?}");
         // The push names only the base and its upstream branch, never a force.
-        let command = read(&project.merge_dir().join("t-1-push.cmd"));
-        assert!(command.contains(&format!("git push \"origin\" \"refs/heads/{base}:refs/heads/{base}\"")), "{command}");
-        for word in ["force", "--tags", "\"+", " -f"] {
+        let command = read(&project.merge_dir().join(shell("t-1-push.cmd", "t-1-push.sh")));
+        // cmd.exe takes the names in double quotes, sh on a Mac in single quotes (ticket mac-worker-pipeline).
+        let expected = if cfg!(windows) {
+            format!("git push \"origin\" \"refs/heads/{base}:refs/heads/{base}\"")
+        } else {
+            format!("git push 'origin' 'refs/heads/{base}:refs/heads/{base}'")
+        };
+        assert!(command.contains(&expected), "{command}");
+        for word in ["force", "--tags", "\"+", "'+", " -f"] {
             assert!(!command.contains(word), "{word} in {command}");
         }
         clean(&project);
@@ -17230,7 +17408,7 @@ the line of t-2");
         assert_eq!(lines.len(), 2, "{merged}");
         assert_eq!(lines[1], format!("no push: {base} has no upstream branch"));
         assert_eq!(listed_branch(&project, "t-1").push, "no-upstream");
-        assert!(!project.merge_dir().join("t-1-push.cmd").exists(), "git push ran");
+        assert!(!project.merge_dir().join(shell("t-1-push.cmd", "t-1-push.sh")).exists(), "git push ran");
         clean(&project);
     }
 
@@ -17380,7 +17558,7 @@ the line of t-2");
         plan_and_approve(&project, &fake, "t-1");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
-        set_merge_gate(cwd.clone(), "cmd /c echo the gate runs & exit 1\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("cmd /c echo the gate runs & exit 1\n", "echo the gate runs; exit 1\n").to_string()).unwrap();
         let head = git_out(&project, &["rev-parse", &base]);
 
         let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
@@ -17395,7 +17573,7 @@ the line of t-2");
         assert!(listed_branch(&project, "t-1").exists);
 
         // The gate gets the ticket and the path of its checks file (ticket task-checks).
-        set_merge_gate(cwd.clone(), "# limit 60\necho %DISPATCH_TICKET%^|%DISPATCH_CHECKS%> .dispatch\\merge\\gate-env.txt\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("# limit 60\necho %DISPATCH_TICKET%^|%DISPATCH_CHECKS%> .dispatch\\merge\\gate-env.txt\n", "# limit 60\necho \"$DISPATCH_TICKET|$DISPATCH_CHECKS\"> .dispatch/merge/gate-env.txt\n").to_string()).unwrap();
         let merged = task_merge(cwd, "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
         let seen = read(&project.merge_dir().join("gate-env.txt"));
@@ -17451,7 +17629,7 @@ the line of t-2");
         git_out(&project, &["add", "--", "logs/gate.md", "other.txt"]);
         git_out(&project, &["commit", "-q", "-m", "the log and a file of the user"]);
         write_file(&project.root.join("other.txt"), "a change of the user\n").unwrap();
-        set_merge_gate(cwd.clone(), "echo EVIDENCE>> logs\\gate.md\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("echo EVIDENCE>> logs\\gate.md\n", "echo EVIDENCE >> logs/gate.md\n").to_string()).unwrap();
 
         let merged = task_merge(cwd, "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
@@ -17495,7 +17673,12 @@ the line of t-2");
     }
 
     /// The gate of Rockhoppers in small: it appends its result line to the log that the pointer names.
-    const SESSION_LOG_GATE: &str = "for /f \"usebackq delims=\" %%f in (\".claude\\state\\session-log\") do (echo GATE %DISPATCH_TICKET% %DISPATCH_LOG%)>> \"%%f\"\n";
+    /// On a Mac sh reads the pointer line by line in the same way (ticket mac-worker-pipeline).
+    const SESSION_LOG_GATE: &str = if cfg!(windows) {
+        "for /f \"usebackq delims=\" %%f in (\".claude\\state\\session-log\") do (echo GATE %DISPATCH_TICKET% %DISPATCH_LOG%)>> \"%%f\"\n"
+    } else {
+        "while IFS= read -r f; do echo \"GATE $DISPATCH_TICKET $DISPATCH_LOG\" >> \"$f\"; done < .claude/state/session-log\n"
+    };
 
     /// Ticket merge-gate-runs-with-the-session-log-of: the pointer named the log of another task, so
     /// the gate wrote its line there. Each merge now points it at the log of its own task first, and
@@ -17570,7 +17753,7 @@ the line of t-2");
         let pointer = session_log_pointer(&project.root);
         fs::create_dir_all(pointer.parent().unwrap()).unwrap();
         fs::write(&pointer, b"logs\\t-2.md\r\n").unwrap();
-        set_merge_gate(cwd.clone(), "type .claude\\state\\session-log & exit /b 1\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("type .claude\\state\\session-log & exit /b 1\n", "cat .claude/state/session-log; exit 1\n").to_string()).unwrap();
 
         let refused = task_merge(cwd, "t-1".to_string()).unwrap_err();
         assert!(refused.contains("the gate command failed with exit code 1"), "{refused}");
@@ -17592,7 +17775,7 @@ the line of t-2");
         tasks_with_logs(&project, &fake, &["t-1"], false);
         let pointer = session_log_pointer(&project.root);
         write_file(&pointer, "logs/t-9.md\n").unwrap();
-        set_merge_gate(cwd.clone(), "type logs\\t-9.md || exit /b 1\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("type logs\\t-9.md || exit /b 1\n", "cat logs/t-9.md || exit 1\n").to_string()).unwrap();
 
         let refused = task_merge(cwd, "t-1".to_string()).unwrap_err();
         assert!(refused.contains("the gate command failed with exit code 1"), "{refused}");
@@ -17626,8 +17809,9 @@ the line of t-2");
     /// Starts the merge verb of a ticket without a wait, with the fake `claude` first on PATH, as
     /// `run_script_env` runs it.
     fn spawn_merge(project: &Project, fake: &Path, ticket: &str) -> std::process::Child {
-        let path = format!("{};{}", fake.display(), std::env::var("PATH").unwrap_or_default());
-        Command::new("powershell")
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(std::iter::once(fake.to_path_buf()).chain(std::env::split_paths(&current))).unwrap();
+        Command::new(POWERSHELL)
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(project.script())
             .args(["merge", ticket])
@@ -17647,14 +17831,40 @@ the line of t-2");
     /// sees a failed gate and cancels the open merge before it ends. A plain kill alone leaves the gate alive.
     fn kill_merge_script(child: &mut std::process::Child) {
         let pid = child.id();
+        // On a Mac an ended process gives its children to launchd, so the tree is read before the kill
+        // (ticket mac-worker-pipeline).
+        #[cfg(not(windows))]
+        let tree = descendants(pid);
         child.kill().unwrap();
         child.wait().unwrap();
-        // A process keeps the number of its parent after the parent has ended.
-        let query = format!("Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | ForEach-Object {{ $_.ProcessId }}");
-        let gates = Command::new("powershell").args(["-NoProfile", "-Command", &query]).output().unwrap();
-        for gate in String::from_utf8_lossy(&gates.stdout).split_whitespace() {
-            Command::new("taskkill").args(["/T", "/F", "/PID", gate]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+        #[cfg(windows)]
+        {
+            // A process keeps the number of its parent after the parent has ended.
+            let query = format!("Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | ForEach-Object {{ $_.ProcessId }}");
+            let gates = Command::new("powershell").args(["-NoProfile", "-Command", &query]).output().unwrap();
+            for gate in String::from_utf8_lossy(&gates.stdout).split_whitespace() {
+                Command::new("taskkill").args(["/T", "/F", "/PID", gate]).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+            }
         }
+        #[cfg(not(windows))]
+        for gate in tree {
+            let _ = Command::new("kill").args(["-9", &gate.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    }
+
+    /// The processes below `pid`, children first, from the list of `ps`.
+    #[cfg(not(windows))]
+    fn descendants(pid: u32) -> Vec<u32> {
+        let parents = crate::core::info::parent_pids();
+        let mut found = vec![pid];
+        let mut at = 0;
+        while at < found.len() {
+            let parent = found[at];
+            found.extend(parents.iter().filter(|&(_, &of)| of == parent).map(|(&child, _)| child));
+            at += 1;
+        }
+        found.remove(0);
+        found
     }
 
     /// Waits up to 10 minutes until git has an open merge in the checkout. The limit only guards a
@@ -17678,7 +17888,7 @@ the line of t-2");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
         // The gate runs about 15 minutes: the kill always comes while it runs, also on a busy computer.
-        set_merge_gate(cwd.clone(), "ping -n 900 127.0.0.1 >nul\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("ping -n 900 127.0.0.1 >nul\n", "sleep 899\n").to_string()).unwrap();
         let mut child = spawn_merge(&project, &fake, "t-1");
         wait_for_merge_head(&project);
         kill_merge_script(&mut child);
@@ -17693,7 +17903,7 @@ the line of t-2");
         assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-1.txt")]).is_none());
 
         // The next Merge works and clears the reason.
-        set_merge_gate(cwd.clone(), "cmd /c exit 0\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
         let merged = task_merge(cwd, "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
         assert!(!project.merge_dir().join("t-1.aborted").exists());
@@ -17715,7 +17925,7 @@ the line of t-2");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
         branch_commit(&project, "task/t-1", &[("logs/gate.md", "# log\nbranch line\n")]);
-        set_merge_gate(cwd.clone(), "echo gate: FAIL>> logs\\gate.md & echo FAIL & exit 1\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("echo gate: FAIL>> logs\\gate.md & echo FAIL & exit 1\n", "echo gate: FAIL>> logs/gate.md; echo FAIL; exit 1\n").to_string()).unwrap();
 
         let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
         assert!(refused.contains("the gate command failed with exit code 1, so nothing was merged"), "{refused}");
@@ -17731,7 +17941,7 @@ the line of t-2");
         assert_eq!(read(&copy.join("files.txt")).trim(), "logs/gate.md");
         assert!(read(&copy.join("files").join("logs").join("gate.md")).contains("gate: FAIL"));
 
-        set_merge_gate(cwd.clone(), "cmd /c exit 0\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
         let merged = task_merge(cwd, "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
         assert_no_merge_left(&project);
@@ -17861,7 +18071,7 @@ the line of t-2");
         let (project, fake, base) = branch_project("branch-picks");
         let cwd = project.root.to_string_lossy().into_owned();
         set_pick(&project, true);
-        set_checks(cwd.clone(), "one | cmd /c echo one & exit 0\ntwo | cmd /c echo two fails & exit 1\n".to_string()).unwrap();
+        set_checks(cwd.clone(), shell("one | cmd /c echo one & exit 0\ntwo | cmd /c echo two fails & exit 1\n", "one | echo one; exit 0\ntwo | echo two fails; exit 1\n").to_string()).unwrap();
         plan_and_approve(&project, &fake, "t-1");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
@@ -17869,7 +18079,7 @@ the line of t-2");
         // The ticked checks, as Merge writes them from the card; the second one fails.
         task_pick_choice(cwd.clone(), "t-1".into(), vec!["one".into(), "two".into()]).unwrap();
         let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
-        assert!(refused.contains("the check two failed with exit code 1, so nothing was merged (cmd /c echo two fails & exit 1; the log is ") && refused.contains("two fails"), "{refused}");
+        assert!(refused.contains(&format!("the check two failed with exit code 1, so nothing was merged ({}; the log is ", shell("cmd /c echo two fails & exit 1", "echo two fails; exit 1"))) && refused.contains("two fails"), "{refused}");
         assert!(refused.contains(&project.merge_dir().join("t-1-2.log").display().to_string()), "{refused}");
         let copy = project.merge_dir().join("t-1-failed");
         assert!(refused.contains(&format!("; the copy is {})", copy.display())), "{refused}");
@@ -17884,7 +18094,7 @@ the line of t-2");
         let task = listed_task(&project, "t-1");
         assert!(task.checks_open && task.header.as_ref().unwrap().state == "working", "a failed check at the merge keeps the task open");
         // Only the passing check: the merge runs it and the gate after it, and merges.
-        set_merge_gate(cwd.clone(), "# limit 60\necho %DISPATCH_TICKET%> .dispatch\\merge\\gate-env.txt\n".to_string()).unwrap();
+        set_merge_gate(cwd.clone(), shell("# limit 60\necho %DISPATCH_TICKET%> .dispatch\\merge\\gate-env.txt\n", "# limit 60\necho \"$DISPATCH_TICKET\"> .dispatch/merge/gate-env.txt\n").to_string()).unwrap();
         task_pick_choice(cwd.clone(), "t-1".into(), vec!["one".into()]).unwrap();
         let merged = task_merge(cwd.clone(), "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
@@ -18875,8 +19085,10 @@ the line of t-2");
         assert!(switch_lock(&project, "t-2").is_some(), "the lock of an ended process held the switch");
         // A lock whose id came back: the test process runs, but it started after the time of the lock
         // (as Dispatch writes it, and as the script writes it with an offset). It goes too.
+        // Windows only: other systems read no start time of a process (`process_started_ms`), so
+        // there a live id holds the lock (ticket mac-worker-pipeline).
         let pid = std::process::id();
-        for since in ["2000-01-01T00:00:00.000Z", "2000-01-01T00:00:00.0000000+01:00"] {
+        for since in ["2000-01-01T00:00:00.000Z", "2000-01-01T00:00:00.0000000+01:00"].into_iter().filter(|_| cfg!(windows)) {
             write_file(&project.merge_dir().join("lock"), &format!("{pid}\tt-7\t{since}\n")).unwrap();
             assert!(switch_lock(&project, "t-2").is_some(), "the lock of a reused id {since} held the switch");
         }
@@ -19013,6 +19225,7 @@ the line of t-2");
     fn race_git(base: &Path) -> PathBuf {
         let dir = base.join("race-bin");
         write_file(&dir.join("git.cmd"), "@node \"%~dp0race-git.js\" %*\r\n").unwrap();
+        node_shim(&dir, "git", "race-git.js");
         write_file(
             &dir.join("race-git.js"),
             "const fs = require('fs');
@@ -19023,7 +19236,7 @@ const args = process.argv.slice(2);
 const own = path.resolve(__dirname).toLowerCase();
 const env = { ...process.env };
 const key = Object.keys(env).find((name) => name.toLowerCase() === 'path');
-env[key] = env[key].split(';').filter((part) => part && path.resolve(part).toLowerCase() !== own).join(';');
+env[key] = env[key].split(path.delimiter).filter((part) => part && path.resolve(part).toLowerCase() !== own).join(path.delimiter);
 const real = (more, io) => spawnSync('git', more, { stdio: io, env });
 const result = real(args, 'inherit');
 const trigger = path.join(__dirname, 'race.txt');
@@ -19050,7 +19263,7 @@ process.exit(result.status === null ? 1 : result.status);
         let base = question_then_fix_on_the_base(&project, &fake, "fix.txt", "the fix of another task\n");
         let race = race_git(project.root.parent().unwrap());
         write_file(&race.join("race.txt"), "on\n").unwrap();
-        let path = format!("{};{};{}", race.display(), fake.display(), std::env::var("PATH").unwrap_or_default());
+        let path = path_with(&[race.as_path(), fake.as_path()]);
         let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "Answer to question 1: Run the gate now"], &[("PATH", path.as_str())]);
         assert_eq!(code, 0, "{out}");
         assert!(!race.join("race.txt").exists(), "the stand-in git made no commit during the sync");
@@ -19081,6 +19294,7 @@ process.exit(result.status === null ? 1 : result.status);
     fn count_git(base: &Path) -> PathBuf {
         let dir = base.join("count-bin");
         write_file(&dir.join("git.cmd"), "@node \"%~dp0count-git.js\" %*\r\n").unwrap();
+        node_shim(&dir, "git", "count-git.js");
         write_file(
             &dir.join("count-git.js"),
             "const fs = require('fs');
@@ -19092,7 +19306,7 @@ fs.appendFileSync(path.join(__dirname, 'calls.txt'), args.join(' ') + '\\n');
 const own = path.resolve(__dirname).toLowerCase();
 const env = { ...process.env };
 const key = Object.keys(env).find((name) => name.toLowerCase() === 'path');
-env[key] = env[key].split(';').filter((part) => part && path.resolve(part).toLowerCase() !== own).join(';');
+env[key] = env[key].split(path.delimiter).filter((part) => part && path.resolve(part).toLowerCase() !== own).join(path.delimiter);
 const result = spawnSync('git', args, { stdio: 'inherit', env });
 process.exit(result.status === null ? 1 : result.status);
 ",
@@ -19122,7 +19336,7 @@ process.exit(result.status === null ? 1 : result.status);
         // for it; the test measures the script, not the line-ending setting of the computer.
         git_out(&project, &["config", "core.autocrlf", "false"]);
         let count = count_git(project.root.parent().unwrap());
-        let path = format!("{};{};{}", count.display(), fake.display(), std::env::var("PATH").unwrap_or_default());
+        let path = path_with(&[count.as_path(), fake.as_path()]);
         let env = [("PATH", path.as_str())];
         write_file(&project.briefs().join("t-1.md"), "# t-1: a scratch task\n").unwrap();
 
@@ -19189,7 +19403,7 @@ process.exit(result.status === null ? 1 : result.status);
         let cwd = project.root.to_string_lossy().into_owned();
         let folder = project.work_folder();
         let count = count_git(project.root.parent().unwrap());
-        let path = format!("{};{};{}", count.display(), fake.display(), std::env::var("PATH").unwrap_or_default());
+        let path = path_with(&[count.as_path(), fake.as_path()]);
         let env = [("PATH", path.as_str())];
         write_file(&project.briefs().join("t-1.md"), "# t-1: a scratch task\n").unwrap();
         let (code, out) = run_script_env(&project, &fake, "done", &["plan", "t-1"], &env);
@@ -19210,7 +19424,7 @@ process.exit(result.status === null ? 1 : result.status);
 
         // The check run there: the status and the settings question.
         set_pick(&project, true);
-        set_checks(cwd.clone(), "where | cd\n".to_string()).unwrap();
+        set_checks(cwd.clone(), shell("where | cd\n", "where | pwd\n").to_string()).unwrap();
         task_pick_choice(cwd, "t-1".into(), vec!["where".into()]).unwrap();
         ignore_line(&project, CHECKS_IGNORE).unwrap();
         take_git_calls(&count);
@@ -19229,7 +19443,7 @@ process.exit(result.status === null ? 1 : result.status);
         fs::remove_file(fake.join("work.txt")).unwrap();
         git_out(&project, &["config", "core.autocrlf", "false"]);
         let count = count_git(project.root.parent().unwrap());
-        let path = format!("{};{};{}", count.display(), fake.display(), std::env::var("PATH").unwrap_or_default());
+        let path = path_with(&[count.as_path(), fake.as_path()]);
         let env = [("PATH", path.as_str())];
         write_file(&project.briefs().join("t-1.md"), "# t-1: a scratch task\n").unwrap();
         let (code, out) = run_script_env(&project, &fake, "done", &["plan", "t-1"], &env);

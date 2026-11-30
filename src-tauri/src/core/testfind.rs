@@ -205,7 +205,9 @@ fn script_files(folder: &Folder, found: &mut Found) {
     for name in names_in(&folder.path.join("scripts")) {
         let Some((stem, extension)) = name.rsplit_once('.') else { continue };
         let runner = match extension.to_ascii_lowercase().as_str() {
-            "ps1" => "powershell -ExecutionPolicy Bypass -File",
+            // PowerShell 7 (`pwsh`) on a Mac (ticket mac-worker-pipeline).
+            "ps1" if cfg!(windows) => "powershell -ExecutionPolicy Bypass -File",
+            "ps1" => "pwsh -ExecutionPolicy Bypass -File",
             "js" | "mjs" | "cjs" => "node",
             "py" => "python",
             "sh" => "bash",
@@ -272,10 +274,13 @@ mod tests {
                 ("scripts/test notes.py", ""),
             ],
         );
-        assert_eq!(
-            lines(&root),
-            ["node tests | node --test \"tests/**/*.test.ts\"", "e2e.mjs | node scripts/e2e.mjs", "test-api.ps1 | powershell -ExecutionPolicy Bypass -File scripts/test-api.ps1"]
-        );
+        // PowerShell 7 (`pwsh`) on a Mac (ticket mac-worker-pipeline).
+        let ps1 = if cfg!(windows) {
+            "test-api.ps1 | powershell -ExecutionPolicy Bypass -File scripts/test-api.ps1"
+        } else {
+            "test-api.ps1 | pwsh -ExecutionPolicy Bypass -File scripts/test-api.ps1"
+        };
+        assert_eq!(lines(&root), ["node tests | node --test \"tests/**/*.test.ts\"", "e2e.mjs | node scripts/e2e.mjs", ps1]);
     }
 
     #[test]
