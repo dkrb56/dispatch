@@ -2,6 +2,9 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.4 (2026-11-30)
+- The worker pipeline runs on a Mac with PowerShell 7.
+
 ## 0.2.3 (2026-11-30)
 - The Decisions window closes when the choices are saved; the plan card shows a start that prepares a work folder with the last set-up line, and a failed set-up with its error, also after a restart.
 - A merge refused for a conflict sends the work run one follow-up per pair of base and branch commits; the run joins the base on its branch (checkout or work folder) and the next merge goes through.
