@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoMergeNote, folderRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, outsideLine, pushWords, refusalGoes } from "../src/merged.ts";
+import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, mergeParts, missingFileGone, outsideLine, pushWords, refusalGoes } from "../src/merged.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -96,7 +96,7 @@ test("the line for triage names the ticket, the branch, the base and the merge c
 });
 
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, folderRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
@@ -260,4 +260,77 @@ test("a stopped task keeps its Merge (user decision 1 of ticket 1)", () => {
 test("main.ts: mergeWaits asks mergeOffered with the queue of answers", () => {
   const body = MAIN.slice(MAIN.indexOf("function mergeWaits("), MAIN.indexOf("function mergeTryKey("));
   assert.match(body, /mergeOffered\(\{ report: info\.header\?\.state, stopped: info\.state === "stopped", queued: queuedReplies\.has\(queueKey\(task\)\), sending: replySendingOf\(task\) \}\)/);
+});
+
+// Ticket a-finished-task-whose-merge-has-a: a merge refused for a conflict sends one follow-up to the
+// work run; any other refusal sends nothing.
+const PAIR = { base: "1a2b3c4", branch: "5d6e7f8" };
+const MARKERS = "refused: the merge of task/t-1 into main would keep conflict markers in .dispatch/t-1.md; nothing was merged. Remove the lines that start with <<<<<<< or >>>>>>> from that file on both branches, then merge again";
+
+test("conflictFiles gives the files of a conflict refusal, and null for any other text", () => {
+  assert.deepEqual(conflictFiles(CONFLICT), ["src/a.ts"]);
+  assert.deepEqual(conflictFiles("refused: the merge of task/t-1 into main does not apply; nothing was merged. Conflicts in:\r\nsrc/a.ts\r\nsrc/b.ts\r\n"), ["src/a.ts", "src/b.ts"]);
+  for (const error of [GATE, DIRTY, FOLDER, MOVE, MARKERS, ""]) assert.equal(conflictFiles(error), null, error);
+});
+
+test("conflictFollowUp: a conflict refusal gives its files and a follow-up", () => {
+  assert.deepEqual(conflictFollowUp(CONFLICT, PAIR, undefined), ["src/a.ts"]);
+  // A new commit of the base or of the branch is a new pair: one more follow-up.
+  assert.deepEqual(conflictFollowUp(CONFLICT, PAIR, { ...PAIR, base: "9999999" }), ["src/a.ts"]);
+  assert.deepEqual(conflictFollowUp(CONFLICT, PAIR, { ...PAIR, branch: "9999999" }), ["src/a.ts"]);
+});
+
+test("conflictFollowUp: a failed gate, uncommitted files and a work folder in use give none", () => {
+  const uncommitted = "refused: the checkout has uncommitted changes in files that the branch changes; commit, stash or undo them first:\n M src/a.ts";
+  for (const error of [GATE, DIRTY, uncommitted, FOLDER, MOVE, MARKERS, "refused: all 2 work folders of this project are in use (tasks t-1, t-2); the merge starts when one is free"]) {
+    assert.equal(conflictFollowUp(error, PAIR, undefined), null, error);
+  }
+});
+
+test("conflictFollowUp: the same base and branch commits give none a second time", () => {
+  assert.equal(conflictFollowUp(CONFLICT, PAIR, { ...PAIR }), null);
+});
+
+test("the follow-up asks the run to join, commit, report done, or ask the user", () => {
+  const text = conflictFollowUpText("main", ["src/a.ts", "src/b.ts"]);
+  assert.match(text, /these files changed on both sides: src\/a\.ts, src\/b\.ts/);
+  assert.match(text, /Join main into the task branch as the note after this message says/);
+  assert.match(text, /Keep the intent of both sides, and commit the merge on the task branch/);
+  assert.match(text, /write the report again with state: done, and name the joined files/);
+  assert.match(text, /ask the user under ## Questions/);
+  assert.doesNotMatch(text, /"/, "a reply loses its quotes");
+  const line = conflictFollowUpLine("t-1", "main", ["src/a.ts"]);
+  assert.ok(isConflictFollowUp(line), line);
+  assert.ok(!isConflictFollowUp("The user replied to t-1 in Dispatch."));
+  assert.match(conflictFollowUpQueued("t-1", "The checkout is on task/t-2."), /^The merge of t-1 had a conflict\. The checkout is on task\/t-2\. Dispatch sends the follow-up then by itself/);
+});
+
+test("autoMergeNote: the conflict texts of the merge card say what Dispatch does, and no click Merge", () => {
+  const joining = autoMergeNote({ ...AUTO, tried: true, conflict: "joining" }, "main");
+  assert.equal(joining, "The merge had a conflict. Dispatch asked the task to join main into its branch; auto-merge tries again after its new report.");
+  const again = autoMergeNote({ ...AUTO, tried: true, conflict: "again" }, "main");
+  assert.equal(again, "The merge still has a conflict after the task joined main. Answer the task with a follow-up, or join the branch yourself.");
+  for (const text of [joining, again]) assert.doesNotMatch(text, /click Merge/i);
+  assert.match(autoMergeNote({ ...AUTO, tried: true }, "main"), /did not go through.*click Merge/, "another refusal keeps its text");
+});
+
+test("main.ts: mergeTask sends the conflict follow-up after the finally, through the queue, once per pair", () => {
+  const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
+  assert.match(body, /refused = String\(error\);/);
+  assert.ok(body.indexOf("if (refused) await sendConflictFollowUp(task, refused);") > body.indexOf("} finally {"));
+  const send = MAIN.slice(MAIN.indexOf("async function sendConflictFollowUp("), MAIN.indexOf("/** The merge of the task runs now"));
+  assert.match(send, /const fresh = currentTask\(task\);/);
+  assert.match(send, /conflictFollowUp\(error, pair, conflictSent\.get\(key\)\)/);
+  assert.ok(send.indexOf("saveConflictSent();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  assert.match(send, /replyOrQueue\(fresh, answeredRecord\(modified, \[\], new Map\(\), text\), text, conflictFollowUpLine\(fresh\.name, branch\.base, files\)\)/);
+  // User decision 3: the pairs live in localStorage, so a restart sends no second follow-up.
+  assert.match(MAIN, /const CONFLICT_SENT_KEY = "conflict-follow-ups";/);
+  assert.match(MAIN, /localStorage\.setItem\(CONFLICT_SENT_KEY, /);
+  assert.match(MAIN, /localStorage\.getItem\(CONFLICT_SENT_KEY\)/);
+  // The pair falls back to the report time without the hashes of a newer host.
+  assert.match(MAIN, /base: task\.info\?\.branch\?\.baseHead \|\| report, branch: task\.info\?\.branch\?\.branchHead \|\| report/);
+  assert.match(MAIN, /conflict: conflictState\(task\),/);
+  // A queued follow-up gets its own words for triage, not "The user replied".
+  const queue = MAIN.slice(MAIN.indexOf("function queueReply("), MAIN.indexOf("function queuedReplyOf("));
+  assert.match(queue, /isConflictFollowUp\(line\)\s*\? conflictFollowUpQueued\(task\.name, wait\)/);
 });

@@ -165,7 +165,7 @@ import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, rev
 import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, logName, refusalHeadline } from "./mergefail";
-import { autoMergeNote, type AutoMergeFacts, folderRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, tldrBlock } from "./decisions-context";
 import {
   type CheckInfo,
@@ -2570,6 +2570,11 @@ interface BranchInfo {
    * auto-merge-keep-finish-order-and-re-gate); empty, or absent from an older host.
    */
   baseHead?: string;
+  /**
+   * The short hash of the tip of the task branch while it waits for Merge (ticket
+   * a-finished-task-whose-merge-has-a); empty, or absent from an older host.
+   */
+  branchHead?: string;
 }
 
 /** A decision of a plan, with its options; the recommended one is first. */
@@ -3610,7 +3615,7 @@ function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
 async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
   queuedReplies.delete(reply.key);
   saveQueuedReplies();
-  const line = isAutoContinue(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
+  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
   sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: null });
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
@@ -7634,7 +7639,11 @@ function queueReply(task: Task, record: AnsweredReport, text: string, line: stri
   saveQueuedReplies();
   sentReplies.delete(key);
   const wait = replyWait(task).replace(/:\n[\s\S]*$/, ".");
-  const said = isAutoContinue(line) ? autoContinueQueued(task.name, wait) : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
+  const said = isAutoContinue(line)
+    ? autoContinueQueued(task.name, wait)
+    : isConflictFollowUp(line)
+      ? conflictFollowUpQueued(task.name, wait)
+      : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
   tellTriage(projectFor(taskHost(task), taskCwd(task)), said);
   renderChats();
 }
@@ -8593,6 +8602,7 @@ function autoMergeFacts(task: Task): AutoMergeFacts {
     folder: holders.length === 1 ? holders[0] : null,
     folders: holders.length > 1 ? holders : [],
     paused: task.project?.paused ?? projectTasks.get(tasksFolder)?.paused ?? false,
+    conflict: conflictState(task),
   };
 }
 
@@ -8664,6 +8674,93 @@ async function regateTask(task: Task, base: string, refusal: GateRefusal, error:
   await taskAction(task, "task_reply", { id: task.name, text: regateText(base) }, line);
 }
 
+/** The key of `conflictSent` in localStorage. */
+const CONFLICT_SENT_KEY = "conflict-follow-ups";
+/** The store keeps the newest follow-ups only, by the time of the send. */
+const CONFLICT_SENT_LIMIT = 200;
+
+/** A conflict follow-up that went out: the commits of the refusal, the report time and when it went. */
+interface ConflictSent extends CommitPair {
+  modified: number;
+  at: number;
+}
+
+/**
+ * The conflict follow-ups (ticket a-finished-task-whose-merge-has-a), by `conflictKey`: one per pair
+ * of base and branch commits. In localStorage `conflict-follow-ups` (user decision 3), so a restart
+ * sends no second follow-up for the same commits.
+ */
+const conflictSent = loadConflictSent();
+
+function loadConflictSent(): Map<string, ConflictSent> {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(CONFLICT_SENT_KEY) ?? "[]");
+    if (!Array.isArray(list)) return new Map();
+    const known = list.filter((entry): entry is [string, ConflictSent] => {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") return false;
+      const value = entry[1] as Partial<ConflictSent> | null;
+      return !!value && typeof value.base === "string" && typeof value.branch === "string" && typeof value.modified === "number" && typeof value.at === "number";
+    });
+    return new Map(known);
+  } catch {
+    return new Map();
+  }
+}
+
+function saveConflictSent(): void {
+  const newest = [...conflictSent].sort((one, two) => two[1].at - one[1].at).slice(0, CONFLICT_SENT_LIMIT);
+  try {
+    localStorage.setItem(CONFLICT_SENT_KEY, JSON.stringify(newest));
+  } catch {
+    // The follow-ups stay known for this run of the app.
+  }
+}
+
+/** The key of `conflictSent`: the project and the task, without the report time. */
+function conflictKey(task: Task): string {
+  return `conflict:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+}
+
+/** The base and branch commits of a waiting branch; the report time from an older host without the hashes. */
+function commitPair(task: Task): CommitPair {
+  const report = String(task.info?.report?.modified ?? "");
+  return { base: task.info?.branch?.baseHead || report, branch: task.info?.branch?.branchHead || report };
+}
+
+/**
+ * The state of the last conflict refusal of the task for the merge card: `joining` when the follow-up
+ * for these commits went out for this report, `again` when it went out for an earlier report and the
+ * commits did not change; undefined without a conflict refusal or a follow-up for these commits.
+ */
+function conflictState(task: Task): "joining" | "again" | undefined {
+  if (!conflictFiles(actionErrors.get(task.name) ?? "")) return undefined;
+  const sent = conflictSent.get(conflictKey(task));
+  const pair = commitPair(task);
+  if (!sent || sent.base !== pair.base || sent.branch !== pair.branch) return undefined;
+  return sent.modified === (task.info?.report?.modified ?? 0) ? "joining" : "again";
+}
+
+/**
+ * Sends the conflict follow-up after a merge refusal for a conflict in a file (ticket
+ * a-finished-task-whose-merge-has-a, user decision 1: after a click too): the work run joins the base
+ * into its branch and writes a new report. Once per pair of base and branch commits; it waits in the
+ * queue of the project while the checkout or a work folder is held.
+ */
+async function sendConflictFollowUp(task: Task, error: string): Promise<void> {
+  const fresh = currentTask(task);
+  const branch = fresh.info?.branch;
+  if (!branch) return;
+  const key = conflictKey(fresh);
+  const pair = commitPair(fresh);
+  const files = conflictFollowUp(error, pair, conflictSent.get(key));
+  if (!files) return;
+  const modified = fresh.info?.report?.modified ?? 0;
+  conflictSent.set(key, { ...pair, modified, at: Date.now() });
+  saveConflictSent();
+  const text = conflictFollowUpText(branch.base, files);
+  await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, conflictFollowUpLine(fresh.name, branch.base, files));
+}
+
 /** The merge of the task runs now: clicked in this window, or the merge lock of its project names it. */
 function mergeRunning(task: Task): boolean {
   return mergeStarts.has(task.name) || (task.project ? task.project.merging : mergingTask) === task.name;
@@ -8687,6 +8784,8 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   // A refusal only for "fresh" with the switch on, after a click too (user decision 2): the re-gate
   // reply goes out after the `finally`, because `taskAction` takes `busyTasks` itself.
   let regate: { refusal: GateRefusal; error: string } | null = null;
+  // The refusal text for the conflict follow-up (ticket a-finished-task-whose-merge-has-a), sent after the `finally` too.
+  let refused = "";
   try {
     const host = taskHost(task);
     const cwd = taskCwd(task);
@@ -8712,6 +8811,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // Another task used the work folder (ticket merge-in-the-work-folder, user decision 2): that is no
     // try of auto-merge; the card says that it waits, and the poll tries again when the folder is free.
     // With several work folders the refusal names every task that uses one (ticket the-page-lets-more-than-one-work-run).
+    refused = String(error);
     const holders = folderRefusal(String(error));
     if (holders) {
       nightDone.delete(mergeTryKey(task));
@@ -8734,6 +8834,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     renderChats();
   }
   if (regate) await regateTask(task, branch.base, regate.refusal, regate.error);
+  if (refused) await sendConflictFollowUp(task, refused);
 }
 
 /** The card of a branch that waits for the Merge click: what Merge does, the gate, and the button. */

@@ -2686,7 +2686,7 @@ function Enter-WorkFolder([string]$Use, $Worker) {
         # A conflict in a file (ticket two-tasks-on-the-same-files-run-together): the work run joins
         # the base itself. Other reasons (merge-tree failed, the branch could not move) keep the note only.
         if ($why.StartsWith('these files changed on both sides:')) {
-          $note += " This one merge is allowed, although the folder sentence says merge nothing: in the work folder, on the task branch, run git merge --no-ff $($info.base). Join each conflict so that the intent of both sides stays, and check that no file keeps a conflict marker. A path under .dispatch takes the version of $($info.base). Commit the merge on the task branch, and name the joined files in the report. When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."
+          $note += Join-Instruction $info.base $true
         }
       }
     }
@@ -3657,13 +3657,25 @@ function Align-Tasks([string]$Branch, [bool]$branchTracks, [bool]$headTracks) {
   ''
 }
 
+# The instruction for a run whose branch clashes with its base in a file (tickets
+# two-tasks-on-the-same-files-run-together and a-finished-task-whose-merge-has-a): the run joins the
+# base itself. $Folder tells the work folder from the checkout of the project folder.
+function Join-Instruction([string]$Base, [bool]$Folder) {
+  $said = if ($Folder) { 'the folder sentence' } else { 'the start prompt' }
+  $where = if ($Folder) { 'the work folder' } else { 'the checkout' }
+  " This one merge is allowed, although $said says merge nothing: in $where, on the task branch, run git merge --no-ff $Base. Join each conflict so that the intent of both sides stays, and check that no file keeps a conflict marker. A path under .dispatch takes the version of $Base. Commit the merge on the task branch, and name the joined files in the report. When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."
+}
+
 # The sentence for the prompt of a run when Sync-Base did not bring the newer commits of the base, else
-# ''. Quotes and line breaks go, as in a reply.
+# ''. Quotes and line breaks go, as in a reply. A conflict in a file adds the instruction to join the base.
 function Sync-Note {
   $why = "$(Sync-Base)"
   if (-not $why) { return '' }
   $why = (($why -replace '"', "'") -replace "`r?`n", ' ').Trim().TrimEnd('.')
-  " Dispatch could not bring the newer commits of $((Read-BranchFile $Id).base) into this branch: $why."
+  $base = (Read-BranchFile $Id).base
+  $note = " Dispatch could not bring the newer commits of $base into this branch: $why."
+  if ($why.StartsWith('these files changed on both sides:')) { $note += Join-Instruction $base $false }
+  $note
 }
 
 # Runs one measuring command with cmd.exe in the project folder, its output into the log. The
@@ -7009,6 +7021,10 @@ pub struct BranchInfo {
     /// The short hash of the tip of the base while the branch waits for Merge, or empty (ticket
     /// auto-merge-keep-finish-order-and-re-gate): the window sends one re-gate reply per base commit.
     base_head: String,
+    /// The short hash of the tip of the task branch while it waits for Merge, or empty (ticket
+    /// a-finished-task-whose-merge-has-a): the window sends one conflict follow-up per pair of base
+    /// and branch commits.
+    branch_head: String,
 }
 
 /// Reads a branch file: the lines `branch:`, `base:`, `merge:` and `push:`. None without the file.
@@ -7691,6 +7707,7 @@ fn task_branch(project: &Project, ticket: &str, current: &str, check_merged: boo
     if info.exists {
         // The short hash of the base: one git call per new hash, none while the base did not move.
         info.base_head = branch_hash(project, &info.base).and_then(|hash| project.repo().and_then(|repo| gitfiles::short_hash(repo, &hash))).unwrap_or_default();
+        info.branch_head = branch_hash(project, &info.name).and_then(|hash| project.repo().and_then(|repo| gitfiles::short_hash(repo, &hash))).unwrap_or_default();
     }
     Some((info, changed))
 }
@@ -16606,6 +16623,63 @@ the line of t-2");
             clean(&project);
         }
 
+        /// Ticket a-finished-task-whose-merge-has-a: a finished task in a work folder whose merge
+        /// conflicts with the base gets the follow-up of the window. The reply tells the run to join the
+        /// base in the work folder; the run joins and commits, and the next merge goes through.
+        #[test]
+        fn a_finished_task_in_a_work_folder_joins_the_base_after_the_follow_up() {
+            let (project, fake, base) = work_project("work-conflict-follow-up");
+            let cwd = project.root.to_string_lossy().into_owned();
+            let one = project.work_folder_at(1);
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            assert_eq!(folder_branch(&one), "task/t-1");
+
+            // The base gets its own version of the file of the task: the merge does not apply.
+            write_file(&project.root.join("work-t-1.txt"), "another text on the base\n").unwrap();
+            git_out(&project, &["add", "work-t-1.txt"]);
+            git_out(&project, &["commit", "-q", "-m", "base change"]);
+            let head = git_out(&project, &["rev-parse", &base]);
+            let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+            assert!(refused.contains("does not apply; nothing was merged") && refused.contains("work-t-1.txt"), "{refused}");
+            assert_eq!(git_out(&project, &["rev-parse", &base]), head);
+            let before = listed_branch(&project, "t-1");
+            assert!(!before.branch_head.is_empty() && !before.base_head.is_empty(), "{before:?}");
+
+            // The follow-up of the window: the reply keeps the branch and adds the instruction.
+            let tip = git_out(&project, &["rev-parse", "task/t-1"]);
+            let one_text = one.to_string_lossy().into_owned();
+            let follow = "Merge conflict: these files changed on both sides: work-t-1.txt. Join the base as the note after this message says.";
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", follow], &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(git_out(&project, &["rev-parse", "task/t-1"]), tip, "the clash moved the branch");
+            assert_eq!(folder_branch(&one), "task/t-1");
+            let text = &last_call(&fake)[0];
+            assert!(text.starts_with(follow), "{text}");
+            assert!(text.contains(&format!(" Dispatch could not bring the newer commits of {base} into this branch: these files changed on both sides: work-t-1.txt.")), "{text}");
+            assert!(text.contains(&format!("This one merge is allowed, although the folder sentence says merge nothing: in the work folder, on the task branch, run git merge --no-ff {base}.")), "{text}");
+
+            // The run joins both sides and commits the merge on the task branch.
+            let joined = run_git(&one, &["merge", "--no-ff", &base]);
+            assert!(joined.as_ref().is_err_and(|error| error.contains("CONFLICT")), "{joined:?}");
+            write_file(&one.join("work-t-1.txt"), "another text on the base\nthe work of the task\n").unwrap();
+            run_git(&one, &["add", "--", "work-t-1.txt"]).unwrap();
+            run_git(&one, &["commit", "-q", "--no-edit"]).unwrap();
+            write_report(&project, "t-1");
+            write_file(&project.reports.join("fake-name.txt"), "t-1").unwrap();
+            let after = listed_branch(&project, "t-1");
+            assert!(!after.branch_head.is_empty() && after.branch_head != before.branch_head, "{after:?}");
+
+            // The next merge goes through, with both sides and no conflict marker.
+            let merged = task_merge(cwd, "t-1".to_string());
+            assert!(merged.is_ok(), "{merged:?}");
+            let text = git_out(&project, &["show", &format!("{base}:work-t-1.txt")]);
+            assert_eq!(text, "another text on the base\nthe work of the task");
+            assert!(!text.contains("<<<<<<<") && !text.contains(">>>>>>>"), "{text}");
+            assert_no_merge_left(&project);
+            clean(&project);
+        }
+
         /// User decision 4: the user lowers the number from 2 to 1 while t-2 waits with a question in
         /// folder 2. Folder 2 stays and its answer goes on there; a new task takes only folder 1, and
         /// waits with the text of one folder while folder 1 is in use.
@@ -17864,6 +17938,61 @@ the line of t-2");
         assert_no_merge_left(&project);
         let branch = listed_branch(&project, "t-1");
         assert!(branch.exists && branch.merge.is_empty(), "{branch:?}");
+        clean(&project);
+    }
+
+    /// Ticket a-finished-task-whose-merge-has-a: a finished task whose merge conflicts with the base
+    /// gets the follow-up of the window. Without work folders the reply switches the checkout to the
+    /// task branch and tells the run to join the base there; the run joins and commits, and the next
+    /// merge brings both sides to the base.
+    #[test]
+    fn a_finished_task_whose_merge_conflicts_joins_the_base_after_the_follow_up() {
+        let (project, fake, base) = branch_project("branch-conflict-follow-up");
+        let cwd = project.root.to_string_lossy().into_owned();
+        // The task files live on dispatch/tasks, so the base tracks none of them.
+        apply(&project, &[]).unwrap();
+        commit_setup(&project).unwrap();
+        plan_and_approve(&project, &fake, "t-1");
+        write_report(&project, "t-1");
+        assert!(!listed_branch(&project, "t-1").checked_out);
+
+        // The base gets its own version of the file of the task: the merge does not apply.
+        write_file(&project.root.join("work-t-1.txt"), "another text on the base\n").unwrap();
+        git_out(&project, &["add", "work-t-1.txt"]);
+        git_out(&project, &["commit", "-q", "-m", "base change"]);
+        let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(refused.contains("does not apply; nothing was merged") && refused.contains("work-t-1.txt"), "{refused}");
+        let before = listed_branch(&project, "t-1");
+        assert!(!before.branch_head.is_empty() && !before.base_head.is_empty(), "{before:?}");
+
+        // The follow-up of the window: the reply switches the checkout and adds the instruction.
+        let follow = "Merge conflict: these files changed on both sides: work-t-1.txt. Join the base as the note after this message says.";
+        let (code, out) = run_script(&project, &fake, "done", &["reply", "t-1", follow]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(current_branch(&project).as_deref(), Some("task/t-1"));
+        let text = &last_call(&fake)[0];
+        assert!(text.starts_with(follow), "{text}");
+        assert!(text.contains(&format!(" Dispatch could not bring the newer commits of {base} into this branch: these files changed on both sides: work-t-1.txt.")), "{text}");
+        assert!(text.contains(&format!("This one merge is allowed, although the start prompt says merge nothing: in the checkout, on the task branch, run git merge --no-ff {base}.")), "{text}");
+        assert!(text.contains("When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."), "{text}");
+
+        // The run joins both sides and commits the merge on the task branch.
+        let joined = run_git(&project.root, &["merge", "--no-ff", &base]);
+        assert!(joined.as_ref().is_err_and(|error| error.contains("CONFLICT")), "{joined:?}");
+        write_file(&project.root.join("work-t-1.txt"), "another text on the base\nthe work of the task\n").unwrap();
+        git_out(&project, &["add", "--", "work-t-1.txt"]);
+        git_out(&project, &["commit", "-q", "--no-edit"]);
+        write_report(&project, "t-1");
+        let after = listed_branch(&project, "t-1");
+        assert!(!after.checked_out && !after.branch_head.is_empty() && after.branch_head != before.branch_head, "{after:?}");
+
+        // The next merge goes through, with both sides and no conflict marker.
+        let merged = task_merge(cwd, "t-1".to_string());
+        assert!(merged.is_ok(), "{merged:?}");
+        let text = git_out(&project, &["show", &format!("{base}:work-t-1.txt")]);
+        assert_eq!(text, "another text on the base\nthe work of the task");
+        assert!(!text.contains("<<<<<<<") && !text.contains(">>>>>>>"), "{text}");
+        assert_no_merge_left(&project);
         clean(&project);
     }
 

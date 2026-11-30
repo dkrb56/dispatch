@@ -64,6 +64,12 @@ export interface AutoMergeFacts {
   folders?: readonly string[];
   /** The user paused the project with Run queue; auto-merge does not start. */
   paused?: boolean;
+  /**
+   * The last merge stopped on a conflict in a file (ticket a-finished-task-whose-merge-has-a):
+   * `joining` when Dispatch sent the follow-up for this report, `again` when the follow-up for the
+   * same commits went out for an earlier report; absent without a conflict.
+   */
+  conflict?: "joining" | "again";
 }
 
 /** The names as `a`, `a and b` or `a, b and c`. */
@@ -80,6 +86,8 @@ export function autoMergeNote(facts: AutoMergeFacts, base: string): string {
   if (!facts.on) return "";
   if (!facts.gate) return "Auto-merge needs a gate command, so this branch waits for your Merge click.";
   if (!facts.done) return "Auto-merge takes only a done report, so this branch waits for your Merge click.";
+  if (facts.tried && facts.conflict === "joining") return `The merge had a conflict. Dispatch asked the task to join ${base} into its branch; auto-merge tries again after its new report.`;
+  if (facts.tried && facts.conflict === "again") return `The merge still has a conflict after the task joined ${base}. Answer the task with a follow-up, or join the branch yourself.`;
   if (facts.tried) return "The automatic merge did not go through. Fix the cause, or click Merge.";
   if (facts.paused) return "The project is paused, so auto-merge waits. It starts when you turn Run queue on again.";
   if (facts.folders && facts.folders.length > 0) return `Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
@@ -139,6 +147,61 @@ export function folderRefusal(text: string): string[] | null {
   if (one) return [one[1]];
   const all = /all \d+ work folders of this project are in use \(tasks ([^)]*)\)/.exec(text);
   return all ? all[1].split(", ").map((name) => name.trim()).filter(Boolean) : null;
+}
+
+/** The refusal of a merge that conflicts with the base in a file, with one file per line after it. */
+const CONFLICT_REFUSAL = /does not apply; nothing was merged\. Conflicts in:([\s\S]*)$/;
+
+/**
+ * The files of a merge refusal for a conflict with the base (ticket a-finished-task-whose-merge-has-a),
+ * or null for any other text. A refusal for conflict markers in task files is no such conflict.
+ */
+export function conflictFiles(error: string): string[] | null {
+  const match = CONFLICT_REFUSAL.exec(error);
+  if (!match) return null;
+  const files = match[1].split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return files.length > 0 ? files : null;
+}
+
+/** The commits of the base and of the task branch at a merge refusal. */
+export interface CommitPair {
+  base: string;
+  branch: string;
+}
+
+/**
+ * The files for the conflict follow-up (ticket a-finished-task-whose-merge-has-a): the files of a
+ * conflict refusal when no follow-up went out for the same pair of base and branch commits, else
+ * null. So a join that did not happen sends nothing a second time.
+ */
+export function conflictFollowUp(error: string, pair: CommitPair, sent: CommitPair | undefined): string[] | null {
+  const files = conflictFiles(error);
+  if (!files) return null;
+  if (sent && sent.base === pair.base && sent.branch === pair.branch) return null;
+  return files;
+}
+
+/** The start of each line of triage of the conflict follow-up: no click of the user made it. */
+export const CONFLICT_FOLLOW_UP = "Dispatch sent a conflict follow-up by itself";
+
+/** Whether a reply line is the line of the conflict follow-up. */
+export function isConflictFollowUp(line: string): boolean {
+  return line.startsWith(CONFLICT_FOLLOW_UP);
+}
+
+/** The words of the conflict follow-up for the work run, with the base and the files. */
+export function conflictFollowUpText(base: string, files: readonly string[]): string {
+  return `The merge into ${base} stopped: these files changed on both sides: ${files.join(", ")}. Join ${base} into the task branch as the note after this message says. Keep the intent of both sides, and commit the merge on the task branch. Then write the report again with state: done, and name the joined files. When the two sides want different results for the same thing, ask the user under ## Questions.`;
+}
+
+/** The line for triage when the conflict follow-up goes to the worker. */
+export function conflictFollowUpLine(task: string, base: string, files: readonly string[]): string {
+  return `${CONFLICT_FOLLOW_UP} to ${task}: its merge into ${base} had a conflict in ${files.join(", ")}. The work run joins ${base} into its branch; the merge runs again after its new report.`;
+}
+
+/** The line for triage when the conflict follow-up waits in the queue of the project. */
+export function conflictFollowUpQueued(task: string, wait: string): string {
+  return `The merge of ${task} had a conflict. ${wait} Dispatch sends the follow-up then by itself; do not send it yourself.`;
 }
 
 /** The refusal of uncommitted changes of an older host, which a commit or a stash ends. */
