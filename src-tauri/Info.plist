@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  tauri build merges this file into the Info.plist of the macOS app.
+  The window talks to a dispatch-host with ws:// (src/backend.ts, connect). Without this key App
+  Transport Security stops that WebSocket before it opens a socket: the log shows
+  "ATS requires TLS" and NSURLErrorDomain -1022, and the window says "not reachable".
+  NSAllowsLocalNetworking is not enough: macOS does not count a Tailscale address (100.64.0.0/10)
+  as local. The key below lifts ATS only for loads of the web view, not for the Rust side.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
