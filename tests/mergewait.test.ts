@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoContinueLine, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, type WaitTask } from "../src/mergewait.ts";
+import { autoContinueLine, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -153,4 +153,10 @@ test("main.ts and index.html: the card ends the wait by hand, and Help names the
   assert.match(card, /permissionStopControls\(task, actions, stopLine\(task\.name\)\)/);
   assert.match(MAIN, /else if \(mergeWait\) made\.append\(mergeWaitCard\(task, mergeWait\)\);/);
   assert.match(HTML, /waits for the merge of other tasks/);
+});
+
+test("the sent line names the automatic Continue of Dispatch", () => {
+  assert.equal(sentReplyText("06:55", true), "Dispatch sent Continue to the worker at 06:55.");
+  assert.equal(sentReplyText("06:55", false), "Your waiting answers went to the worker at 06:55.");
+  assert.match(MAIN, /sentReplies\.set\(reply\.key, \{[^\n]*auto: isAutoContinue\(reply\.line\)/);
 });

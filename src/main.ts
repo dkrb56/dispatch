@@ -157,7 +157,7 @@ import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText, pauseLine } f
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
 import { answerWait, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
-import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, stopLine, type WaitTask } from "./mergewait";
+import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
@@ -2851,7 +2851,7 @@ const queuedApprovalTimes = new Map<string, number>();
  */
 const queuedReplies = loadQueuedReplies();
 /** The replies that went out of the queue, by `queueKey`: the report time and the time of the send. Memory only. */
-const sentReplies = new Map<string, { modified: number; at: number }>();
+const sentReplies = new Map<string, { modified: number; at: number; auto: boolean }>();
 
 function loadQueuedReplies(): Map<string, QueuedReply> {
   try {
@@ -3632,7 +3632,7 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     questionChoices.delete(task.name);
     confirmDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
-    sentReplies.set(reply.key, { modified: reply.record.modified, at: Date.now() });
+    sentReplies.set(reply.key, { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line) });
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
   } else if ((actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task)) {
     // The checkout or a work folder (ticket
@@ -7726,12 +7726,12 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
 }
 
 /** The line after a waiting reply went out, until the report changes. */
-function sentReplyLine(at: number): HTMLElement {
+function sentReplyLine(at: number, auto: boolean): HTMLElement {
   const card = document.createElement("div");
   card.className = "task-card";
   const line = document.createElement("div");
   line.className = "card-question";
-  line.textContent = `Your waiting answers went to the worker at ${new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}.`;
+  line.textContent = sentReplyText(new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }), auto);
   card.append(line);
   return card;
 }
@@ -12886,7 +12886,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   // A work run that waits for the merge of other tasks (ticket a-task-that-waits-for-the-merge-of).
   const mergeWait = mergeWaitOf(task);
   if (waiting) made.append(waitingReplyCard(task, waiting));
-  else if (went && went.modified === (task.info?.report?.modified ?? 0) && !workLostOf(task)) made.append(sentReplyLine(went.at));
+  else if (went && went.modified === (task.info?.report?.modified ?? 0) && !workLostOf(task)) made.append(sentReplyLine(went.at, went.auto));
   if (repeats) made.append(repeatCard(task, repeats));
   else if (confirmAsk) made.append(confirmCard(task, confirmAsk));
   else if (questions.length > 0) made.append(questionCard(task, questions));

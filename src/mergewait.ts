@@ -158,6 +158,11 @@ export function isAutoContinue(line: string): boolean {
   return line.startsWith(AUTO_CONTINUE);
 }
 
+/** The line of the task card after a reply went out (ticket the-sent-line-of-an-automatic-continue). */
+export function sentReplyText(time: string, auto: boolean): string {
+  return auto ? `Dispatch sent Continue to the worker at ${time}.` : `Your waiting answers went to the worker at ${time}.`;
+}
+
 /** The line for triage when the automatic Continue waits in the queue of the project. */
 export function autoContinueQueued(task: string, wait: string): string {
   return `Every task that ${task} waited for is merged. ${wait} Dispatch sends Continue then by itself; do not send it yourself.`;
