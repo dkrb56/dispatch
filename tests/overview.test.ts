@@ -348,6 +348,14 @@ test("a login stop, a task that the user stopped, or a later run without an erro
   assert.equal(limitStop(limitFacts({ state: "planning", hasPlan: true }, [{ run: "plan" }])), null);
 });
 
+test("a resumed work run that stopped after an old report is a stop; a newer or untimed report ends it", () => {
+  assert.deepEqual(limitStop(limitFacts({ hasReport: true, reportModified: 1000 })), { run: "work", message: LIMIT });
+  assert.equal(workLost(limitFacts({ hasReport: true, reportModified: 1000 }, [{ errorKind: null, error: null, state: "failed" }])), true);
+  assert.equal(limitStop(limitFacts({ hasReport: true, reportModified: 2500 })), null);
+  assert.equal(limitStop(limitFacts({ hasReport: true, reportModified: null })), null);
+  assert.equal(limitStop(limitFacts({ hasReport: true })), null);
+});
+
 test("the Map decides open with the rule of the Overview, not with the state file", () => {
   const block = MAIN.slice(MAIN.indexOf("function mapSection("));
   const body = block.slice(0, block.indexOf("\nfunction "));

@@ -5756,6 +5756,8 @@ function reportWaits(task: Task): boolean {
   // A reply that waits in the queue for this report asks nothing more of the user (ticket an-answer-waits-in-the-queue-while).
   if (queuedReplies.get(queueKey(task))?.record.modified === info.report.modified) return false;
   if (replySendingOf(task)) return false;
+  // A resumed run that stopped without a new report hides the old question (ticket a-run-that-stops-at-a-usage-limit-after).
+  if (workLostOf(task)) return false;
   return !live && !answerStands(answeredReports.get(task.name), info.report.modified, task.workers);
 }
 
@@ -5770,6 +5772,8 @@ function mergeWaitOf(task: Task): MergeWait | null {
   if (task.workers.some((worker) => worker.state === "working" || worker.state === "blocked")) return null;
   if (queuedReplies.get(queueKey(task))?.record.modified === info.report.modified) return null;
   if (replySendingOf(task) || answeredReports.get(task.name)?.modified === info.report.modified) return null;
+  // A resumed run that stopped without a new report shows its stop, not the old wait (ticket a-run-that-stops-at-a-usage-limit-after).
+  if (workLostOf(task)) return null;
   const project = task.project;
   const tasks = project ? projectTaskList(project, false) : taskList(workerList, taskInfos);
   const tickets = project?.tickets ?? [];
@@ -9409,7 +9413,7 @@ function lostWorkers(task: Task): LostWorker[] {
 function limitStopOf(task: Task): { run: "plan" | "work"; message: string } | null {
   const info = task.info;
   if (!info) return null;
-  return limitStop({ state: info.state, hasPlan: Boolean(info.plan), hasReport: Boolean(info.report), workers: lostWorkers(task) });
+  return limitStop({ state: info.state, hasPlan: Boolean(info.plan), hasReport: Boolean(info.report), reportModified: info.report?.modified ?? null, workers: lostWorkers(task) });
 }
 
 /** The status text of a run that stopped at a usage limit of Claude. */
@@ -9473,7 +9477,7 @@ function replanRow(task: Task): HTMLElement | null {
 function workLostOf(task: Task): boolean {
   const info = task.info;
   if (!info) return false;
-  return workLost({ state: info.state, hasReport: Boolean(info.report), workers: lostWorkers(task) });
+  return workLost({ state: info.state, hasReport: Boolean(info.report), reportModified: info.report?.modified ?? null, workers: lostWorkers(task) });
 }
 
 /** The newest work worker of a task, or null. */
@@ -9651,6 +9655,8 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   const limit = limitStopOf(task);
   if (idle && limit) return { kind: "waits", text: limitStopText(limit.run) };
   if (idle) return { kind: "waits", text: `${idle.run === "plan" ? "Plan run" : idle.run === "work" ? "Work run" : "Worker"} idle, no turn` };
+  // A stop of a resumed run shows before the old report does (ticket a-run-that-stops-at-a-usage-limit-after).
+  if (limit && (planLost(task) || workLostOf(task))) return { kind: "failed", text: limitStopText(limit.run) };
   const live = task.workers.find((worker) => worker.state === "working" || worker.state === "blocked");
   if (live) {
     const run = workerRun(task, live);
@@ -9664,7 +9670,6 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (picks === "running") return { kind: "working", text: pickStatusText(picks, pickAtMerge(task)) };
   if (picks === "picked" || picks === "failed") return { kind: "waits", text: pickStatusText(picks, pickAtMerge(task), task.info?.checked) };
   if (awayRun(task)) return { kind: "waits", text: "ran on another computer · no worker here" };
-  if (limit && (planLost(task) || workLostOf(task))) return { kind: "failed", text: limitStopText(limit.run) };
   if (planLost(task)) return { kind: "failed", text: lostError(task) ? PLAN_ERROR_TEXT : "failed · the plan run ended without a plan" };
   if (workLostOf(task)) return { kind: "failed", text: lostError(task) ? WORK_ERROR_TEXT : WORK_LOST_TEXT };
   if (task.info?.state === "stopped") return { kind: "failed", text: "stopped" };
@@ -12881,7 +12886,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   // A work run that waits for the merge of other tasks (ticket a-task-that-waits-for-the-merge-of).
   const mergeWait = mergeWaitOf(task);
   if (waiting) made.append(waitingReplyCard(task, waiting));
-  else if (went && went.modified === (task.info?.report?.modified ?? 0)) made.append(sentReplyLine(went.at));
+  else if (went && went.modified === (task.info?.report?.modified ?? 0) && !workLostOf(task)) made.append(sentReplyLine(went.at));
   if (repeats) made.append(repeatCard(task, repeats));
   else if (confirmAsk) made.append(confirmCard(task, confirmAsk));
   else if (questions.length > 0) made.append(questionCard(task, questions));

@@ -82,6 +82,12 @@ export interface LostFacts {
   /** The content of the state file of the script. */
   state: string;
   hasReport: boolean;
+  /**
+   * The time of the report in milliseconds. A report older than the start of the newest work run is
+   * the report from before that run (ticket a-run-that-stops-at-a-usage-limit-after). Null or absent
+   * without a time.
+   */
+  reportModified?: number | null;
   workers: readonly LostWorker[];
 }
 
@@ -128,9 +134,12 @@ function endedWithoutResult(worker: LostWorker): boolean {
  * still counts the task as on its way while its session stays.
  */
 export function workLost(facts: LostFacts): boolean {
-  if ((facts.state !== "approved" && facts.state !== "working") || facts.hasReport) return false;
+  if (facts.state !== "approved" && facts.state !== "working") return false;
   if (facts.workers.some((worker) => worker.state === "working" || worker.state === "blocked")) return false;
   const newest = newestWorker(facts.workers);
+  // An old report does not end the stop of a run that started after it (ticket a-run-that-stops-at-a-usage-limit-after, user decision 1).
+  const older = facts.reportModified != null && newest?.startedAt != null && newest.startedAt > facts.reportModified;
+  if (facts.hasReport && !older) return false;
   return !!newest && newest.run === "work" && endedWithoutResult(newest);
 }
 
