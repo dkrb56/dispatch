@@ -99,6 +99,7 @@ pub fn run() {
             commands::ticket_plan,
             commands::ticket_level_file,
             commands::task_work,
+            commands::task_run_choice,
             commands::ticket_adopt,
             commands::plan_groups_load,
             commands::plan_groups_save,

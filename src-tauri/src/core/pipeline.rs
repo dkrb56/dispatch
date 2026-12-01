@@ -6697,6 +6697,44 @@ pub fn task_work(cwd: String, id: String, model: String, effort: String) -> Resu
     write_run_choice(&project, &id, "work", Some(&choice))
 }
 
+/// Writes the model and the effort of one run (`plan` or `work`) of a task before its Continue
+/// (ticket continue-can-run-on-another-model): the resumed run reads the line at the follow-up. An
+/// empty model and an empty effort remove the line, and the options file of the run applies.
+pub fn task_run_choice(cwd: String, id: String, run: String, model: String, effort: String) -> Result<(), String> {
+    check_ticket(&id)?;
+    if run != "plan" && run != "work" {
+        return Err(format!("unknown run: {run}"));
+    }
+    let project = Project::find(&cwd)?;
+    let choice = Choice { model: model.trim().to_string(), effort: effort.trim().to_string() };
+    write_run_choice(&project, &id, &run, Some(&choice))
+}
+
+/// The lines of `<ticket>.models`: the model and the effort of the plan run and of the work run.
+#[derive(Serialize, Default)]
+pub struct RunModels {
+    plan: Option<Choice>,
+    work: Option<Choice>,
+}
+
+/// Reads `<ticket>.models`; `-` reads as an empty value. None for a run without a line.
+fn read_run_models(project: &Project, id: &str) -> RunModels {
+    let text = fs::read_to_string(project.models_file(id)).unwrap_or_default();
+    let mut models = RunModels::default();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let run = words.next();
+        let value = |word: Option<&str>| word.filter(|word| *word != "-").unwrap_or_default().to_string();
+        let choice = Some(Choice { model: value(words.next()), effort: value(words.next()) });
+        match run {
+            Some("plan") => models.plan = choice,
+            Some("work") => models.work = choice,
+            _ => {}
+        }
+    }
+    models
+}
+
 /// One part of the section `Parts` of a plan (ticket subtickets): a piece of the work that follows the
 /// work run of the plan, as its own ticket.
 #[derive(Serialize, Clone, Default, PartialEq, Debug)]
@@ -6972,6 +7010,10 @@ pub struct TaskInfo {
     /// run` (ticket ticket-form-optional-fields-on-a-new). None without the section or a valid value.
     #[serde(rename = "workChoice")]
     work_choice: Option<Choice>,
+    /// The lines of `<ticket>.models` (ticket continue-can-run-on-another-model): the card shows the
+    /// model and the effort of a run beside its Continue.
+    #[serde(rename = "runModels")]
+    run_models: RunModels,
     /// The parts of the plan that follow its work run (ticket subtickets), for the task card before
     /// Approve. Empty without the section, and for the task of a part: a part makes no parts.
     parts: Vec<PlanPart>,
@@ -8084,6 +8126,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             plain: false,
             elsewhere: false,
             work_choice: None,
+            run_models: RunModels::default(),
             parts: Vec::new(),
             night_hold: false,
             picked: None,
@@ -8102,6 +8145,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         let at = task_at(&mut tasks, &name);
         // A damaged state file reads as no state: the card shows no zero bytes.
         tasks[at].state = if damaged_task_file(&path) { String::new() } else { fs::read_to_string(&path).unwrap_or_default().trim().to_string() };
+        tasks[at].run_models = read_run_models(project, &name);
     }
     let check_list = project.checks();
     for (name, path, entry) in files_with(&project.plans(), "md") {
@@ -12012,6 +12056,7 @@ Blockers: none
             plain: false,
             elsewhere: false,
             work_choice: None,
+            run_models: RunModels::default(),
             parts: Vec::new(),
             night_hold: false,
             picked: None,
@@ -17165,6 +17210,43 @@ the line of t-2");
         fs::remove_file(project.models_file("t-1")).unwrap();
         task_work(cwd.clone(), "t-1".into(), "opus".into(), "high".into()).unwrap();
         task_work(cwd, "t-1".into(), String::new(), String::new()).unwrap();
+        assert!(!project.models_file("t-1").exists());
+        clean(&project);
+    }
+
+    /// Ticket continue-can-run-on-another-model: the choice beside Continue replaces the line of its
+    /// run and keeps the other line, and the task list gives both lines to the card.
+    #[test]
+    fn a_continue_choice_replaces_the_line_of_its_run() {
+        let project = scratch("continue-choice");
+        apply(&project, &[0]).unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        let models = || {
+            let list = serde_json::to_value(task_list(cwd.clone()).unwrap()).unwrap();
+            list["tasks"].as_array().unwrap().iter().find(|task| task["name"] == "t-1").unwrap()["runModels"].clone()
+        };
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+        assert_eq!(models(), json!({"plan": null, "work": null}));
+        write_file(&project.models_file("t-1"), "plan fable high\nwork fable max\n").unwrap();
+        assert_eq!(models(), json!({"plan": {"model": "fable", "effort": "high"}, "work": {"model": "fable", "effort": "max"}}));
+        // The work line changes, the plan line stays.
+        task_run_choice(cwd.clone(), "t-1".into(), "work".into(), " opus ".into(), "high".into()).unwrap();
+        assert_eq!(read(&project.models_file("t-1")), "plan fable high\nwork opus high\n");
+        // The plan line changes, the work line stays; an empty model reads as `-` and back as empty.
+        task_run_choice(cwd.clone(), "t-1".into(), "plan".into(), String::new(), "low".into()).unwrap();
+        assert_eq!(read(&project.models_file("t-1")), "plan - low\nwork opus high\n");
+        assert_eq!(models(), json!({"plan": {"model": "", "effort": "low"}, "work": {"model": "opus", "effort": "high"}}));
+        // A bad run, model, effort or ticket id is refused and the file stays.
+        assert!(task_run_choice(cwd.clone(), "t-1".into(), "review".into(), "opus".into(), "high".into()).is_err());
+        assert!(task_run_choice(cwd.clone(), "t-1".into(), "work".into(), "op us".into(), "high".into()).is_err());
+        assert!(task_run_choice(cwd.clone(), "t-1".into(), "work".into(), "opus".into(), "huge".into()).is_err());
+        assert!(task_run_choice(cwd.clone(), "../t".into(), "work".into(), "opus".into(), "high".into()).is_err());
+        assert_eq!(read(&project.models_file("t-1")), "plan - low\nwork opus high\n");
+        // Empty values remove the line of the run, and the file goes with its last line.
+        task_run_choice(cwd.clone(), "t-1".into(), "plan".into(), String::new(), String::new()).unwrap();
+        assert_eq!(read(&project.models_file("t-1")), "work opus high\n");
+        assert_eq!(models(), json!({"plan": null, "work": {"model": "opus", "effort": "high"}}));
+        task_run_choice(cwd, "t-1".into(), "work".into(), String::new(), String::new()).unwrap();
         assert!(!project.models_file("t-1").exists());
         clean(&project);
     }

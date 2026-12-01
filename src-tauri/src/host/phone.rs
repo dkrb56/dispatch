@@ -208,7 +208,7 @@ mod tests {
         }
         // The phone never starts or stops a work run, and never writes the plan by the desktop calls.
         // It starts no terminal with its own arguments, never resizes or ends one, and reads no file.
-        let refused = ["pty_spawn", "pty_join", "pty_resize", "pty_kill", "pty_find", "file_read", "task_approve", "task_decide", "task_checks", "task_work", "task_stop", "task_merge"];
+        let refused = ["pty_spawn", "pty_join", "pty_resize", "pty_kill", "pty_find", "file_read", "task_approve", "task_decide", "task_checks", "task_work", "task_run_choice", "task_stop", "task_merge"];
         for call in refused.into_iter().chain(["workspaces_set", "driver_state", "image_save", "dir_list", ""]) {
             assert!(!phone_call(call), "{call}");
         }

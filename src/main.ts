@@ -2475,6 +2475,8 @@ interface TaskInfo {
   elsewhere?: boolean;
   /** The advice of the plan for the model and the effort of the work run (ticket ticket-form-optional-fields-on-a-new). Null or absent without it. */
   workChoice?: WorkChoice | null;
+  /** The lines of `<ticket>.models` per run (ticket continue-can-run-on-another-model). Absent from an older host. */
+  runModels?: { plan: WorkChoice | null; work: WorkChoice | null } | null;
   /** The plan time of an approval from the phone that waits (ticket approve-or-reject-a-plan-from-the-phone). Null or absent without one. */
   approved?: number | null;
   /** A reply that the worker script kept for a busy project (ticket keep-a-reply-that-the-worker-script). Null or absent without one. */
@@ -3048,6 +3050,12 @@ const checkChoices = new Map<string, { plan: number; names: Set<string> }>();
  * A new plan drops the change; without one, Approve takes the advice of the plan.
  */
 const workChoices = new Map<string, SavedWork>();
+
+/**
+ * The model and the effort that the user changed beside Continue of a run (ticket
+ * continue-can-run-on-another-model), by `<queue key>|<run>`, until Continue writes them.
+ */
+const continueChoices = new Map<string, WorkChoice>();
 
 /** The model and the effort of the work run of a task: the change of the user on its card, else the advice of the plan. */
 function workChoiceOf(task: Task): WorkChoice {
@@ -9502,15 +9510,53 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
     died.textContent = Number.isNaN(at) ? "The session died while it worked." : `The session died while it worked, at ${shortTime(at)}.`;
     parts.push(died);
   }
+  // The model and the effort of the run beside Continue (ticket continue-can-run-on-another-model):
+  // preset from the line of the run in `<ticket>.models`; a change goes there before the send.
+  const choiceKey = `${queueKey(task)}|${run}`;
+  const current: WorkChoice = task.info?.runModels?.[run] ?? { model: "", effort: "" };
+  const shown = continueChoices.get(choiceKey) ?? current;
+  const row = document.createElement("div");
+  row.className = "card-work";
+  row.title = `The model and the effort of the ${run} run. Change them to go on with another model, for example after a usage limit.`;
+  const name = document.createElement("span");
+  name.className = "card-work-name";
+  name.textContent = "Model";
+  const model = selector(MODELS, `model of the ${run} run`);
+  const effort = selector(EFFORTS, `effort of the ${run} run`);
+  for (const option of [...model.options, ...effort.options]) if (!option.value) option.textContent = "as above Workers";
+  model.value = shown.model;
+  effort.value = shown.effort;
+  for (const select of [model, effort]) {
+    select.disabled = busyTasks.has(task.name);
+    select.addEventListener("change", () => {
+      continueChoices.set(choiceKey, { model: model.value, effort: effort.value });
+      select.blur();
+    });
+    select.addEventListener("blur", renderAfterBlur);
+  }
+  row.append(name, model, effort);
+  parts.push(row);
   const button = document.createElement("button");
   button.textContent = "Continue";
   button.title = idle
     ? `Tell the ${run} run of ${task.name} to go on; its turn ended without a ${run === "plan" ? "plan" : "report"}`
     : `Tell the ${run} run of ${task.name} to go on where it ${failed ? "failed" : worker?.error ? "stopped" : "ended"}`;
   button.disabled = busyTasks.has(task.name);
-  button.addEventListener("click", () => {
+  button.addEventListener("click", async () => {
     if (replySendingOf(task) || queuedReplyOf(task) || busyTasks.has(task.name)) return;
     button.disabled = true;
+    // Continue without a change leaves the file as it is, and the run keeps its model.
+    const chosen = { model: model.value, effort: effort.value };
+    if (chosen.model !== current.model || chosen.effort !== current.effort) {
+      try {
+        await call(taskHost(task), "task_run_choice", { cwd: taskCwd(task), id: task.name, run, model: chosen.model, effort: chosen.effort });
+      } catch (error) {
+        actionErrors.set(task.name, String(error));
+        renderChats();
+        return;
+      }
+    }
+    continueChoices.delete(choiceKey);
     const how = idle ? "went idle with no turn" : failed ? "failed" : worker?.error ? "stopped at an error" : "ended without a report";
     const line = `Task ${task.name}: the user sent Continue in Dispatch after its ${run} run ${how}.`;
     void replyOrQueue(task, answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue"), "Continue", line).then((result) => {

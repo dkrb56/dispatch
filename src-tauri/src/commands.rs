@@ -460,6 +460,12 @@ pub fn task_work(cwd: String, id: String, model: String, effort: String) -> Resu
     pipeline::task_work(cwd, id, model, effort)
 }
 
+/// Writes the model and the effort of one run of a task before its Continue (ticket continue-can-run-on-another-model).
+#[tauri::command(async)]
+pub fn task_run_choice(cwd: String, id: String, run: String, model: String, effort: String) -> Result<(), String> {
+    pipeline::task_run_choice(cwd, id, run, model, effort)
+}
+
 #[tauri::command(async)]
 pub fn task_decide(cwd: String, id: String, text: String) -> Result<u64, String> {
     pipeline::task_decide(cwd, id, text)

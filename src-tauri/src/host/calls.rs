@@ -262,6 +262,7 @@ pub fn run(
         "ticket_plan" => json(pipeline::ticket_plan(a.req("cwd")?, a.req("id")?)?),
         "ticket_level_file" => json(pipeline::ticket_level_file(a.req("cwd")?, a.req("id")?)?),
         "task_work" => json(pipeline::task_work(a.req("cwd")?, a.req("id")?, a.req("model")?, a.req("effort")?)?),
+        "task_run_choice" => json(pipeline::task_run_choice(a.req("cwd")?, a.req("id")?, a.req("run")?, a.req("model")?, a.req("effort")?)?),
         "ticket_adopt" => json(tickets::ticket_adopt(a.req("cwd")?, a.req("id")?)?),
         "plan_groups_load" => json(plangroups::plan_groups_load(a.req("cwd")?)?),
         "plan_groups_save" => json(plangroups::plan_groups_save(a.req("cwd")?, a.req("groups")?)?),

@@ -883,6 +883,10 @@ test("the form keeps its draft outside, sends the level, the type and the fields
   assert.match(MAIN, /updateTicket\(project, ticket\.id, \{ level: nextLevel\(level\) \}\)/);
   assert.match(MAIN, /"ticket_level_file", \{ cwd, id: ticket\.id \}/);
   assert.match(MAIN, /"task_work", \{ cwd: taskCwd\(task\), id: task\.name, model: work\.model, effort: work\.effort \}/);
+  // Ticket continue-can-run-on-another-model: Continue writes a changed model of its run before the reply.
+  const continueBody = MAIN.slice(MAIN.indexOf("function continueParts("), MAIN.indexOf("function damagedRow("));
+  const choiceAt = continueBody.indexOf('"task_run_choice", { cwd: taskCwd(task), id: task.name, run,');
+  assert.ok(choiceAt > 0 && choiceAt < continueBody.indexOf("replyOrQueue("), "task_run_choice comes before replyOrQueue");
   assert.match(CSS, /\.ticket-new \.ticket-options/);
   assert.ok(HTML.includes("<b>Level.</b> Each ticket has a level for its plan: Simple (Opus, effort medium), Medium (Opus, effort high) or Hard (Fable, effort high)."));
   assert.ok(HTML.includes("<b>Work run.</b> The Plan ready card shows the model and the effort that the plan advises for the work run"));
