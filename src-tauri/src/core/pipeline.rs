@@ -3193,12 +3193,50 @@ function Merge-Branch($Info, [string]$Gate, [int]$Limit) {
   ''
 }
 
+# The kept files of the work run in the merge folder $Work (ticket the-merge-gate-finds-the-logs-that-a):
+# a merge can run in another work folder than its work run, and a gate reads the logs that the run kept
+# relative to its own folder. The source is the folder of the session of the work run; when that is
+# unknown or $Work itself, each other work folder on the disk (user decision 2). From the source, each
+# direct entry of .claude\state that git ignores, except the pointer session-log, is copied into
+# .claude\state of $Work when no entry of that name is there. Nothing is overwritten or deleted; a copy
+# error writes a warning, and the gate then reports what is missing.
+function Carry-KeptFiles([string]$Work) {
+  $here = Folder-Number $Work
+  $session = Session-Folder $null
+  $sources = if ($session -gt 0 -and $session -ne $here) { @($session) } else { @(1..4 | Where-Object { $_ -ne $here }) }
+  foreach ($n in $sources) {
+    $source = Work-Folder $n
+    if (-not (Test-Path -LiteralPath (Join-Path $source '.git'))) { continue }
+    $state = Join-Path $source '.claude\state'
+    if (-not (Test-Path -LiteralPath $state -PathType Container)) { continue }
+    $names = @(Get-ChildItem -LiteralPath $state -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'session-log' } | ForEach-Object { $_.Name })
+    if ($names.Count -eq 0) { continue }
+    # check-ignore names the ignored paths of its arguments; exit 1 means none is ignored.
+    $asked = Invoke-GitAt $source (@('check-ignore', '--') + @($names | ForEach-Object { ".claude/state/$_" }))
+    if ($asked.Code -gt 1) { [Console]::Error.WriteLine("warning: git could not tell the ignored files of $state ($($asked.Text))"); continue }
+    $ignored = @($asked.Lines | Where-Object { $_ -match '^\.claude[\\/]state[\\/](.+?)[\\/]?$' } | ForEach-Object { $Matches[1] })
+    if ($ignored.Count -eq 0) { continue }
+    $target = Join-Path $Work '.claude\state'
+    foreach ($name in $ignored) {
+      $to = Join-Path $target $name
+      if (Test-Path -LiteralPath $to) { continue }
+      try {
+        if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null }
+        Copy-Item -LiteralPath (Join-Path $state $name) -Destination $to -Recurse -Force -ErrorAction Stop
+      } catch {
+        [Console]::Error.WriteLine("warning: Dispatch could not copy the kept file $(Join-Path $state $name) into the merge folder: $($_.Exception.Message)")
+      }
+    }
+  }
+}
+
 # The picked checks and the gate command in the work folder on an open merge of the base tip and the
 # branch tip with the files of the merge commit $Merge, as with Work folders off (ticket
 # merge-in-the-work-folder, steps 3 and 4 of the section Merge of docs/work-folders.md), with the texts
 # of Merge-Branch; a failure cancels the open merge. After they pass, HEAD moves to $Merge; the tree
 # there was clean, so each tracked file that differs from HEAD then is a file that they wrote, and it
-# goes into a commit on top. Gives the reason of a refusal, or ''; then
+# goes into a commit on top. Before them, Carry-KeptFiles copies the kept files of the work run into
+# the work folder. Gives the reason of a refusal, or ''; then
 # $script:GateTop is the commit on top, or '' when they wrote no tracked file.
 function Gate-InWorkFolder([string]$Merge, [string]$Gate, [int]$Limit) {
   $work = Work-Folder
@@ -3218,6 +3256,7 @@ function Gate-InWorkFolder([string]$Merge, [string]$Gate, [int]$Limit) {
   [IO.File]::WriteAllText((Join-Path $gitDir 'MERGE_HEAD'), "$($parents[1])`n")
   [IO.File]::WriteAllText((Join-Path $gitDir 'MERGE_MODE'), 'no-ff')
   [IO.File]::WriteAllText((Join-Path $gitDir 'MERGE_MSG'), "$subject`n")
+  Carry-KeptFiles $work
   if ((Option-On 'pickChecks') -and -not ($Gate -and (Option-On 'checksAtGate'))) {
     $dir = Join-Path $Reports 'merge'
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
@@ -16751,6 +16790,58 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert_eq!(git_out(&project, &["branch", "--list", "task/t-1", "task/t-2"]), "");
             assert!(read(&project.folder_record(2)).starts_with("ticket: t-9\n"));
             assert_no_merge_left(&project);
+            clean(&project);
+        }
+
+        /// Ticket the-merge-gate-finds-the-logs-that-a: the work run of t-1 kept ignored logs in
+        /// `.claude/state` of folder 1, and its merge runs in folder 2 because another task holds folder
+        /// 1. The gate needs those logs: the merge copies them into folder 2 and keeps them in folder 1.
+        /// With no listed worker the merge looks in each other folder (user decision 2), and a file of
+        /// the same name in the merge folder keeps its own content.
+        #[test]
+        fn a_merge_gate_finds_the_kept_files_of_the_work_run() {
+            let (project, fake, base) = work_project("work-merge-kept");
+            let cwd = project.root.to_string_lossy().into_owned();
+            set_work_folder_count(&project, 2);
+            ignore_session_log(&project);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            let kept = |folder: &Path, name: &str| folder.join(".claude").join("state").join(name).join("log.txt");
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            write_file(&kept(&one, "kept-retry-x"), "kept by t-1\n").unwrap();
+            write_folder_record(&project, 1, "t-8", "work", std::process::id());
+            set_merge_gate(cwd.clone(), shell("cd & if exist .claude\\state\\kept-retry-x\\log.txt (exit /b 0) else (exit /b 1)\n", "pwd; test -f .claude/state/kept-retry-x/log.txt\n").to_string()).unwrap();
+
+            // The session of the work run of t-1 ran in folder 1; the merge runs in folder 2.
+            let one_text = one.to_string_lossy().into_owned();
+            let (code, out) = run_script_env(&project, &fake, "done", &["merge", "t-1"], &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-1.txt")]).is_some());
+            let log = read(&project.merge_dir().join("t-1.log"));
+            assert!(log.lines().any(|line| same_folder(line, &two)), "{log}");
+            assert_eq!(read(&kept(&two, "kept-retry-x")), "kept by t-1\n");
+            assert_eq!(read(&kept(&one, "kept-retry-x")), "kept by t-1\n");
+            assert!(!project.root.join(".claude").join("state").join("kept-retry-x").exists(), "the merge wrote into the project folder");
+            assert_no_merge_left(&project);
+
+            // t-2 works in folder 2, its kept logs are in folder 1, and no worker is listed: the merge
+            // looks in folder 1. The file of t-1 in folder 2 keeps its own content.
+            plan_and_approve(&project, &fake, "t-2");
+            assert_eq!(folder_branch(&two), "task/t-2");
+            write_report(&project, "t-2");
+            write_file(&kept(&one, "kept-retry-y"), "kept by t-2\n").unwrap();
+            write_file(&kept(&two, "kept-retry-x"), "own\n").unwrap();
+            set_merge_gate(cwd, shell("cd & if exist .claude\\state\\kept-retry-y\\log.txt (exit /b 0) else (exit /b 1)\n", "pwd; test -f .claude/state/kept-retry-y/log.txt\n").to_string()).unwrap();
+            let (code, out) = run_script_env(&project, &fake, "done", &["merge", "t-2"], &[("FAKE_NAME", "t-9 [work]")]);
+            assert_eq!(code, 0, "{out}");
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-2.txt")]).is_some());
+            let log = read(&project.merge_dir().join("t-2.log"));
+            assert!(log.lines().any(|line| same_folder(line, &two)), "{log}");
+            assert_eq!(read(&kept(&two, "kept-retry-y")), "kept by t-2\n");
+            assert_eq!(read(&kept(&two, "kept-retry-x")), "own\n");
+            assert_eq!(read(&kept(&one, "kept-retry-y")), "kept by t-2\n");
+            assert_no_merge_left(&project);
+            write_folder_record(&project, 1, "t-8", "work", NO_PROCESS);
             clean(&project);
         }
 
