@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.5 (2026-12-01)
+- Continue of a stopped run can change its model and effort.
+- The merge copies the kept files of the work run into its work folder.
+- A resumed run that stopped after an old report shows its stop.
+- The sent line names the automatic Continue of Dispatch.
+
 ## 0.2.4 (2026-11-30)
 - The worker pipeline runs on a Mac with PowerShell 7.
 
