@@ -165,7 +165,7 @@ import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, rev
 import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
-import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, tldrBlock } from "./decisions-context";
 import {
   type CheckInfo,
@@ -9412,7 +9412,9 @@ function stopRow(task: Task): HTMLElement | null {
     made.addEventListener("click", click);
     return made;
   };
-  // A refused stop shows its reason under the row until the next click.
+  // A refused stop shows its reason under the row until the next click. A merge refusal is about the
+  // old commits of a new run, so it goes (ticket the-old-merge-refusal-shows-under-stop, user decision 1).
+  if (isMergeRefusal(actionErrors.get(task.name) ?? "")) actionErrors.delete(task.name);
   const error = actionError(task);
   if (!stopArmed.has(task.name)) {
     row.append(

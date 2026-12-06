@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, mergeParts, missingFileGone, outsideLine, pushWords, refusalGoes } from "../src/merged.ts";
+import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, outsideLine, pushWords, refusalGoes } from "../src/merged.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -96,7 +96,7 @@ test("the line for triage names the ticket, the branch, the base and the merge c
 });
 
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
@@ -333,4 +333,28 @@ test("main.ts: mergeTask sends the conflict follow-up after the finally, through
   // A queued follow-up gets its own words for triage, not "The user replied".
   const queue = MAIN.slice(MAIN.indexOf("function queueReply("), MAIN.indexOf("function queuedReplyOf("));
   assert.match(queue, /isConflictFollowUp\(line\)\s*\? conflictFollowUpQueued\(task\.name, wait\)/);
+});
+
+// Ticket the-old-merge-refusal-shows-under-stop: the Stop row of a new run drops an old merge
+// refusal, keeps the reason of a refused Stop, and its reason wraps inside the card.
+test("isMergeRefusal: the merge refusals are true, a refused Stop and a start or reply refusal are false", () => {
+  for (const error of [GATE, DIRTY, CONFLICT, FOLDER, MOVE, ALL_FOLDERS]) assert.equal(isMergeRefusal(error), true, error);
+  assert.equal(isMergeRefusal("refused: the worker of t-1 is not running"), false, "a refused Stop");
+  assert.equal(isMergeRefusal("Not started: the work run of x starts in this project now."), false);
+  assert.equal(isMergeRefusal(SESSION_FOLDER), false, "a run of the session is no merge refusal");
+  assert.equal(isMergeRefusal(""), false);
+});
+
+test("main.ts: stopRow drops a merge refusal before it shows the reason of the row", () => {
+  const start = MAIN.indexOf("function stopRow(");
+  const body = MAIN.slice(start, MAIN.indexOf("\n}\n", start));
+  assert.match(body, /if \(isMergeRefusal\(actionErrors\.get\(task\.name\) \?\? ""\)\) actionErrors\.delete\(task\.name\);\n\s*const error = actionError\(task\);/);
+});
+
+test("styles.css: the reason under the Stop row wraps inside the card", () => {
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const rule = /\.task-stop \.card-reason \{([^}]*)\}/.exec(css);
+  assert.ok(rule, "the rule .task-stop .card-reason");
+  assert.match(rule[1], /min-width: 0;/);
+  assert.match(rule[1], /overflow-wrap: anywhere;/);
 });

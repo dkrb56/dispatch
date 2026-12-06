@@ -136,6 +136,14 @@ const MERGE_REFUSALS = [
 ];
 
 /**
+ * Whether an error text is a refusal of the Merge button (ticket the-old-merge-refusal-shows-under-stop):
+ * the Stop row of a new run drops it, because it is about the old commits.
+ */
+export function isMergeRefusal(error: string): boolean {
+  return MERGE_REFUSALS.some((text) => text.test(error));
+}
+
+/**
  * The tasks that held the work folders when the worker script refused a merge, a start or a reply
  * (tickets merge-in-the-work-folder and the-page-lets-more-than-one-work-run): the error text holds
  * `the work folder of this project is in use (task <name>)`, `the work folder <n> of this project,

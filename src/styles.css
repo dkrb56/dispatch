@@ -1632,9 +1632,11 @@ button.task-head:hover {
 /* A refused stop: its reason under the buttons. */
 .task-stop .card-reason {
   flex-basis: 100%;
+  min-width: 0;
   color: var(--danger);
   font-size: calc(12px * var(--text-scale));
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The button "N old sessions" in the top bar (stale-workers-list): quiet, it waits for nothing. */
