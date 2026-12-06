@@ -164,7 +164,7 @@ import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, l
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
-import { failLines, freshOnly, type GateRefusal, gateRefusal, logName, refusalHeadline } from "./mergefail";
+import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, tldrBlock } from "./decisions-context";
 import {
@@ -2850,8 +2850,11 @@ const queuedApprovalTimes = new Map<string, number>();
  * localStorage `queued-replies`, so a restart keeps them.
  */
 const queuedReplies = loadQueuedReplies();
-/** The replies that went out of the queue, by `queueKey`: the report time and the time of the send. Memory only. */
-const sentReplies = new Map<string, { modified: number; at: number; auto: boolean }>();
+/**
+ * The replies that went out of the queue, by `queueKey`: the report time and the time of the send. Memory only.
+ * `message`: the words of a message from the Merge card (ticket a-task-card-that-waits-for-merge-has-a).
+ */
+const sentReplies = new Map<string, { modified: number; at: number; auto: boolean; message?: string }>();
 
 function loadQueuedReplies(): Map<string, QueuedReply> {
   try {
@@ -2958,6 +2961,8 @@ const questionChoices = new Map<string, { modified: number; choices: Map<number,
 const rejectDrafts = new Map<string, string>();
 /** The text of the box for changes of the confirm card of a task (ticket confirm-a-check-step-s-result-on-the). A re-render keeps it. */
 const confirmDrafts = new Map<string, string>();
+/** The text of the message box of the Merge card of a task (ticket a-task-card-that-waits-for-merge-has-a). A re-render keeps it. */
+const mergeDrafts = new Map<string, string>();
 /** A picture that the user pasted into a box: its file on the computer of the project and a URL for the thumbnail. */
 type PastedImage = { path: string; url: string };
 /**
@@ -3623,7 +3628,7 @@ function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
 async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
   queuedReplies.delete(reply.key);
   saveQueuedReplies();
-  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
+  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
   sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: null });
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
@@ -3631,8 +3636,9 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     markAnswered(task.name, { ...reply.record, workers });
     questionChoices.delete(task.name);
     confirmDrafts.delete(task.name);
+    mergeDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
-    sentReplies.set(reply.key, { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line) });
+    sentReplies.set(reply.key, { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined });
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
   } else if ((actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task)) {
     // The checkout or a work folder (ticket
@@ -7728,13 +7734,17 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
   return card;
 }
 
-/** The line after a waiting reply went out, until the report changes. */
-function sentReplyLine(at: number, auto: boolean): HTMLElement {
+/**
+ * The line after a waiting reply went out, until the report changes. `message`: the words of a message
+ * from the Merge card (ticket a-task-card-that-waits-for-merge-has-a).
+ */
+function sentReplyLine(at: number, auto: boolean, message?: string): HTMLElement {
   const card = document.createElement("div");
   card.className = "task-card";
   const line = document.createElement("div");
   line.className = "card-question";
-  line.textContent = sentReplyText(new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }), auto);
+  const time = new Date(at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  line.textContent = message === undefined ? sentReplyText(time, auto) : mergeMessageSent(time, message);
   card.append(line);
   return card;
 }
@@ -8926,15 +8936,60 @@ function mergeCard(task: Task): HTMLElement {
   const refusal = gateRefusal(actionErrors.get(task.name) ?? "");
   if (refusal) {
     card.append(...refusalBlock(task, refusal, null));
-    return card;
+  } else {
+    // The refusal before a re-gate reply, as old (ticket auto-merge-keep-finish-order-and-re-gate).
+    const old = oldRefusals.get(task.name);
+    const before = old ? gateRefusal(old.error) : null;
+    if (old && before) card.append(...refusalBlock(task, before, old));
+    const error = actionError(task);
+    if (error) card.append(error);
   }
-  // The refusal before a re-gate reply, as old (ticket auto-merge-keep-finish-order-and-re-gate).
-  const old = oldRefusals.get(task.name);
-  const before = old ? gateRefusal(old.error) : null;
-  if (old && before) card.append(...refusalBlock(task, before, old));
-  const error = actionError(task);
-  if (error) card.append(error);
+  // A message of the user's own to the worker (ticket a-task-card-that-waits-for-merge-has-a).
+  card.append(...mergeMessageBox(task));
   return card;
+}
+
+/**
+ * The message box of the Merge card and its Send button (ticket a-task-card-that-waits-for-merge-has-a):
+ * the words go to the worker word for word as a follow-up. Words only, no pictures (user decision 2).
+ */
+function mergeMessageBox(task: Task): HTMLElement[] {
+  const blocked = busyTasks.has(task.name) || mergeRunning(task);
+  const words = document.createElement("textarea");
+  words.className = "merge-message";
+  words.placeholder = MERGE_MESSAGE_PLACEHOLDER;
+  words.value = mergeDrafts.get(task.name) ?? "";
+  words.disabled = blocked;
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const send = document.createElement("button");
+  send.textContent = "Send";
+  send.title = MERGE_MESSAGE_TIP;
+  send.disabled = blocked || words.value.trim() === "";
+  words.addEventListener("input", () => {
+    mergeDrafts.set(task.name, words.value);
+    send.disabled = blocked || words.value.trim() === "";
+  });
+  words.addEventListener("blur", renderAfterBlur);
+  send.addEventListener("click", () => void sendMergeMessage(task, words.value));
+  actions.append(send);
+  return [words, actions];
+}
+
+/**
+ * Sends a message from the Merge card to the worker word for word (only trimmed at the ends), or puts it
+ * into the queue while the checkout or a work folder is held. When it went, the card shows when.
+ */
+async function sendMergeMessage(task: Task, typed: string): Promise<void> {
+  const text = typed.trim();
+  if (!text) return;
+  const modified = task.info?.report?.modified ?? 0;
+  const result = await replyOrQueue(task, answeredRecord(modified, [], new Map(), text), text, mergeMessageLine(task.name, text));
+  if (result === "sent") {
+    mergeDrafts.delete(task.name);
+    sentReplies.set(queueKey(task), { modified, at: Date.now(), auto: false, message: text });
+  }
+  renderChats();
 }
 
 /**
@@ -12899,7 +12954,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   // A work run that waits for the merge of other tasks (ticket a-task-that-waits-for-the-merge-of).
   const mergeWait = mergeWaitOf(task);
   if (waiting) made.append(waitingReplyCard(task, waiting));
-  else if (went && went.modified === (task.info?.report?.modified ?? 0) && !workLostOf(task)) made.append(sentReplyLine(went.at, went.auto));
+  else if (went && went.modified === (task.info?.report?.modified ?? 0) && !workLostOf(task)) made.append(sentReplyLine(went.at, went.auto, went.message));
   if (repeats) made.append(repeatCard(task, repeats));
   else if (confirmAsk) made.append(confirmCard(task, confirmAsk));
   else if (questions.length > 0) made.append(questionCard(task, questions));

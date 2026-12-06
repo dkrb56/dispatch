@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { FAIL_CUT, failLines, freshOnly, gateRefusal, logName, refusalHeadline } from "../src/mergefail.ts";
+import { FAIL_CUT, failLines, freshOnly, gateRefusal, isMergeMessage, logName, mergeMessageLine, mergeMessageSent, refusalHeadline } from "../src/mergefail.ts";
+import { autoContinueLine } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const FIXTURE = read("./fixtures/merge-gate-fail.txt").replace(/\n$/, "").split("\n");
@@ -221,4 +222,20 @@ test("a fresh-only tail still gives freshOnly through a refusal with the missing
 test("the script still holds the fixed start and end of the missing-log sentence", () => {
   const rs = read("../src-tauri/src/core/pipeline.rs");
   assert.ok(rs.includes(' The file .claude\\state\\session-log names the log $($pointer.Rel), and the merged code has no such file: the task $Id added no log of its own in that folder, so the gate had no log of this task to write into."'));
+});
+
+test("the message from the Merge card: its triage line, its test and its sent line", () => {
+  const line = mergeMessageLine("t-1", "Fix the gate, then commit.");
+  assert.equal(line, "The user sent a message from the Merge card of t-1 in Dispatch: Fix the gate, then commit.");
+  assert.equal(isMergeMessage(line), true);
+  assert.equal(isMergeMessage("The user replied to t-1 in Dispatch."), false);
+  assert.equal(isMergeMessage(autoContinueLine("t-1", ["t-2"])), false);
+  assert.equal(mergeMessageSent("06:55", "hi"), "Your message went to the worker at 06:55: hi");
+});
+
+test("main.ts: the merge card has a message box with Send that goes through replyOrQueue", () => {
+  const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
+  assert.match(card, /merge-message/);
+  assert.match(card, /"Send"/);
+  assert.match(card, /replyOrQueue\(/);
 });

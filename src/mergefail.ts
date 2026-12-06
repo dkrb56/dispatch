@@ -101,3 +101,27 @@ export function freshOnly(tail: readonly string[]): boolean {
 export function logName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
+
+/** The start of the triage line of a message from the Merge card (ticket a-task-card-that-waits-for-merge-has-a). */
+export const MERGE_MESSAGE = "The user sent a message from the Merge card";
+
+/** The triage line of a message that the user typed on the Merge card of `task`. */
+export function mergeMessageLine(task: string, text: string): string {
+  return `${MERGE_MESSAGE} of ${task} in Dispatch: ${text}`;
+}
+
+/** True for the triage line of a message from the Merge card. */
+export function isMergeMessage(line: string): boolean {
+  return line.startsWith(MERGE_MESSAGE);
+}
+
+/** The line of the card after a message from the Merge card went out, until the report changes. */
+export function mergeMessageSent(time: string, text: string): string {
+  return `Your message went to the worker at ${time}: ${text}`;
+}
+
+/** The placeholder of the message box of the Merge card. */
+export const MERGE_MESSAGE_PLACEHOLDER = "A message to the worker, for example what to fix before the next Merge";
+
+/** The tip of the Send button of the Merge card. */
+export const MERGE_MESSAGE_TIP = "Send these words to the worker word for word; it starts a new run with them";
