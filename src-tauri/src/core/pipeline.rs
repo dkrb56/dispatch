@@ -2200,6 +2200,21 @@ function Invoke-GitAt([string]$Dir, [string[]]$A) {
 }
 function Invoke-Git([string[]]$A) { Invoke-GitAt $Project $A }
 
+# Runs the git command $A on the paths $Paths, as Invoke-GitAt. The paths go through a temporary
+# file (--pathspec-from-file, NUL between the paths), not the command line: some hundred paths pass
+# the Windows limit of 32,767 characters of a command line, and git.exe does not start. Only for the
+# commands that take --pathspec-from-file (add, checkout, commit, reset, restore, rm); $A has no '--'.
+function Invoke-GitPathsAt([string]$Dir, [string[]]$A, [string[]]$Paths) {
+  $list = [IO.Path]::GetTempFileName()
+  try {
+    [IO.File]::WriteAllText($list, (($Paths | ForEach-Object { "$_`0" }) -join ''), (New-Object Text.UTF8Encoding $false))
+    Invoke-GitAt $Dir (@($A) + @("--pathspec-from-file=$list", '--pathspec-file-nul'))
+  } finally {
+    Remove-Item -LiteralPath $list -Force -ErrorAction SilentlyContinue
+  }
+}
+function Invoke-GitPaths([string[]]$A, [string[]]$Paths) { Invoke-GitPathsAt $Project $A $Paths }
+
 # Whether the git command $A can write to the index or the files of its folder (ticket
 # the-worker-script-asks-git-about-20): its subcommand (the first word that is no option, after the
 # value of -c or -C) is none of the reads and none of the commands that write objects or refs only;
@@ -2932,8 +2947,8 @@ function Set-CardFilesAside([string]$Target, $HeadTasks, $TargetTasks) {
       Remove-Item -LiteralPath (Join-Path $Project $card.Path) -Force -ErrorAction SilentlyContinue
     }
   }
-  if ($reset.Count -gt 0) { Invoke-Git (@('checkout', '-q', 'HEAD', '--') + $reset) | Out-Null }
-  if ($drop.Count -gt 0) { Invoke-Git (@('rm', '-q', '--cached', '--ignore-unmatch', '--') + $drop) | Out-Null }
+  if ($reset.Count -gt 0) { Invoke-GitPaths @('checkout', '-q', 'HEAD') $reset | Out-Null }
+  if ($drop.Count -gt 0) { Invoke-GitPaths @('rm', '-q', '--cached', '--ignore-unmatch') $drop | Out-Null }
   ,$kept
 }
 
@@ -2973,7 +2988,7 @@ function Undo-Merge([string]$HeadBefore, [string[]]$DirtyBefore, [string]$Log) {
     New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
     Copy-Item -LiteralPath $from -Destination $to -Force
   }
-  if ($written.Count -gt 0) { Invoke-Git (@('checkout', '--') + $written) | Out-Null }
+  if ($written.Count -gt 0) { Invoke-GitPaths @('checkout') $written | Out-Null }
   $abort = Invoke-Git @('merge', '--abort')
   $wrong = ''
   if ($abort.Code -ne 0) {
@@ -3185,7 +3200,7 @@ function Merge-Branch($Info, [string]$Gate, [int]$Limit) {
   # Untracked files stay: they can be build output. A failure does not undo the merge.
   $written = @(Git-Paths @('diff', '--name-only', 'HEAD', '--', '.', ':(exclude).dispatch') | Where-Object { $dirtyBefore -notcontains $_ })
   if ($written.Count -gt 0) {
-    $own = Invoke-Git (@('commit', '-q', '-m', "${Id}: files that the merge gate wrote", '--') + $written)
+    $own = Invoke-GitPaths @('commit', '-q', '-m', "${Id}: files that the merge gate wrote") $written
     if ($own.Code -ne 0) { [Console]::Error.WriteLine("warning: git could not commit the files that the merge gate wrote ($($written -join ', ')): $($own.Text)") }
   }
   Invoke-Git @('branch', '-d', $branch) | Out-Null
@@ -3211,8 +3226,19 @@ function Carry-KeptFiles([string]$Work) {
     if (-not (Test-Path -LiteralPath $state -PathType Container)) { continue }
     $names = @(Get-ChildItem -LiteralPath $state -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'session-log' } | ForEach-Object { $_.Name })
     if ($names.Count -eq 0) { continue }
-    # check-ignore names the ignored paths of its arguments; exit 1 means none is ignored.
-    $asked = Invoke-GitAt $source (@('check-ignore', '--') + @($names | ForEach-Object { ".claude/state/$_" }))
+    # check-ignore names the ignored paths of its arguments; exit 1 means none is ignored. The paths go
+    # in groups of 100: all at once, some hundred kept files pass the Windows limit of 32,767
+    # characters of a command line, and git.exe does not start (100 names of 255 characters stay below
+    # it). --stdin is no way out: the pipe of Windows PowerShell ends each line with CR LF, and
+    # check-ignore keeps the CR in the path.
+    $paths = @($names | ForEach-Object { ".claude/state/$_" })
+    $asked = [pscustomobject]@{ Code = 1; Lines = @(); Text = '' }
+    for ($i = 0; $i -lt $paths.Count; $i += 100) {
+      $part = Invoke-GitAt $source (@('check-ignore', '--') + $paths[$i..([Math]::Min($i + 99, $paths.Count - 1))])
+      if ($part.Code -gt 1) { $asked = $part; break }
+      if ($part.Code -eq 0) { $asked.Code = 0 }
+      $asked.Lines += $part.Lines
+    }
     if ($asked.Code -gt 1) { [Console]::Error.WriteLine("warning: git could not tell the ignored files of $state ($($asked.Text))"); continue }
     $ignored = @($asked.Lines | Where-Object { $_ -match '^\.claude[\\/]state[\\/](.+?)[\\/]?$' } | ForEach-Object { $Matches[1] })
     if ($ignored.Count -eq 0) { continue }
@@ -3298,7 +3324,7 @@ function Gate-InWorkFolder([string]$Merge, [string]$Gate, [int]$Limit) {
   $changed = Invoke-GitAt $work @('-c', 'core.quotePath=false', 'diff', '--name-only', 'HEAD', '--', '.', ':(exclude).dispatch')
   $written = @($changed.Lines | Where-Object { $_ -and $_ -notmatch '^(warning|error|fatal|hint): ' })
   if ($changed.Code -eq 0 -and $written.Count -gt 0) {
-    $own = Invoke-GitAt $work (@('commit', '-q', '-m', "${Id}: files that the merge gate wrote", '--') + $written)
+    $own = Invoke-GitPathsAt $work @('commit', '-q', '-m', "${Id}: files that the merge gate wrote") $written
     if ($own.Code -eq 0) { $script:GateTop = Head-Hash $work }
     else { [Console]::Error.WriteLine("warning: git could not commit the files that the merge gate wrote ($($written -join ', ')): $($own.Text)") }
   }
@@ -3549,9 +3575,9 @@ function Own-Changes([string[]]$Lines) {
 function Commit-Own([string[]]$Lines) {
   $paths = @($Lines | Where-Object { $_ -and $_.Length -gt 3 } | ForEach-Object { $_.Substring(3) -split ' -> ' } | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
   if ($paths.Count -eq 0) { return '' }
-  $add = Invoke-Git (@('add', '--') + $paths)
+  $add = Invoke-GitPaths @('add') $paths
   if ($add.Code -ne 0) { return "git could not add the files of the work run: $($add.Text)" }
-  $commit = Invoke-Git (@('commit', '-q', '-m', "$Id WIP (Dispatch: files of the work run)", '--') + $paths)
+  $commit = Invoke-GitPaths @('commit', '-q', '-m', "$Id WIP (Dispatch: files of the work run)") $paths
   if ($commit.Code -ne 0) { return "git could not commit the files of the work run: $($commit.Text)" }
   ''
 }
