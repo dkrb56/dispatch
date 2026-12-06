@@ -2,6 +2,11 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.7 (2026-12-06)
+- A card keeps its place in Working and in the Tasks list while its merge runs.
+- The Merge card has a box for a message to the worker.
+- The Stop row drops an old merge refusal, and its reason wraps inside the card.
+
 ## 0.2.6 (2026-12-06)
 - A task with some hundred files no longer fails on Windows when Dispatch commits or merges it.
 
