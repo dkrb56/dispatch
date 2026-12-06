@@ -1667,18 +1667,6 @@ async function askFolder(title: string, start?: { host: HostId; path: string | n
   return !folder || Array.isArray(folder) ? null : { host: LOCAL, folder };
 }
 
-/**
- * The folder button of a project (topbar-projects): opens its workspace, triage and the agent view,
- * as the Project button of the bar did for a chosen folder. A project that is not set up shows the
- * Setup pipeline window first; a close without Apply opens nothing. A project with a workspace
- * shows it and starts what does not run.
- */
-async function openProject(ref: ProjectRef): Promise<void> {
-  const { host, root } = ref;
-  if (!hasWorkspace(host, root) && !(await setupProject(host, root))) return;
-  await openWorkspace(host, root);
-}
-
 /** How the workspace of the project of a folder starts triage. */
 interface WorkspaceStart {
   info: ProjectRoot;
@@ -14760,7 +14748,7 @@ interface FocusColumn {
 }
 const focusColumns = new Map<string, FocusColumn>();
 
-/** The folder icon of the folder button of a project: the icon of the former Project button. */
+/** The folder icon of the folder button of a project: it opens the project folder in the file manager. */
 const FOLDER_ICON =
   '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" /></svg>';
 
@@ -14814,11 +14802,15 @@ function projectTools(ref: ProjectRef): { el: HTMLElement; oldEl: HTMLButtonElem
   setup.dataset.name = name;
   const oldEl = tool("", `The worker sessions of ${name} that Claude Code still keeps after their task ended. Dispatch ends them by itself about 10 minutes after their task ended; click to see them, what Dispatch ended, and to end one now.`, () => openStale(key));
   oldEl.classList.add("project-old");
-  const folder = tool("", `Open the workspace of ${name}: triage and the agent view. A project that is not set up shows the Setup pipeline window first.`, () => {
-    openProject(ref).catch((error) => console.error("project open failed", error));
+  const folder = tool("", `Open ${ref.root} in the file manager`, () => {
+    openPath(ref.root).catch((error) => console.error("folder open failed", error));
   });
   folder.classList.add("project-folder");
-  folder.setAttribute("aria-label", `Open the workspace of ${name}`);
+  folder.setAttribute("aria-label", `Open the folder of ${name}`);
+  if (ref.host !== LOCAL) {
+    folder.disabled = true;
+    folder.title = `The folder is on ${backendName(ref.host)}; only a folder of this PC opens from here`;
+  }
   folder.innerHTML = FOLDER_ICON;
   // The Git state window (ticket add-git-state-button-to-the-project): history, branch and uncommitted files; it changes nothing.
   const gitState = tool("Git state", `See the commit history and the uncommitted files of ${name}; the window changes nothing`, () => openGitState(ref));
