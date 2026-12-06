@@ -5857,6 +5857,9 @@ function taskList(workers: Worker[], infos: TaskInfo[], project?: ProjectTasks, 
  * 3 the rest. It uses the checks of the card frames, so the frame and the place agree.
  */
 function taskRank(task: Task): number {
+  // A merge that runs keeps the place of the card from before the merge.
+  const kept = mergeRanks.get(task.name);
+  if (kept !== undefined && mergeRunning(task)) return kept;
   const waits = taskAttentionWait(task) !== null;
   if (taskStatus(task).kind === "working" && !waits) return 0;
   if (waits) return 1;
@@ -8637,6 +8640,13 @@ function autoMergeComes(task: Task): boolean {
 const mergeStarts = new Map<string, number>();
 
 /**
+ * The place group (`taskRank`) of a task when its merge in this window started, by task name (ticket
+ * when-i-click-merge-into-main-then-card): the card keeps its place in Working and in the Tasks list
+ * while the merge runs. A click, night mode and auto-merge all store it; the end of the merge deletes it.
+ */
+const mergeRanks = new Map<string, number>();
+
+/**
  * The re-gate replies of this window (ticket auto-merge-keep-finish-order-and-re-gate), by project key
  * and task name: the base head for which Dispatch asked the work run for a new gate run, and when.
  * One reply per base commit; a restart of the window forgets them.
@@ -8789,6 +8799,8 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   const branch = task.info?.branch;
   if (!branch || busyTasks.has(task.name)) return;
   busyTasks.add(task.name);
+  // The place before the merge: a running merge no longer counts as a wait for the user.
+  mergeRanks.set(task.name, taskRank(task));
   mergeStarts.set(task.name, Date.now());
   actionErrors.delete(task.name);
   oldRefusals.delete(task.name);
@@ -8837,6 +8849,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   } finally {
     busyTasks.delete(task.name);
     mergeStarts.delete(task.name);
+    mergeRanks.delete(task.name);
     tasksShown = "";
     try {
       await refreshTasks();
