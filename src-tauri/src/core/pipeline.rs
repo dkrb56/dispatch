@@ -1741,6 +1741,8 @@ Dispatch worker script. Triage starts and resumes a worker only through this fil
   check full                    run every check of checks\full\checks (the scheduled full run) in the checkout on
                                 the base branch; refused on a task/ branch; the logs go to checks\full\<n>.log,
                                 the results to checks\full\checked
+  compacted <ticket-id>         the SessionStart hook of a work run (matcher compact) prints the instruction to read
+                                the brief, the plan, the report and the session log of the task again after a compaction
 Exit codes: 0 done, 2 refused (the reason is on stderr), 124 a measuring command stopped at its
 time limit, other: the exit code of claude or of the measuring command.
 The gate command of merge gets DISPATCH_TICKET (the ticket id) and DISPATCH_CHECKS (the path of
@@ -1775,7 +1777,7 @@ With one folder the texts name "the work folder of this project", as before. A f
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', 'compacted', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -1847,6 +1849,73 @@ function Read-Flags([string]$Name) {
   $lines
 }
 
+# The settings of a work run (ticket a-work-run-reads-its-task-files-again): the settings file $From
+# of the options with one more SessionStart hook, matcher compact. After each compaction the hook runs
+# the verb compacted of this script, and its output goes into the context of the run. The hook names
+# absolute paths of this computer, so it goes into run-settings\<ticket-id>.json, which git ignores,
+# and the shared worker-settings.json stays as it is. The exec form (args) runs the PowerShell of this
+# script without a shell, so no quoting and no Git Bash is needed. Gives the absolute path of the file.
+function Run-Settings([string]$From) {
+  $settings = [pscustomobject]@{}
+  if (Test-Path -LiteralPath $From -PathType Leaf) {
+    try { $read = [IO.File]::ReadAllText($From) | ConvertFrom-Json } catch { Refuse "$From is not valid JSON; run Setup pipeline" }
+    if ($null -ne $read) { $settings = $read }
+  }
+  $shell = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+  $script = [IO.Path]::GetFullPath($PSCommandPath)
+  $hook = [pscustomobject][ordered]@{
+    type = 'command'
+    command = $shell
+    args = [object[]]@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $script, 'compacted', $Id)
+    timeout = 60
+  }
+  $entry = [pscustomobject][ordered]@{ matcher = 'compact'; hooks = [object[]]@($hook) }
+  if ($null -eq $settings.PSObject.Properties['hooks'] -or $null -eq $settings.hooks) {
+    $settings | Add-Member -NotePropertyName hooks -NotePropertyValue ([pscustomobject]@{}) -Force
+  }
+  $start = @()
+  if ($null -ne $settings.hooks.PSObject.Properties['SessionStart']) { $start = @($settings.hooks.SessionStart | Where-Object { $null -ne $_ }) }
+  $settings.hooks | Add-Member -NotePropertyName SessionStart -NotePropertyValue ([object[]]($start + @($entry))) -Force
+  $folder = Join-Path $Reports 'run-settings'
+  if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+  $ignore = Join-Path $folder '.gitignore'
+  if (-not (Test-Path -LiteralPath $ignore)) { [IO.File]::WriteAllText($ignore, "*`n") }
+  $file = [IO.Path]::GetFullPath((Join-Path $folder "$Id.json"))
+  [IO.File]::WriteAllText($file, (ConvertTo-Json $settings -Depth 10))
+  $file
+}
+
+# The session log of the task for the verb compacted, as an absolute path, the file of DISPATCH_LOG:
+# only with Task branches and a branch file, the newest file that the task branch added in the folder
+# that the session-log pointer names, in the work folder whose record names the task, else in the
+# project folder. '' without such a file.
+function Compacted-Log {
+  if (-not (Branches-On)) { return '' }
+  $info = Read-BranchFile $Id
+  if ($null -eq $info -or -not $info.branch -or -not $info.base) { return '' }
+  $dir = $Project
+  if (Folders-On) {
+    foreach ($n in 1..4) {
+      $record = Read-Record $n
+      if ($null -ne $record -and $record.ticket -eq $Id) { $dir = Work-Folder $n; break }
+    }
+  }
+  $log = Task-Log $dir $info.base $info.branch
+  if (-not $log) { return '' }
+  Join-Path $dir ($log.Replace('/', $Sep))
+}
+
+# The instruction after a compaction of the work run: read the task files again. $Log '' leaves out
+# the clause of the session log.
+function Compacted-Text([string]$Log) {
+  $brief = Join-Path $Reports "briefs\$Id.md"
+  $plan = Join-Path $Reports "plans\$Id.md"
+  $report = Join-Path $Reports "$Id.md"
+  $files = "the brief $brief; the plan $plan, whose sections User decisions and Checks chosen hold the choices of the user; your report $report, when it exists"
+  if ($Log) { $files += "; the session log of this task $Log" }
+  "Context was compacted. This is still the work run of ticket $Id. Before you go on, read these files again with the Read tool: $files. Then go on with the first step that is not done; do not repeat a step that is done."
+}
+
 # The options of a run with the model and the effort of the task: the line of the run in
 # <ticket-id>.models (`plan <model> <effort>` or `work <model> <effort>`, `-` for no value) replaces
 # the value after --model and after --effort, or goes in front when the options file lacks it.
@@ -1854,6 +1923,11 @@ function Read-Flags([string]$Name) {
 # after --tools lacks goes at its end.
 function Run-Flags([string]$Run) {
   $lines = @(Read-Flags "$Run-flags.txt")
+  # The work run gets the settings file of its task with the hook after a compaction (Run-Settings).
+  if ($Run -eq 'work' -and $Id) {
+    $at = [Array]::IndexOf([string[]]($lines | ForEach-Object { $_.Trim() }), '--settings')
+    if ($at -ge 0 -and $at + 1 -lt $lines.Count) { $lines[$at + 1] = Run-Settings $lines[$at + 1].Trim() }
+  }
   $tools = Join-Path $Reports 'work-tools.txt'
   if ($Run -eq 'work' -and (Test-Path -LiteralPath $tools)) {
     $at = [Array]::IndexOf([string[]]($lines | ForEach-Object { $_.Trim() }), '--tools')
@@ -4305,6 +4379,16 @@ switch ($Verb) {
       $record = Read-Record
       if ($null -ne $record -and $record.pid -eq "$PID") { Remove-Item -LiteralPath (Work-Record) -Force -ErrorAction SilentlyContinue }
     }
+  }
+  'compacted' {
+    # The SessionStart hook of a work run after a compaction (ticket a-work-run-reads-its-task-files-again):
+    # Claude Code puts the plain output into the context of the run. It never refuses: an error only
+    # leaves out the line of the session log.
+    Need-Id
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+    $log = ''
+    try { $log = "$(Compacted-Log)" } catch { $log = '' }
+    [Console]::Out.WriteLine((Compacted-Text $log))
   }
   'stop' {
     Need-Id
@@ -9647,8 +9731,10 @@ fn commit_in_checkout(project: &Project, with_tasks: bool) -> Result<usize, Stri
 
 /// The folders of `.dispatch` that never go onto the branch `dispatch/tasks`: the work folders (git
 /// worktrees, with a `.git` file each), the merge lock and the gate logs, the measuring output and
-/// the logs of the check runs. `git add -f` would take them, so each is an exclude pathspec.
-const TASKS_BRANCH_OUT: [&str; 4] = ["work", "merge", "measure", "checks"];
+/// the logs of the check runs, and the settings of the work runs, which name absolute paths of this
+/// computer (ticket a-work-run-reads-its-task-files-again). `git add -f` would take them, so each is
+/// an exclude pathspec.
+const TASKS_BRANCH_OUT: [&str; 5] = ["work", "merge", "measure", "checks", "run-settings"];
 
 /// The paths under `.dispatch` that the commit on `dispatch/tasks` leaves out, from the top folder:
 /// `TASKS_BRANCH_OUT`, each line of `.dispatch/.gitignore`, and each damaged small task file (ticket
@@ -12917,7 +13003,10 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // No resume: a new session with the name of the work run and the work options.
         assert!(!resume.iter().any(|arg| arg == "--resume"), "{resume:?}");
         let settings = project.worker_settings().to_string_lossy().into_owned();
-        assert_eq!(&resume[1..], ["--bg", "--name", "t-1 [work]", "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage", "--settings", settings.as_str()]);
+        // The work run gets the settings of its task with the hook after a compaction (ticket
+        // a-work-run-reads-its-task-files-again); the plan run keeps the settings of the workers.
+        let run_settings = project.reports.join("run-settings").join("t-1.json").to_string_lossy().into_owned();
+        assert_eq!(&resume[1..], ["--bg", "--name", "t-1 [work]", "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage", "--settings", run_settings.as_str()]);
         // claude runs in the project folder, whatever the folder of the caller is.
         assert_eq!(Path::new(read(&fake.join("cwd.txt")).trim()), project.root.as_path());
 
@@ -13105,7 +13194,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         fs::remove_file(project.reports.join("work-tools.txt")).unwrap();
         assert_eq!(
             &last_call(&fake)[1..],
-            ["--bg", "--name", "t-1 [work]", "--model", "sonnet", "--effort", "medium", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent,Skill", "--disallowedTools", "AskUserQuestion,SendMessage", "--settings", settings.as_str()]
+            ["--bg", "--name", "t-1 [work]", "--model", "sonnet", "--effort", "medium", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent,Skill", "--disallowedTools", "AskUserQuestion,SendMessage", "--settings", run_settings.as_str()]
         );
         let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
         assert_eq!(code, 0, "{out}");
@@ -13143,7 +13232,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             [
                 "The user stopped this run in Dispatch and now resumes it. Go on where you stopped.", "--resume", "sess-1", "--bg", "--name", "t-1 [work]",
                 "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage",
-                "--settings", settings.as_str()
+                "--settings", run_settings.as_str()
             ]
         );
         // A task that is not stopped is not resumed.
@@ -14751,8 +14840,13 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let call = last_call(&fake);
         assert!(call[0].contains(&clone.reports.join("t-1.md").to_string_lossy().into_owned()), "{call:?}");
         let at = call.iter().position(|arg| arg == "--settings").unwrap();
-        assert_eq!(call[at + 1], clone.worker_settings().to_string_lossy(), "{call:?}");
+        let run_settings = clone.reports.join("run-settings").join("t-1.json");
+        assert_eq!(call[at + 1], run_settings.to_string_lossy(), "{call:?}");
         assert!(!call.iter().any(|arg| arg.contains(&origin)), "{call:?}");
+        let text = read(&run_settings);
+        assert!(text.contains(&serde_json::to_string(&clone.script().to_string_lossy()).unwrap()), "{text}");
+        let escaped = serde_json::to_string(&origin).unwrap();
+        assert!(!text.contains(escaped.trim_matches('"')), "{text}");
         assert_eq!(read(&fake.join("cwd.txt")).to_lowercase(), clone.root.to_string_lossy().to_lowercase());
 
         // A follow-up of a run of the other computer: no worker of that name runs here.
@@ -18002,6 +18096,113 @@ the line of t-2");
         assert_eq!(code, 0, "{out}");
         assert_eq!(current_branch(&project).as_deref(), Some("task/t-1"));
         assert_eq!(read(&pointer), "logs/t-1.md\n");
+        clean(&project);
+    }
+
+    /// The instruction of the verb compacted for the ticket `ticket`, with the clause of the session
+    /// log `log` when it is given (ticket a-work-run-reads-its-task-files-again).
+    fn compacted_text(project: &Project, ticket: &str, log: Option<&Path>) -> String {
+        let brief = project.briefs().join(format!("{ticket}.md"));
+        let plan = project.plans().join(format!("{ticket}.md"));
+        let report = project.reports.join(format!("{ticket}.md"));
+        let log = log.map(|log| format!("; the session log of this task {}", log.display())).unwrap_or_default();
+        format!(
+            "Context was compacted. This is still the work run of ticket {ticket}. Before you go on, read these files again with the Read tool: the brief {}; the plan {}, whose sections User decisions and Checks chosen hold the choices of the user; your report {}, when it exists{log}. Then go on with the first step that is not done; do not repeat a step that is done.\n",
+            brief.display(),
+            plan.display(),
+            report.display()
+        )
+    }
+
+    /// Ticket a-work-run-reads-its-task-files-again: the work run gets the settings file of its task,
+    /// the settings of the workers with a SessionStart hook for the matcher compact that runs the verb
+    /// compacted of this script; the plan run and the shared settings file stay as they were.
+    #[test]
+    fn a_work_run_gets_the_compact_hook_in_its_settings() {
+        let project = scratch("compact-settings");
+        apply(&project, &[]).unwrap();
+        write_worker_flags(&project, &choice("", ""), &choice("", ""), "2").unwrap();
+        let shared = read(&project.worker_settings());
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let call = last_call(&fake);
+        let shared_path = project.worker_settings().to_string_lossy().into_owned();
+        assert_eq!(call[call.len() - 2..], ["--settings", shared_path.as_str()]);
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let call = last_call(&fake);
+        let file = project.reports.join("run-settings").join("t-1.json");
+        let at = call.iter().position(|arg| arg == "--settings").unwrap();
+        assert_eq!(call[at + 1], file.to_string_lossy(), "{call:?}");
+        assert_eq!(read(&project.worker_settings()), shared, "the shared settings file changed");
+        assert_eq!(read(&project.reports.join("run-settings").join(".gitignore")), "*\n");
+
+        let settings: Value = serde_json::from_str(&read(&file)).unwrap();
+        assert_eq!(settings[NO_CONNECTORS_SETTING], json!(true), "{settings}");
+        assert_eq!(settings["env"][AGENTS_VARIABLE], json!("2"), "{settings}");
+        let start = settings["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(start.len(), 1, "{settings}");
+        assert_eq!(start[0]["matcher"], json!("compact"));
+        let hooks = start[0]["hooks"].as_array().unwrap();
+        assert_eq!(hooks.len(), 1, "{settings}");
+        assert_eq!(hooks[0]["type"], json!("command"));
+        assert_eq!(hooks[0]["timeout"], json!(60));
+        let command = hooks[0]["command"].as_str().unwrap();
+        assert!(Path::new(command).is_absolute() && Path::new(command).is_file(), "{command}");
+        let args: Vec<&str> = hooks[0]["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()).collect();
+        let script = project.script().to_string_lossy().into_owned();
+        assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.as_str(), "compacted", "t-1"]);
+
+        // The hook as Claude Code runs it, without a shell: the instruction without a log line.
+        let output = Command::new(command).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), compacted_text(&project, "t-1", None));
+
+        // A hook of the user in the settings of the workers stays, and a second approve writes the same file.
+        write_file(&project.worker_settings(), "{ \"disableClaudeAiConnectors\": true, \"hooks\": { \"SessionStart\": [ { \"matcher\": \"startup\", \"hooks\": [ { \"type\": \"command\", \"command\": \"echo hi\" } ] } ] } }\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let settings: Value = serde_json::from_str(&read(&file)).unwrap();
+        let start = settings["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(start.len(), 2, "{settings}");
+        assert_eq!(start[0]["matcher"], json!("startup"));
+        assert_eq!(start[1]["matcher"], json!("compact"));
+        clean(&project);
+    }
+
+    /// The verb compacted without a session-log pointer: the instruction names the brief, the plan
+    /// and the report, and has no line about a log.
+    #[test]
+    fn the_compacted_verb_without_a_session_log_names_no_log() {
+        let (project, fake, _base) = branch_project("compact-no-log");
+        plan_and_approve(&project, &fake, "t-1");
+        let (code, out) = run_script(&project, &fake, "done", &["compacted", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.replace("\r\n", "\n"), compacted_text(&project, "t-1", None));
+        assert!(!out.contains("session log"), "{out}");
+        clean(&project);
+    }
+
+    /// The verb compacted with a session-log pointer and a log that the task branch added: the
+    /// instruction names the log of the task as an absolute path, the file of DISPATCH_LOG.
+    #[test]
+    fn the_compacted_verb_names_the_session_log_of_the_task() {
+        let (project, fake, _base) = branch_project("compact-log");
+        tasks_with_logs(&project, &fake, &["t-1"], true);
+        write_file(&session_log_pointer(&project.root), "logs/t-9.md\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["compacted", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let log = project.root.join("logs").join("t-1.md");
+        assert_eq!(out.replace("\r\n", "\n"), compacted_text(&project, "t-1", Some(&log)));
+        // A ticket whose branch added no log gets no line about a log.
+        plan_and_approve(&project, &fake, "t-2");
+        write_report(&project, "t-2");
+        let (code, out) = run_script(&project, &fake, "done", &["compacted", "t-2"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(out.replace("\r\n", "\n"), compacted_text(&project, "t-2", None));
         clean(&project);
     }
 
