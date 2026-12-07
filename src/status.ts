@@ -22,7 +22,25 @@ const ACCOUNT_TITLE = "The Claude account that Claude Code is signed in with on 
 /** The label before the email in the bar. The other account texts say what they are and get no label. */
 export const ACCOUNT_LABEL = "Claude account: ";
 const CLAUDE_TITLE = "The version of Claude Code that is installed (claude --version)";
+/** The oldest Claude Code that the worker options need: the built-in compaction limit holds from 2.1.334; `--autocompact` needs 2.1.221 (ticket context-limit-for-work-runs). */
+export const CLAUDE_MIN_VERSION = "2.1.334";
+export const CLAUDE_UPDATE_COMMAND = "claude update";
 const DISPATCH_TITLE = "The version of Dispatch that runs";
+
+/** True when `version` is older than `minimum` (first three dot numbers; a suffix after `-` is ignored). A version that cannot be read gives false. */
+export function olderThan(version: string, minimum: string): boolean {
+  const read = (v: string): number[] | null => {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim().split("-")[0]);
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const a = read(version);
+  const b = read(minimum);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i];
+  }
+  return false;
+}
 const WAITING = "…";
 
 function part(text: string, title: string, missing = false): StatusPart {
@@ -75,7 +93,13 @@ export function statusParts(
           : part("Account not known", ACCOUNT_TITLE, true);
   const claude =
     info.claude.state === "found" && info.claude.version
-      ? part(`Claude Code ${info.claude.version}`, CLAUDE_TITLE)
+      ? olderThan(info.claude.version, CLAUDE_MIN_VERSION)
+        ? part(
+            `Claude Code ${info.claude.version} · needs ${CLAUDE_MIN_VERSION}`,
+            `Claude Code ${info.claude.version} is older than ${CLAUDE_MIN_VERSION}, the version that the worker options of Dispatch need. Below it, a worker can grow past its context limit. Update it with: ${CLAUDE_UPDATE_COMMAND}\n${CLAUDE_TITLE}`,
+            true,
+          )
+        : part(`Claude Code ${info.claude.version}`, CLAUDE_TITLE)
       : info.claude.state === "missing"
         ? part("Claude Code not found", CLAUDE_TITLE, true)
         : part("Claude Code, version not known", CLAUDE_TITLE);

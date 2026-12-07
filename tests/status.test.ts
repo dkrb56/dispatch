@@ -2,7 +2,7 @@
 // The address is made up; no real address stands in a test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ACCOUNT_LABEL, limitPart, type StatusInfo, type UsageInfo, statusParts, USAGE_MODEL, usageParts } from "../src/status.ts";
+import { ACCOUNT_LABEL, CLAUDE_MIN_VERSION, limitPart, olderThan, type StatusInfo, type UsageInfo, statusParts, USAGE_MODEL, usageParts } from "../src/status.ts";
 
 const EMAIL = "tester@example.com";
 
@@ -18,6 +18,21 @@ test("all three values come from the answer of status_info", () => {
   assert.deepEqual([parts.account.missing, parts.claude.missing, parts.dispatch.missing], [false, false, false]);
   // The tooltip names the source, never the value.
   assert.ok(!parts.account.title.includes(EMAIL));
+});
+
+test("an old Claude Code version warns with both versions and the update command", () => {
+  const acct: StatusInfo["account"] = { state: "signed-in", email: EMAIL };
+  const old = statusParts(info({ state: "found", version: "2.1.319" }, acct)).claude;
+  assert.equal(old.text, "Claude Code 2.1.319 · needs 2.1.334");
+  assert.equal(old.missing, true);
+  for (const s of ["2.1.319", "2.1.334", "claude update"]) assert.ok(old.title.includes(s));
+  for (const v of ["2.1.334", "2.1.400", "2.2.0", "3.0.0", "2.2.0-beta.1"]) {
+    const p = statusParts(info({ state: "found", version: v }, acct)).claude;
+    assert.equal(p.text, `Claude Code ${v}`);
+    assert.equal(p.missing, false);
+  }
+  for (const v of ["2.1.221", "2.0.999"]) assert.equal(olderThan(v, CLAUDE_MIN_VERSION), true);
+  assert.equal(olderThan("abc", CLAUDE_MIN_VERSION), false);
 });
 
 test("in the mode Use a host the Dispatch part warns when the window and the host differ", () => {
