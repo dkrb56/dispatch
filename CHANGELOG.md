@@ -2,6 +2,21 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.9 (2026-12-08)
+- The plan rules require Parts for a task with more than one piece a test can check alone.
+- The Claude Code part of the bar warns below 2.1.334.
+- After each compaction a work run gets the instruction to read its brief, plan, report and session log again.
+- A worker ends its turn while its background command runs, in the worker rules and the plan and work prompts.
+- Each run row of the task card shows its steps, repeated steps and context now beside the tokens.
+- Each task keeps the cost of its runs in a cost file, the task card shows it under the report, and each Overview card shows the total of this week.
+- A project setting "Context limit of a work run" (default 250000) puts --autocompact into work-flags.txt; approve, reply and resume use it, and a work run runs without CLAUDE_CODE_AUTO_COMPACT_WINDOW.
+- A guard in the run settings of each plan and work run refuses push, merge into the base, branch switch, git add -A/., git commit -a, the wipe commands, claude --bg/--resume, edits of the tickets file and the lines of worker-deny.txt, each with its reason; the session verbs refuse a worker run.
+- A project lists its judge paths in .dispatch/judge-paths.txt (plus checks.txt, merge-gate.txt, the list and the gate command file); a plan that names one is held for the click, the section gets the rule line, and night mode and auto-merge go through task_auto_merge, which refuses a branch or a .dispatch judge file that changed and names the file.
+- A work run gets a PreToolUse hook (verb repeat of the worker script) that refuses the 5th byte-identical Bash command of a session within 10 minutes with exit 2 and a message to end the turn; an Edit or a Write starts the count again; the plan run has no such hook.
+- The section Background workers is half of its size (default 13430 -> 6695 bytes, every switch on 23116 -> 10579); a test pins the size.
+- The worker script tells a change of another running work run (written at or after its start) from a change of the user and refuses approve with 'a work run of this project runs (task <id>)'; the page keeps such an approval queued (click, queued start, night/auto/plain starts) until that run has ended, and the card names the run with no commit advice.
+- The judge line of the section Background workers adds that a plan which changes a judge path names under Acceptance a run that shows the changed check still fails on the fault it guards, and the report shows that run; the judge rule test asserts the sentence.
+
 ## 0.2.8 (2026-12-07)
 - The folder button opens the project folder in the file manager.
 
