@@ -631,6 +631,11 @@ function permissionWaits(task: PhoneTask): boolean {
   return reportWaits(task) && task.info?.header?.needs === "permission" && (task.info?.questions.length ?? 0) === 0;
 }
 
+function emptyDecisionWaits(task: PhoneTask): boolean {
+  const needs = task.info?.header?.needs;
+  return reportWaits(task) && needs !== "permission" && needs !== "merge" && (task.info?.questions.length ?? 0) === 0;
+}
+
 function awayRun(task: PhoneTask): boolean {
   const info = task.info;
   if (!info?.elsewhere || task.workers.length > 0) return false;
@@ -731,7 +736,7 @@ function unverifiedStatus(missing: readonly string[]): string {
 export function phoneStatus(task: PhoneTask, merging?: string | null): { kind: StatusKind; text: string } {
   if (approvalQueued(task)) return { kind: "done", text: "approved · starts when the project is free" };
   if (planReady(task)) return { kind: "waits", text: "plan ready · waits for you" };
-  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : "has a question for you" };
+  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : emptyDecisionWaits(task) ? "waits for you · asks no question" : "has a question for you" };
   const worker = live(task);
   if (worker) {
     const run = workerRun(task, worker);

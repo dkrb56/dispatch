@@ -5875,6 +5875,12 @@ function permissionWaits(task: Task): boolean {
   return reportWaits(task) && task.info?.header?.needs === "permission" && openQuestions(task).length === 0;
 }
 
+/** Whether a task waits but asks nothing: the report needs a decision, holds no question, and is no permission, merge wait or repeat. */
+function emptyDecisionWaits(task: Task): boolean {
+  const needs = task.info?.header?.needs;
+  return reportWaits(task) && needs !== "permission" && needs !== "merge" && openQuestions(task).length === 0 && !repeatedQuestionsOf(task);
+}
+
 /** Groups the workers and the tasks of the reports folder by name. The workers keep their order. */
 function taskList(workers: Worker[], infos: TaskInfo[], project?: ProjectTasks, sort = true): Task[] {
   const tasks = new Map<string, Task>();
@@ -8273,6 +8279,44 @@ function permissionCard(task: Task): HTMLElement {
   return card;
 }
 
+/** The card of a report that needs a decision but asks no question: Continue, or Stop with a second click. */
+function emptyDecisionCard(task: Task): HTMLElement {
+  const card = document.createElement("div");
+  card.className = "task-card";
+  const title = document.createElement("div");
+  title.className = "card-title";
+  title.textContent = "The worker waits and asks nothing";
+  const text = document.createElement("div");
+  text.className = "card-question";
+  text.textContent = "The report needs a decision but has no question. Read the report, then continue or stop.";
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const button = document.createElement("button");
+  button.className = "primary";
+  button.textContent = "Continue";
+  button.title = "Tell the worker to go on";
+  button.disabled = busyTasks.has(task.name);
+  button.addEventListener("click", () => {
+    permissionStopArmed.delete(task.name);
+    const modified = task.info?.report?.modified ?? 0;
+    const line = `Continue for ${task.name} sent in Dispatch: the report needed a decision and asked no question.`;
+    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue", line).then((result) => {
+      if (result) renderChats();
+    });
+  });
+  actions.append(button);
+  const armed = permissionStopControls(
+    task,
+    actions,
+    `Task ${task.name} stopped in Dispatch: the worker waited with no question and the user stopped the task. The task is ended until the user clicks Resume.`,
+  );
+  card.append(title, text, actions);
+  if (armed) card.append(armed);
+  const error = actionError(task);
+  if (error) card.append(error);
+  return card;
+}
+
 /** The countdown line of a prompt card, from the milliseconds until Claude Code refuses the request. */
 function promptCountdownLine(msLeft: number): string {
   return msLeft > 0 ? `Claude Code refuses it by itself in ${countdownText(msLeft)}` : "Claude Code refuses it now";
@@ -9767,7 +9811,7 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (night) return { kind: "waits", text: `plan ready · waits for you · ${night.why}` };
   if (planReady(task)) return { kind: "waits", text: "plan ready · waits for you" };
   if (repeatedQuestionsOf(task)) return { kind: "waits", text: "left your answered question in its report" };
-  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : "has a question for you" };
+  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : emptyDecisionWaits(task) ? "waits for you · asks no question" : "has a question for you" };
   // A wait for other tasks waits for nobody here; a wait that cannot end waits for the user (ticket a-task-that-waits-for-the-merge-of).
   const mergeWait = mergeWaitOf(task);
   if (mergeWait) return { kind: mergeWait.kind === "problem" ? "waits" : "done", text: mergeWaitShort(mergeWait) };
@@ -13018,6 +13062,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   else if (questions.length > 0) made.append(questionCard(task, questions));
   else if (permissionWaits(task)) made.append(permissionCard(task));
   else if (mergeWait) made.append(mergeWaitCard(task, mergeWait));
+  else if (emptyDecisionWaits(task)) made.append(emptyDecisionCard(task));
   // The checks picked after the work run (ticket test-picker-an-agent-picks-the-checks): the pick card
   // while no question waits; the Merge card holds the picks until they ran.
   const picks = taskPickState(task);

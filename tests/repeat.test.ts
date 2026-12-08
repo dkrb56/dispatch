@@ -153,6 +153,31 @@ test("the Help says that a task that needs a permission can be stopped", () => {
   assert.match(line, /<b>Stop now<\/b>/);
 });
 
+test("a report that needs a decision but asks no question gets a card with Continue and Stop", () => {
+  const card = mainFunction("emptyDecisionCard");
+  assert.ok(card.includes('"Continue"'));
+  assert.ok(card.includes("permissionStopControls(\n    task,\n    actions,") || card.includes("permissionStopControls(task, actions,"));
+  assert.ok(!card.includes("task_stop"));
+  assert.ok(card.indexOf("permissionStopArmed.delete(task.name)") < card.indexOf("replyOrQueue("), "Continue clears the armed click first");
+  const waits = mainFunction("emptyDecisionWaits");
+  for (const text of ["openQuestions(task)", '"permission"', '"merge"']) assert.ok(waits.includes(text), text);
+  const element = mainFunction("taskElement");
+  const calls = ["repeatCard(", "confirmCard(", "questionCard(", "permissionCard(", "mergeWaitCard(", "emptyDecisionCard("].map((call) => element.indexOf(call));
+  assert.ok(calls.every((at) => at >= 0), "every card is called");
+  assert.ok(calls.every((at, index) => index === 0 || at > calls[index - 1]), "the cards keep their order");
+  for (const call of ["confirmCard(", "questionCard(", "permissionCard(", "mergeWaitCard(", "emptyDecisionCard("]) {
+    const line = element.split("\n").find((text) => text.includes(call)) ?? "";
+    assert.match(line, /else if/, call);
+  }
+  assert.ok(mainFunction("taskStatus").includes("waits for you · asks no question"));
+});
+
+test("the Help names Continue and Stop for a worker that waits and asks no question", () => {
+  const line = HTML.split("\n").find((text) => text.includes("waits but asks no question")) ?? "";
+  assert.match(line, /<b>Continue<\/b>/);
+  assert.match(line, /<b>Stop<\/b>/);
+});
+
 test("the plan card has a Cancel with a confirm that stops the task", () => {
   const card = mainFunction("planCard");
   for (const text of ['"Cancel"', '"Cancel now"', '"Keep the plan"', "planReady(task)", "planCancelArmed"]) assert.ok(card.includes(text), text);
