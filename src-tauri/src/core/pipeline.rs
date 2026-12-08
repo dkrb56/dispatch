@@ -1814,6 +1814,8 @@ Dispatch worker script. Triage starts and resumes a worker only through this fil
                                 the brief, the plan, the report and the session log of the task again after a compaction
   guard <ticket-id> [<n>]       the PreToolUse hook of a plan run and a work run: reads the call as JSON on stdin and
                                 refuses a call that breaks a worker rule, with the reason; <n> is a line of worker-deny.txt
+  repeat <ticket-id>            the PreToolUse hook of a work run for Bash, Edit and Write: refuses the same Bash command
+                                the 5th time in 10 minutes (exit 2, the reason on stderr); an Edit or a Write starts the count again
 Plan, approve, reply, resume and stop refuse a caller with DISPATCH_WORKER: the run settings of a worker set it.
 Exit codes: 0 done, 2 refused (the reason is on stderr), 124 a measuring command stopped at its
 time limit, other: the exit code of claude or of the measuring command.
@@ -1849,7 +1851,7 @@ With one folder the texts name "the work folder of this project", as before. A f
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', 'compacted', 'guard', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', 'compacted', 'guard', 'repeat', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -1931,7 +1933,8 @@ function Read-Flags([string]$Name) {
 # worker rules, and for the work run ($Run work) one more SessionStart hook, matcher compact. After each
 # compaction that hook runs the verb compacted of this script, and its output goes into the context of
 # the run. The guard is the variable DISPATCH_WORKER (the ticket id; the verbs that start or stop a run
-# refuse a caller with it) and the PreToolUse hooks of Guard-Hooks after the hooks of the user. The hooks
+# refuse a caller with it) and the PreToolUse hooks of Guard-Hooks after the hooks of the user; the work
+# run also gets the hook of Repeat-Entry after them (ticket a-guard-refuses-a-status-command-that-a). The hooks
 # name absolute paths of this computer, so they go into run-settings\<ticket-id>.json (the plan run:
 # <ticket-id>.plan.json), which git ignores, and the shared worker-settings.json stays as it is. The exec
 # form (args) runs the PowerShell of this script without a shell, so no quoting and no Git Bash is
@@ -1961,7 +1964,9 @@ function Run-Settings([string]$From, [string]$Run) {
   }
   $pre = @()
   if ($null -ne $settings.hooks.PSObject.Properties['PreToolUse']) { $pre = @($settings.hooks.PreToolUse | Where-Object { $null -ne $_ }) }
-  $settings.hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue ([object[]]($pre + @(Guard-Hooks $shell $script))) -Force
+  $guards = @(Guard-Hooks $shell $script)
+  if ($Run -eq 'work') { $guards += Repeat-Entry $shell $script }
+  $settings.hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue ([object[]]($pre + $guards)) -Force
   # The variables of the run keep those of the settings file (the agent limit).
   if ($null -eq $settings.PSObject.Properties['env'] -or $settings.env -isnot [pscustomobject]) {
     $settings | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) -Force
@@ -2381,6 +2386,62 @@ function Compacted-Text([string]$Log) {
   $files = "the brief $brief; the plan $plan, whose sections User decisions and Checks chosen hold the choices of the user; your report $report, when it exists"
   if ($Log) { $files += "; the session log of this task $Log" }
   "Context was compacted. This is still the work run of ticket $Id. Before you go on, read these files again with the Read tool: $files. Then go on with the first step that is not done; do not repeat a step that is done."
+}
+
+# The guard against a repeated status command (ticket a-guard-refuses-a-status-command-that-a): the
+# PreToolUse hook of a work run for Bash, Edit and Write runs the verb repeat. It keeps the Bash calls of
+# the session in run-settings\<ticket-id>.repeat.json (session: the session id; calls: at, the time in
+# Unix ms, and command, the text). A Bash command whose byte-identical text the session ran
+# $RepeatLimit - 1 times in the last $RepeatWindow seconds is refused; a refused call is not stored. An
+# Edit or a Write empties the list, so a build after an edit always runs. Another session id starts an
+# empty list.
+$script:RepeatLimit = 5
+$script:RepeatWindow = 600
+function Repeat-File {
+  Join-Path (Join-Path $Reports 'run-settings') "$Id.repeat.json"
+}
+
+# One PreToolUse entry for the verb repeat, in the exec form of the guard hooks.
+function Repeat-Entry([string]$Shell, [string]$Script) {
+  $hook = [pscustomobject][ordered]@{
+    type = 'command'
+    command = $Shell
+    args = [object[]]@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $Script, 'repeat', $Id)
+    timeout = 30
+  }
+  [pscustomobject][ordered]@{ matcher = 'Bash|Edit|Write'; hooks = [object[]]@($hook) }
+}
+
+# The reason why the verb repeat refuses the call $Call (the JSON of the hook), or '' when it passes.
+# Writes the list of the session after a call that passes.
+function Repeat-Reason($Call) {
+  $file = Repeat-File
+  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $session = "$($Call.session_id)"
+  $calls = @()
+  if (Test-Path -LiteralPath $file -PathType Leaf) {
+    $saved = $null
+    try { $saved = [IO.File]::ReadAllText($file) | ConvertFrom-Json } catch { $saved = $null }
+    if ($null -ne $saved -and [string]::Equals("$($saved.session)", $session, [StringComparison]::Ordinal)) {
+      $calls = @($saved.calls | Where-Object { $null -ne $_ })
+    }
+  }
+  if ("$($Call.tool_name)" -ceq 'Bash') {
+    $command = "$($Call.tool_input.command)"
+    $calls = @($calls | Where-Object { $now - [long]$_.at -lt $RepeatWindow * 1000 })
+    $same = @($calls | Where-Object { [string]::Equals("$($_.command)", $command, [StringComparison]::Ordinal) }).Count
+    if ($same -ge $RepeatLimit - 1) {
+      return "you ran this same command $same times in the last $($RepeatWindow / 60) minutes. Do not poll, and never repeat a status command. End your turn now: the notification of your background command starts you again. Without a background command, change something first or write your report."
+    }
+    $calls += [pscustomobject][ordered]@{ at = $now; command = $command }
+  } else {
+    $calls = @()
+  }
+  $folder = Split-Path -Parent $file
+  if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+  $state = [pscustomobject][ordered]@{ session = $session; calls = [object[]]$calls }
+  [IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject $state -Depth 5 -Compress))
+  ''
 }
 
 # The options of a run with the model and the effort of the task: the line of the run in
@@ -4888,6 +4949,24 @@ switch ($Verb) {
     } catch {
       [Console]::Error.WriteLine("guard: $($_.Exception.Message); the call passes")
     }
+    exit 0
+  }
+  'repeat' {
+    # The PreToolUse hook of a work run against a repeated status command (ticket
+    # a-guard-refuses-a-status-command-that-a): the call as JSON on stdin. A refusal exits 2 with the
+    # reason on stderr, and Claude Code gives it to the worker. An error lets the call pass.
+    $why = ''
+    try {
+      if ($Id) {
+        $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding $false))
+        $call = $reader.ReadToEnd() | ConvertFrom-Json
+        $why = Repeat-Reason $call
+      }
+    } catch {
+      [Console]::Error.WriteLine("repeat: $($_.Exception.Message); the call passes")
+      exit 0
+    }
+    if ($why) { Refuse $why }
     exit 0
   }
   'stop' {
@@ -19023,7 +19102,7 @@ the line of t-2");
         assert_eq!(settings["env"][AGENTS_VARIABLE], json!("2"), "{settings}");
         // The guard: the variable of a worker run and the hooks of the git, claude and tickets rules.
         assert_eq!(settings["env"]["DISPATCH_WORKER"], json!("t-1"), "{settings}");
-        let guard: Vec<&str> = settings["hooks"]["PreToolUse"].as_array().unwrap().iter().flat_map(|entry| entry["hooks"].as_array().unwrap()).map(|hook| hook["if"].as_str().unwrap()).collect();
+        let guard: Vec<&str> = settings["hooks"]["PreToolUse"].as_array().unwrap().iter().flat_map(|entry| entry["hooks"].as_array().unwrap()).filter_map(|hook| hook["if"].as_str()).collect();
         let tickets = format!("{}/tickets.jsonl", rule_form(&project.reports.to_string_lossy().replace('\\', "/")).unwrap());
         assert_eq!(guard, ["Bash(git *)", "Bash(claude *)", &format!("Edit({tickets})"), &format!("Write({tickets})")], "{settings}");
         let start = settings["hooks"]["SessionStart"].as_array().unwrap();
@@ -19087,6 +19166,93 @@ the line of t-2");
         let (code, out) = run_script(&project, &fake, "done", &["compacted", "t-2"]);
         assert_eq!(code, 0, "{out}");
         assert_eq!(out.replace("\r\n", "\n"), compacted_text(&project, "t-2", None));
+        clean(&project);
+    }
+
+    /// Ticket a-guard-refuses-a-status-command-that-a: the work run gets one more PreToolUse hook, the
+    /// verb repeat for Bash, Edit and Write; the plan run does not. Run as Claude Code runs it (exec
+    /// form, the call as JSON on stdin), it refuses the 5th byte-identical Bash command of a session in
+    /// 10 minutes with exit 2 and the reason on stderr. An Edit or a Write starts the count again; calls
+    /// older than 10 minutes, another command and another session do not count.
+    #[test]
+    fn the_guard_refuses_the_fifth_same_command_of_a_work_run() {
+        use std::io::Write;
+        let (project, settings) = guard_project("repeat-guard", "");
+        let entries = settings["hooks"]["PreToolUse"].as_array().unwrap();
+        let entry = entries.last().unwrap();
+        assert_eq!(entry["matcher"], json!("Bash|Edit|Write"), "{settings}");
+        let hooks = entry["hooks"].as_array().unwrap();
+        assert_eq!(hooks.len(), 1, "{settings}");
+        assert_eq!(hooks[0]["type"], json!("command"));
+        assert_eq!(hooks[0]["timeout"], json!(30));
+        assert!(hooks[0].get("if").is_none(), "{settings}");
+        let command = hooks[0]["command"].as_str().unwrap().to_string();
+        assert!(Path::new(&command).is_absolute() && Path::new(&command).is_file(), "{command}");
+        let args: Vec<String> = hooks[0]["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
+        let script = project.script().to_string_lossy().into_owned();
+        assert_eq!(args, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.as_str(), "repeat", "t-1"]);
+        // The plan run has no hook of the verb repeat.
+        let plan: Value = serde_json::from_str(&read(&project.reports.join("run-settings").join("t-1.plan.json"))).unwrap();
+        let plan_args: Vec<&Value> = plan["hooks"]["PreToolUse"].as_array().unwrap().iter().flat_map(|entry| entry["hooks"].as_array().unwrap()).flat_map(|hook| hook["args"].as_array().unwrap()).collect();
+        assert!(!plan_args.contains(&&json!("repeat")), "{plan}");
+
+        // One hook call: the exit code and stderr.
+        let hook = |call: &Value| -> (i32, String) {
+            let mut child = Command::new(&command).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(call.to_string().as_bytes()).unwrap();
+            let output = child.wait_with_output().unwrap();
+            (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stderr).to_string())
+        };
+        let bash = |session: &str, text: &str| json!({ "session_id": session, "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": text }, "cwd": project.root.to_string_lossy() });
+        let poll = "sleep 30; tail -n 5 build.log; date -u +%H:%M:%S";
+        let passes = |call: &Value| {
+            let (code, err) = hook(call);
+            assert_eq!(code, 0, "{call}: {err}");
+            assert!(err.trim().is_empty(), "{call}: {err}");
+        };
+        let refused = |call: &Value| {
+            let (code, err) = hook(call);
+            assert_eq!(code, 2, "{call}: {err}");
+            assert!(err.contains("refused: you ran this same command 4 times in the last 10 minutes."), "{err}");
+            assert!(err.contains("End your turn now: the notification of your background command starts you again."), "{err}");
+        };
+
+        // Calls 1 to 4 pass, call 5 is refused; another command and another session are not.
+        for _ in 0..4 {
+            passes(&bash("s-1", poll));
+        }
+        refused(&bash("s-1", poll));
+        passes(&bash("s-1", "cargo build"));
+        passes(&bash("s-1", &format!("{poll} ")));
+        refused(&bash("s-1", poll));
+        passes(&bash("s-2", poll));
+
+        // An Edit or a Write starts the count again: the same command after it passes 4 times.
+        for _ in 0..3 {
+            passes(&bash("s-2", poll));
+        }
+        passes(&json!({ "session_id": "s-2", "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": { "file_path": "src/a.rs", "old_string": "a", "new_string": "b" } }));
+        for _ in 0..4 {
+            passes(&bash("s-2", poll));
+        }
+        refused(&bash("s-2", poll));
+        passes(&json!({ "session_id": "s-2", "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": { "file_path": "src/b.rs", "content": "x" } }));
+        passes(&bash("s-2", poll));
+
+        // Calls older than 10 minutes do not count; 4 calls inside the window do.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let state = project.reports.join("run-settings").join("t-1.repeat.json");
+        let old = |minutes: u64| json!({ "session": "s-3", "calls": (0..4).map(|n| json!({ "at": now - minutes * 60_000 - n, "command": poll })).collect::<Vec<_>>() });
+        write_file(&state, &old(11).to_string()).unwrap();
+        passes(&bash("s-3", poll));
+        write_file(&state, &old(9).to_string()).unwrap();
+        refused(&bash("s-3", poll));
+
+        // A call that is no JSON passes.
+        let mut child = Command::new(&command).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"no json").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
         clean(&project);
     }
 
@@ -19461,7 +19627,8 @@ the line of t-2");
             assert_eq!(settings["env"], json!({ "A": "1", "DISPATCH_WORKER": "t-1" }), "{settings}");
             assert_eq!(settings["hooks"].get("SessionStart").is_some(), compact, "{settings}");
             let entries = settings["hooks"]["PreToolUse"].as_array().unwrap();
-            assert_eq!(entries.len(), expected.len() + 1, "{settings}");
+            // The work run also has the hook of the verb repeat at the end (ticket a-guard-refuses-a-status-command-that-a).
+            assert_eq!(entries.len(), expected.len() + 1 + usize::from(compact), "{settings}");
             assert_eq!(entries[0], json!({ "matcher": "Bash", "hooks": [ { "type": "command", "command": "echo hi" } ] }), "the hook of the user comes first");
             for (entry, (matcher, rules, line)) in entries[1..].iter().zip(&expected) {
                 assert_eq!(entry["matcher"], json!(matcher), "{entry}");
