@@ -101,6 +101,13 @@ pub struct RunUsage {
     pub run: String,
     pub session: String,
     pub models: Vec<ModelUsage>,
+    /// The steps of the run (ticket cost-of-a-run-on-the-task-card): the replies of its main
+    /// transcript, each message id once.
+    pub steps: u64,
+    /// The steps with a Bash command whose text an earlier step of the same session ran.
+    pub repeats: u64,
+    /// The context now: input, cache write and cache read tokens of the last main reply.
+    pub context: u64,
 }
 
 /// One Bash command of a task with its result, from the transcripts (ticket task-evidence).
@@ -367,6 +374,10 @@ struct BashUse {
     id: String,
     command: String,
     time: Option<String>,
+    /// The message id of the line (ticket cost-of-a-run-on-the-task-card): a repeat counts per step.
+    message: Option<String>,
+    /// The line is an agent line in the transcript of its session (`isSidechain`).
+    sidechain: bool,
 }
 
 /// The result of a Bash call: its exit code and the last lines of its text.
@@ -502,7 +513,7 @@ fn read_transcript_line(line: &str, read: &mut Transcript) {
             for part in parts.iter().filter(|part| text_of(part, "type").as_deref() == Some("tool_use") && text_of(part, "name").as_deref() == Some("Bash")) {
                 let command = part.get("input").and_then(|input| text_of(input, "command"));
                 if let (Some(id), Some(command)) = (text_of(part, "id"), command) {
-                    read.uses.push(BashUse { id, command, time: entry.timestamp.clone() });
+                    read.uses.push(BashUse { id, command, time: entry.timestamp.clone(), message: message.id.clone(), sidechain: entry.is_sidechain });
                 }
             }
             if let (Some(id), Some(usage)) = (message.id, message.usage) {
@@ -665,6 +676,13 @@ pub fn token_usage(projects: &Path, sessions: &[String]) -> Vec<ModelUsage> {
 /// only its own, and the sum of the runs equals the total of the task. The agents of a session count
 /// for its run. A session without a transcript on this computer, or with an id that is no session
 /// id, gives no entry.
+///
+/// The steps, repeats and context of a run (ticket cost-of-a-run-on-the-task-card) come from the
+/// main transcripts of its session only, not from its agents. A step is a reply with its own message
+/// id, counted once per session: a resumed copy counts the steps that it copied too, because they are
+/// in its context. A repeat is a step with a Bash command whose trimmed text an earlier step of the
+/// session ran; a tool call id counts once. The context is that of the last main reply of the newest
+/// transcript of the session.
 pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsage> {
     let mut seen = std::collections::HashSet::new();
     let mut list = Vec::new();
@@ -676,9 +694,31 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
         if files.is_empty() {
             continue;
         }
+        let mains = find_transcripts(projects, session);
+        let (mut steps, mut tools, mut commands, mut repeats) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
+        let mut context = 0;
         let mut sums: std::collections::BTreeMap<String, ModelUsage> = std::collections::BTreeMap::new();
         for file in files {
-            for reply in transcript_of(&file).replies {
+            let transcript = transcript_of(&file);
+            if mains.contains(&file) {
+                for reply in transcript.replies.iter().filter(|reply| !reply.sidechain) {
+                    steps.insert(reply.id.clone());
+                    if mains.first() == Some(&file) {
+                        context = reply.input + reply.cache_write + reply.cache_read;
+                    }
+                }
+                for bash in transcript.uses.iter().filter(|bash| !bash.sidechain) {
+                    if !tools.insert(bash.id.clone()) {
+                        continue;
+                    }
+                    let command = bash.command.trim().to_string();
+                    if let (true, Some(message)) = (commands.contains(&command), bash.message.as_ref()) {
+                        repeats.insert(message.clone());
+                    }
+                    commands.insert(command);
+                }
+            }
+            for reply in transcript.replies {
                 if !seen.insert(reply.id.clone()) {
                     continue;
                 }
@@ -690,7 +730,14 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
                 sum.output += reply.output;
             }
         }
-        list.push(RunUsage { run: run.clone(), session: session.clone(), models: sums.into_values().collect() });
+        list.push(RunUsage {
+            run: run.clone(),
+            session: session.clone(),
+            models: sums.into_values().collect(),
+            steps: steps.len() as u64,
+            repeats: repeats.len() as u64,
+            context,
+        });
     }
     list
 }
@@ -956,8 +1003,9 @@ mod tests {
         assert_eq!(
             usage,
             [
-                RunUsage { run: "plan".into(), session: plan.into(), models: vec![fable(1, 10, 100, 5), haiku(3, 30, 300, 7)] },
-                RunUsage { run: "work".into(), session: work.into(), models: vec![haiku(4, 40, 400, 8), opus(2, 20, 200, 6)] },
+                RunUsage { run: "plan".into(), session: plan.into(), models: vec![fable(1, 10, 100, 5), haiku(3, 30, 300, 7)], steps: 1, repeats: 0, context: 111 },
+                // The copy counts the copied step too: it is in its context.
+                RunUsage { run: "work".into(), session: work.into(), models: vec![haiku(4, 40, 400, 8), opus(2, 20, 200, 6)], steps: 2, repeats: 0, context: 222 },
             ]
         );
 
@@ -974,6 +1022,88 @@ mod tests {
         assert_eq!(sums.into_values().collect::<Vec<_>>(), token_usage(&projects, &sessions));
         assert!(run_token_usage(&projects, &[]).is_empty());
         fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// An assistant line of a reply with Bash calls `(tool call id, command)` and a usage whose
+    /// context is `context` (all cache read).
+    fn bash_line(id: &str, calls: &[(&str, &str)], context: u64, sidechain: bool) -> String {
+        let parts: Vec<Value> = calls.iter().map(|(tool, command)| serde_json::json!({"type": "tool_use", "id": tool, "name": "Bash", "input": {"command": command}})).collect();
+        serde_json::json!({"type": "assistant", "isSidechain": sidechain, "timestamp": "t", "message": {"id": id, "model": "claude-opus-5-5", "content": parts, "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": context, "output_tokens": 1}}}).to_string()
+    }
+
+    /// The run, steps, repeats and context of each run.
+    fn counts_of(usage: &[RunUsage]) -> Vec<(String, u64, u64, u64)> {
+        usage.iter().map(|run| (run.run.clone(), run.steps, run.repeats, run.context)).collect()
+    }
+
+    #[test]
+    fn run_counts_steps_context_and_repeats() {
+        let projects = scratch_projects("counts");
+        let folder = projects.join("D--project");
+        let (plan, work) = ("66666666-0000-0000-0000-00000000000a", "66666666-0000-0000-0000-00000000000b");
+        let p1 = bash_line("msg_p1", &[("toolu_p1", "git status")], 100, false);
+        let p2 = bash_line("msg_p2", &[("toolu_p2", " git diff ")], 200, false);
+        fs::write(folder.join(format!("{plan}.jsonl")), format!("{p1}\n{p2}\n")).unwrap();
+        let lines = [
+            // The work run is a copy of the plan session: it repeats the plan lines and tool ids.
+            p1.clone(),
+            p2.clone(),
+            // One reply on two lines: a text, then a Bash call that the copied part ran.
+            reply_line("msg_w1", "claude-opus-5-5", 0, 0, 300, 1),
+            bash_line("msg_w1", &[("toolu_w1", "git status")], 300, false),
+            bash_line("msg_w2", &[("toolu_w2", "cargo test")], 400, false),
+            // Two repeats in one reply count as one repeated step.
+            bash_line("msg_w3", &[("toolu_w3", "git diff"), ("toolu_w4", "git status")], 500, false),
+            // An agent line in the session transcript is no step and no repeat.
+            bash_line("msg_s1", &[("toolu_s1", "cargo test")], 9000, true),
+        ];
+        fs::write(folder.join(format!("{work}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let agents = folder.join(work).join("subagents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("agent-a.jsonl"), format!("{}\n", bash_line("msg_a1", &[("toolu_a1", "cargo test")], 7000, false))).unwrap();
+
+        let runs = [("plan".to_string(), plan.to_string()), ("work".to_string(), work.to_string())];
+        let usage = run_token_usage(&projects, &runs);
+        assert_eq!(counts_of(&usage), [("plan".to_string(), 2, 0, 200), ("work".to_string(), 5, 2, 500)]);
+        // The tokens still count the agent and the agent line once each.
+        assert_eq!(usage[1].models.iter().map(|model| model.cache_read).sum::<u64>(), 300 + 400 + 500 + 9000 + 7000);
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[test]
+    fn run_counts_grow_with_the_transcript() {
+        let projects = scratch_projects("grow");
+        let work = "77777777-0000-0000-0000-00000000000b";
+        let path = projects.join("D--project").join(format!("{work}.jsonl"));
+        fs::write(&path, format!("{}\n", bash_line("msg_1", &[("toolu_1", "git status")], 100, false))).unwrap();
+        let runs = [("work".to_string(), work.to_string())];
+        assert_eq!(counts_of(&run_token_usage(&projects, &runs)), [("work".to_string(), 1, 0, 100)]);
+
+        // The run goes on: the next poll reads the new step, which repeats the command.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", bash_line("msg_2", &[("toolu_2", "git status")], 250, false)).unwrap();
+        drop(file);
+        assert_eq!(counts_of(&run_token_usage(&projects, &runs)), [("work".to_string(), 2, 1, 250)]);
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// The counts of the runs of a real task (ticket cost-of-a-run-on-the-task-card):
+    /// `RUN_COST_SESSION_FILE` is the `.session` file of the task, `RUN_COST_PROJECTS` the folder of
+    /// the transcripts (default `.claude/projects` in the home folder). The Starminer task
+    /// space-junk-for-the-basic-training has a run with 1237 steps and about 700 repeats.
+    #[test]
+    #[ignore]
+    fn run_cost_of_a_real_task() {
+        let session_file = PathBuf::from(std::env::var_os("RUN_COST_SESSION_FILE").expect("RUN_COST_SESSION_FILE"));
+        let projects = std::env::var_os("RUN_COST_PROJECTS").map(PathBuf::from).or_else(crate::core::pipeline::claude_projects_dir).expect("no projects folder");
+        let runs = crate::core::pipeline::read_session_runs(&session_file);
+        let usage = run_token_usage(&projects, &runs);
+        for run in &usage {
+            let tokens: u64 = run.models.iter().map(|model| model.input + model.cache_write + model.cache_read + model.output).sum();
+            println!("{} {} steps {} repeated {} context {} tokens {}", run.run, run.session, run.steps, run.repeats, run.context, tokens);
+        }
+        assert!(usage.iter().any(|run| run.steps == 1237 && (650..=750).contains(&run.repeats)), "no run with 1237 steps and 650 to 750 repeats");
     }
 
     /// An assistant line with one text part.

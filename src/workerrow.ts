@@ -53,6 +53,29 @@ export function runCostText(models: RunModelUsage[] | undefined): string {
 }
 
 /**
+ * The steps part of a run row (ticket cost-of-a-run-on-the-task-card): the steps of the run, the
+ * steps that repeat an earlier command, and the context now, as "1,237 steps (697 repeated) ·
+ * 137.5k context". Empty without steps (an older host sends none).
+ */
+export function runStepsText(steps: number | undefined, repeats: number | undefined, context: number | undefined): string {
+  if (!steps) return "";
+  const parts = [`${steps.toLocaleString("en-US")} ${steps === 1 ? "step" : "steps"} (${(repeats ?? 0).toLocaleString("en-US")} repeated)`];
+  if (context) parts.push(`${tokenText(context)} context`);
+  return parts.join(" · ");
+}
+
+/** The tooltip lines of a run row for its steps, repeats and context, with the exact numbers. Empty without steps. */
+export function runStepsTitle(steps: number | undefined, repeats: number | undefined, context: number | undefined): string {
+  if (!steps) return "";
+  const exact = (count: number) => count.toLocaleString("en-US");
+  return [
+    `Steps: ${exact(steps)} replies in the conversation of this run, each counted once; its agents do not count.`,
+    `Repeated: ${exact(repeats ?? 0)} steps ran a command that an earlier step of this run already ran.`,
+    `Context now: ${exact(context ?? 0)} tokens in the last reply.`,
+  ].join("\n");
+}
+
+/**
  * The tokens of one reply for the total of the Map: its context (input, cache write, cache read) plus
  * its output. A reply with an id counts once: `seen` holds the ids that came; a known id gives 0.
  * A reply without an id always counts.

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { agentsText, fileRowTitle, reportChip, rowParts, runChip, runCostText, runModelText, runTokensText, replyTokens, runTokensTitle, stepRows, tokenText } from "../src/workerrow.ts";
+import { agentsText, fileRowTitle, reportChip, rowParts, runChip, runCostText, runModelText, runStepsText, runStepsTitle, runTokensText, replyTokens, runTokensTitle, stepRows, tokenText } from "../src/workerrow.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const HTML = read("../index.html");
@@ -166,6 +166,28 @@ test("the second line of a run row: the cards of the screenshot of the ticket", 
   assert.equal(runCostText([]), "");
 });
 
+// Ticket cost-of-a-run-on-the-task-card: the steps, the repeated steps and the context now.
+test("the steps of a run: the count, the repeated ones and the context now", () => {
+  // The Starminer run space-junk-for-the-basic-training.
+  assert.equal(runStepsText(1237, 697, 137_537), "1,237 steps (697 repeated) · 137.5k context");
+  assert.equal(runStepsText(1, 0, 950), "1 step (0 repeated) · 950 context");
+  assert.equal(runStepsText(15, undefined, 0), "15 steps (0 repeated)");
+  // An older host sends no counts; a run without a step has no text.
+  assert.equal(runStepsText(undefined, undefined, undefined), "");
+  assert.equal(runStepsText(0, 0, 0), "");
+  assert.equal(
+    runStepsTitle(1237, 697, 137_537),
+    [
+      "Steps: 1,237 replies in the conversation of this run, each counted once; its agents do not count.",
+      "Repeated: 697 steps ran a command that an earlier step of this run already ran.",
+      "Context now: 137,537 tokens in the last reply.",
+    ].join("\n"),
+  );
+  assert.equal(runStepsTitle(undefined, undefined, undefined), "");
+  assert.match(MAIN, /runStepsText\(usage\?\.steps, usage\?\.repeats, usage\?\.context\)/);
+  assert.match(MAIN, /runStepsTitle\(usage\?\.steps, usage\?\.repeats, usage\?\.context\)/);
+});
+
 test("the run row meets the page: a second line with the tokens and the model; no token blocks and no command lines", () => {
   assert.doesNotMatch(MAIN, /function tokenText\(/);
   assert.match(MAIN, /rowParts\(worker\.waitingFor, time\.textContent \? time : null, worker\.agents, worker\.agentsActive\)/);
@@ -266,7 +288,7 @@ test("the other states of a run row stay as they are", () => {
 
 test("the ended chip meets the page: the run row takes its chip from runChip; the Help names Ended", () => {
   assert.match(MAIN, /import \{[^}]*runChip[^}]*\} from "\.\/workerrow"/);
-  assert.match(MAIN, /function workerRow\(worker: Worker, run: "plan" \| "work" \| undefined, models: ModelUsage\[\] \| undefined, chip: RunChip\)/);
+  assert.match(MAIN, /function workerRow\(worker: Worker, run: "plan" \| "work" \| undefined, chip: RunChip, usage: RunUsage \| undefined\)/);
   assert.match(MAIN, /chipEl\.className = `chip \$\{chip\.cls\}`;/);
   assert.match(MAIN, /chipEl\.textContent = chip\.text;/);
   assert.match(MAIN, /if \(chip\.title\) row\.title \+= /);

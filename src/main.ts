@@ -146,7 +146,7 @@ import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./ag
 import { getVersion } from "@tauri-apps/api/app";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { durationText, runTime } from "./duration";
-import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
+import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
 import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, type FailedEnds, oldButtonText, rowTexts, staleButtonText, staleCounts, staleSessions, type StaleRow } from "./stale";
@@ -2526,6 +2526,10 @@ interface RunUsage {
   run: string;
   session: string;
   models: ModelUsage[];
+  /** The steps, the repeated steps and the context now (ticket cost-of-a-run-on-the-task-card); an older host sends none. */
+  steps?: number;
+  repeats?: number;
+  context?: number;
 }
 
 /** The branch of a task (ticket task-branches), from its branch file and from git. */
@@ -5452,7 +5456,8 @@ function workerRun(task: Task, worker: Worker): "plan" | "work" | undefined {
   return (worker.startedAt ?? Infinity) > first ? "work" : "plan";
 }
 
-function workerRow(worker: Worker, run: "plan" | "work" | undefined, models: ModelUsage[] | undefined, chip: RunChip): HTMLElement {
+function workerRow(worker: Worker, run: "plan" | "work" | undefined, chip: RunChip, usage: RunUsage | undefined): HTMLElement {
+  const models = usage?.models;
   const row = document.createElement("button");
   row.className = `chat worker ${worker.state ?? ""}`;
   row.title = `${worker.name ?? worker.id}\n${worker.cwd ?? ""}`;
@@ -5487,13 +5492,16 @@ function workerRow(worker: Worker, run: "plan" | "work" | undefined, models: Mod
   parts.forEach((part, at) => details.append(...(at > 0 ? [" · ", part] : [part])));
   state.append(chipEl, details);
   // The tokens of the run and its model stand on a second line across the row (ticket
-  // card-run-rows); the exact numbers per model stand in the tooltip (ticket run-tokens).
-  const costText = runCostText(models);
+  // card-run-rows); the exact numbers per model stand in the tooltip (ticket run-tokens). The steps,
+  // the repeated steps and the context now come first (ticket cost-of-a-run-on-the-task-card).
+  const stepsText = runStepsText(usage?.steps, usage?.repeats, usage?.context);
+  const costText = [stepsText, runCostText(models)].filter(Boolean).join(" · ");
   const cost = document.createElement("span");
   if (costText) {
     cost.className = "run-cost";
     cost.textContent = costText;
-    row.title += `\n${runTokensTitle(models)}`;
+    if (stepsText) row.title += `\n${runStepsTitle(usage?.steps, usage?.repeats, usage?.context)}`;
+    if (models?.length) row.title += `\n${runTokensTitle(models)}`;
   }
   if (worker.startedAt) {
     const ended = Date.parse(worker.endedAt ?? "");
@@ -12851,7 +12859,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       const kind = workerRun(task, worker);
       const finished = kind === "plan" ? !!task.info?.plan : kind === "work" ? !!task.info?.report : !!(task.info?.plan || task.info?.report);
       const userStopped = task.info?.state === "stopped" && worker === newest;
-      return workerRow(worker, kind, runTokens.find((run) => run.session === worker.sessionId)?.models, runChip(worker.state, finished, userStopped));
+      return workerRow(worker, kind, runChip(worker.state, finished, userStopped), runTokens.find((run) => run.session === worker.sessionId));
     });
     body.append(...workerRows);
     const info = task.info;
