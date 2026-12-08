@@ -283,6 +283,7 @@ pub fn run(
         "task_resume" => json(pipeline::task_resume(a.req("cwd")?, a.req("id")?)?),
         "task_replan" => json(pipeline::task_replan(a.req("cwd")?, a.req("id")?)?),
         "task_merge" => json(pipeline::task_merge(a.req("cwd")?, a.req("id")?)?),
+        "task_auto_merge" => json(pipeline::task_auto_merge(a.req("cwd")?, a.req("id")?)?),
         "action_save" => json(actions::action_save(a.req("cwd")?, a.req("action")?)?),
         "action_delete" => json(actions::action_delete(a.req("cwd")?, a.req("id")?)?),
         "action_run" => json(actions::action_run(a.req("cwd")?, a.req("id")?)?),

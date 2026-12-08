@@ -388,6 +388,15 @@ fn auto_merge_rule() -> String {
 ".to_string()
 }
 
+/// The line of the "Background workers" section for a project with a list of judge paths (ticket
+/// judge-files-need-the-user-s-click).
+fn judge_rule(reports: &str) -> String {
+    format!(
+        "- This project lists its judge paths in `{reports}/judge-paths.txt`: the files that pass or fail a task (tests, gate scripts, the list of checks). `{reports}/checks.txt`, `{reports}/merge-gate.txt`, `{reports}/judge-paths.txt` and the file of the gate command are judge paths too. A plan whose Files to change names a judge path has a `HOLD:` decision that says in plain words what the check stops or starts to check; Dispatch keeps such a plan waiting for the click also without that decision. A task branch that changed a judge path merges only with the Merge click, also in night mode and with Auto-merge finished tasks, and the task card names the file.
+"
+    )
+}
+
 /// The line of the "Background workers" section for a project with "Confirm check results
 /// automatically" on (ticket confirm-a-check-step-s-result-on-the).
 fn confirm_rule() -> String {
@@ -824,6 +833,13 @@ impl Project {
         self.reports.join("checks-all.txt")
     }
 
+    /// The files that pass or fail a task (ticket judge-files-need-the-user-s-click): one path,
+    /// folder or `*` pattern per line. A plan that names one waits for the click, and auto-merge
+    /// refuses a branch that changed one.
+    pub(crate) fn judge_paths_file(&self) -> PathBuf {
+        self.reports.join("judge-paths.txt")
+    }
+
     /// The pick of the checks of a task after its work run: the report time, the source, and one
     /// line per check with yes or no and the reason (`pick_text`).
     fn picked_file(&self, ticket: &str) -> PathBuf {
@@ -902,6 +918,39 @@ impl Project {
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(str::to_string)
             .collect()
+    }
+
+    /// The judge paths (ticket judge-files-need-the-user-s-click): the lines of `judge-paths.txt`,
+    /// trimmed, without comments and empty lines, plus the list of checks, the gate file, the list
+    /// itself and each word of the gate command that names a file under the root. Empty without the
+    /// file: a project without the list works as before.
+    fn judge_paths(&self) -> Vec<String> {
+        let Ok(text) = fs::read_to_string(self.judge_paths_file()) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        let reports = self.reports_text();
+        for name in ["checks.txt", "merge-gate.txt", "judge-paths.txt"] {
+            paths.push(format!("{reports}/{name}"));
+        }
+        for word in self.merge_gate().split_whitespace() {
+            let word = word.trim_matches(|c| c == '"' || c == '\'').replace('\\', "/");
+            let word = word.trim_start_matches("./");
+            if word.is_empty() || word.starts_with('-') || Path::new(word).is_absolute() || word.split('/').any(|part| part == "..") {
+                continue;
+            }
+            if self.root.join(word).is_file() {
+                paths.push(word.to_string());
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        paths.retain(|path| seen.insert(path.replace('\\', "/").to_ascii_lowercase()));
+        paths
     }
 
     /// The session file of a ticket (ticket task-tokens): the Claude sessions of its runs.
@@ -1247,6 +1296,8 @@ impl Project {
         let no_triage = if options.no_triage { no_triage_rule(&reports, &script) } else { String::new() };
         // "Confirm check results automatically" (ticket confirm-a-check-step-s-result-on-the): off, the line is empty.
         let confirm = if options.confirm_results { confirm_rule() } else { String::new() };
+        // The judge paths (ticket judge-files-need-the-user-s-click): without the list file, the line is empty.
+        let judge = if self.judge_paths().is_empty() { String::new() } else { judge_rule(&reports) };
         // "Work folder" (ticket work-run-in-the-work-folder): off, the line is empty and the first
         // bullet keeps the sentence of the version before.
         // The number of work folders (ticket up-to-4-work-folders-more-than-one-task): with 1, the texts
@@ -1273,7 +1324,7 @@ impl Project {
 - A message that Dispatch sends from its tickets board starts with the line `Ticket <id>: <title>`. Triage uses that id as the ticket id of the task. Dispatch keeps the tickets file `{reports}/tickets.jsonl`; triage and the workers do not edit it.
 {tickets}{no_triage}- `{script} plan <ticket-id>` starts the plan run on the options in `{reports}/plan-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them (the level of the ticket): without the Edit tool, without the Agent tool and without a prompt; its Write tool may write only into `{reports}/plans/`. The plan run writes the plan to `{reports}/plans/<ticket-id>.md`, changes nothing else, and ends its turn.
 {measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`; the task card of Dispatch shows these lines); Goal; TL;DR (2 to 4 lines in plain words for the user, 25 words maximum each: what changes for the user and why, everyday words, few technical names; the Decisions window shows them under the Goal); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Notes for the work run (the facts from the code that the other sections do not hold, because the work run starts without the context of the plan run: how the touched code works, why an anchor was chosen, traps it saw, and the command that showed a fact; one fact per line, 15 lines maximum); Steps; Decisions (each a numbered item with its question, and under it one list item per option, because Dispatch shows each option as a button: first `- Default:` with the recommended choice, or `- HOLD:` instead when only the user takes it, then at least one real alternative as `- Other:`; each option one short line, its reason after it as `Recommended: …` or `Not recommended: …`; each question, option and reason in everyday words for the user, who does not read the code: what changes for the user and what the user sees or does, not how the code does it; no file, function or command names and no terms of the code, or a short explanation of a term that must stay; the technical detail goes into Files to change, Notes for the work run or Steps; a question 20 words maximum and an option 15 words maximum, its reason not counted; for example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`; the word HOLD stands in no other line of this section); Do not touch; Size (files); Work run (the advice of the plan run for the work run of this task: the line `model: <model>` (fable, opus, sonnet or haiku), the line `effort: <effort>` (low, medium, high, xhigh or max), then one line with the reason in plain words; the task card of Dispatch shows the advice at Approve, the user can change it, and the work run uses the result); Parts (required when the work is large: more than one piece of behaviour that a test can check alone; a plan of a large task without Parts says why under Size; optional otherwise, and never in the plan of a part: the Steps of the plan are the first piece, and the parts follow in their order after its work run; each part a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:` and `What I expect:`; the task card of Dispatch shows the parts before Approve, and Approve opens one Backlog ticket per part, linked to the ticket of the plan; when a part is done, Dispatch moves the next one to New). No code in a plan.
-{checks}{gate_checks}- When the plan run is done, triage tells the user that the plan is ready. The user reads the plan in the task card of Dispatch and clicks Approve or Reject there; that click is the yes. Dispatch runs `{script} approve <ticket-id>`, which starts the work run as a new session on the options in `{reports}/work-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them, with the brief, the plan and the user's decisions as its input, and writes one line into the triage chat. Triage never runs approve itself; the local settings deny it that verb. The one other yes is night mode, which the user turns on per project in Dispatch: Dispatch then approves a ready plan by itself, takes the recommended option of each decision and records it in the plan as DEFAULT DECISION; a `HOLD:` decision, a paused project, an uncommitted change in a file of the task, or a part whose parent ticket has no ticked night box keep the plan waiting for the click. The script refuses when an uncommitted change outside `{reports}/` touches a file of the task (a path of the section Files to change of its plan, or a file that its task branch changed), when the worker still runs, or when the task was stopped; other uncommitted changes stay where they are and hold no task ({tasks_git}).
+{checks}{gate_checks}{judge}- When the plan run is done, triage tells the user that the plan is ready. The user reads the plan in the task card of Dispatch and clicks Approve or Reject there; that click is the yes. Dispatch runs `{script} approve <ticket-id>`, which starts the work run as a new session on the options in `{reports}/work-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them, with the brief, the plan and the user's decisions as its input, and writes one line into the triage chat. Triage never runs approve itself; the local settings deny it that verb. The one other yes is night mode, which the user turns on per project in Dispatch: Dispatch then approves a ready plan by itself, takes the recommended option of each decision and records it in the plan as DEFAULT DECISION; a `HOLD:` decision, a paused project, an uncommitted change in a file of the task, or a part whose parent ticket has no ticked night box keep the plan waiting for the click. The script refuses when an uncommitted change outside `{reports}/` touches a file of the task (a path of the section Files to change of its plan, or a file that its task branch changed), when the worker still runs, or when the task was stopped; other uncommitted changes stay where they are and hold no task ({tasks_git}).
 {plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, never with `git add -A`, `git add .` or `git commit -a`, and leaves every other change as it is. It never pushes or merges. The user decides the push. The run settings of a worker refuse the commands of these rules with a reason (the table is in `docs/worker-rules.md` of Dispatch); such a refusal is no `needs: permission`: the worker goes on without the command.
 - A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end is not an end of the task: the report keeps its four ends, and the worker writes it when the work is done.
 {branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. The report starts with four lines, each `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed. Dispatch reads the commands of the work run from the transcripts and shows each under the report with its exit code and its last lines. A done report whose work run ran no command, or without a run of a chosen check, counts as working, and its ticket stays open.
@@ -1364,6 +1415,12 @@ fn matches_all_list(path: &str, line: &str) -> bool {
     }
     let folder = line.trim_end_matches('/');
     path == line || path == folder || path.starts_with(&format!("{folder}/"))
+}
+
+/// The files of `files` that a judge path matches (ticket judge-files-need-the-user-s-click), with
+/// the rule of the run-everything list: path, folder or `*` pattern, without case.
+fn judge_matches(files: &[String], judge: &[String]) -> Vec<String> {
+    files.iter().filter(|file| judge.iter().any(|line| matches_all_list(file, line))).cloned().collect()
 }
 
 /// A small glob: `**` matches any text (also `/`, and `**/` also nothing), `*` matches any text
@@ -8829,10 +8886,14 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         tasks[at].run_models = read_run_models(project, &name);
     }
     let check_list = project.checks();
+    // A plan that names a judge path waits for the click like a HOLD decision (ticket
+    // judge-files-need-the-user-s-click); without the list file nothing is held.
+    let judge = project.judge_paths();
     for (name, path, entry) in files_with(&project.plans(), "md") {
         let at = task_at(&mut tasks, &name);
         let text = fs::read_to_string(&path).unwrap_or_default();
         let (summary, hold) = parse_plan(&text);
+        let hold = hold || !judge_matches(&plan_files(&text), &judge).is_empty();
         // The plan title is the "about" of a task whose brief does not give one.
         tasks[at].about = title_after_colon(&text);
         tasks[at].summary = summary;
@@ -9402,6 +9463,33 @@ pub fn task_approve(cwd: String, id: String) -> Result<String, String> {
     task_approve_with(&Project::find(&cwd)?, &id, &|project, args| run_script(project, args))
 }
 
+/// The judge files of `.dispatch` at Approve (ticket judge-files-need-the-user-s-click, decision 2):
+/// `merge/<id>.judge`, one line `<path>\t<stamp>` per judge path in the task folder that exists.
+/// Git ignores the task folder on a task branch, so auto-merge compares these marks, not the diff.
+/// Only with task branches on: no merge happens without them.
+fn keep_judge_stamps(project: &Project, id: &str) {
+    let path = project.merge_dir().join(format!("{id}.judge"));
+    let judge = project.judge_paths();
+    if judge.is_empty() || !project.options().task_branches {
+        let _ = fs::remove_file(&path);
+        return;
+    }
+    let lines: String = judge_stamps(project, &judge).into_iter().map(|(file, mark)| format!("{file}\t{mark}\n")).collect();
+    if let Err(error) = write_file(&path, &lines) {
+        eprintln!("the judge files of {id} got no marks: {error}");
+    }
+}
+
+/// The judge paths in the task folder that exist as files, each with the mark of its text.
+fn judge_stamps(project: &Project, judge: &[String]) -> Vec<(String, String)> {
+    let prefix = format!("{}/", project.reports_text());
+    judge
+        .iter()
+        .filter(|path| path.replace('\\', "/").starts_with(&prefix) && !path.contains('*'))
+        .filter_map(|path| fs::read_to_string(project.root.join(path)).ok().map(|text| (path.clone(), stamp(&text.replace("\r\n", "\n")))))
+        .collect()
+}
+
 /// `task_approve` with the start of the script as an argument; a test gives a fake. After the script
 /// started the work run, the parts of the plan become Backlog tickets of the ticket of the task (ticket
 /// subtickets). A failed approve opens nothing; a task without a ticket opens nothing and logs it.
@@ -9411,6 +9499,7 @@ fn task_approve_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&st
     // The approval of the phone is used now; a failed start drops it, as the desktop drops its own.
     let _ = fs::remove_file(project.approved_file(id));
     add_step_lines(project, id);
+    keep_judge_stamps(project, id);
     let output = start(project, &["approve", id])?;
     let plan = fs::read_to_string(project.plans().join(format!("{id}.md"))).unwrap_or_default();
     let parts = plan_parts(&plan);
@@ -11074,6 +11163,56 @@ pub fn find_checks(cwd: String, text: String) -> Result<Plan, String> {
         write_file(&project.checks_file(), &list)?;
     }
     plan(&project)
+}
+
+/// The judge paths that a task changed (ticket judge-files-need-the-user-s-click): the files of its
+/// branch diff that a judge path matches, then the judge files of `.dispatch` whose mark differs from
+/// the marks of Approve (decision 2). A task approved before this version has no marks; then only the
+/// diff counts. Empty with an empty `judge`.
+fn judge_changes(project: &Project, id: &str, judge: &[String]) -> Vec<String> {
+    let mut changed: Vec<String> = Vec::new();
+    if judge.is_empty() {
+        return changed;
+    }
+    if let Some(info) = read_branch_file(&project.branch_file(id)) {
+        if branch_hash(project, &info.name).is_some() {
+            let range = format!("{}...{}", info.base, info.name);
+            let files: Vec<String> = git(&project.root, &["diff", "--name-only", &range])
+                .unwrap_or_default()
+                .lines()
+                .map(str::trim)
+                .filter(|file| !file.is_empty())
+                .map(str::to_string)
+                .collect();
+            changed.extend(judge_matches(&files, judge));
+        }
+    }
+    if let Ok(text) = fs::read_to_string(project.merge_dir().join(format!("{id}.judge"))) {
+        let then: Vec<(String, String)> = text.lines().filter_map(|line| line.split_once('\t')).map(|(path, mark)| (path.to_string(), mark.trim().to_string())).collect();
+        let now = judge_stamps(project, judge);
+        let mark_of = |list: &[(String, String)], path: &str| list.iter().find(|(file, _)| file == path).map(|(_, mark)| mark.clone());
+        for path in then.iter().chain(now.iter()).map(|(path, _)| path) {
+            if mark_of(&then, path) != mark_of(&now, path) && !changed.contains(path) {
+                changed.push(path.clone());
+            }
+        }
+    }
+    changed
+}
+
+/// The merge of night mode and of "Auto-merge finished tasks" (ticket judge-files-need-the-user-s-click):
+/// a task that changed a judge path waits for the Merge click, and the refusal names each file;
+/// else, and in a project without the list, it is `task_merge`.
+pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
+    check_ticket(&id)?;
+    let project = Project::find(&cwd)?;
+    let changed = judge_changes(&project, &id, &project.judge_paths());
+    if !changed.is_empty() {
+        let branch = read_branch_file(&project.branch_file(&id)).map_or_else(|| format!("{BRANCH_PREFIX}{id}"), |info| info.name);
+        let (noun, what) = if changed.len() == 1 { ("file", "a file that passes or fails tasks") } else { ("files", "files that pass or fail tasks") };
+        return Err(format!("Auto-merge waits for your Merge click: {branch} changed the judge {noun} {}, {what}.", changed.join(", ")));
+    }
+    task_merge(cwd, id)
 }
 
 /// Merges the branch of a task into its base: the Merge button of the task card. The task files
@@ -22043,5 +22182,136 @@ process.exit(result.status === null ? 1 : result.status);
         let body = scratch("new-tickets-section").section_body();
         assert!(body.contains("writes them into a new Markdown file in `.dispatch/new-tickets/`, never into `.dispatch/tickets.jsonl`: one numbered item `N. <title>` per ticket"), "{body}");
         assert!(body.ends_with("puts each item as a ticket at the end of New and deletes the file.\n"), "{body}");
+    }
+
+    /// Ticket judge-files-need-the-user-s-click: the judge list holds its lines, the built-in files
+    /// of `.dispatch` and the file of the gate command; without the list file it is empty.
+    #[test]
+    fn judge_paths_hold_the_list_the_built_ins_and_the_gate_file() {
+        let project = scratch("judge-paths");
+        assert!(project.judge_paths().is_empty(), "no list file, no judge paths");
+        write_file(&project.merge_gate_file(), "# limit 60\npowershell -ExecutionPolicy Bypass -File \"tools\\gate.ps1\" -Fast\n").unwrap();
+        assert!(project.judge_paths().is_empty(), "a gate without the list file guards nothing");
+        write_file(&project.root.join("tools").join("gate.ps1"), "exit 0\n").unwrap();
+        write_file(&project.judge_paths_file(), "# the files that judge a task\ntests/\n\n  src/*.test.ts  \n").unwrap();
+        assert_eq!(
+            project.judge_paths(),
+            ["tests/", "src/*.test.ts", ".dispatch/checks.txt", ".dispatch/merge-gate.txt", ".dispatch/judge-paths.txt", "tools/gate.ps1"]
+        );
+        let files: Vec<String> = ["src/main.ts", "src/main.test.ts", "Tests/a.rs", "tools/gate.ps1", ".dispatch/checks.txt", "README.md"].map(String::from).to_vec();
+        assert_eq!(judge_matches(&files, &project.judge_paths()), ["src/main.test.ts", "Tests/a.rs", "tools/gate.ps1", ".dispatch/checks.txt"]);
+        assert!(judge_matches(&files, &[]).is_empty());
+        clean(&project);
+    }
+
+    /// Ticket judge-files-need-the-user-s-click: the section has the judge line only with the list file.
+    #[test]
+    fn judge_rule_line_comes_with_the_list_file() {
+        let project = scratch("judge-rule");
+        let before = project.section_body();
+        assert!(!before.contains("judge paths"), "{before}");
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        let body = project.section_body();
+        assert!(body.contains("- This project lists its judge paths in `.dispatch/judge-paths.txt`"), "{body}");
+        assert!(body.contains("has a `HOLD:` decision that says in plain words what the check stops or starts to check"), "{body}");
+        assert!(body.contains("merges only with the Merge click, also in night mode and with Auto-merge finished tasks, and the task card names the file."), "{body}");
+        clean(&project);
+    }
+
+    /// Ticket judge-files-need-the-user-s-click: a plan whose Files to change names a judge path is
+    /// held and not plain, also without a HOLD line and with "Start plans without decisions" on;
+    /// without the list file the same plan is plain.
+    #[test]
+    fn judge_path_in_a_plan_holds_it() {
+        let project = scratch("judge-hold");
+        apply(&project, &[]).unwrap();
+        set_simpler(&project, true, false, false);
+        let plan = "# Plan t-1: a scratch task\n\n## Summary\n- One file.\n\n## Files to change\n- `tests/gate.test.ts`: a new case.\n- `src/main.ts`: the change.\n\n## Decisions\nNone.\n";
+        write_file(&project.plans().join("t-1.md"), plan).unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        let task = |cwd: &str| task_list(cwd.to_string()).unwrap().tasks.into_iter().find(|task| task.name == "t-1").expect("the task is listed");
+        let free = task(&cwd);
+        assert!(!free.hold && free.plain, "without the list the plan is plain");
+
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        let held = task(&cwd);
+        assert!(held.hold && !held.plain, "a plan that names a judge path waits for the click");
+
+        write_file(&project.judge_paths_file(), "docs/\n").unwrap();
+        let other = task(&cwd);
+        assert!(!other.hold && other.plain, "a list that the plan does not touch holds nothing");
+        clean(&project);
+    }
+
+    /// The plan run and the Approve of t-1 through `task_approve_with` with the fake worker, so the
+    /// marks of the judge files are kept as the Approve button keeps them; then the report.
+    fn judge_approve(project: &Project, fake: &Path) {
+        write_file(&project.briefs().join("t-1.md"), "# t-1: a scratch task\n").unwrap();
+        write_file(&project.reports.join("fake-name.txt"), "t-1").unwrap();
+        let (code, out) = run_script(project, fake, "done", &["plan", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        task_approve_with(project, "t-1", &|project, args| match run_script(project, fake, "done", args) {
+            (0, out) => Ok(out),
+            (_, out) => Err(out),
+        })
+        .unwrap();
+        write_report(project, "t-1");
+        assert!(!listed_branch(project, "t-1").checked_out);
+    }
+
+    /// Ticket judge-files-need-the-user-s-click: auto-merge refuses a branch that changed a judge path
+    /// that its plan did not name, names the file and moves nothing; the Merge click merges it.
+    #[test]
+    fn judge_path_on_the_branch_stops_auto_merge_and_the_click_merges() {
+        let (project, fake, base) = branch_project("judge-branch");
+        let cwd = project.root.to_string_lossy().into_owned();
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        judge_approve(&project, &fake);
+        assert!(project.merge_dir().join("t-1.judge").is_file(), "Approve keeps the marks");
+        branch_commit(&project, "task/t-1", &[("tests/gate.ps1", "exit 0\n")]);
+        let head = git_out(&project, &["rev-parse", &base]);
+
+        let refused = task_auto_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert_eq!(refused, "Auto-merge waits for your Merge click: task/t-1 changed the judge file tests/gate.ps1, a file that passes or fails tasks.");
+        assert_eq!(git_out(&project, &["rev-parse", &base]), head, "the base did not move");
+        assert!(listed_branch(&project, "t-1").exists);
+
+        let merged = task_merge(cwd, "t-1".to_string()).unwrap();
+        assert!(merged.starts_with("merged task/t-1"), "{merged}");
+        assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:tests/gate.ps1")]).is_some());
+        clean(&project);
+    }
+
+    /// Ticket judge-files-need-the-user-s-click, decision 2: a list of checks that changed after
+    /// Approve stops auto-merge too, although git ignores the task folder on the branch.
+    #[test]
+    fn judge_change_of_the_checks_list_stops_auto_merge() {
+        let (project, fake, base) = branch_project("judge-checks");
+        let cwd = project.root.to_string_lossy().into_owned();
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        write_file(&project.checks_file(), "unit | echo ok\n").unwrap();
+        judge_approve(&project, &fake);
+        write_file(&project.checks_file(), "unit | echo ok\nmore | echo more\n").unwrap();
+        let head = git_out(&project, &["rev-parse", &base]);
+
+        let refused = task_auto_merge(cwd, "t-1".to_string()).unwrap_err();
+        assert_eq!(refused, "Auto-merge waits for your Merge click: task/t-1 changed the judge file .dispatch/checks.txt, a file that passes or fails tasks.");
+        assert_eq!(git_out(&project, &["rev-parse", &base]), head, "the base did not move");
+        clean(&project);
+    }
+
+    /// Ticket judge-files-need-the-user-s-click: a project without the list merges through auto-merge
+    /// as before, also a branch that changed a test file.
+    #[test]
+    fn judge_list_missing_auto_merge_merges_as_before() {
+        let (project, fake, base) = branch_project("judge-none");
+        let cwd = project.root.to_string_lossy().into_owned();
+        judge_approve(&project, &fake);
+        assert!(!project.merge_dir().join("t-1.judge").exists(), "no list, no marks");
+        branch_commit(&project, "task/t-1", &[("tests/gate.ps1", "exit 0\n")]);
+        let merged = task_auto_merge(cwd, "t-1".to_string()).unwrap();
+        assert!(merged.starts_with("merged task/t-1"), "{merged}");
+        assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:tests/gate.ps1")]).is_some());
+        clean(&project);
     }
 }

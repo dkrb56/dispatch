@@ -120,6 +120,7 @@ pub fn run() {
             commands::task_resume,
             commands::task_replan,
             commands::task_merge,
+            commands::task_auto_merge,
             commands::action_save,
             commands::action_delete,
             commands::action_run,

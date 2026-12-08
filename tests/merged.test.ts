@@ -232,6 +232,11 @@ test("main.ts: the line for triage says that auto-merge merged", () => {
   assert.match(body, /`Auto-merge merged branch \$\{branch\.name\} of \$\{task\.name\} into \$\{branch\.base\} in Dispatch after the gate passed \(merge \$\{commit\}\)\. \$\{push\}`/);
 });
 
+test("main.ts: night mode and auto-merge merge through task_auto_merge, the click through task_merge", () => {
+  const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
+  assert.ok(body.includes('call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name })'), "the judge files hold only night mode and auto-merge");
+});
+
 test("index.html: the Setup dialog and the Help name Auto-merge finished tasks", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /data-option="autoMerge"/);

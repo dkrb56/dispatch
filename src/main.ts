@@ -8836,7 +8836,9 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     if (pickOn(task) && task.info?.picked) {
       await call(host, "task_pick_choice", { cwd, id: task.name, names: choiceNames(task.info.checks ?? [], pickChoice(task)) });
     }
-    const result = await call<string>(host, "task_merge", { cwd, id: task.name });
+    // Night mode and auto-merge leave a task that changed a judge file to the click (ticket
+    // judge-files-need-the-user-s-click); the refusal names the file on the card.
+    const result = await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
     folderWaits.delete(task.name);
     // The first line names the merge commit; with "Push after the merge" a second line says what the
     // push did (ticket simpler-process).

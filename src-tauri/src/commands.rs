@@ -532,6 +532,11 @@ pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
+pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
+    pipeline::task_auto_merge(cwd, id)
+}
+
+#[tauri::command(async)]
 pub fn action_save(cwd: String, action: Action) -> Result<ActionList, String> {
     actions::action_save(cwd, action)
 }
