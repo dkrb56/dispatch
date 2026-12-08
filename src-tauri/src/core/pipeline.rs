@@ -285,7 +285,7 @@ fn powershell_missing() -> Option<String> {
 /// `reports` is the reports folder with `/`, `script` the command of the worker script.
 fn measure_rule(reports: &str, script: &str) -> String {
     format!(
-        "- Measure before the plan is on in this project. Before it writes the plan, the plan run may run the commands of `{reports}/measure-commands.txt`, and only these, each with `{script} measure <ticket-id> <n>`: `<n>` is the number of the command in that list (1 for the first command; empty lines and lines that start with `#` do not count). The script runs each command with cmd.exe (with sh on macOS) in the project folder, one measuring at a time per project, and ends a command after its time limit (exit code 124). It writes the output to `{reports}/measure/<ticket-id>/<n>.log`, prints its last 40 lines and ends with the exit code of the command. `{{measure}}` in a listed command stands for the folder `{reports}/measure/<ticket-id>`; the plan run may write throw-away scripts there, and git ignores the folder. A failed or stopped command is a result, not an end. The plan then has the section Measured after TL;DR: each command, what it showed and what it means for the plan; a fault that did not reproduce is marked \"not reproduced\" in plain words, and a stopped command \"stopped after N s\". The plan run runs no other command, edits no project file, and writes only its plan and into its measure folder.
+        "- Measure before the plan is on in this project. Before it writes the plan, the plan run may run the commands of `{reports}/measure-commands.txt`, and only these, each with `{script} measure <ticket-id> <n>` (`pwsh` in place of `powershell` on macOS): `<n>` is the number of the command in that list (1 for the first; empty lines and lines that start with `#` do not count). The output goes to `{reports}/measure/<ticket-id>/<n>.log`; a command past its time limit ends with exit code 124. `{{measure}}` in a listed command stands for the folder `{reports}/measure/<ticket-id>`, where the plan run may write throw-away scripts. A failed or stopped command is a result, not an end. The plan then has the section Measured after TL;DR: each command, what it showed and what it means for the plan; a fault that did not reproduce is marked \"not reproduced\", and a stopped command \"stopped after N s\". The plan run runs no other command and writes only its plan and into its measure folder.
 "
     )
 }
@@ -294,7 +294,7 @@ fn measure_rule(reports: &str, script: &str) -> String {
 /// task-checks). `reports` is the reports folder with `/`.
 fn checks_rule(reports: &str) -> String {
     format!(
-        "- This project lists the checks that a task can run in `{reports}/checks.txt`, one per line: `name | command`, and `| always` after a check that is always recommended. The plan then has the section Checks after Acceptance: one list item per check of the list, `- [x] <name> — <reason>` when the plan run recommends it for this task and `- [ ] <name> — <reason>` when not; a check marked always is `[x]`. The task card of Dispatch shows the checks as checkboxes with the recommended ones checked, and the user changes them before Approve. Dispatch then writes the choice at the end of the plan as the section Checks chosen and into `{reports}/<ticket-id>.checks` (the name, a tab and the command of each chosen check). The work run runs each chosen check with its command as written there; a done report whose work run has no command with that text counts as working, and its ticket stays open.
+        "- This project lists its checks in `{reports}/checks.txt`: `name | command`, with `| always` after a check that is always recommended. The plan has the section Checks after Acceptance: one list item per check, `- [x] <name> — <reason>` when the plan run recommends it for this task and `- [ ] <name> — <reason>` when not; a check marked always is `[x]`. The work run runs each check of the section Checks chosen of the plan with its command as written there.
 "
     )
 }
@@ -302,17 +302,17 @@ fn checks_rule(reports: &str) -> String {
 /// The line of the "Background workers" section for a project with a list of checks and "Pick the
 /// checks after the work run" on (ticket test-picker-an-agent-picks-the-checks). `reports` is the
 /// reports folder with `/`, `script` the command of the worker script.
-fn pick_rule(reports: &str, script: &str) -> String {
+fn pick_rule(reports: &str) -> String {
     format!(
-        "- This project lists the checks that a task can run in `{reports}/checks.txt`, one per line: `name | command`, with `| always` after a check that always runs and `| covers: <what the check tests>` for the picker. Pick the checks after the work run is on: the plan has no section Checks, and the work run runs the Acceptance commands of the plan and no check of the list beyond them. When the report says done, Dispatch reads the change of the task and picks the checks with an agent, one reason per check; a check marked always is always picked, a check whose command the work run ran with exit code 0 is not, and a changed file of `{reports}/checks-all.txt` picks every check. The task card shows the picks with their reasons as checkboxes; the user adds or removes checks, and the ticked ones run with `{script} check <ticket-id>` in the checkout, or at the merge with Task branches. The results stand in `{reports}/<ticket-id>.checked`; a failed check keeps the ticket open until the user takes the task as done.
+        "- This project lists its checks in `{reports}/checks.txt`, and Pick the checks after the work run is on: the plan has no section Checks, and the work run runs the Acceptance commands of the plan and no check of the list beyond them. Dispatch picks and runs the checks after the report says done.
 "
     )
 }
 
 /// The line of the "Background workers" section for a project with "Task branches" on.
-fn branches_rule(reports: &str, script: &str) -> String {
+fn branches_rule() -> String {
     format!(
-        "- Task branches is on in this project. The plan verb of the script writes the base branch (the current branch) into `{reports}/<ticket-id>.branch`. Approve makes the branch `{BRANCH_PREFIX}<ticket-id>` from that base and checks it out in the main checkout; the work run commits on that branch, switches no branch, and never merges or pushes. A work run that stops with a question or fails first commits its own files by name on the branch as `<ticket-id> WIP`; the next run adds its own commit. When a run forgot that commit, Dispatch makes it: the changed files of the task that are not newer than the report go onto the branch as `<ticket-id> WIP (Dispatch: files of the work run)`. At each start of a run (Approve and each reply) Dispatch brings the newer commits of the base into the branch with a merge commit; when a file outside `{reports}` changed on both sides, the branch stays as it is and the prompt of the run says so. When the report is written, Dispatch switches the checkout back to the base and commits the task files there. Uncommitted changes outside the files of the task go along with the switch to the branch and back; a change in a file of the task, or in a file that the branch holds in another version, holds the switch, and the task card names the file. The user merges the branch with the Merge button in the task card of Dispatch, and night mode of Dispatch merges a task with a done report by itself when the project has a gate command: the script merges it with `--no-ff` into the base, after the gate command of `{reports}/merge-gate.txt` passed on the merged code; the tracked files that the gate command changed go into a commit of their own after the merge commit, `<ticket-id>: files that the merge gate wrote`. Triage never runs `{script} merge`; the local settings deny it that verb.
+        "- Task branches is on in this project: the work run commits on the branch `{BRANCH_PREFIX}<ticket-id>`, which Approve makes from the base branch. A work run that stops with a question or fails first commits its own files by name on the branch as `<ticket-id> WIP`; the next run adds its own commit. When the newer commits of the base conflict with the branch, the prompt of the run says so. The user merges the branch in Dispatch.
 "
     )
 }
@@ -321,7 +321,7 @@ fn branches_rule(reports: &str, script: &str) -> String {
 /// on (ticket work-run-in-the-work-folder). `reports` is the reports folder with `/`.
 fn work_folders_rule(reports: &str) -> String {
     format!(
-        "- Work folder is on in this project: a work run works in the work folder `{reports}/work/1`, a git worktree of the project that Dispatch makes once and keeps. Approve, a reply, a resume and the Run checks button of a task check out its branch `{BRANCH_PREFIX}<ticket-id>` there and run there, in place of the switch of the main checkout that the line of Task branches names; one task uses the work folder at a time, and another task waits until it is free. The project folder stays on the base branch, and Dispatch never switches it. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folder has no copy of them. A change that a run left uncommitted in the work folder is committed on its branch as `<ticket-id> WIP (Dispatch: files of the work run)` before the folder is used again. An uncommitted change of the user in the project folder holds no Approve and no reply. The Merge button and auto-merge build the merge commit in the work folder, run the picked checks and the gate command there, and move the base in one step (`git merge --ff-only` in the project folder, or `git update-ref` when the project folder is on another branch); a change of the user in a file of the merge stops that step and changes nothing, the project folder never has an open merge, and a merge waits up to a minute for the work folder.
+        "- Work folder is on in this project: a work run works in the work folder `{reports}/work/1`, a git worktree of the project, on its task branch; the project folder stays on the base branch. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folder has no copy of them.
 "
     )
 }
@@ -333,7 +333,7 @@ fn work_folders_rule_of(reports: &str, count: u8) -> String {
         return work_folders_rule(reports);
     }
     format!(
-        "- Work folder is on in this project with {count} work folders: a work run works in one of the work folders `{reports}/work/1` to `{reports}/work/{count}`, git worktrees of the project that Dispatch makes once and keeps. Approve, a reply, a resume and the Run checks button of a task check out its branch `{BRANCH_PREFIX}<ticket-id>` in a work folder and run there, in place of the switch of the main checkout that the line of Task branches names; one task per work folder at a time, so up to {count} tasks are in their work run at the same time, and another task waits until a folder is free. A reply, a resume and Run checks go into the work folder where the session of the task runs and wait while another task uses it; a folder above the number stays and serves the task whose session runs there. Tasks whose plans name the same file work at the same time; when a task branch cannot take the newer commits of the base without a conflict, the prompt of the work run says so, and the work run merges the base into its branch itself, commits the merge there and asks the user only when the conflict needs a choice of the user. A build or test output folder that the project rules share between runs keeps its name in work folder 1 and gets the suffix `-<n>` in work folder `<n>`, so two runs never write into one; the prompt of a work run names the number of its folder. The project folder stays on the base branch, and Dispatch never switches it. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folders have no copy of them. A change that a run left uncommitted in a work folder is committed on its branch as `<ticket-id> WIP (Dispatch: files of the work run)` before the folder is used again. An uncommitted change of the user in the project folder holds no Approve and no reply. The Merge button and auto-merge build the merge commit in a free work folder, run the picked checks and the gate command there, and move the base in one step (`git merge --ff-only` in the project folder, or `git update-ref` when the project folder is on another branch); a change of the user in a file of the merge stops that step and changes nothing, the project folder never has an open merge, merges run one at a time, and a merge waits up to a minute for a free work folder.
+        "- Work folder is on in this project with {count} work folders: a work run works in one of the work folders `{reports}/work/1` to `{reports}/work/{count}`, git worktrees of the project, on its task branch; one task per work folder at a time, so up to {count} tasks are in their work run at the same time. The project folder stays on the base branch. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folders have no copy of them. When the newer commits of the base conflict with the task branch, the work run merges the base into its branch itself, commits the merge there and asks the user only when the conflict needs a choice of the user. A build or test output folder that the project rules share between runs gets the suffix `-<n>` in work folder `<n>` (none in work folder 1); the prompt names the number of the folder.
 "
     )
 }
@@ -341,35 +341,31 @@ fn work_folders_rule_of(reports: &str, count: u8) -> String {
 /// The line of the "Background workers" section for a project with "Start plans without decisions"
 /// on (ticket simpler-process, change 2). The rule of a plain plan is `plan_is_plain`.
 fn plain_rule() -> String {
-    "- Start plans without decisions is on in this project: a plan whose section Decisions has no numbered item, no list item and no `HOLD:` (for example only `None.`) starts its work run without a click, with the recommended checks; the plan stays readable in the task card, and the triage chat gets one line.
+    "- Start plans without decisions is on in this project: a plan whose section Decisions has no numbered item, no list item and no `HOLD:` (for example only `None.`) starts its work run without a click.
 ".to_string()
 }
 
 /// The line of the "Background workers" section for a project with "Tickets start their plan" on
 /// (ticket simpler-process-tickets). `reports` is the reports folder with `/`, `script` the command
 /// of the worker script.
-fn tickets_rule(reports: &str, script: &str) -> String {
-    format!(
-        "- Tickets start their plan is on in this project: Dispatch starts the plan run of a New ticket itself, without triage, unless the words of the ticket end with `?` or the ticket has no words. It writes the brief `{reports}/briefs/<ticket-id>.md` from the ticket (the title, the user's words and the image paths; the plan run names the constraints and the proof command), runs `{script} plan <ticket-id>`, and writes one line into the triage chat. Triage writes no brief and starts no plan run for such a ticket; it tells the user when the plan is ready, checks the result and reports, as for its own tasks. Dispatch starts no such plan run while 3 workers of the project run. A ticket whose start fails goes to triage.
-"
-    )
+fn tickets_rule() -> String {
+    "- Tickets start their plan is on in this project: Dispatch writes the brief of a New ticket and starts its plan run itself, unless its words end with `?` or it has no words. Triage writes no brief and starts no plan run for such a ticket; it tells the user when the plan is ready, checks the result and reports.
+".to_string()
 }
 
 /// The line of the "Background workers" section for a project with "No triage" on (ticket
 /// no-triage-a-project-switch-no-triage-in). `reports` is the reports folder with `/`, `script` the
 /// command of the worker script.
-fn no_triage_rule(reports: &str, script: &str) -> String {
-    format!(
-        "- No triage is on in this project: no triage session runs. Dispatch writes the brief `{reports}/briefs/<ticket-id>.md` of each New ticket of the tickets board, also of a question or a ticket with only images, and runs `{script} plan <ticket-id>` itself. Dispatch writes no line into a triage chat: the task card and the alerts of Dispatch tell the user when a plan is ready, when a worker has a question, and when a task is done or failed. The user asks questions in a plain chat, which starts no task, writes no brief and approves, revises or rejects no plan.
-"
-    )
+fn no_triage_rule() -> String {
+    "- No triage is on in this project: Dispatch writes the brief of each New ticket and starts its plan run. A plain chat starts no task, writes no brief and approves, revises or rejects no plan.
+".to_string()
 }
 
 /// The line of the "Background workers" section for a project with "Checks at the gate" on, task
 /// branches on and a gate command (ticket simpler-process, change 3).
 fn gate_checks_rule(reports: &str) -> String {
     format!(
-        "- Checks at the gate is on in this project: the checks that the user chose run once, at the merge, through the gate command of `{reports}/merge-gate.txt`, which reads them from the file that `DISPATCH_CHECKS` names. The work run does not run them, and the report check does not look for them.
+        "- Checks at the gate is on in this project: the chosen checks run once, at the merge, through the gate command of `{reports}/merge-gate.txt`. The work run does not run them.
 "
     )
 }
@@ -377,14 +373,14 @@ fn gate_checks_rule(reports: &str) -> String {
 /// The line of the "Background workers" section for a project with "Push after the merge" on and
 /// task branches on (ticket simpler-process, change 4).
 fn push_rule() -> String {
-    "- Push after the merge is on in this project: after the merge commit, the Merge button (and the merge of night mode) pushes the base to its upstream branch, never with force. A refused or failed push leaves the base merged on this computer, and the task card says so. Triage pushes nothing after a merge.
+    "- Push after the merge is on in this project: the merge of Dispatch pushes the base to its upstream branch.
 ".to_string()
 }
 
 /// The line of the "Background workers" section for a project with "Auto-merge finished tasks" on,
 /// task branches on and a gate command (ticket create-project-settings-option-to-auto).
 fn auto_merge_rule() -> String {
-    "- Auto-merge finished tasks is on in this project: Dispatch merges the branch of a task with a done report by itself, without the Merge click, after the gate command passed on the merged code, one merge at a time. A refused merge merges nothing and waits in the task card with the Merge button. Triage and the workers still never merge.
+    "- Auto-merge finished tasks is on in this project: Dispatch merges the branch of a task with a done report by itself, after the gate command passed on the merged code.
 ".to_string()
 }
 
@@ -392,7 +388,7 @@ fn auto_merge_rule() -> String {
 /// judge-files-need-the-user-s-click).
 fn judge_rule(reports: &str) -> String {
     format!(
-        "- This project lists its judge paths in `{reports}/judge-paths.txt`: the files that pass or fail a task (tests, gate scripts, the list of checks). `{reports}/checks.txt`, `{reports}/merge-gate.txt`, `{reports}/judge-paths.txt` and the file of the gate command are judge paths too. A plan whose Files to change names a judge path has a `HOLD:` decision that says in plain words what the check stops or starts to check; Dispatch keeps such a plan waiting for the click also without that decision. A task branch that changed a judge path merges only with the Merge click, also in night mode and with Auto-merge finished tasks, and the task card names the file.
+        "- This project lists its judge paths in `{reports}/judge-paths.txt`: the files that pass or fail a task (tests, gate scripts, the list of checks). `{reports}/checks.txt`, `{reports}/merge-gate.txt`, `{reports}/judge-paths.txt` and the file of the gate command are judge paths too. A plan whose Files to change names a judge path has a `HOLD:` decision that says in plain words what the check stops or starts to check.
 "
     )
 }
@@ -400,7 +396,7 @@ fn judge_rule(reports: &str) -> String {
 /// The line of the "Background workers" section for a project with "Confirm check results
 /// automatically" on (ticket confirm-a-check-step-s-result-on-the).
 fn confirm_rule() -> String {
-    "- Confirm check results automatically is on in this project: a check step whose result the user would confirm does not stop the work run; the run takes the result as it is, writes it into the report under `## Check result` and goes on. A result that still arrives with a question is confirmed by Dispatch with its first option, without a click.
+    "- Confirm check results automatically is on in this project: a check step does not stop the work run; the run takes the result as it is, writes it under `## Check result` and goes on.
 ".to_string()
 }
 
@@ -1263,79 +1259,80 @@ impl Project {
         rules
     }
 
-    /// The text of the section under its heading and its mark line.
+    /// The text of the section under its heading and its mark line. A rule that the run settings of a
+    /// worker enforce stands in one short bullet; its story is in `docs/worker-rules.md` (ticket
+    /// shorter-prose-for-the-enforced-worker).
     pub(crate) fn section_body(&self) -> String {
         let reports = self.reports_text();
         // A committed file: the same text on Windows and on a Mac.
         let script = shared_script_command(&reports);
-        // With the switch off this line is empty, so the section is the text of the version before.
-        let measure = if self.options().measure_before_plan { measure_rule(&reports, &script) } else { String::new() };
-        // The same for "Task branches": off, the section is the text of the version before.
-        let branches = if self.options().task_branches { branches_rule(&reports, &script) } else { String::new() };
-        // A project without a list of checks (ticket task-checks): the section is the text of the version
-        // before. With "Pick the checks after the work run" on (ticket test-picker-an-agent-picks-the-checks)
-        // the line says that the checks come after the work run.
         let options = self.options();
+        // Each switch that is off leaves its line empty.
+        let measure = if options.measure_before_plan { measure_rule(&reports, &script) } else { String::new() };
+        let branches = if options.task_branches { branches_rule() } else { String::new() };
+        // A project without a list of checks (ticket task-checks) has no checks line. With "Pick the
+        // checks after the work run" on (ticket test-picker-an-agent-picks-the-checks) the line says
+        // that the checks come after the work run.
         let checks = if self.checks().is_empty() {
             String::new()
         } else if options.pick_checks {
-            pick_rule(&reports, &script)
+            pick_rule(&reports)
         } else {
             checks_rule(&reports)
         };
-        // The three switches of ticket simpler-process: off, each line is empty and the section is
-        // the text of the version before.
         let plain = if options.start_plain_plans { plain_rule() } else { String::new() };
         let gate_checks = if options.checks_at_gate && options.task_branches && !self.merge_gate().is_empty() { gate_checks_rule(&reports) } else { String::new() };
         let push = if options.push_after_merge && options.task_branches { push_rule() } else { String::new() };
-        // "Auto-merge finished tasks" (ticket create-project-settings-option-to-auto): off, the line is empty.
         let auto_merge = if options.auto_merge && options.task_branches && !self.merge_gate().is_empty() { auto_merge_rule() } else { String::new() };
-        // "Tickets start their plan" (ticket simpler-process-tickets): off, the line is empty.
-        let tickets = if options.tickets_start_plans { tickets_rule(&reports, &script) } else { String::new() };
-        // "No triage" (ticket no-triage-a-project-switch-no-triage-in): off, the line is empty.
-        let no_triage = if options.no_triage { no_triage_rule(&reports, &script) } else { String::new() };
-        // "Confirm check results automatically" (ticket confirm-a-check-step-s-result-on-the): off, the line is empty.
         let confirm = if options.confirm_results { confirm_rule() } else { String::new() };
-        // The judge paths (ticket judge-files-need-the-user-s-click): without the list file, the line is empty.
         let judge = if self.judge_paths().is_empty() { String::new() } else { judge_rule(&reports) };
-        // "Work folder" (ticket work-run-in-the-work-folder): off, the line is empty and the first
-        // bullet keeps the sentence of the version before.
-        // The number of work folders (ticket up-to-4-work-folders-more-than-one-task): with 1, the texts
-        // of the version before.
+        // "Work folder" (ticket work-run-in-the-work-folder), with up to 4 folders (ticket
+        // up-to-4-work-folders-more-than-one-task).
         let count = if self.work_folders_on() { self.work_folder_count() } else { 1 };
         let work_folders = if self.work_folders_on() { work_folders_rule_of(&reports, count) } else { String::new() };
-        let worker_place = if self.work_folders_on() && count > 1 {
-            format!("A plan run works in the main checkout; a work run works in one of the work folders `{reports}/work/1` to `{reports}/work/{count}`, git worktrees of the project, on the branch of its task (`worktree.bgIsolation` is `none`).")
-        } else if self.work_folders_on() {
-            format!("A plan run works in the main checkout; a work run works in the work folder `{reports}/work/1`, a git worktree of the project on the branch of its task (`worktree.bgIsolation` is `none`).")
+        // "Task files local only" (ticket ignore-tasks).
+        let tasks_git = if options.ignore_tasks {
+            format!("Git ignores `{reports}/`: the task files stay on this computer.")
         } else {
-            "A worker works in the main checkout (`worktree.bgIsolation` is `none`).".to_string()
+            format!("Dispatch commits the files of `{reports}/` itself.")
         };
-        let work_runs = if count > 1 { format!("at most {count} in their work run, one per work folder") } else { "at most one in its work run".to_string() };
-        // The same for "Task files local only" (ticket ignore-tasks): off, the sentence of the version before.
-        let tasks_git = if self.options().ignore_tasks {
-            format!("git ignores `{reports}/`: the task files stay on this computer, and a clone has none")
+        // With "No triage" on (every project since ticket remove-the-triage-from-options) the rules
+        // of the triage chat stay out: no triage session reads them (ticket
+        // shorter-prose-for-the-enforced-worker, user decision 2).
+        let (triage_start, triage_end) = if options.no_triage {
+            (no_triage_rule(), String::new())
         } else {
-            format!("Dispatch commits the files of `{reports}/` itself on the branch `{TASKS_BRANCH}`; git ignores the folder on the other branches")
+            let tickets = if options.tickets_start_plans { tickets_rule() } else { String::new() };
+            let work_runs = if count > 1 { format!("at most {count} in their work run, one per work folder") } else { "at most one in its work run".to_string() };
+            (
+                format!(
+                    "- Triage starts and resumes a worker only with the script `{reports}/{SCRIPT_NAME}`: `{script} plan <ticket-id>` starts the plan run, and `{script} reply <ticket-id> \"<message>\"` sends a follow-up that quotes the user's words exactly. {MAC_COMMAND}
+- Triage writes each brief to `{reports}/briefs/<ticket-id>.md`: the user's words, the constraints, and the command that proves the work, nothing about the approach. A ticket message with the block `Part N of M of ticket <id>` is a part of that ticket: triage copies the block into the brief as the section `## Parent and earlier parts`, after the user's words. A message from the tickets board starts with the line `Ticket <id>: <title>`; triage uses that id as the ticket id.
+{tickets}"
+                ),
+                format!(
+                    "- Triage does no implementation. It classifies, writes briefs, starts the plan run, tells the user when a plan is ready, checks results and reports. It never answers a worker's question or permission prompt with its own words: the user answers them in Dispatch.
+- A worker session is named `<ticket-id> [plan]` or `<ticket-id> [work]`. Triage checks workers with `claude agents --json --all` or `{script} status`: `done` = finished, `blocked` with `status: waiting` = at a permission prompt, `blocked` with `status: idle` = a question stands in the report, `failed` or `stopped` = ended badly. It reads the plan or the report first, `claude logs <id>` second.
+- Triage runs at most 3 workers, and {work_runs}. It does not poll: Dispatch writes one line into the triage chat for each event.
+"
+                ),
+            )
         };
         format!(
-            "- A task is two runs of one worker. The plan run reads the code and writes a plan. The work run is a new session that reads the brief and the approved plan and executes the plan. Triage starts and resumes a worker only with the script `{reports}/{SCRIPT_NAME}`, never with `claude --bg` or `claude --resume` directly. {MAC_COMMAND} {worker_place}
-- Triage writes each brief to `{reports}/briefs/<ticket-id>.md`: the user's words, the constraints, and the command that proves the work. The brief says nothing about the approach; the plan run decides that. A ticket message with the block `Part N of M of ticket <id>` is a part of that ticket: triage copies the block into the brief as the section `## Parent and earlier parts`, after the user's words.
-- A message that Dispatch sends from its tickets board starts with the line `Ticket <id>: <title>`. Triage uses that id as the ticket id of the task. Dispatch keeps the tickets file `{reports}/tickets.jsonl`; triage and the workers do not edit it.
-{tickets}{no_triage}- `{script} plan <ticket-id>` starts the plan run on the options in `{reports}/plan-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them (the level of the ticket): without the Edit tool, without the Agent tool and without a prompt; its Write tool may write only into `{reports}/plans/`. The plan run writes the plan to `{reports}/plans/<ticket-id>.md`, changes nothing else, and ends its turn.
-{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`; the task card of Dispatch shows these lines); Goal; TL;DR (2 to 4 lines in plain words for the user, 25 words maximum each: what changes for the user and why, everyday words, few technical names; the Decisions window shows them under the Goal); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Notes for the work run (the facts from the code that the other sections do not hold, because the work run starts without the context of the plan run: how the touched code works, why an anchor was chosen, traps it saw, and the command that showed a fact; one fact per line, 15 lines maximum); Steps; Decisions (each a numbered item with its question, and under it one list item per option, because Dispatch shows each option as a button: first `- Default:` with the recommended choice, or `- HOLD:` instead when only the user takes it, then at least one real alternative as `- Other:`; each option one short line, its reason after it as `Recommended: …` or `Not recommended: …`; each question, option and reason in everyday words for the user, who does not read the code: what changes for the user and what the user sees or does, not how the code does it; no file, function or command names and no terms of the code, or a short explanation of a term that must stay; the technical detail goes into Files to change, Notes for the work run or Steps; a question 20 words maximum and an option 15 words maximum, its reason not counted; for example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`; the word HOLD stands in no other line of this section); Do not touch; Size (files); Work run (the advice of the plan run for the work run of this task: the line `model: <model>` (fable, opus, sonnet or haiku), the line `effort: <effort>` (low, medium, high, xhigh or max), then one line with the reason in plain words; the task card of Dispatch shows the advice at Approve, the user can change it, and the work run uses the result); Parts (required when the work is large: more than one piece of behaviour that a test can check alone; a plan of a large task without Parts says why under Size; optional otherwise, and never in the plan of a part: the Steps of the plan are the first piece, and the parts follow in their order after its work run; each part a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:` and `What I expect:`; the task card of Dispatch shows the parts before Approve, and Approve opens one Backlog ticket per part, linked to the ticket of the plan; when a part is done, Dispatch moves the next one to New). No code in a plan.
-{checks}{gate_checks}{judge}- When the plan run is done, triage tells the user that the plan is ready. The user reads the plan in the task card of Dispatch and clicks Approve or Reject there; that click is the yes. Dispatch runs `{script} approve <ticket-id>`, which starts the work run as a new session on the options in `{reports}/work-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them, with the brief, the plan and the user's decisions as its input, and writes one line into the triage chat. Triage never runs approve itself; the local settings deny it that verb. The one other yes is night mode, which the user turns on per project in Dispatch: Dispatch then approves a ready plan by itself, takes the recommended option of each decision and records it in the plan as DEFAULT DECISION; a `HOLD:` decision, a paused project, an uncommitted change in a file of the task, or a part whose parent ticket has no ticked night box keep the plan waiting for the click. The script refuses when an uncommitted change outside `{reports}/` touches a file of the task (a path of the section Files to change of its plan, or a file that its task branch changed), when the worker still runs, or when the task was stopped; other uncommitted changes stay where they are and hold no task ({tasks_git}).
-{plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, never with `git add -A`, `git add .` or `git commit -a`, and leaves every other change as it is. It never pushes or merges. The user decides the push. The run settings of a worker refuse the commands of these rules with a reason (the table is in `docs/worker-rules.md` of Dispatch); such a refusal is no `needs: permission`: the worker goes on without the command.
-- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end is not an end of the task: the report keeps its four ends, and the worker writes it when the work is done.
-{branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. The report starts with four lines, each `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed. Dispatch reads the commands of the work run from the transcripts and shows each under the report with its exit code and its last lines. A done report whose work run ran no command, or without a run of a chosen check, counts as working, and its ticket stays open.
-- A worker starts no session and sends no message to a chat. It has no question tool. A question for the user goes into the report under the heading `## Questions`: numbered items, each with its options as list items, the recommended option first. Each option is one short line, because Dispatch shows it as a button and sends it back word for word; the question and each option follow the rule of plain words of the Decisions of a plan; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. `needs: permission` means: a refused tool call stopped the work; the report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it, and the work goes on with a follow-up `Continue` once the user changed the rule. An option of a question is never a change of a permission rule. A work run that cannot go on before one or more other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id (a reason may follow after a colon), and ends its turn. Dispatch shows the wait on the task card and sends the follow-up `Continue` by itself when every named task is merged (in a project without task branches: when its report says done and its run ended); a wait for the task itself, a loop of waits, or a task that failed, was stopped or does not exist goes back to the user. The user answers in the task card of Dispatch, and the answer arrives as a follow-up `Answer to question N: <option>`. An answered question never comes back unchanged: after the answer the worker takes the question out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
-- A check step whose result the user confirms (a step of the project rules that picks or judges something for the user) writes the report with the section `## Check result`: the result as the step gave it, one item per line, a reason after each item where the step gives one. Under `## Questions` it puts one question only, which names the step and asks whether the user agrees, with two options: the first keeps the result as it is, the second changes it. Then it writes `state: needs-decision` and `needs: decision` and ends its turn. Dispatch shows the result on the task card with a box for changes and a Confirm button; the answer arrives as `Answer to question N: <first option>` or `Answer to question N: <second option>: <the user's words>`. The run applies the words and goes on; the final report keeps `## Check result` with the confirmed result, and the task card has a row that opens it.
-{confirm}- A follow-up goes through `{script} reply <ticket-id> \"<message>\"` and quotes the user's words exactly. The script takes the options of the run from `{reports}/<ticket-id>.state`.
-- Triage does no implementation. It classifies, writes briefs, starts the plan run, shows the plan, relays the yes, checks results and reports to the user.
-- The session of a worker is named `<ticket-id> [plan]` in its plan run and `<ticket-id> [work]` in its work run; a worker of an older script has the bare ticket id. Triage checks workers with `claude agents --json --all` or `{script} status`: `done` = finished, `blocked` with `status: waiting` = at a permission prompt, `blocked` with `status: idle` = the turn ended with a question that stands in the report (`{script} status` says `done` then), `failed` or `stopped` = ended badly. It reads the plan or the report file first, `claude logs <id>` second.
-- Triage runs at most 3 workers, and {work_runs}. Triage does not poll: Dispatch writes one line into the triage chat when a worker is done, blocked or failed, when the user approved or rejected a plan, and when the user answered a question.
-- Triage never answers a worker's question or permission prompt with its own words. A question is answered in the task card of Dispatch; a permission prompt is answered in the agent view.
-- A chat that the user asks for tickets writes them into a new Markdown file in `{reports}/new-tickets/`, never into `{reports}/tickets.jsonl`: one numbered item `N. <title>` per ticket with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:` and `After:` (the numbers of other items of the same file, or ticket ids, that must be done before this ticket starts), as in the section Parts of a plan. At its next read Dispatch puts each item as a ticket at the end of New and deletes the file.
+            "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
+{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
+- Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
+- Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:` and `What I expect:`.
+{checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. {tasks_git}
+{plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, and leaves every other change as it is. The user decides the push.
+- The run settings of a worker refuse with a reason: `git push`; `git merge` and `git pull`, except the base into a task branch; a branch switch; `git add -A`, `.` or `-u`; `git commit -a`; `git stash`, `git reset --hard`, `git clean` and a restore of the whole tree; an edit of `{reports}/tickets.jsonl`; `claude --bg`, `--resume` and `--continue`; the question tool and messages to a chat. Such a refusal is no `needs: permission`: go on without the command. The table is in `docs/worker-rules.md` of Dispatch.
+- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end does not end the task: the report comes when the work is done.
+{branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. It starts with four lines `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed.
+- A question for the user goes into the report under `## Questions`: numbered items, each with its options as list items, the recommended option first. Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. The answer arrives as `Answer to question N: <option>`. An answered question never comes back unchanged: the worker takes it out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
+- `needs: permission` means: a refused tool call stopped the work. The report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it; `Continue` follows when the user changed the rule. An option of a question is never a change of a permission rule.
+- A work run that cannot go on before other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id (a reason may follow a colon), and ends its turn. Dispatch sends the follow-up `Continue` when every named task is merged.
+- A check step whose result the user confirms (a step of the project rules that picks or judges for the user) writes the section `## Check result`: the result as the step gave it, one item per line, with its reason if any. `## Questions` then holds one question that names the step and asks whether the user agrees, with two options: the first keeps the result, the second changes it. Then the turn ends. A change arrives as `Answer to question N: <second option>: <the user's words>`; the run applies the words and goes on. The final report keeps `## Check result` with the confirmed result.
+{confirm}{triage_end}- A chat that the user asks for tickets writes them into a new Markdown file in `{reports}/new-tickets/`, never into `{reports}/tickets.jsonl`: one item per ticket in the form of a part of a plan, with the optional line `After:` (the numbers of other items of the file, or ticket ids, that must be done first).
 "
         )
     }
@@ -11376,11 +11373,11 @@ pub(crate) mod tests {
     #[test]
     fn plan_and_question_rules_ask_for_plain_words() {
         let body = scratch("plain-words").section_body();
-        assert!(body.contains("each question, option and reason in everyday words for the user, who does not read the code: what changes for the user and what the user sees or does, not how the code does it;"), "{body}");
-        assert!(body.contains("the technical detail goes into Files to change, Notes for the work run or Steps;"), "{body}");
-        assert!(body.contains("a question 20 words maximum and an option 15 words maximum, its reason not counted;"), "{body}");
-        assert!(body.contains("for example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`;"), "{body}");
-        assert!(body.contains("sends it back word for word; the question and each option follow the rule of plain words of the Decisions of a plan; the details stand above the questions."), "{body}");
+        assert!(body.contains("Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names;"), "{body}");
+        assert!(body.contains("the technical detail goes into Files to change, Notes for the work run or Steps."), "{body}");
+        assert!(body.contains("A question has 20 words maximum, an option 15, its reason not counted."), "{body}");
+        assert!(body.contains("For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`."), "{body}");
+        assert!(body.contains("Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions."), "{body}");
         for marker in ["`- Default:`", "`- HOLD:`", "`- Other:`", "`Recommended: …`", "`Not recommended: …`"] {
             assert!(body.contains(marker), "{marker}");
         }
@@ -11392,9 +11389,8 @@ pub(crate) mod tests {
     fn the_rules_tell_the_worker_how_to_wait_for_a_merge() {
         let project = scratch("merge-wait");
         let body = project.section_body();
-        assert!(body.contains("A work run that cannot go on before one or more other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id"), "{body}");
-        assert!(body.contains("sends the follow-up `Continue` by itself when every named task is merged"), "{body}");
-        assert!(body.contains("a wait for the task itself, a loop of waits, or a task that failed, was stopped or does not exist goes back to the user."), "{body}");
+        assert!(body.contains("A work run that cannot go on before other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id"), "{body}");
+        assert!(body.contains("Dispatch sends the follow-up `Continue` when every named task is merged."), "{body}");
     }
 
     /// Ticket a-worker-ends-its-turn-while-its: the rules text tells the worker to end its turn
@@ -11405,7 +11401,30 @@ pub(crate) mod tests {
         let body = project.section_body();
         assert!(body.contains("- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again."), "{body}");
         assert!(body.contains("It never repeats a status command, a sleep or a read of the output file to wait."), "{body}");
-        assert!(body.contains("This turn end is not an end of the task: the report keeps its four ends"), "{body}");
+        assert!(body.contains("This turn end does not end the task: the report comes when the work is done."), "{body}");
+    }
+
+    /// Ticket shorter-prose-for-the-enforced-worker: the section is at most half of its size before
+    /// that ticket, with the default switches and with every switch on.
+    #[test]
+    fn the_section_is_half_of_its_size() {
+        let plain = scratch("half-default");
+        let full = scratch("half-full");
+        let full = Project { in_git: true, ..full };
+        let options = Options { measure_before_plan: true, task_branches: true, start_plain_plans: true, checks_at_gate: true, pick_checks: true, push_after_merge: true, auto_merge: true, tickets_start_plans: true, no_triage: true, confirm_results: true, work_folders: true, work_folder_count: 2, ..Options::default() };
+        write_file(&full.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
+        write_file(&full.checks_file(), "cargo | cargo test | always\n").unwrap();
+        write_file(&full.merge_gate_file(), "npm test\n").unwrap();
+        write_file(&full.judge_paths_file(), "tests/\n").unwrap();
+        // The lengths before ticket shorter-prose-for-the-enforced-worker, measured with this setup.
+        const DEFAULT_BEFORE: usize = 13430;
+        const FULL_BEFORE: usize = 23116;
+        let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
+        println!("default {plain_len} full {full_len}");
+        assert!(plain_len <= DEFAULT_BEFORE / 2, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2);
+        assert!(full_len <= FULL_BEFORE / 2, "every switch on: {full_len} > {}", FULL_BEFORE / 2);
+        clean(&plain);
+        clean(&full);
     }
 
     /// Removes the scratch folders of a test that passed. A failed test keeps them for a look.
@@ -11547,13 +11566,14 @@ pub(crate) mod tests {
 
         let claude_md = read(&project.instructions());
         assert!(claude_md.contains(&format!("{SECTION_HEADING}\n{SECTION_STAMP_PREFIX}")), "{claude_md}");
-        assert!(claude_md.contains("worker.ps1 approve <ticket-id>"), "{claude_md}");
-        assert!(claude_md.contains("The one other yes is night mode"), "{claude_md}");
+        assert!(claude_md.contains("- Only the Approve click of the user in Dispatch starts a work run, or night mode:"), "{claude_md}");
+        assert!(claude_md.contains("writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click."), "{claude_md}");
         assert!(claude_md.contains("## Working rules\n- Write to the user in plain words"), "{claude_md}");
         let role = read(&project.triage_prompt());
         assert!(role.contains("Never run `powershell") && role.contains("worker.ps1 approve` yourself"), "{role}");
         assert!(role.contains("needs: decision") && !role.contains("claude --resume") && !role.contains("reply <ticket-id>"), "{role}");
-        assert!(claude_md.contains("## Questions") && claude_md.contains("Triage does not poll"), "{claude_md}");
+        // No triage is on: the rules of the triage chat stay out (ticket shorter-prose-for-the-enforced-worker).
+        assert!(claude_md.contains("## Questions") && !claude_md.contains("Triage does not poll"), "{claude_md}");
         // Ticket answered-question-repeat: the worker never leaves an answered question in its report.
         assert!(claude_md.contains("An answered question never comes back unchanged") && claude_md.contains("ends with `state: done` or a new question"), "{claude_md}");
 
@@ -11562,10 +11582,10 @@ pub(crate) mod tests {
         // the script finds the project as its parent.
         let tasks = project.reports_text();
         assert_eq!(tasks, ".dispatch");
-        for path in ["/briefs/<ticket-id>.md", "/plans/<ticket-id>.md", "/<ticket-id>.md", "/<ticket-id>.state", "/worker.ps1 approve <ticket-id>"] {
+        for path in ["/plans/<ticket-id>.md", "/<ticket-id>.md", "/tickets.jsonl", "/new-tickets/"] {
             assert!(claude_md.contains(&format!("{tasks}{path}")), "{path} missing: {claude_md}");
         }
-        assert!(claude_md.contains(&format!("an uncommitted change outside `{tasks}/` touches a file of the task")), "{claude_md}");
+        assert!(claude_md.contains(&format!("Dispatch commits the files of `{tasks}/` itself")), "{claude_md}");
         let rule_path = project.rule_path();
         assert_eq!(rule_path, ".dispatch");
         let named: Vec<&&str> = allow.iter().filter(|rule| rule.contains(" .dispatch/") || rule.contains("(.dispatch/")).collect();
@@ -15216,7 +15236,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert!(on_branch.lines().any(|line| line == file), "{file} is not on the branch: {on_branch}");
         }
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-        assert!(read(&project.instructions()).contains(&format!("on the branch `{TASKS_BRANCH}`")), "the section says so");
+        assert!(read(&project.instructions()).contains("Dispatch commits the files of `.dispatch/` itself."), "the section says so");
         let status = git(&["status", "--porcelain"]);
         assert!(status.contains("A  staged.txt") && status.contains(" M .gitignore") && !status.contains(".dispatch"), "{status}");
         commit_setup(&project).unwrap();
@@ -15234,7 +15254,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(read(&root.join(".gitignore")), format!("node_modules\n{local}{TASKS_IGNORE_MARK}\n{ROOT_TASKS_IGNORE}\n"));
         assert_eq!(git(&["rev-parse", "HEAD"]), head);
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-        assert!(read(&project.instructions()).contains("git ignores `"), "the section says so");
+        assert!(read(&project.instructions()).contains("Git ignores `"), "the section says so");
         // A task file written now stays out of git, and the branch does not move.
         let tip = git(&["rev-parse", TASKS_BRANCH]);
         write_file(&project.briefs().join("t-3.md"), "brief three\n").unwrap();
@@ -16077,15 +16097,15 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(project.section_body(), without_list, "no list: no line, whatever the switch says");
         set_pick(&project, false);
         set_checks(cwd.clone(), "unit | cargo test --lib | always | covers: the Rust core\nnet | node net.mjs\n".to_string()).unwrap();
-        let (reports, script) = (project.reports_text(), shared_script_command(&project.reports_text()));
+        let reports = project.reports_text();
         let off = project.section_body();
         assert!(off.contains(&checks_rule(&reports)) && !off.contains("Pick the checks after the work run"), "{off}");
         set_pick(&project, true);
         let on = project.section_body();
-        assert!(on.contains(&pick_rule(&reports, &script)), "{on}");
+        assert!(on.contains(&pick_rule(&reports)), "{on}");
         assert!(!on.contains(&checks_rule(&reports)), "{on}");
-        assert_eq!(on.replacen(&pick_rule(&reports, &script), &checks_rule(&reports), 1), off, "only the checks line changes");
-        assert!(on.contains(&format!("`{script} check <ticket-id>`")) && on.contains(&format!("`{reports}/checks-all.txt`")) && on.contains("no section Checks"), "{on}");
+        assert_eq!(on.replacen(&pick_rule(&reports), &checks_rule(&reports), 1), off, "only the checks line changes");
+        assert!(on.contains("no section Checks") && on.contains("Dispatch picks and runs the checks after the report says done."), "{on}");
         assert!(open_steps(&project).contains(&"Section in CLAUDE.md"), "{:?}", open_steps(&project));
         // The settings file keeps the switch; a file of an older version has it off.
         assert!(project.options().pick_checks);
@@ -16145,7 +16165,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // Start plans without decisions: one line after the line of Approve.
         set_simpler(&project, true, false, false);
         let body = project.section_body();
-        assert!(body.contains(&format!("and hold no task (Dispatch commits the files of `{}/` itself on the branch `{TASKS_BRANCH}`; git ignores the folder on the other branches).\n{}- The work run follows the plan.", project.reports_text(), plain_rule())), "{body}");
+        assert!(body.contains(&format!("Dispatch commits the files of `{}/` itself.\n{}- The work run follows the plan.", project.reports_text(), plain_rule())), "{body}");
         assert_eq!(body.replacen(&plain_rule(), "", 1), before);
         assert!(open_steps(&project).contains(&"Section in CLAUDE.md"));
 
@@ -16159,7 +16179,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(project.section_body(), with_branches, "no gate command: no checks line");
         set_merge_gate(cwd.clone(), "npm test\n".to_string()).unwrap();
         let gate_on = project.section_body();
-        assert!(gate_on.contains(&format!("{}- When the plan run is done", gate_checks_rule(&project.reports_text()))), "{gate_on}");
+        assert!(gate_on.contains(&format!("{}- Only the Approve click", gate_checks_rule(&project.reports_text()))), "{gate_on}");
         assert_eq!(gate_on.replacen(&gate_checks_rule(&project.reports_text()), "", 1), with_branches);
 
         set_simpler(&project, false, false, true);
@@ -16263,7 +16283,6 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let project = scratch("tickets-section");
         apply_with_triage(&project);
         let reports = project.reports_text();
-        let script = shared_script_command(&reports);
         let files = [project.script(), project.plan_flags(), project.work_flags()];
         let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
         // Off: the section and the role of the version before.
@@ -16278,8 +16297,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // On: one line after the line of the tickets board, one bullet after the bullet of the role.
         set_tickets(&project, true);
         let body = project.section_body();
-        let rule = tickets_rule(&reports, &script);
-        assert!(body.contains(&format!("triage and the workers do not edit it.\n{rule}- `{script} plan <ticket-id>` starts")), "{body}");
+        let rule = tickets_rule();
+        assert!(body.contains(&format!("triage uses that id as the ticket id.\n{rule}- A plan has these sections")), "{body}");
         assert_eq!(body.replacen(&rule, "", 1), before);
         let role = triage_prompt(project.options(), &reports);
         let at = role.find("Never run `").unwrap();
@@ -16512,18 +16531,19 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(!before.contains("No triage"));
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
 
-        // On: one line after the line of the tickets board; the triage role stays the same.
+        // On: its line after the first bullet, and the rules of the triage chat go (ticket
+        // shorter-prose-for-the-enforced-worker, user decision 2); the triage role stays the same.
+        assert!(before.contains("- Triage does no implementation.") && before.contains(&format!("`{script} reply <ticket-id>")), "{before}");
         set_no_triage(&project, true);
         let body = project.section_body();
-        let rule = no_triage_rule(&reports, &script);
-        assert!(body.contains(&format!("triage and the workers do not edit it.\n{rule}- `{script} plan <ticket-id>` starts")), "{body}");
-        assert_eq!(body.replacen(&rule, "", 1), before);
+        let rule = no_triage_rule();
+        assert!(body.contains(&format!("executes the approved plan.\n{rule}- A plan has these sections")), "{body}");
+        assert!(!body.contains("Triage") && !body.contains(&format!("`{script} reply <ticket-id>")), "{body}");
         assert_eq!(triage_prompt(project.options(), &reports), role_before);
         assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md"]);
-        // With "Tickets start their plan" on too, the line stands after its line.
+        // With "Tickets start their plan" on too: no line of it, as no triage reads it.
         set_tickets(&project, true);
-        let both = project.section_body();
-        assert!(both.contains(&format!("{}{rule}- `{script} plan <ticket-id>` starts", tickets_rule(&reports, &script))), "{both}");
+        assert_eq!(project.section_body(), body);
         set_tickets(&project, false);
 
         // Apply closes the step; the script and the options files are the same text with the switch on.
@@ -16563,7 +16583,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // Off: the section without the line.
         set_confirm(&project, false);
         let before = project.section_body();
-        assert!(before.contains("writes the report with the section `## Check result`"), "{before}");
+        assert!(before.contains("writes the section `## Check result`"), "{before}");
         assert!(!before.contains("Confirm check results automatically"));
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
 
@@ -16571,7 +16591,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         set_confirm(&project, true);
         let body = project.section_body();
         let rule = confirm_rule();
-        assert!(body.contains(&format!("and the task card has a row that opens it.\n{rule}- A follow-up goes through")), "{body}");
+        assert!(body.contains(&format!("with the confirmed result.\n{rule}- A chat that the user asks for tickets")), "{body}");
         assert_eq!(body.replacen(&rule, "", 1), before);
         assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md"]);
 
@@ -16635,10 +16655,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         apply(&project, &[0]).unwrap();
         let files = [project.script(), project.plan_flags(), project.work_flags()];
         let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
-        let old_place = "A worker works in the main checkout (`worktree.bgIsolation` is `none`).\n";
-        let new_place = "A plan run works in the main checkout; a work run works in the work folder `.dispatch/work/1`, a git worktree of the project on the branch of its task (`worktree.bgIsolation` is `none`).\n";
         let off = project.section_body();
-        assert!(off.contains(old_place) && !off.contains("Work folder is on"), "{off}");
+        assert!(!off.contains("Work folder is on") && !off.contains("work folder"), "{off}");
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
         let step = |project: &Project| plan(project).unwrap().steps.into_iter().last().unwrap();
         let last = step(&project);
@@ -16656,17 +16674,15 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         apply(&project, &[]).unwrap();
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
         let branches = project.section_body();
-        assert!(branches.contains(old_place));
 
-        // On with Task branches: the line after the line of Task branches, and the sentence of the first line.
+        // On with Task branches: the line after the line of Task branches.
         set_work_folders(&project, true);
         assert!(project.work_folders_on());
         let body = project.section_body();
         let rule = work_folders_rule(".dispatch");
-        let script = shared_script_command(".dispatch");
-        assert!(body.contains(&format!("{}{rule}- A worker ends with a report", branches_rule(".dispatch", &script))), "{body}");
-        assert!(body.contains(new_place) && !body.contains(old_place), "{body}");
-        assert_eq!(body.replacen(&rule, "", 1).replacen(new_place, old_place, 1), branches);
+        assert!(body.contains(&format!("{}{rule}- A worker ends with a report", branches_rule())), "{body}");
+        assert!(rule.contains("a work run works in the work folder `.dispatch/work/1`, a git worktree of the project, on its task branch"), "{rule}");
+        assert_eq!(body.replacen(&rule, "", 1), branches);
         assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md", "Work folder"]);
         let detail = step(&project).detail;
         assert!(detail.contains(".dispatch/work/1") && detail.contains("No set-up command runs there") && detail.contains("a time limit of 3600 s"), "{detail}");
@@ -18128,11 +18144,12 @@ the line of t-2");
             set_work_folder_count(&project, 7);
             assert_eq!(project.work_folder_count(), 4);
 
-            // At 1: the line, the first sentence and the triage line of one folder.
+            // At 1: the line of one folder. No triage is on, so no triage line (ticket
+            // shorter-prose-for-the-enforced-worker).
             set_work_folder_count(&project, 1);
             let body = project.section_body();
             assert!(body.contains(&work_folders_rule(".dispatch")), "{body}");
-            assert!(body.contains("a work run works in the work folder `.dispatch/work/1`, a git worktree") && body.contains("- Triage runs at most 3 workers, and at most one in its work run."), "{body}");
+            assert!(body.contains("a work run works in the work folder `.dispatch/work/1`, a git worktree") && !body.contains("- Triage runs at most 3 workers"), "{body}");
             let step = |project: &Project| plan(project).unwrap().steps.into_iter().last().unwrap().detail;
             assert!(step(&project).starts_with("The work run of a task works in the work folder .dispatch/work/1,"), "{}", step(&project));
             // At 2: both folders, one task per folder, and what one more folder costs.
@@ -18142,6 +18159,8 @@ the line of t-2");
             assert!(body.contains(&rule) && !body.contains(&work_folders_rule(".dispatch")), "{body}");
             assert!(rule.contains("`.dispatch/work/1` to `.dispatch/work/2`") && rule.contains("one task per work folder at a time, so up to 2 tasks"), "{rule}");
             assert!(body.contains("a work run works in one of the work folders `.dispatch/work/1` to `.dispatch/work/2`"), "{body}");
+            set_no_triage(&project, false);
+            let body = project.section_body();
             assert!(body.contains("- Triage runs at most 3 workers, and at most 2 in their work run, one per work folder."), "{body}");
             let detail = step(&project);
             assert!(detail.contains(".dispatch/work/1 to .dispatch/work/2") && detail.contains("one first build") && detail.contains("A folder above the number stays on the disk"), "{detail}");
@@ -18207,7 +18226,7 @@ the line of t-2");
         assert!(project.options().no_triage);
         let file = read(&project.options_file());
         assert!(file.contains("\"noTriage\": true"), "{file}");
-        let rule = no_triage_rule(&project.reports_text(), &shared_script_command(&project.reports_text()));
+        let rule = no_triage_rule();
         assert!(project.section_body().contains(&rule));
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
         clean(&project);
@@ -22321,11 +22340,16 @@ process.exit(result.status === null ? 1 : result.status);
 
     #[test]
     fn the_section_names_the_parts_of_a_plan() {
-        let body = scratch("parts-section").section_body();
-        assert!(body.contains("; Parts (required when the work is large: more than one piece of behaviour that a test can check alone;"), "{body}");
-        assert!(body.contains("a plan of a large task without Parts says why under Size; optional otherwise, and never in the plan of a part:"), "{body}");
-        assert!(body.contains("each part a numbered item `N. <title>` with the list lines `Level:`"), "{body}");
+        let project = scratch("parts-section");
+        let body = project.section_body();
+        assert!(body.contains("; Parts when needed."), "{body}");
+        assert!(body.contains("- Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part."), "{body}");
+        assert!(body.contains("Each part is a numbered item `N. <title>` with the list lines `Level:`"), "{body}");
+        // The block of a part is a rule of the triage chat (ticket shorter-prose-for-the-enforced-worker).
+        set_no_triage(&project, false);
+        let body = project.section_body();
         assert!(body.contains("A ticket message with the block `Part N of M of ticket <id>` is a part of that ticket: triage copies the block into the brief as the section `## Parent and earlier parts`"), "{body}");
+        clean(&project);
     }
 
     /// Ticket i-want-to-allow-terminal-inside-the: a chat drops a file into `.dispatch/new-tickets/`,
@@ -22347,8 +22371,8 @@ process.exit(result.status === null ? 1 : result.status);
     #[test]
     fn the_section_tells_a_chat_where_new_tickets_go() {
         let body = scratch("new-tickets-section").section_body();
-        assert!(body.contains("writes them into a new Markdown file in `.dispatch/new-tickets/`, never into `.dispatch/tickets.jsonl`: one numbered item `N. <title>` per ticket"), "{body}");
-        assert!(body.ends_with("puts each item as a ticket at the end of New and deletes the file.\n"), "{body}");
+        assert!(body.contains("writes them into a new Markdown file in `.dispatch/new-tickets/`, never into `.dispatch/tickets.jsonl`: one item per ticket in the form of a part of a plan"), "{body}");
+        assert!(body.ends_with("with the optional line `After:` (the numbers of other items of the file, or ticket ids, that must be done first).\n"), "{body}");
     }
 
     /// Ticket judge-files-need-the-user-s-click: the judge list holds its lines, the built-in files
@@ -22381,7 +22405,6 @@ process.exit(result.status === null ? 1 : result.status);
         let body = project.section_body();
         assert!(body.contains("- This project lists its judge paths in `.dispatch/judge-paths.txt`"), "{body}");
         assert!(body.contains("has a `HOLD:` decision that says in plain words what the check stops or starts to check"), "{body}");
-        assert!(body.contains("merges only with the Merge click, also in night mode and with Auto-merge finished tasks, and the task card names the file."), "{body}");
         clean(&project);
     }
 
