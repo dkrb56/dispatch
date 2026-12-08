@@ -1132,6 +1132,15 @@ button.task-head:hover {
   font-size: calc(12px * var(--text-scale));
 }
 
+/* The cost of a task under its report row, and the week line of an Overview card (ticket
+   cost-of-a-task-in-its-report-and-per): muted text like the cost of a run; the tooltip has the details. */
+.task .task-cost,
+.overview-week {
+  margin: 0 4px 4px;
+  color: var(--text-2);
+  font-size: calc(12px * var(--text-scale));
+}
+
 /* The steps of a work run, under its row: one line each, the time at the right. */
 .task .work-steps {
   display: flex;

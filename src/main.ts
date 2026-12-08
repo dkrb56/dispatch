@@ -148,6 +148,7 @@ import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openSh
 import { durationText, runTime } from "./duration";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
+import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekText, weeksTitle, weekTotals } from "./cost";
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
 import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, type FailedEnds, oldButtonText, rowTexts, staleButtonText, staleCounts, staleSessions, type StaleRow } from "./stale";
 import { groupCount } from "./topbar";
@@ -2424,6 +2425,8 @@ interface TaskInfo {
   tokens?: ModelUsage[];
   /** The tokens of each run with a transcript, by session id, each reply once under its first run (ticket run-tokens). Absent from an older host. */
   runTokens?: RunUsage[];
+  /** The cost of each run from `<ticket>.cost` (ticket cost-of-a-task-in-its-report-and-per), also of a run whose transcript is gone. Absent from an older host. */
+  cost?: RunCost[];
   /**
    * The Bash commands of the plan run and the work run from the transcripts (ticket task-evidence).
    * Only an older host still sends them here; the card reads them with `task_evidence` when the
@@ -3191,6 +3194,15 @@ function fileRow(label: string, file: FileEntry, chip: string | null, state: str
   when.append(document.createTextNode(chatTime(file.modified)));
   row.append(name, when);
   row.addEventListener("click", () => void openViewer(file));
+  return row;
+}
+
+/** The cost line under the report row (ticket cost-of-a-task-in-its-report-and-per); each run in its tooltip. */
+function costRow(runs: readonly RunCost[], cost: TaskCost): HTMLElement {
+  const row = document.createElement("div");
+  row.className = "task-cost";
+  row.textContent = costText(cost);
+  row.title = costTitle(runs);
   return row;
 }
 
@@ -12896,6 +12908,10 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       body.append(report);
       const commands = commandsRow(key, task, info);
       if (commands) body.append(commands);
+      // The cost of the task (ticket cost-of-a-task-in-its-report-and-per): one line under the report
+      // and its commands row, which stays right after the report row (ticket task-evidence).
+      const cost = taskCost(info.cost);
+      if (cost) body.append(costRow(info.cost ?? [], cost));
       // The result of a check step, also after the run went on (ticket confirm-a-check-step-s-result-on-the).
       if ((info.checkResult ?? []).length > 0) body.append(checkResultRow(task, info.checkResult ?? []));
       // The pictures that the report names (ticket show-the-pictures-that-a-report-names-on).
@@ -17241,6 +17257,7 @@ function renderOverview(): void {
       ...part("In work", withPending(tasks, tasks.map((task) => taskElement(task)), key), "Nothing in work"),
       ...part("Done", doneTasks(all, overviewTask, taskTime, layout.done).map((task) => taskElement(task)), "Nothing done yet"),
       ...part("Tickets", [ticketsLine(card.host, card.root, record.tickets)], "No tickets"),
+      ...weekLine(record.infos),
     );
   }
   const chats = [...panes.values()].flatMap((pane) => {
@@ -17269,6 +17286,19 @@ function renderOverview(): void {
   placeCards(cards);
   // The badges of the project rail follow each draw.
   renderRail();
+}
+
+/**
+ * The week line of an Overview card (ticket cost-of-a-task-in-its-report-and-per): the cost of the
+ * tasks of this week, the earlier weeks in its tooltip. None when no task of the project has a cost.
+ */
+function weekLine(infos: readonly TaskInfo[]): HTMLElement[] {
+  const weeks = weekTotals(infos);
+  if (weeks.length === 0) return [];
+  const now = Date.now();
+  const line = mapElement("p", "overview-week", weekText(weeks, now));
+  line.title = weeksTitle(weeks, now);
+  return [line];
 }
 
 /**

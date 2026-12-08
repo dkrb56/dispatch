@@ -904,6 +904,12 @@ impl Project {
         self.reports.join(format!("{ticket}.session"))
     }
 
+    /// The cost file of a ticket (ticket cost-of-a-task-in-its-report-and-per): the cost of each of
+    /// its runs, kept when Claude Code deletes the transcripts.
+    pub(crate) fn cost_file(&self, ticket: &str) -> PathBuf {
+        self.reports.join(format!("{ticket}.cost"))
+    }
+
     /// The log of a ticket (ticket task-log): the plan, the commands of its runs and the report.
     fn log_file(&self, ticket: &str) -> PathBuf {
         self.reports.join("logs").join(format!("{ticket}.md"))
@@ -6188,6 +6194,79 @@ fn log_needed(plan: Option<u64>, report: Option<u64>, log: Option<u64>) -> bool 
     plan > log || report.is_some_and(|report| report > log)
 }
 
+/// The cost of one run of a task in `<ticket>.cost` (ticket cost-of-a-task-in-its-report-and-per):
+/// the counts of `RunUsage`, its tokens as one sum over all models, and the names of the models.
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq, Clone)]
+pub struct RunCost {
+    run: String,
+    session: String,
+    steps: u64,
+    repeats: u64,
+    /// The largest context of a main reply of the run.
+    peak: u64,
+    /// Input, cache write, cache read and output tokens of all models, agents included.
+    tokens: u64,
+    models: Vec<String>,
+    /// The time of the newest main reply, RFC 3339. None for a run without a time.
+    ended: Option<String>,
+}
+
+impl RunCost {
+    fn of(usage: &crate::core::flow::RunUsage) -> RunCost {
+        RunCost {
+            run: usage.run.clone(),
+            session: usage.session.clone(),
+            steps: usage.steps,
+            repeats: usage.repeats,
+            peak: usage.peak,
+            tokens: usage.models.iter().map(|model| model.input + model.cache_write + model.cache_read + model.output).sum(),
+            models: usage.models.iter().map(|model| model.model.clone()).collect(),
+            ended: usage.ended.clone(),
+        }
+    }
+}
+
+/// The entries of a cost file: empty for a missing or broken file.
+fn read_cost_file(path: &Path) -> Vec<RunCost> {
+    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// The cost entries of the runs with a transcript, merged into the old entries: a run of the old
+/// file gets its new counts in its place, an old run without a transcript now stays as it was (its
+/// transcript is gone), and a new run comes after the old ones.
+fn merge_cost(old: &[RunCost], runs: &[crate::core::flow::RunUsage]) -> Vec<RunCost> {
+    let mut merged: Vec<RunCost> = old
+        .iter()
+        .map(|entry| runs.iter().find(|run| run.session == entry.session).map(RunCost::of).unwrap_or_else(|| entry.clone()))
+        .collect();
+    for run in runs.iter().filter(|run| !old.iter().any(|entry| entry.session == run.session)) {
+        merged.push(RunCost::of(run));
+    }
+    merged
+}
+
+/// Writes the cost file of a task on the rule of the log (`log_needed`): when the plan or the report
+/// is newer than the file, or the file is missing and the plan is there. Nothing without a run with a
+/// transcript, nothing over a file with conflict markers, and no write when the entries are the same.
+/// True when it wrote the file.
+fn update_cost_file(path: &Path, plan: Option<u64>, report: Option<u64>, runs: &[crate::core::flow::RunUsage]) -> Result<bool, String> {
+    if runs.is_empty() || !log_needed(plan, report, file_entry(path).map(|entry| entry.modified)) {
+        return Ok(false);
+    }
+    let old_text = fs::read_to_string(path).unwrap_or_default();
+    if has_markers(&old_text) {
+        return Ok(false);
+    }
+    let old = read_cost_file(path);
+    let merged = merge_cost(&old, runs);
+    if path.is_file() && merged == old {
+        return Ok(false);
+    }
+    let text = serde_json::to_string_pretty(&merged).map_err(err)?;
+    write_file(path, &format!("{text}\n"))?;
+    Ok(true)
+}
+
 /// One decision of a plan: a numbered item of the section `Decisions` with its options as list
 /// items. The plan rule puts the recommended option first, as `Default:` or as `HOLD:` when only
 /// the user takes it; the others are `Other:`.
@@ -7116,6 +7195,9 @@ pub struct TaskInfo {
     /// a transcript.
     #[serde(rename = "runTokens")]
     run_tokens: Vec<crate::core::flow::RunUsage>,
+    /// The cost of each run from `<ticket>.cost` (ticket cost-of-a-task-in-its-report-and-per), also
+    /// of a run whose transcript is gone. Empty without the file or with a broken one.
+    cost: Vec<RunCost>,
     /// The Bash commands of the plan run and the work run with their exit codes and output tails,
     /// from the transcripts of the sessions of `<ticket>.session` (ticket task-evidence). Empty
     /// without the file or without a transcript. The report check and the task log use it; it stays
@@ -8264,6 +8346,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             branch: None,
             tokens: Vec::new(),
             run_tokens: Vec::new(),
+            cost: Vec::new(),
             evidence: Vec::new(),
             work_commands: 0,
             work_steps: Vec::new(),
@@ -8511,6 +8594,15 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         let path = project.log_file(&task.name);
         let plan = task.plan.as_ref().map(|entry| entry.modified);
         let report = task.report.as_ref().map(|entry| entry.modified);
+        // The cost of the runs (ticket cost-of-a-task-in-its-report-and-per) follows the rule of the
+        // log; a task without a transcript here keeps the file of the other computer.
+        let cost_path = project.cost_file(&task.name);
+        if !unfinished && !no_transcript.contains(&task.name) {
+            if let Err(error) = update_cost_file(&cost_path, plan, report, &task.run_tokens) {
+                eprintln!("cost file not written for {}: {error}", task.name);
+            }
+        }
+        task.cost = read_cost_file(&cost_path);
         // Without a transcript here the log would lose the commands and the tokens of the other
         // computer, and the two computers would commit their logs in turn.
         if !no_transcript.contains(&task.name) && log_needed(plan, report, file_entry(&path).map(|entry| entry.modified)) {
@@ -9060,7 +9152,7 @@ fn ticket_plan_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&str
 }
 
 /// The kinds of the files `<id>.<kind>` of a task in the task folder.
-const TASK_FILE_KINDS: [&str; 10] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved"];
+const TASK_FILE_KINDS: [&str; 11] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "cost"];
 
 /// The kinds of the small task files that a crash can leave empty or zero-filled (ticket
 /// damaged-task-files-no-commit-and-a).
@@ -12040,6 +12132,145 @@ Blockers: none
         file_entry(path).unwrap().modified
     }
 
+    /// A run of a task with one model and the counts of the cost (ticket cost-of-a-task-in-its-report-and-per).
+    fn cost_run(run: &str, session: &str, steps: u64, peak: u64, ended: &str) -> crate::core::flow::RunUsage {
+        crate::core::flow::RunUsage {
+            run: run.to_string(),
+            session: session.to_string(),
+            models: vec![crate::core::flow::ModelUsage { model: "claude-opus-5-5".into(), input: 1, cache_write: 10, cache_read: 100, output: 1000 }],
+            steps,
+            repeats: steps / 2,
+            context: peak / 2,
+            peak,
+            ended: Some(ended.to_string()),
+        }
+    }
+
+    /// The run, session, steps, peak, tokens and end of each entry of a cost file.
+    fn cost_rows(path: &Path) -> Vec<(String, String, u64, u64, u64, Option<String>)> {
+        read_cost_file(path).into_iter().map(|entry| (entry.run, entry.session, entry.steps, entry.peak, entry.tokens, entry.ended)).collect()
+    }
+
+    #[test]
+    fn task_cost_written_when_the_report_is_newer() {
+        let project = scratch("task-cost-write");
+        let path = project.cost_file("t-1");
+        let plan_run = cost_run("plan", "s-plan", 10, 50_000, "2026-12-07T09:00:00Z");
+        // Without a plan, or without a run with a transcript, no file.
+        assert_eq!(update_cost_file(&path, None, Some(5), std::slice::from_ref(&plan_run)), Ok(false));
+        assert_eq!(update_cost_file(&path, Some(5), None, &[]), Ok(false));
+        assert!(!path.exists());
+        // The plan is there: the first file.
+        assert_eq!(update_cost_file(&path, Some(5), None, std::slice::from_ref(&plan_run)), Ok(true));
+        assert_eq!(cost_rows(&path), [("plan".into(), "s-plan".into(), 10, 50_000, 1111, Some("2026-12-07T09:00:00Z".into()))]);
+        let entry = &read_cost_file(&path)[0];
+        assert_eq!((entry.repeats, entry.models.clone()), (5, vec!["claude-opus-5-5".to_string()]));
+        set_modified_ms(&path, 2000);
+
+        // The work run goes on: a report older than the file writes nothing.
+        let work_run = cost_run("work", "s-work", 40, 120_000, "2026-12-07T11:00:00Z");
+        let both = [plan_run.clone(), work_run];
+        assert_eq!(update_cost_file(&path, Some(5), Some(1500), &both), Ok(false));
+        assert_eq!(cost_rows(&path).len(), 1);
+        // The report is newer than the file: the work run comes in.
+        assert_eq!(update_cost_file(&path, Some(5), Some(3000), &both), Ok(true));
+        assert_eq!(
+            cost_rows(&path),
+            [
+                ("plan".into(), "s-plan".into(), 10, 50_000, 1111, Some("2026-12-07T09:00:00Z".into())),
+                ("work".into(), "s-work".into(), 40, 120_000, 1111, Some("2026-12-07T11:00:00Z".into())),
+            ]
+        );
+        // A newer report with the same counts writes nothing.
+        set_modified_ms(&path, 2000);
+        assert_eq!(update_cost_file(&path, Some(5), Some(3000), &both), Ok(false));
+        assert_eq!(modified_ms(&path), 2000);
+        clean(&project);
+    }
+
+    #[test]
+    fn task_cost_keeps_runs_without_a_transcript() {
+        let project = scratch("task-cost-merge");
+        let path = project.cost_file("t-1");
+        let old = [cost_run("plan", "s-plan", 10, 50_000, "2026-11-01T09:00:00Z"), cost_run("work", "s-work", 40, 120_000, "2026-11-01T11:00:00Z")];
+        assert_eq!(update_cost_file(&path, Some(5), None, &old), Ok(true));
+        set_modified_ms(&path, 2000);
+        // The transcript of the plan run is gone; the work run went on; a new work run started.
+        let now = [cost_run("work", "s-work", 45, 130_000, "2026-12-07T11:00:00Z"), cost_run("work", "s-work2", 7, 9_000, "2026-12-07T12:00:00Z")];
+        assert_eq!(update_cost_file(&path, Some(5), Some(3000), &now), Ok(true));
+        let sessions: Vec<(String, u64)> = cost_rows(&path).into_iter().map(|row| (row.1, row.2)).collect();
+        assert_eq!(sessions, [("s-plan".to_string(), 10), ("s-work".to_string(), 45), ("s-work2".to_string(), 7)]);
+        // A file with conflict markers stays as it is; a broken file reads as no cost.
+        let conflict = "<<<<<<< ours\n[]\n=======\n[]\n>>>>>>> theirs\n";
+        write_file(&path, conflict).unwrap();
+        set_modified_ms(&path, 2000);
+        assert_eq!(update_cost_file(&path, Some(5), Some(3000), &now), Ok(false));
+        assert_eq!(read(&path), conflict);
+        assert!(read_cost_file(&path).is_empty());
+        clean(&project);
+    }
+
+    #[test]
+    fn task_cost_in_the_task_list() {
+        let project = scratch("task-cost-list");
+        apply(&project, &[]).unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "# t-1: one\n").unwrap();
+        write_file(&project.reports.join("t-2.state"), "working\n").unwrap();
+        // The cost file of another computer: no transcript here, and the read keeps it as it is.
+        let path = project.cost_file("t-1");
+        let runs = [cost_run("plan", "s-plan", 10, 50_000, "2026-12-07T09:00:00Z"), cost_run("work", "s-work", 40, 120_000, "2026-12-07T11:00:00Z")];
+        assert_eq!(update_cost_file(&path, Some(5), None, &runs), Ok(true));
+        let before = read(&path);
+        write_file(&project.reports.join("t-2.cost"), "not json\n").unwrap();
+        let list = task_list(cwd).unwrap();
+        let task = |name: &str| list.tasks.iter().find(|task| task.name == name).unwrap();
+        assert_eq!(task("t-1").cost, read_cost_file(&path));
+        assert_eq!(task("t-1").cost.len(), 2);
+        assert!(task("t-2").cost.is_empty());
+        assert_eq!(read(&path), before);
+        let value = serde_json::to_value(task("t-1")).unwrap();
+        assert_eq!(value["cost"][1], json!({"run": "work", "session": "s-work", "steps": 40, "repeats": 20, "peak": 120_000, "tokens": 1111, "models": ["claude-opus-5-5"], "ended": "2026-12-07T11:00:00Z"}));
+        // The cost file is a task file: it moves with an old task.
+        assert!(TASK_FILE_KINDS.contains(&"cost") && !DAMAGE_KINDS.contains(&"cost"));
+        clean(&project);
+    }
+
+    /// The cost of each task of a real task folder (ticket cost-of-a-task-in-its-report-and-per):
+    /// `TASK_COST_FOLDER` is the `.dispatch` folder, `TASK_COST_PROJECTS` the folder of the
+    /// transcripts (default `.claude/projects` in the home folder). One line per task with a
+    /// `.session` and a transcript; the test writes nothing.
+    #[test]
+    #[ignore]
+    fn task_cost_of_the_real_tasks() {
+        let folder = PathBuf::from(std::env::var_os("TASK_COST_FOLDER").expect("TASK_COST_FOLDER"));
+        let projects = std::env::var_os("TASK_COST_PROJECTS").map(PathBuf::from).or_else(claude_projects_dir).expect("no projects folder");
+        let mut names: Vec<PathBuf> = fs::read_dir(&folder).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "session")).collect();
+        names.sort();
+        let mut shown = 0;
+        for path in names {
+            let runs = read_session_runs(&path);
+            let usage = crate::core::flow::run_token_usage(&projects, &runs);
+            if usage.is_empty() {
+                continue;
+            }
+            let cost: Vec<RunCost> = usage.iter().map(RunCost::of).collect();
+            let ticket = path.file_stem().unwrap().to_string_lossy();
+            let ended = cost.iter().filter_map(|run| run.ended.as_deref()).max_by_key(|time| crate::core::tokens::parse_time(time)).unwrap_or("-");
+            println!(
+                "{ticket} runs {} steps {} repeated {} largest context {} tokens {} ended {ended}",
+                cost.len(),
+                cost.iter().map(|run| run.steps).sum::<u64>(),
+                cost.iter().map(|run| run.repeats).sum::<u64>(),
+                cost.iter().map(|run| run.peak).max().unwrap_or(0),
+                cost.iter().map(|run| run.tokens).sum::<u64>(),
+            );
+            shown += 1;
+        }
+        assert!(shown > 0, "no task with a transcript in {}", folder.display());
+    }
+
     #[test]
     fn the_log_is_written_with_the_plan_and_renewed_by_a_newer_report_only() {
         assert!(!log_needed(None, Some(5), None));
@@ -12207,6 +12438,7 @@ Blockers: none
             branch: None,
             tokens: Vec::new(),
             run_tokens: Vec::new(),
+            cost: Vec::new(),
             evidence: Vec::new(),
             work_commands: 0,
             work_steps: Vec::new(),

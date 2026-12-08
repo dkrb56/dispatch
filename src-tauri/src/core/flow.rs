@@ -108,6 +108,11 @@ pub struct RunUsage {
     pub repeats: u64,
     /// The context now: input, cache write and cache read tokens of the last main reply.
     pub context: u64,
+    /// The largest context of a main reply of the run (ticket cost-of-a-task-in-its-report-and-per):
+    /// input, cache write and cache read tokens, over all main transcripts of its session.
+    pub peak: u64,
+    /// The time of the newest main reply of the run, RFC 3339 as Claude Code wrote it.
+    pub ended: Option<String>,
 }
 
 /// One Bash command of a task with its result, from the transcripts (ticket task-evidence).
@@ -683,6 +688,9 @@ pub fn token_usage(projects: &Path, sessions: &[String]) -> Vec<ModelUsage> {
 /// in its context. A repeat is a step with a Bash command whose trimmed text an earlier step of the
 /// session ran; a tool call id counts once. The context is that of the last main reply of the newest
 /// transcript of the session.
+///
+/// The peak of a run (ticket cost-of-a-task-in-its-report-and-per) is the largest context of a main
+/// reply of its session; its end is the time of the newest main reply, compared as a parsed time.
 pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsage> {
     let mut seen = std::collections::HashSet::new();
     let mut list = Vec::new();
@@ -696,15 +704,23 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
         }
         let mains = find_transcripts(projects, session);
         let (mut steps, mut tools, mut commands, mut repeats) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
-        let mut context = 0;
+        let (mut context, mut peak) = (0, 0);
+        let mut ended: Option<(u64, String)> = None;
         let mut sums: std::collections::BTreeMap<String, ModelUsage> = std::collections::BTreeMap::new();
         for file in files {
             let transcript = transcript_of(&file);
             if mains.contains(&file) {
                 for reply in transcript.replies.iter().filter(|reply| !reply.sidechain) {
                     steps.insert(reply.id.clone());
+                    let size = reply.input + reply.cache_write + reply.cache_read;
                     if mains.first() == Some(&file) {
-                        context = reply.input + reply.cache_write + reply.cache_read;
+                        context = size;
+                    }
+                    peak = peak.max(size);
+                    if let Some((time, at)) = reply.time.as_ref().and_then(|time| Some((time, crate::core::tokens::parse_time(time)?))) {
+                        if ended.as_ref().is_none_or(|(newest, _)| at > *newest) {
+                            ended = Some((at, time.clone()));
+                        }
                     }
                 }
                 for bash in transcript.uses.iter().filter(|bash| !bash.sidechain) {
@@ -737,6 +753,8 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
             steps: steps.len() as u64,
             repeats: repeats.len() as u64,
             context,
+            peak,
+            ended: ended.map(|(_, time)| time),
         });
     }
     list
@@ -1003,9 +1021,9 @@ mod tests {
         assert_eq!(
             usage,
             [
-                RunUsage { run: "plan".into(), session: plan.into(), models: vec![fable(1, 10, 100, 5), haiku(3, 30, 300, 7)], steps: 1, repeats: 0, context: 111 },
+                RunUsage { run: "plan".into(), session: plan.into(), models: vec![fable(1, 10, 100, 5), haiku(3, 30, 300, 7)], steps: 1, repeats: 0, context: 111, peak: 111, ended: None },
                 // The copy counts the copied step too: it is in its context.
-                RunUsage { run: "work".into(), session: work.into(), models: vec![haiku(4, 40, 400, 8), opus(2, 20, 200, 6)], steps: 2, repeats: 0, context: 222 },
+                RunUsage { run: "work".into(), session: work.into(), models: vec![haiku(4, 40, 400, 8), opus(2, 20, 200, 6)], steps: 2, repeats: 0, context: 222, peak: 222, ended: None },
             ]
         );
 
@@ -1085,6 +1103,42 @@ mod tests {
         writeln!(file, "{}", bash_line("msg_2", &[("toolu_2", "git status")], 250, false)).unwrap();
         drop(file);
         assert_eq!(counts_of(&run_token_usage(&projects, &runs)), [("work".to_string(), 2, 1, 250)]);
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// An assistant line of a main or agent reply at `time` with a context of `context` (all cache read).
+    fn timed_line(id: &str, time: &str, context: u64, sidechain: bool) -> String {
+        serde_json::json!({"type": "assistant", "isSidechain": sidechain, "timestamp": time, "message": {"id": id, "model": "claude-opus-5-5", "content": [{"type": "text", "text": "x"}], "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": context, "output_tokens": 1}}}).to_string()
+    }
+
+    #[test]
+    fn run_peak_and_end_time() {
+        let projects = scratch_projects("peak");
+        let folder = projects.join("D--project");
+        let work = "88888888-0000-0000-0000-00000000000b";
+        let lines = [
+            timed_line("msg_1", "2026-12-07T10:00:00.000Z", 1000, false),
+            // The peak is in the middle of the run.
+            timed_line("msg_2", "2026-12-07T10:05:00.000Z", 160_200, false),
+            // An agent line in the session transcript is larger and later, but no main reply.
+            timed_line("msg_s1", "2026-12-07T12:00:00.000Z", 900_000, true),
+            // After a compaction the context is smaller; this is the newest main reply.
+            timed_line("msg_3", "2026-12-07T11:00:00.000+01:00", 30_000, false),
+            timed_line("msg_4", "2026-12-07T10:30:00.000Z", 20_000, false),
+        ];
+        fs::write(folder.join(format!("{work}.jsonl")), lines.join("
+") + "
+").unwrap();
+        let agents = folder.join(work).join("subagents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("agent-a.jsonl"), format!("{}
+", timed_line("msg_a1", "2026-12-07T13:00:00.000Z", 800_000, false))).unwrap();
+
+        let usage = run_token_usage(&projects, &[("work".to_string(), work.to_string())]);
+        assert_eq!(usage.len(), 1);
+        assert_eq!((usage[0].context, usage[0].peak), (20_000, 160_200));
+        // 11:00 at +01:00 is 10:00 UTC: the newest main reply is the one at 10:30 UTC.
+        assert_eq!(usage[0].ended.as_deref(), Some("2026-12-07T10:30:00.000Z"));
         fs::remove_dir_all(&projects).unwrap();
     }
 
