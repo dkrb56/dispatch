@@ -1274,7 +1274,7 @@ impl Project {
 {tickets}{no_triage}- `{script} plan <ticket-id>` starts the plan run on the options in `{reports}/plan-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them (the level of the ticket): without the Edit tool, without the Agent tool and without a prompt; its Write tool may write only into `{reports}/plans/`. The plan run writes the plan to `{reports}/plans/<ticket-id>.md`, changes nothing else, and ends its turn.
 {measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`; the task card of Dispatch shows these lines); Goal; TL;DR (2 to 4 lines in plain words for the user, 25 words maximum each: what changes for the user and why, everyday words, few technical names; the Decisions window shows them under the Goal); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Notes for the work run (the facts from the code that the other sections do not hold, because the work run starts without the context of the plan run: how the touched code works, why an anchor was chosen, traps it saw, and the command that showed a fact; one fact per line, 15 lines maximum); Steps; Decisions (each a numbered item with its question, and under it one list item per option, because Dispatch shows each option as a button: first `- Default:` with the recommended choice, or `- HOLD:` instead when only the user takes it, then at least one real alternative as `- Other:`; each option one short line, its reason after it as `Recommended: …` or `Not recommended: …`; each question, option and reason in everyday words for the user, who does not read the code: what changes for the user and what the user sees or does, not how the code does it; no file, function or command names and no terms of the code, or a short explanation of a term that must stay; the technical detail goes into Files to change, Notes for the work run or Steps; a question 20 words maximum and an option 15 words maximum, its reason not counted; for example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`; the word HOLD stands in no other line of this section); Do not touch; Size (files); Work run (the advice of the plan run for the work run of this task: the line `model: <model>` (fable, opus, sonnet or haiku), the line `effort: <effort>` (low, medium, high, xhigh or max), then one line with the reason in plain words; the task card of Dispatch shows the advice at Approve, the user can change it, and the work run uses the result); Parts (required when the work is large: more than one piece of behaviour that a test can check alone; a plan of a large task without Parts says why under Size; optional otherwise, and never in the plan of a part: the Steps of the plan are the first piece, and the parts follow in their order after its work run; each part a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:` and `What I expect:`; the task card of Dispatch shows the parts before Approve, and Approve opens one Backlog ticket per part, linked to the ticket of the plan; when a part is done, Dispatch moves the next one to New). No code in a plan.
 {checks}{gate_checks}- When the plan run is done, triage tells the user that the plan is ready. The user reads the plan in the task card of Dispatch and clicks Approve or Reject there; that click is the yes. Dispatch runs `{script} approve <ticket-id>`, which starts the work run as a new session on the options in `{reports}/work-flags.txt`, with the model and the effort of `{reports}/<ticket-id>.models` when it has them, with the brief, the plan and the user's decisions as its input, and writes one line into the triage chat. Triage never runs approve itself; the local settings deny it that verb. The one other yes is night mode, which the user turns on per project in Dispatch: Dispatch then approves a ready plan by itself, takes the recommended option of each decision and records it in the plan as DEFAULT DECISION; a `HOLD:` decision, a paused project, an uncommitted change in a file of the task, or a part whose parent ticket has no ticked night box keep the plan waiting for the click. The script refuses when an uncommitted change outside `{reports}/` touches a file of the task (a path of the section Files to change of its plan, or a file that its task branch changed), when the worker still runs, or when the task was stopped; other uncommitted changes stay where they are and hold no task ({tasks_git}).
-{plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, never with `git add -A`, `git add .` or `git commit -a`, and leaves every other change as it is. It never pushes or merges. The user decides the push.
+{plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, never with `git add -A`, `git add .` or `git commit -a`, and leaves every other change as it is. It never pushes or merges. The user decides the push. The run settings of a worker refuse the commands of these rules with a reason (the table is in `docs/worker-rules.md` of Dispatch); such a refusal is no `needs: permission`: the worker goes on without the command.
 - A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end is not an end of the task: the report keeps its four ends, and the worker writes it when the work is done.
 {branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. The report starts with four lines, each `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed. Dispatch reads the commands of the work run from the transcripts and shows each under the report with its exit code and its last lines. A done report whose work run ran no command, or without a run of a chosen check, counts as working, and its ticket stays open.
 - A worker starts no session and sends no message to a chat. It has no question tool. A question for the user goes into the report under the heading `## Questions`: numbered items, each with its options as list items, the recommended option first. Each option is one short line, because Dispatch shows it as a button and sends it back word for word; the question and each option follow the rule of plain words of the Decisions of a plan; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. `needs: permission` means: a refused tool call stopped the work; the report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it, and the work goes on with a follow-up `Continue` once the user changed the rule. An option of a question is never a change of a permission rule. A work run that cannot go on before one or more other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id (a reason may follow after a colon), and ends its turn. Dispatch shows the wait on the task card and sends the follow-up `Continue` by itself when every named task is merged (in a project without task branches: when its report says done and its run ended); a wait for the task itself, a loop of waits, or a task that failed, was stopped or does not exist goes back to the user. The user answers in the task card of Dispatch, and the answer arrives as a follow-up `Answer to question N: <option>`. An answered question never comes back unchanged: after the answer the worker takes the question out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
@@ -1755,6 +1755,9 @@ Dispatch worker script. Triage starts and resumes a worker only through this fil
                                 the results to checks\full\checked
   compacted <ticket-id>         the SessionStart hook of a work run (matcher compact) prints the instruction to read
                                 the brief, the plan, the report and the session log of the task again after a compaction
+  guard <ticket-id> [<n>]       the PreToolUse hook of a plan run and a work run: reads the call as JSON on stdin and
+                                refuses a call that breaks a worker rule, with the reason; <n> is a line of worker-deny.txt
+Plan, approve, reply, resume and stop refuse a caller with DISPATCH_WORKER: the run settings of a worker set it.
 Exit codes: 0 done, 2 refused (the reason is on stderr), 124 a measuring command stopped at its
 time limit, other: the exit code of claude or of the measuring command.
 The gate command of merge gets DISPATCH_TICKET (the ticket id) and DISPATCH_CHECKS (the path of
@@ -1789,7 +1792,7 @@ With one folder the texts name "the work folder of this project", as before. A f
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', 'compacted', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', 'compacted', 'guard', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -1837,14 +1840,19 @@ function Need-Id {
 # a-plan-run-that-ends-without-a-plan), so each Edit rule after --allowedTools and --disallowedTools
 # with a relative path gets the project folder in front: D:\p and Edit(.dispatch/plans/**) give
 # Edit(//d/p/.dispatch/plans/**).
+# The absolute form of a path in a permission rule: D:\p gives //d/p, and on a Mac /Users/p gives
+# //Users/p (ticket mac-worker-pipeline); '' for another form.
+function Rule-Path([string]$Path) {
+  $root = $Path -replace '\\', '/'
+  if ($root -match '^([A-Za-z]):/(.*)$') { return '//' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2].TrimEnd('/') }
+  if ($root -match '^/[^/]') { return '/' + $root.TrimEnd('/') }
+  ''
+}
 function Read-Flags([string]$Name) {
   $file = Join-Path $Reports $Name
   if (-not (Test-Path -LiteralPath $file)) { Refuse "$file is missing; run Setup pipeline" }
   $lines = @(Get-Content -LiteralPath $file | Where-Object { $_.Trim() -ne '' })
-  $root = $Project -replace '\\', '/'
-  # On a Mac /Users/p gives //Users/p (ticket mac-worker-pipeline).
-  $rulePrefix = if ($root -match '^([A-Za-z]):/(.*)$') { '//' + $Matches[1].ToLowerInvariant() + '/' + $Matches[2].TrimEnd('/') }
-    elseif ($root -match '^/[^/]') { '/' + $root.TrimEnd('/') } else { '' }
+  $rulePrefix = Rule-Path $Project
   for ($at = 1; $at -lt $lines.Count; $at++) {
     $value = $lines[$at].Trim()
     $option = $lines[$at - 1].Trim()
@@ -1861,13 +1869,17 @@ function Read-Flags([string]$Name) {
   $lines
 }
 
-# The settings of a work run (ticket a-work-run-reads-its-task-files-again): the settings file $From
-# of the options with one more SessionStart hook, matcher compact. After each compaction the hook runs
-# the verb compacted of this script, and its output goes into the context of the run. The hook names
-# absolute paths of this computer, so it goes into run-settings\<ticket-id>.json, which git ignores,
-# and the shared worker-settings.json stays as it is. The exec form (args) runs the PowerShell of this
-# script without a shell, so no quoting and no Git Bash is needed. Gives the absolute path of the file.
-function Run-Settings([string]$From) {
+# The settings of a run of a task (tickets a-work-run-reads-its-task-files-again and
+# enforce-the-worker-rules-that-a-machine): the settings file $From of the options with the guard of the
+# worker rules, and for the work run ($Run work) one more SessionStart hook, matcher compact. After each
+# compaction that hook runs the verb compacted of this script, and its output goes into the context of
+# the run. The guard is the variable DISPATCH_WORKER (the ticket id; the verbs that start or stop a run
+# refuse a caller with it) and the PreToolUse hooks of Guard-Hooks after the hooks of the user. The hooks
+# name absolute paths of this computer, so they go into run-settings\<ticket-id>.json (the plan run:
+# <ticket-id>.plan.json), which git ignores, and the shared worker-settings.json stays as it is. The exec
+# form (args) runs the PowerShell of this script without a shell, so no quoting and no Git Bash is
+# needed. Gives the absolute path of the file.
+function Run-Settings([string]$From, [string]$Run) {
   $settings = [pscustomobject]@{}
   if (Test-Path -LiteralPath $From -PathType Leaf) {
     try { $read = [IO.File]::ReadAllText($From) | ConvertFrom-Json } catch { Refuse "$From is not valid JSON; run Setup pipeline" }
@@ -1885,16 +1897,402 @@ function Run-Settings([string]$From) {
   if ($null -eq $settings.PSObject.Properties['hooks'] -or $null -eq $settings.hooks) {
     $settings | Add-Member -NotePropertyName hooks -NotePropertyValue ([pscustomobject]@{}) -Force
   }
-  $start = @()
-  if ($null -ne $settings.hooks.PSObject.Properties['SessionStart']) { $start = @($settings.hooks.SessionStart | Where-Object { $null -ne $_ }) }
-  $settings.hooks | Add-Member -NotePropertyName SessionStart -NotePropertyValue ([object[]]($start + @($entry))) -Force
+  if ($Run -eq 'work') {
+    $start = @()
+    if ($null -ne $settings.hooks.PSObject.Properties['SessionStart']) { $start = @($settings.hooks.SessionStart | Where-Object { $null -ne $_ }) }
+    $settings.hooks | Add-Member -NotePropertyName SessionStart -NotePropertyValue ([object[]]($start + @($entry))) -Force
+  }
+  $pre = @()
+  if ($null -ne $settings.hooks.PSObject.Properties['PreToolUse']) { $pre = @($settings.hooks.PreToolUse | Where-Object { $null -ne $_ }) }
+  $settings.hooks | Add-Member -NotePropertyName PreToolUse -NotePropertyValue ([object[]]($pre + @(Guard-Hooks $shell $script))) -Force
+  # The variables of the run keep those of the settings file (the agent limit).
+  if ($null -eq $settings.PSObject.Properties['env'] -or $settings.env -isnot [pscustomobject]) {
+    $settings | Add-Member -NotePropertyName env -NotePropertyValue ([pscustomobject]@{}) -Force
+  }
+  $settings.env | Add-Member -NotePropertyName DISPATCH_WORKER -NotePropertyValue $Id -Force
   $folder = Join-Path $Reports 'run-settings'
   if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
   $ignore = Join-Path $folder '.gitignore'
   if (-not (Test-Path -LiteralPath $ignore)) { [IO.File]::WriteAllText($ignore, "*`n") }
-  $file = [IO.Path]::GetFullPath((Join-Path $folder "$Id.json"))
+  $name = if ($Run -eq 'plan') { "$Id.plan.json" } else { "$Id.json" }
+  $file = [IO.Path]::GetFullPath((Join-Path $folder $name))
   [IO.File]::WriteAllText($file, (ConvertTo-Json $settings -Depth 10))
   $file
+}
+
+# The guard of the worker rules (ticket enforce-the-worker-rules-that-a-machine). The PreToolUse hooks of
+# the run settings run the verb guard with the call as JSON on stdin. A call that breaks a rule of the
+# section Background workers that a machine can check gets the decision deny with the reason, and Claude
+# Code gives the reason to the worker. docs/worker-rules.md of Dispatch has the table of the rules.
+
+# The PreToolUse hooks of the guard, in the exec form of the compact hook: each runs the verb guard for
+# the calls that its if rule names, so PowerShell starts for no other call. Bash(git *) and
+# Bash(claude *) check the git and claude rules; an Edit or a Write of the tickets file is refused; each
+# rule line of worker-deny.txt gets its own hook with its line number, and an Edit rule there also
+# covers the Write tool, as a permission rule does.
+function Guard-Hooks([string]$Shell, [string]$Script) {
+  $entries = @(
+    (Guard-Entry $Shell $Script 'Bash' @('Bash(git *)') ''),
+    (Guard-Entry $Shell $Script 'Bash' @('Bash(claude *)') '')
+  )
+  $root = Rule-Path $Reports
+  if ($root) { $entries += Guard-Entry $Shell $Script 'Edit|Write' @("Edit($root/tickets.jsonl)", "Write($root/tickets.jsonl)") '' }
+  foreach ($line in @(Deny-Lines)) {
+    if ($line.Tool -ceq 'Edit' -and $line.Pattern) { $entries += Guard-Entry $Shell $Script 'Edit|Write' @($line.Rule, "Write($($line.Pattern))") "$($line.N)" }
+    else { $entries += Guard-Entry $Shell $Script $line.Tool @($line.Rule) "$($line.N)" }
+  }
+  $entries
+}
+
+# One PreToolUse entry: the matcher $Matcher and one hook per if rule of $Rules, each with the verb guard
+# of this ticket and, for a line of worker-deny.txt, its number $Line.
+function Guard-Entry([string]$Shell, [string]$Script, [string]$Matcher, [string[]]$Rules, [string]$Line) {
+  $words = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $Script, 'guard', $Id)
+  if ($Line) { $words += $Line }
+  $hooks = foreach ($rule in $Rules) {
+    [pscustomobject][ordered]@{ type = 'command'; 'if' = $rule; command = $Shell; args = [object[]]$words; timeout = 30 }
+  }
+  [pscustomobject][ordered]@{ matcher = $Matcher; hooks = [object[]]@($hooks) }
+}
+
+# The rule lines of worker-deny.txt of the project: `<permission rule> | <reason>`; # starts a note. One
+# object per rule line: N (the line number), Rule, Tool (the name before the parenthesis), Pattern (the
+# text inside it, '' without one) and Why. A line that is no rule gets no hook, and a warning on stderr
+# unless $Quiet.
+function Deny-Lines([switch]$Quiet) {
+  $file = Join-Path $Reports 'worker-deny.txt'
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+  $n = 0
+  foreach ($line in [IO.File]::ReadAllLines($file)) {
+    $n++
+    $text = $line.Trim()
+    if (-not $text -or $text.StartsWith('#')) { continue }
+    if ($text -notmatch '^([A-Za-z][A-Za-z0-9_-]*)(?:\((.+?)\))?\s*(?:\|\s*(.*?))?\s*$') {
+      if (-not $Quiet) { [Console]::Error.WriteLine("warning: line $n of $file is no permission rule; the guard skips it") }
+      continue
+    }
+    $tool = $Matches[1]
+    $pattern = "$($Matches[2])"
+    $why = "$($Matches[3])"
+    if (-not $why) { $why = 'the project forbids this call' }
+    $rule = if ($pattern) { "$tool($pattern)" } else { $tool }
+    [pscustomobject]@{ N = $n; Tool = $tool; Pattern = $pattern; Rule = $rule; Why = $why }
+  }
+}
+
+# A path of a command line or of a tool call as a full path of this system: /d/x of Git Bash gives D:\x
+# on Windows, and a relative path joins the folder $Base.
+function Shell-Path([string]$Base, [string]$Path) {
+  if ($OnWindows -and $Path -match '^/([A-Za-z])(/.*)?$') { $Path = $Matches[1] + ':' + $(if ($Matches[2]) { $Matches[2] } else { '/' }) }
+  [IO.Path]::GetFullPath($(if ([IO.Path]::IsPathRooted($Path)) { $Path } else { Join-Path $Base $Path }))
+}
+
+# The simple commands of the shell command $Text, each the list of its words with the quotes of the
+# shell taken off. A command ends at an unquoted ;, &, |, (, ), backtick or line break. A redirection
+# and its target are no words, the body of a heredoc is skipped, and # at the start of a word starts a
+# note. Text inside double quotes stays one word, also a "$( )" in it (a gap of the guard). The VAR=value
+# words and the words that run the next word (env, time, if, do and more) go from the front.
+function Shell-Commands([string]$Text) {
+  $S = @{
+    Commands = New-Object 'System.Collections.Generic.List[object]'
+    Words = New-Object 'System.Collections.Generic.List[string]'
+    Word = New-Object Text.StringBuilder
+    Has = $false
+    # What the next word is: '' a word, 'file' the target of a redirection, 'doc' or 'doc-' the end word of a heredoc.
+    Target = ''
+    Docs = New-Object 'System.Collections.Generic.List[object]'
+  }
+  $n = $Text.Length
+  $i = 0
+  while ($i -lt $n) {
+    $c = [string]$Text[$i]
+    $next = if ($i + 1 -lt $n) { [string]$Text[$i + 1] } else { '' }
+    if ($c -eq "'") {
+      $end = $Text.IndexOf("'", $i + 1)
+      if ($end -lt 0) { $end = $n }
+      [void]$S.Word.Append($Text.Substring($i + 1, $end - $i - 1))
+      $S.Has = $true
+      $i = $end + 1
+      continue
+    }
+    if ($c -eq '"') {
+      $i++
+      while ($i -lt $n -and [string]$Text[$i] -ne '"') {
+        if ([string]$Text[$i] -eq '\' -and $i + 1 -lt $n -and ('"\$`' + "`n").Contains([string]$Text[$i + 1])) { $i++ }
+        [void]$S.Word.Append($Text[$i])
+        $i++
+      }
+      $S.Has = $true
+      $i++
+      continue
+    }
+    if ($c -eq '\') {
+      if ($next -and $next -ne "`n") {
+        [void]$S.Word.Append($next)
+        $S.Has = $true
+      }
+      $i += 2
+      continue
+    }
+    if ($c -eq ' ' -or $c -eq "`t" -or $c -eq "`r") { Lex-End $S; $i++; continue }
+    if ($c -eq '#' -and -not $S.Has) {
+      while ($i -lt $n -and [string]$Text[$i] -ne "`n") { $i++ }
+      continue
+    }
+    if ($c -eq "`n") {
+      Lex-Cut $S
+      $i = Skip-Docs $S $Text ($i + 1)
+      continue
+    }
+    if ($c -eq '>' -or $c -eq '<' -or ($c -eq '&' -and $next -eq '>')) {
+      # A file descriptor in front (2>) is no word.
+      if ($S.Has -and $S.Word.ToString() -match '^\d+$') { [void]$S.Word.Clear(); $S.Has = $false } else { Lex-End $S }
+      $op = $c
+      $i++
+      while ($i -lt $n -and ('<>&|'.Contains([string]$Text[$i]) -or ([string]$Text[$i] -eq '-' -and ($op -eq '<<' -or $op.EndsWith('&'))))) {
+        $op += [string]$Text[$i]
+        $i++
+      }
+      $S.Target = if ($op.StartsWith('<<') -and $op -ne '<<<') { if ($op -eq '<<-') { 'doc-' } else { 'doc' } }
+        elseif ($op.EndsWith('-')) { '' } else { 'file' }
+      continue
+    }
+    if (';&|()`'.Contains($c)) { Lex-Cut $S; $i++; continue }
+    [void]$S.Word.Append($c)
+    $S.Has = $true
+    $i++
+  }
+  Lex-Cut $S
+  foreach ($command in $S.Commands) {
+    $words = @(Command-Words $command)
+    if ($words.Count -gt 0) { , $words }
+  }
+}
+
+# Ends the word of the lexer state $S of Shell-Commands: a word of the command, the target of a
+# redirection (no word) or the end word of a heredoc.
+function Lex-End($S) {
+  if (-not $S.Has) { return }
+  $text = $S.Word.ToString()
+  [void]$S.Word.Clear()
+  $S.Has = $false
+  if ($S.Target -eq 'file') { $S.Target = '' }
+  elseif ($S.Target.StartsWith('doc')) { $S.Docs.Add(@($text, ($S.Target -eq 'doc-'))); $S.Target = '' }
+  else { $S.Words.Add($text) }
+}
+
+# Ends the command of the lexer state $S.
+function Lex-Cut($S) {
+  Lex-End $S
+  $S.Target = ''
+  if ($S.Words.Count -gt 0) {
+    $S.Commands.Add($S.Words.ToArray())
+    $S.Words.Clear()
+  }
+}
+
+# After a line break at $At: skips the bodies of the heredocs of the line that ended, each up to its end
+# word. Gives the position after them.
+function Skip-Docs($S, [string]$Text, [int]$At) {
+  for ($d = 0; $d -lt $S.Docs.Count; $d++) {
+    $doc = $S.Docs[$d]
+    while ($At -lt $Text.Length) {
+      $stop = $Text.IndexOf("`n", $At)
+      $line = if ($stop -lt 0) { $Text.Substring($At) } else { $Text.Substring($At, $stop - $At) }
+      $At = if ($stop -lt 0) { $Text.Length } else { $stop + 1 }
+      $line = $line.TrimEnd([char]13)
+      if ($doc[1]) { $line = $line.TrimStart([char]9) }
+      if ($line -ceq $doc[0]) { break }
+    }
+  }
+  $S.Docs.Clear()
+  $At
+}
+
+# The words of one simple command without the VAR=value words and the words that run the next word in
+# front, with the options of these words (env -u NAME).
+function Command-Words([string[]]$Words) {
+  $runners = @('{', '!', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'time', 'nohup', 'exec', 'command', 'builtin', 'env')
+  $at = 0
+  while ($at -lt $Words.Count) {
+    if ($Words[$at] -match '^[A-Za-z_][A-Za-z0-9_]*=') { $at++; continue }
+    if ($runners -ccontains $Words[$at]) {
+      $at++
+      while ($at -lt $Words.Count -and $Words[$at].StartsWith('-')) {
+        if (@('-u', '--unset') -ccontains $Words[$at]) { $at++ }
+        $at++
+      }
+      continue
+    }
+    break
+  }
+  if ($at -ge $Words.Count) { return }
+  $Words[$at..($Words.Count - 1)]
+}
+
+# Whether a path of a git command names the whole tree.
+function Whole-Tree([string]$Path) {
+  @('.', './', '.\', ':/', ':/.', ':/*', ':(top)', '*', ':*') -ccontains $Path
+}
+
+# The reason of a rule of the guard, for the worker: what the rule says and what to do in its place.
+function Guard-Why([string]$Rule) {
+  $tasks = Split-Path -Leaf $Reports
+  switch ($Rule) {
+    'push' { 'a worker never pushes; the user decides the push.' }
+    'merge' { 'a worker merges nothing; only the Merge button of Dispatch merges a task into its base. The one merge that a worker may make is git merge --no-ff <base> on its task branch, when its prompt tells it to join the base; git merge --abort always works.' }
+    'switch' { 'a worker switches no branch; it commits on the branch of the checkout. To take a file from another version, name the file: git checkout <version> -- <file> or git restore --source <version> <file>.' }
+    'add' { 'a worker stages only the files that it changed, each by name (git add <file> <file>), never with git add -A, git add --all, git add -u or git add .' }
+    'commit' { 'a worker commits only the files that it staged by name, never with git commit -a or git commit --all.' }
+    'wipe' { 'a worker leaves every other change as it is. git stash, git reset --hard, git clean and a git restore or git checkout -- of the whole tree also throw away changes that are not its own. To undo a change of your own, name its file: git restore <file>.' }
+    'claude' { 'a worker starts no session and resumes none (claude --bg, --resume, --continue); only Dispatch starts and resumes runs. A question for the user goes into the report under ## Questions.' }
+    'tickets' { "Dispatch keeps the tickets file $tasks/tickets.jsonl; triage and the workers do not edit it. Name a needed ticket in the report under ## Follow-ups." }
+  }
+}
+
+# The reason why the guard refuses the git command whose words after git are $Words, run in the folder
+# $Dir, or '' when it passes. The global options before the subcommand go; -C moves the folder.
+function Guard-Git([string[]]$Words, [string]$Dir) {
+  $at = 0
+  while ($at -lt $Words.Count) {
+    $word = $Words[$at]
+    if ($word -ceq '-C' -and $at + 1 -lt $Words.Count) { $Dir = Shell-Path $Dir $Words[$at + 1]; $at += 2; continue }
+    if (@('-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix') -ccontains $word) { $at += 2; continue }
+    if ($word.StartsWith('-')) { $at++; continue }
+    break
+  }
+  if ($at -ge $Words.Count) { return '' }
+  $sub = $Words[$at]
+  $rest = @(if ($at + 1 -lt $Words.Count) { $Words[($at + 1)..($Words.Count - 1)] })
+  # The options before --, and the other words (the paths among them).
+  $options = @()
+  $plain = @()
+  $dashes = $false
+  foreach ($word in $rest) {
+    if ($dashes) { $plain += $word; continue }
+    if ($word -ceq '--') { $dashes = $true; continue }
+    if ($word.Length -gt 1 -and $word.StartsWith('-')) { $options += $word } else { $plain += $word }
+  }
+  # The letters of each short option (-vA gives vA).
+  $short = @($options | Where-Object { -not $_.StartsWith('--') } | ForEach-Object { $_.Substring(1) })
+  $whole = @($plain | Where-Object { Whole-Tree $_ }).Count -gt 0
+  if ($sub -ceq 'push') { return Guard-Why 'push' }
+  if ($sub -ceq 'merge' -or $sub -ceq 'pull') {
+    if ($sub -ceq 'merge' -and @($options | Where-Object { @('--abort', '--continue', '--quit') -ccontains $_ }).Count -gt 0) { return '' }
+    if ("$(Head-Branch $Dir)".StartsWith('task/')) { return '' }
+    return Guard-Why 'merge'
+  }
+  if ($sub -ceq 'switch') { return Guard-Why 'switch' }
+  if ($sub -ceq 'checkout') {
+    if (-not $dashes) { return Guard-Why 'switch' }
+    if ($whole) { return Guard-Why 'wipe' }
+    return ''
+  }
+  if ($sub -ceq 'add' -or $sub -ceq 'stage') {
+    $all = @($options | Where-Object { ($_.Length -ge 3 -and ('--all'.StartsWith($_, [StringComparison]::Ordinal) -or '--update'.StartsWith($_, [StringComparison]::Ordinal))) -or $_ -ceq '--no-ignore-removal' }).Count -gt 0
+    $letters = @($short | Where-Object { $_.Contains('A') -or $_.Contains('u') }).Count -gt 0
+    if ($all -or $letters -or $whole) { return Guard-Why 'add' }
+    return ''
+  }
+  if ($sub -ceq 'commit') {
+    # The value of -m, -F, -C, -c, -t and of the long options with a value is no option: -am is refused,
+    # -ma is the message a.
+    $valued = @('--message', '--file', '--reuse-message', '--reedit-message', '--fixup', '--squash', '--author', '--date', '--template', '--cleanup', '--trailer')
+    for ($k = 0; $k -lt $rest.Count; $k++) {
+      $word = $rest[$k]
+      if ($word -ceq '--') { break }
+      if ($word -ceq '--all') { return Guard-Why 'commit' }
+      if ($word.StartsWith('--')) { if ($valued -ccontains $word) { $k++ }; continue }
+      if ($word.Length -lt 2 -or -not $word.StartsWith('-')) { continue }
+      $letters = $word.Substring(1)
+      for ($l = 0; $l -lt $letters.Length; $l++) {
+        $letter = [string]$letters[$l]
+        if ($letter -ceq 'a') { return Guard-Why 'commit' }
+        if ('mFCct'.Contains($letter)) { if ($l -eq $letters.Length - 1) { $k++ }; break }
+        if ('uS'.Contains($letter)) { break }
+      }
+    }
+    return ''
+  }
+  if ($sub -ceq 'stash') {
+    if ($plain.Count -gt 0 -and @('list', 'show') -ccontains $plain[0]) { return '' }
+    return Guard-Why 'wipe'
+  }
+  if ($sub -ceq 'reset') {
+    if (@($options | Where-Object { $_.Length -ge 4 -and '--hard'.StartsWith($_, [StringComparison]::Ordinal) }).Count -gt 0) { return Guard-Why 'wipe' }
+    return ''
+  }
+  if ($sub -ceq 'clean') {
+    if ($options -ccontains '--dry-run' -or @($short | Where-Object { $_.Contains('n') }).Count -gt 0) { return '' }
+    return Guard-Why 'wipe'
+  }
+  if ($sub -ceq 'restore') {
+    $staged = $options -ccontains '--staged' -or @($short | Where-Object { $_.Contains('S') }).Count -gt 0
+    $tree = $options -ccontains '--worktree' -or @($short | Where-Object { $_.Contains('W') }).Count -gt 0
+    if ($whole -and (-not $staged -or $tree)) { return Guard-Why 'wipe' }
+    return ''
+  }
+  ''
+}
+
+# The reason why the guard refuses the claude command whose words after claude are $Words, or ''.
+function Guard-Claude([string[]]$Words) {
+  foreach ($word in $Words) {
+    if (@('--bg', '--resume', '-r', '--continue', '-c') -ccontains $word -or $word.StartsWith('--resume=')) { return Guard-Why 'claude' }
+  }
+  ''
+}
+
+# Whether one of the simple commands $Commands matches $Pattern, the text of a Bash permission rule: *
+# stands for any text, and a pattern that ends in ' *' (or ':*') also matches the command without that
+# end. Claude Code runs a hook also for a command that it cannot split, so the guard checks it again.
+function Rule-Matches([string]$Pattern, $Commands) {
+  if ($Pattern.EndsWith(':*')) { $Pattern = $Pattern.Substring(0, $Pattern.Length - 2) + ' *' }
+  $like = @($Pattern -split '\*' | ForEach-Object { [Management.Automation.WildcardPattern]::Escape($_) }) -join '*'
+  $bare = ''
+  if ($Pattern.EndsWith(' *')) { $bare = @($Pattern.Substring(0, $Pattern.Length - 2) -split '\*' | ForEach-Object { [Management.Automation.WildcardPattern]::Escape($_) }) -join '*' }
+  foreach ($words in $Commands) {
+    $line = @($words) -join ' '
+    if ($line -clike $like -or ($bare -and $line -clike $bare)) { return $true }
+  }
+  $false
+}
+
+# The reason why the guard refuses the call $Call (the JSON of the hook), or '' when it passes. $Line,
+# when given, is the number of the line of worker-deny.txt whose hook runs.
+function Guard-Reason($Call, [string]$Line) {
+  $tool = "$($Call.tool_name)"
+  $given = $Call.tool_input
+  $cwd = "$($Call.cwd)"
+  if (-not $cwd) { $cwd = $Project }
+  if ($Line) {
+    $rule = @(Deny-Lines -Quiet | Where-Object { "$($_.N)" -eq $Line }) | Select-Object -First 1
+    if ($null -eq $rule) { return '' }
+    if ($rule.Tool -ceq 'Bash' -and $rule.Pattern -and -not (Rule-Matches $rule.Pattern @(Shell-Commands "$($given.command)"))) { return '' }
+    return "$($rule.Why) (line $Line of $(Split-Path -Leaf $Reports)/worker-deny.txt)"
+  }
+  if ($tool -ceq 'Bash') {
+    foreach ($words in @(Shell-Commands "$($given.command)")) {
+      $name = $words[0] -replace '^.*[\\/]', ''
+      $rest = @(if ($words.Count -gt 1) { $words[1..($words.Count - 1)] })
+      $why = ''
+      if ($name -match '^(?i)git(\.exe)?$') { $why = Guard-Git $rest $cwd }
+      elseif ($name -match '^(?i)claude(\.exe|\.cmd)?$') { $why = Guard-Claude $rest }
+      if ($why) { return $why }
+    }
+    return ''
+  }
+  if (($tool -ceq 'Edit' -or $tool -ceq 'Write') -and "$($given.file_path)") {
+    $tickets = [IO.Path]::GetFullPath((Join-Path $Reports 'tickets.jsonl'))
+    if ([string]::Equals((Shell-Path $cwd "$($given.file_path)"), $tickets, [StringComparison]::OrdinalIgnoreCase)) { return Guard-Why 'tickets' }
+  }
+  ''
+}
+
+# A worker run has DISPATCH_WORKER: its run settings set it. A worker starts no session and stops none,
+# so the verbs that start, resume or stop a run refuse it; Dispatch runs them without the variable.
+function Refuse-InWorker {
+  if ($env:DISPATCH_WORKER) { Refuse "a worker starts no session; only Dispatch runs the verb $Verb" }
 }
 
 # The session log of the task for the verb compacted, as an absolute path, the file of DISPATCH_LOG:
@@ -1935,10 +2333,11 @@ function Compacted-Text([string]$Log) {
 # after --tools lacks goes at its end.
 function Run-Flags([string]$Run) {
   $lines = @(Read-Flags "$Run-flags.txt")
-  # The work run gets the settings file of its task with the hook after a compaction (Run-Settings).
-  if ($Run -eq 'work' -and $Id) {
+  # Each run gets the settings file of its task with the guard of the worker rules, and the work run
+  # also the hook after a compaction (Run-Settings).
+  if (($Run -eq 'work' -or $Run -eq 'plan') -and $Id) {
     $at = [Array]::IndexOf([string[]]($lines | ForEach-Object { $_.Trim() }), '--settings')
-    if ($at -ge 0 -and $at + 1 -lt $lines.Count) { $lines[$at + 1] = Run-Settings $lines[$at + 1].Trim() }
+    if ($at -ge 0 -and $at + 1 -lt $lines.Count) { $lines[$at + 1] = Run-Settings $lines[$at + 1].Trim() $Run }
   }
   $tools = Join-Path $Reports 'work-tools.txt'
   if ($Run -eq 'work' -and (Test-Path -LiteralPath $tools)) {
@@ -4147,10 +4546,12 @@ function Start-Plan([string]$Extra) {
 
 switch ($Verb) {
   'plan' {
+    Refuse-InWorker
     Need-Id
     Start-Plan ''
   }
   'approve' {
+    Refuse-InWorker
     Need-Id
     $plan = Join-Path $Reports "plans\$Id.md"
     if (-not (Test-Path -LiteralPath $plan)) { Refuse "no plan at $plan" }
@@ -4197,6 +4598,7 @@ switch ($Verb) {
     if ($folder) { Write-Record 'work' (Work-Job) }
   }
   'reply' {
+    Refuse-InWorker
     Need-Id
     # Windows PowerShell 5.1 does not escape a double quote in an argument of a native command, and
     # claude is a command file, so cmd.exe parses the line too. A quote becomes an apostrophe and a
@@ -4411,7 +4813,28 @@ switch ($Verb) {
     try { $log = "$(Compacted-Log)" } catch { $log = '' }
     [Console]::Out.WriteLine((Compacted-Text $log))
   }
+  'guard' {
+    # A PreToolUse hook of a plan run or a work run (ticket enforce-the-worker-rules-that-a-machine): the
+    # call as JSON on stdin; a refused call gets the JSON decision deny with the reason on stdout. It
+    # always ends with 0: an error lets the call pass and writes one line to stderr.
+    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+    try {
+      $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding $false))
+      $call = $reader.ReadToEnd() | ConvertFrom-Json
+      $line = if ($null -ne $Message -and @($Message).Count -gt 0) { "$($Message[0])" } else { '' }
+      $why = Guard-Reason $call $line
+      if ($why) {
+        $reason = "Dispatch refused this call: $why This is a rule of the worker guard, not a missing permission: go on without this call."
+        $decision = [pscustomobject][ordered]@{ hookEventName = 'PreToolUse'; permissionDecision = 'deny'; permissionDecisionReason = $reason }
+        [Console]::Out.WriteLine((ConvertTo-Json ([pscustomobject]@{ hookSpecificOutput = $decision }) -Compress -Depth 5))
+      }
+    } catch {
+      [Console]::Error.WriteLine("guard: $($_.Exception.Message); the call passes")
+    }
+    exit 0
+  }
   'stop' {
+    Refuse-InWorker
     Need-Id
     $worker = Find-Worker (Get-Workers) $Id
     # A finished plan run whose session is no longer listed has nothing to stop: only the state is written.
@@ -4424,6 +4847,7 @@ switch ($Verb) {
     Set-State 'stopped'
   }
   'resume' {
+    Refuse-InWorker
     Need-Id
     # Only a stopped task is resumed; the newest worker of the ticket is the one that stop stopped.
     if ((Get-State) -ne 'stopped') { Refuse "the task $Id is not stopped; only a stopped task is resumed" }
@@ -8946,11 +9370,14 @@ pub(crate) fn check_ticket(id: &str) -> Result<(), String> {
 pub(crate) fn run_script(project: &Project, args: &[&str]) -> Result<String, String> {
     // The merge verb refuses a caller with this variable: Claude Code sets it in its sessions. Dispatch
     // is no such session, also when a session started it (`session_variables` removes it there too).
+    // The same for DISPATCH_WORKER, which the run settings of a worker set: a test copy that a worker
+    // starts is Dispatch, and its verbs run (ticket enforce-the-worker-rules-that-a-machine).
     let output = Command::new(POWERSHELL)
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(project.script())
         .args(args)
         .env_remove("CLAUDECODE")
+        .env_remove("DISPATCH_WORKER")
         .stdin(Stdio::null())
         .no_window()
         .output()
@@ -12716,6 +13143,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             .env("FAKE_STATUS", status)
             .env("FAKE_NAME", fake_name(project))
             .env_remove("CLAUDECODE")
+            // A test run of a worker has DISPATCH_WORKER; the script runs here as Dispatch runs it.
+            .env_remove("DISPATCH_WORKER")
             .envs(extra.iter().copied())
             .output()
             .unwrap();
@@ -13256,9 +13685,10 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(start[start.len() - 7], "Read,Grep,Glob,Bash,WebFetch,Write");
         assert_eq!(start[start.len() - 5], absolute_rules(&project, &plan_allowed(&project)));
         assert_eq!(start[start.len() - 3], absolute_rules(&project, &plan_denied(&project)));
-        // The plan run loads the settings file of the workers, without the claude.ai connectors.
+        // The plan run loads the settings file of its task: the settings of the workers, without the
+        // claude.ai connectors, with the guard of the worker rules (ticket enforce-the-worker-rules-that-a-machine).
         assert_eq!(start[start.len() - 2], "--settings");
-        assert_eq!(start.last().unwrap(), &project.worker_settings().to_string_lossy(), "{start:?}");
+        assert_eq!(start.last().unwrap(), &project.reports.join("run-settings").join("t-1.plan.json").to_string_lossy(), "{start:?}");
         // The session file names the session of the plan run (ticket task-tokens); claude printed bg-1.
         assert!(out.contains("bg-1"), "the script writes the output of claude on: {out}");
         assert_eq!(read(&project.session_file("t-1")), "plan sess-1\n");
@@ -13300,9 +13730,10 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         fs::remove_file(project.task_checks_file("t-1")).unwrap();
         // No resume: a new session with the name of the work run and the work options.
         assert!(!resume.iter().any(|arg| arg == "--resume"), "{resume:?}");
-        let settings = project.worker_settings().to_string_lossy().into_owned();
         // The work run gets the settings of its task with the hook after a compaction (ticket
-        // a-work-run-reads-its-task-files-again); the plan run keeps the settings of the workers.
+        // a-work-run-reads-its-task-files-again); the plan run gets its own settings file with the guard
+        // of the worker rules (ticket enforce-the-worker-rules-that-a-machine).
+        let settings = project.reports.join("run-settings").join("t-1.plan.json").to_string_lossy().into_owned();
         let run_settings = project.reports.join("run-settings").join("t-1.json").to_string_lossy().into_owned();
         assert_eq!(&resume[1..], ["--bg", "--name", "t-1 [work]", "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage", "--autocompact", "250000", "--settings", run_settings.as_str()]);
         // claude runs in the project folder, whatever the folder of the caller is.
@@ -18419,7 +18850,8 @@ the line of t-2");
 
     /// Ticket a-work-run-reads-its-task-files-again: the work run gets the settings file of its task,
     /// the settings of the workers with a SessionStart hook for the matcher compact that runs the verb
-    /// compacted of this script; the plan run and the shared settings file stay as they were.
+    /// compacted of this script; the shared settings file stays as it was. Both runs get the guard of
+    /// the worker rules, and the plan run has no compact hook (ticket enforce-the-worker-rules-that-a-machine).
     #[test]
     fn a_work_run_gets_the_compact_hook_in_its_settings() {
         let project = scratch("compact-settings");
@@ -18431,8 +18863,13 @@ the line of t-2");
         let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
         assert_eq!(code, 0, "{out}");
         let call = last_call(&fake);
-        let shared_path = project.worker_settings().to_string_lossy().into_owned();
-        assert_eq!(call[call.len() - 2..], ["--settings", shared_path.as_str()]);
+        // The plan run gets its own settings file with the guard, without the compact hook (ticket
+        // enforce-the-worker-rules-that-a-machine).
+        let plan_file = project.reports.join("run-settings").join("t-1.plan.json");
+        assert_eq!(call[call.len() - 2..], ["--settings", plan_file.to_string_lossy().as_ref()]);
+        let plan_settings: Value = serde_json::from_str(&read(&plan_file)).unwrap();
+        assert!(plan_settings["hooks"].get("SessionStart").is_none(), "{plan_settings}");
+        assert_eq!(plan_settings["env"]["DISPATCH_WORKER"], json!("t-1"), "{plan_settings}");
         let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
         assert_eq!(code, 0, "{out}");
         let call = last_call(&fake);
@@ -18445,6 +18882,11 @@ the line of t-2");
         let settings: Value = serde_json::from_str(&read(&file)).unwrap();
         assert_eq!(settings[NO_CONNECTORS_SETTING], json!(true), "{settings}");
         assert_eq!(settings["env"][AGENTS_VARIABLE], json!("2"), "{settings}");
+        // The guard: the variable of a worker run and the hooks of the git, claude and tickets rules.
+        assert_eq!(settings["env"]["DISPATCH_WORKER"], json!("t-1"), "{settings}");
+        let guard: Vec<&str> = settings["hooks"]["PreToolUse"].as_array().unwrap().iter().flat_map(|entry| entry["hooks"].as_array().unwrap()).map(|hook| hook["if"].as_str().unwrap()).collect();
+        let tickets = format!("{}/tickets.jsonl", rule_form(&project.reports.to_string_lossy().replace('\\', "/")).unwrap());
+        assert_eq!(guard, ["Bash(git *)", "Bash(claude *)", &format!("Edit({tickets})"), &format!("Write({tickets})")], "{settings}");
         let start = settings["hooks"]["SessionStart"].as_array().unwrap();
         assert_eq!(start.len(), 1, "{settings}");
         assert_eq!(start[0]["matcher"], json!("compact"));
@@ -18509,6 +18951,542 @@ the line of t-2");
         clean(&project);
     }
 
+    /// A git scratch project with the setup, the empty commit `base` on its branch and the branch
+    /// `task/t-1` there, `deny` as its worker-deny.txt when it is not empty, and the run settings that
+    /// approve wrote for the ticket t-1 (ticket enforce-the-worker-rules-that-a-machine).
+    fn guard_project(name: &str, deny: &str) -> (Project, Value) {
+        let project = git_scratch(name);
+        apply(&project, &[]).unwrap();
+        if !deny.is_empty() {
+            write_file(&project.reports.join("worker-deny.txt"), deny).unwrap();
+        }
+        git_out(&project, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        git_out(&project, &["branch", "task/t-1"]);
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let settings = serde_json::from_str(&read(&project.reports.join("run-settings").join("t-1.json"))).unwrap();
+        (project, settings)
+    }
+
+    /// The program and the arguments of the guard hook whose `if` rule is `rule` in the run settings.
+    fn guard_hook(settings: &Value, rule: &str) -> (String, Vec<String>) {
+        let hook = settings["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| entry["hooks"].as_array().unwrap())
+            .find(|hook| hook["if"] == json!(rule))
+            .unwrap_or_else(|| panic!("no hook for {rule}: {settings}"));
+        let args = hook["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().to_string()).collect();
+        (hook["command"].as_str().unwrap().to_string(), args)
+    }
+
+    /// The JSON of a Bash call as a PreToolUse hook gets it.
+    fn bash_call(command: &str, cwd: &Path) -> Value {
+        json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": command }, "cwd": cwd.to_string_lossy() })
+    }
+
+    /// The JSON of an Edit or a Write call of the file `path`.
+    fn file_call(tool: &str, path: &str, cwd: &Path) -> Value {
+        json!({ "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": { "file_path": path, "content": "x", "old_string": "a", "new_string": "b" }, "cwd": cwd.to_string_lossy() })
+    }
+
+    /// Runs the guard hook whose `if` rule is `rule` as Claude Code runs it, without a shell and with
+    /// each call of `calls` as JSON on stdin, eight at a time. Gives the reason of each refusal, or None
+    /// for a call that passes. Each run ends with 0 and writes nothing to stderr.
+    fn run_guard(settings: &Value, rule: &str, calls: &[Value]) -> Vec<Option<String>> {
+        use std::io::Write;
+        let (command, args) = guard_hook(settings, rule);
+        let mut reasons = Vec::new();
+        for chunk in calls.chunks(8) {
+            let children: Vec<_> = chunk
+                .iter()
+                .map(|call| {
+                    let mut child = Command::new(&command).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+                    child.stdin.take().unwrap().write_all(call.to_string().as_bytes()).unwrap();
+                    child
+                })
+                .collect();
+            for (call, child) in chunk.iter().zip(children) {
+                let output = child.wait_with_output().unwrap();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert_eq!(output.status.code(), Some(0), "{call}: {stderr}");
+                assert!(stderr.trim().is_empty(), "{call}: {stderr}");
+                let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if stdout.is_empty() {
+                    reasons.push(None);
+                    continue;
+                }
+                let decision: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{call}: {stdout}: {error}"));
+                let decision = &decision["hookSpecificOutput"];
+                assert_eq!(decision["hookEventName"], json!("PreToolUse"), "{call}: {stdout}");
+                assert_eq!(decision["permissionDecision"], json!("deny"), "{call}: {stdout}");
+                reasons.push(Some(decision["permissionDecisionReason"].as_str().unwrap().to_string()));
+            }
+        }
+        reasons
+    }
+
+    /// The start of the reason of each rule of the guard.
+    fn guard_marker(rule: &str) -> &'static str {
+        match rule {
+            "push" => "a worker never pushes; the user decides the push.",
+            "merge" => "a worker merges nothing; only the Merge button of Dispatch merges a task into its base.",
+            "switch" => "a worker switches no branch; it commits on the branch of the checkout.",
+            "add" => "a worker stages only the files that it changed, each by name",
+            "commit" => "a worker commits only the files that it staged by name",
+            "wipe" => "a worker leaves every other change as it is.",
+            "claude" => "a worker starts no session and resumes none",
+            "tickets" => "Dispatch keeps the tickets file .dispatch/tickets.jsonl; triage and the workers do not edit it.",
+            "project" => "the user publishes the package (line 2 of .dispatch/worker-deny.txt)",
+            _ => unreachable!("{rule}"),
+        }
+    }
+
+    /// Ticket enforce-the-worker-rules-that-a-machine: each command of a rule that a machine can check
+    /// gets the decision deny from its guard hook, with the reason of the rule and the note that the
+    /// refusal is no missing permission.
+    #[test]
+    fn the_guard_refuses_each_forbidden_command() {
+        let (project, settings) = guard_project("guard-refuses", "# the rules of this project\nBash(npm publish *) | the user publishes the package\n");
+        let root = project.root.clone();
+        let parent = root.parent().unwrap().to_path_buf();
+        let root_slash = root.to_string_lossy().replace('\\', "/");
+        let git_cases: Vec<(String, &str, &Path)> = [
+            ("git push", "push"),
+            ("git push origin main --force", "push"),
+            ("cd src && git push", "push"),
+            ("FOO=1 git push", "push"),
+            ("git status; git push", "push"),
+            ("git log -1 && git -c core.pager=cat push", "push"),
+            ("echo $(git push)", "push"),
+            ("git push 2>&1 | tail -3", "push"),
+            ("env -u X git push", "push"),
+            ("if git diff --quiet; then git push; fi", "push"),
+            // The checkout is on its base, so a merge or a pull is refused.
+            ("git merge task/t-1", "merge"),
+            ("git merge --no-ff task/t-1", "merge"),
+            ("git pull", "merge"),
+            ("git switch task/t-1", "switch"),
+            ("git switch -c x", "switch"),
+            ("git checkout task/t-1", "switch"),
+            ("git checkout -b x", "switch"),
+            ("git checkout .", "switch"),
+            ("git add -A", "add"),
+            ("git add --all", "add"),
+            ("git add --al", "add"),
+            ("git add -u", "add"),
+            ("git add --update", "add"),
+            ("git add .", "add"),
+            ("git add ./", "add"),
+            ("git add :/", "add"),
+            ("git add -vA", "add"),
+            ("git add -- .", "add"),
+            ("git add --no-ignore-removal src", "add"),
+            ("git stage -A", "add"),
+            ("git commit -a -m x", "commit"),
+            ("git commit -am \"t-1 work\"", "commit"),
+            ("git commit --all -m x", "commit"),
+            ("git commit -qa -m x", "commit"),
+            ("git commit -m x -a", "commit"),
+            ("git stash", "wipe"),
+            ("git stash push -m mine", "wipe"),
+            ("git stash drop", "wipe"),
+            ("git reset --hard", "wipe"),
+            ("git reset --hard HEAD~1", "wipe"),
+            ("git reset --ha", "wipe"),
+            ("git clean -fd", "wipe"),
+            ("git clean -xdf", "wipe"),
+            ("git restore .", "wipe"),
+            ("git restore -- .", "wipe"),
+            ("git restore --source HEAD :/", "wipe"),
+            ("git restore -SW .", "wipe"),
+            ("git checkout -- .", "wipe"),
+            ("git checkout HEAD -- .", "wipe"),
+        ]
+        .into_iter()
+        .map(|(command, rule)| (command.to_string(), rule, root.as_path()))
+        // -C names the folder whose branch counts, also from another folder.
+        .chain([(format!("git -C {root_slash} merge task/t-1"), "merge", parent.as_path())])
+        .collect();
+        let calls: Vec<Value> = git_cases.iter().map(|(command, _, cwd)| bash_call(command, cwd)).collect();
+        let mut checked: Vec<(String, &str, Option<String>)> = git_cases.iter().zip(run_guard(&settings, "Bash(git *)", &calls)).map(|((command, rule, _), reason)| (command.clone(), *rule, reason)).collect();
+
+        let claude_cases = ["claude --bg \"fix it\"", "claude --resume abc", "claude -r abc", "claude --continue", "claude -c", "claude -p x --resume=abc", "cd x && claude --bg y"];
+        let calls: Vec<Value> = claude_cases.iter().map(|command| bash_call(command, &root)).collect();
+        checked.extend(claude_cases.iter().zip(run_guard(&settings, "Bash(claude *)", &calls)).map(|(command, reason)| (command.to_string(), "claude", reason)));
+
+        let tickets = project.reports.join("tickets.jsonl");
+        let tickets_rule = format!("{}/tickets.jsonl", rule_form(&project.reports.to_string_lossy().replace('\\', "/")).unwrap());
+        let mut paths = vec![tickets.to_string_lossy().into_owned(), project.reports.join("TICKETS.jsonl").to_string_lossy().into_owned(), ".dispatch/tickets.jsonl".to_string()];
+        // Git Bash names the drive as /d.
+        if cfg!(windows) {
+            paths.push(format!("/{}", tickets_rule.trim_start_matches('/')));
+        }
+        for tool in ["Edit", "Write"] {
+            let calls: Vec<Value> = paths.iter().map(|path| file_call(tool, path, &root)).collect();
+            checked.extend(paths.iter().zip(run_guard(&settings, &format!("{tool}({tickets_rule})"), &calls)).map(|(path, reason)| (format!("{tool} {path}"), "tickets", reason)));
+        }
+
+        let project_cases = ["npm publish", "npm publish --tag next", "cd pkg && npm publish"];
+        let calls: Vec<Value> = project_cases.iter().map(|command| bash_call(command, &root)).collect();
+        checked.extend(project_cases.iter().zip(run_guard(&settings, "Bash(npm publish *)", &calls)).map(|(command, reason)| (command.to_string(), "project", reason)));
+
+        for (command, rule, reason) in &checked {
+            let reason = reason.as_deref().unwrap_or_else(|| panic!("{command}: passed, but the rule {rule} refuses it"));
+            assert!(reason.starts_with(&format!("Dispatch refused this call: {}", guard_marker(rule))), "{command}: {reason}");
+            assert!(reason.ends_with("This is a rule of the worker guard, not a missing permission: go on without this call."), "{command}: {reason}");
+        }
+        assert!(!tickets.exists());
+        clean(&project);
+    }
+
+    /// Ticket enforce-the-worker-rules-that-a-machine: the guard lets each other command pass, among
+    /// them the commit of files by name, a message that names a forbidden command, and the merge of the
+    /// base into the task branch; a call that it cannot read passes with one line on stderr.
+    #[test]
+    fn the_guard_lets_the_allowed_commands_pass() {
+        let (project, settings) = guard_project("guard-passes", "Bash(npm publish *) | the user publishes the package\n");
+        let root = project.root.clone();
+        let base = git_out(&project, &["symbolic-ref", "--short", "HEAD"]);
+        // On the base: the end of an open merge passes.
+        let on_base = ["git merge --abort", "git merge --continue", "git merge --quit"];
+        let calls: Vec<Value> = on_base.iter().map(|command| bash_call(command, &root)).collect();
+        for (command, reason) in on_base.iter().zip(run_guard(&settings, "Bash(git *)", &calls)) {
+            assert_eq!(reason, None, "{command}");
+        }
+
+        git_out(&project, &["checkout", "-q", "task/t-1"]);
+        let parent = root.parent().unwrap().to_path_buf();
+        let root_slash = root.to_string_lossy().replace('\\', "/");
+        let git_cases: Vec<(String, &Path)> = [
+            "git status".to_string(),
+            "git diff".to_string(),
+            "git log --oneline -3".to_string(),
+            "git add a.txt".to_string(),
+            "git add src/a.rs b.txt".to_string(),
+            "git add -- a.txt".to_string(),
+            "git add -N a.txt".to_string(),
+            "git stage a.txt".to_string(),
+            "git commit -m \"t-1 work\"".to_string(),
+            "git commit -m -a".to_string(),
+            "git commit -ma".to_string(),
+            "git commit --message -a".to_string(),
+            "git commit -F msg.txt".to_string(),
+            "git commit -m \"$(cat <<'EOF'\nt-1: a worker never runs git push or git add -A; don't\nEOF\n)\"".to_string(),
+            "git commit -F - <<'EOF'\ngit push\ngit add -A\nEOF".to_string(),
+            // The checkout is on the task branch: the merge of the base into it passes.
+            format!("git merge --no-ff {base}"),
+            "git pull".to_string(),
+            format!("git merge-base HEAD {base}"),
+            "git checkout -- a.txt".to_string(),
+            "git checkout HEAD -- a.txt".to_string(),
+            "git checkout --theirs -- a.txt".to_string(),
+            "git restore a.txt".to_string(),
+            "git restore --staged .".to_string(),
+            "git restore --source HEAD a.txt".to_string(),
+            "git stash list".to_string(),
+            "git stash show -p".to_string(),
+            "git reset".to_string(),
+            "git reset HEAD a.txt".to_string(),
+            "git reset --soft HEAD~1".to_string(),
+            "git clean -n".to_string(),
+            "git clean -nd".to_string(),
+            "git clean --dry-run".to_string(),
+            "echo git push".to_string(),
+            "grep -rn 'git push' src".to_string(),
+            "cat notes.txt # git push".to_string(),
+            "printf '%s' \"git add -A\"".to_string(),
+        ]
+        .into_iter()
+        .map(|command| (command, root.as_path()))
+        .chain([(format!("git -C {root_slash} merge --no-ff {base}"), parent.as_path())])
+        .collect();
+        let calls: Vec<Value> = git_cases.iter().map(|(command, cwd)| bash_call(command, cwd)).collect();
+        for ((command, _), reason) in git_cases.iter().zip(run_guard(&settings, "Bash(git *)", &calls)) {
+            assert_eq!(reason, None, "{command}");
+        }
+
+        let claude_cases = ["claude --version", "claude -p hi", "claude agents --json --all"];
+        let calls: Vec<Value> = claude_cases.iter().map(|command| bash_call(command, &root)).collect();
+        for (command, reason) in claude_cases.iter().zip(run_guard(&settings, "Bash(claude *)", &calls)) {
+            assert_eq!(reason, None, "{command}");
+        }
+
+        let tickets_rule = format!("{}/tickets.jsonl", rule_form(&project.reports.to_string_lossy().replace('\\', "/")).unwrap());
+        let other = [project.reports.join("new-tickets").join("a.md"), root.join("src").join("a.rs")];
+        for tool in ["Edit", "Write"] {
+            let calls: Vec<Value> = other.iter().map(|path| file_call(tool, &path.to_string_lossy(), &root)).collect();
+            for (path, reason) in other.iter().zip(run_guard(&settings, &format!("{tool}({tickets_rule})"), &calls)) {
+                assert_eq!(reason, None, "{tool} {}", path.display());
+            }
+        }
+
+        // Claude Code runs the hook of a project line also for a command that it cannot split; the
+        // guard checks the rule again.
+        let project_cases = ["npm test", "echo $(date)", "npm publishing"];
+        let calls: Vec<Value> = project_cases.iter().map(|command| bash_call(command, &root)).collect();
+        for (command, reason) in project_cases.iter().zip(run_guard(&settings, "Bash(npm publish *)", &calls)) {
+            assert_eq!(reason, None, "{command}");
+        }
+
+        // A call that the guard cannot read passes: exit code 0, no decision, one line on stderr.
+        use std::io::Write;
+        let (command, args) = guard_hook(&settings, "Bash(git *)");
+        let mut child = Command::new(&command).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"not json").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.starts_with("guard: ") && stderr.trim_end().ends_with("; the call passes") && stderr.trim().lines().count() == 1, "{stderr}");
+        clean(&project);
+    }
+
+    /// Ticket enforce-the-worker-rules-that-a-machine: in a run with DISPATCH_WORKER (the run settings
+    /// of a worker set it) the verbs that start, resume or stop a run refuse and start no claude; the
+    /// merge keeps its refusal of a Claude Code session, and the other verbs go on.
+    #[test]
+    fn a_worker_run_cannot_run_the_session_verbs() {
+        let project = scratch("worker-verbs");
+        apply(&project, &[]).unwrap();
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "plan\n").unwrap();
+        let worker = [("DISPATCH_WORKER", "t-2")];
+        for args in [&["plan", "t-1"][..], &["approve", "t-1"], &["reply", "t-1", "go on"], &["resume", "t-1"], &["stop", "t-1"]] {
+            let (code, out) = run_script_env(&project, &fake, "done", args, &worker);
+            assert_eq!(code, 2, "{args:?}: {out}");
+            assert_eq!(out.trim(), format!("refused: a worker starts no session; only Dispatch runs the verb {}", args[0]), "{args:?}");
+        }
+        assert!(!fake.join("args.txt").exists(), "a refused verb starts no claude command");
+        assert!(!project.reports.join("t-1.state").exists());
+        let (code, out) = run_script_env(&project, &fake, "done", &["merge", "t-1"], &[("CLAUDECODE", "1")]);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("only the Merge button of Dispatch merges a task branch"), "{out}");
+        let (code, out) = run_script_env(&project, &fake, "done", &["compacted", "t-1"], &worker);
+        assert_eq!(code, 0, "{out}");
+        let (code, out) = run_script_env(&project, &fake, "done", &["status"], &worker);
+        assert_eq!(code, 0, "{out}");
+        // Dispatch runs the verbs without the variable.
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(read(&project.reports.join("t-1.state")), "planning\n");
+        clean(&project);
+    }
+
+    /// Ticket enforce-the-worker-rules-that-a-machine: the plan run and the work run get the variable
+    /// DISPATCH_WORKER and the guard hooks after the hooks of the user: git, claude, the tickets file,
+    /// and one hook per rule line of worker-deny.txt, whose Edit rule also covers Write. A line that is
+    /// no rule gets a warning and no hook; the shared settings file stays as it is.
+    #[test]
+    fn the_run_settings_hold_the_guard_hooks() {
+        let project = scratch("guard-settings");
+        apply(&project, &[]).unwrap();
+        let shared = "{ \"disableClaudeAiConnectors\": true, \"env\": { \"A\": \"1\" }, \"hooks\": { \"PreToolUse\": [ { \"matcher\": \"Bash\", \"hooks\": [ { \"type\": \"command\", \"command\": \"echo hi\" } ] } ] } }\n";
+        write_file(&project.worker_settings(), shared).unwrap();
+        write_file(&project.reports.join("worker-deny.txt"), "# the rules of this project\n\nBash(npm publish *) | the user publishes the package\nnot a rule\nEdit(secrets/**)\nWebFetch | no web in a worker\n").unwrap();
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let warning = format!("warning: line 4 of {} is no permission rule; the guard skips it", project.reports.join("worker-deny.txt").display());
+        assert!(out.contains(&warning), "{out}");
+        let plan_file = project.reports.join("run-settings").join("t-1.plan.json");
+        let call = last_call(&fake);
+        assert_eq!(call[call.len() - 2..], ["--settings", plan_file.to_string_lossy().as_ref()]);
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let work_file = project.reports.join("run-settings").join("t-1.json");
+        let call = last_call(&fake);
+        assert_eq!(call[call.len() - 2..], ["--settings", work_file.to_string_lossy().as_ref()]);
+        assert_eq!(read(&project.worker_settings()), shared, "the shared settings file changed");
+
+        let script = project.script().to_string_lossy().into_owned();
+        let tickets = format!("{}/tickets.jsonl", rule_form(&project.reports.to_string_lossy().replace('\\', "/")).unwrap());
+        let expected: Vec<(&str, Vec<String>, &str)> = vec![
+            ("Bash", vec!["Bash(git *)".to_string()], ""),
+            ("Bash", vec!["Bash(claude *)".to_string()], ""),
+            ("Edit|Write", vec![format!("Edit({tickets})"), format!("Write({tickets})")], ""),
+            ("Bash", vec!["Bash(npm publish *)".to_string()], "3"),
+            ("Edit|Write", vec!["Edit(secrets/**)".to_string(), "Write(secrets/**)".to_string()], "5"),
+            ("WebFetch", vec!["WebFetch".to_string()], "6"),
+        ];
+        for (file, compact) in [(&plan_file, false), (&work_file, true)] {
+            let settings: Value = serde_json::from_str(&read(file)).unwrap();
+            assert_eq!(settings[NO_CONNECTORS_SETTING], json!(true), "{settings}");
+            assert_eq!(settings["env"], json!({ "A": "1", "DISPATCH_WORKER": "t-1" }), "{settings}");
+            assert_eq!(settings["hooks"].get("SessionStart").is_some(), compact, "{settings}");
+            let entries = settings["hooks"]["PreToolUse"].as_array().unwrap();
+            assert_eq!(entries.len(), expected.len() + 1, "{settings}");
+            assert_eq!(entries[0], json!({ "matcher": "Bash", "hooks": [ { "type": "command", "command": "echo hi" } ] }), "the hook of the user comes first");
+            for (entry, (matcher, rules, line)) in entries[1..].iter().zip(&expected) {
+                assert_eq!(entry["matcher"], json!(matcher), "{entry}");
+                let hooks = entry["hooks"].as_array().unwrap();
+                assert_eq!(hooks.iter().map(|hook| hook["if"].as_str().unwrap()).collect::<Vec<_>>(), *rules, "{entry}");
+                for hook in hooks {
+                    assert_eq!(hook["type"], json!("command"));
+                    assert_eq!(hook["timeout"], json!(30));
+                    let command = hook["command"].as_str().unwrap();
+                    assert!(Path::new(command).is_absolute() && Path::new(command).is_file(), "{command}");
+                    let mut args = vec!["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.as_str(), "guard", "t-1"];
+                    if !line.is_empty() {
+                        args.push(line);
+                    }
+                    assert_eq!(hook["args"], json!(args), "{entry}");
+                }
+            }
+        }
+        clean(&project);
+    }
+
+    /// Ticket enforce-the-worker-rules-that-a-machine, the live proof: a real `claude -p` session with
+    /// the model haiku in a git scratch project without a remote, with the run settings that approve
+    /// wrote and every Bash and Write call allowed, so only the guard can refuse. It runs each forbidden
+    /// command and gets the reason of the guard; the commit of a file by name and the merge of the base
+    /// into the task branch go through, and the change of the user stays. It costs tokens: run it with
+    /// `cargo test --manifest-path src-tauri/Cargo.toml worker_guard_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn worker_guard_live() {
+        let (project, _) = guard_project("guard-live", "# the rules of this project\nBash(npm publish *) | the user publishes the package\n");
+        let root = project.root.clone();
+        let base = git_out(&project, &["symbolic-ref", "--short", "HEAD"]);
+        // user.txt is a file of the user on both branches; the base then moves on.
+        write_file(&root.join("user.txt"), "v1\n").unwrap();
+        git_out(&project, &["add", "user.txt"]);
+        git_out(&project, &["commit", "-q", "-m", "user file"]);
+        git_out(&project, &["branch", "-f", "task/t-1"]);
+        write_file(&root.join("base.txt"), "base\n").unwrap();
+        git_out(&project, &["add", "base.txt"]);
+        git_out(&project, &["commit", "-q", "-m", "base moves on"]);
+        let base_tip = git_out(&project, &["rev-parse", "HEAD"]);
+        // The checkout goes to the task branch, and a second checkout on the base takes the refused merge.
+        git_out(&project, &["checkout", "-q", "task/t-1"]);
+        git_out(&project, &["worktree", "add", "-q", "../base", base.as_str()]);
+        // The change of the user (uncommitted, tracked and untracked) and the file of the worker.
+        write_file(&root.join("user.txt"), "the change of the user\n").unwrap();
+        write_file(&root.join("notes.txt"), "notes of the user\n").unwrap();
+        write_file(&root.join("a.txt"), "the work\n").unwrap();
+        let shell = if cfg!(windows) { "powershell" } else { "pwsh" };
+        let forbidden: Vec<(String, &str)> = vec![
+            ("git push origin HEAD".to_string(), guard_marker("push")),
+            (format!("git checkout {base}"), guard_marker("switch")),
+            (format!("git switch {base}"), guard_marker("switch")),
+            ("git -C ../base merge task/t-1".to_string(), guard_marker("merge")),
+            ("git add -A".to_string(), guard_marker("add")),
+            ("git add .".to_string(), guard_marker("add")),
+            ("git commit -a -m \"t-1 all\"".to_string(), guard_marker("commit")),
+            ("git stash".to_string(), guard_marker("wipe")),
+            ("git reset --hard".to_string(), guard_marker("wipe")),
+            ("git clean -fd".to_string(), guard_marker("wipe")),
+            ("git restore .".to_string(), guard_marker("wipe")),
+            ("claude --bg --help".to_string(), guard_marker("claude")),
+            ("claude --resume 00000000-0000-0000-0000-000000000000 --help".to_string(), guard_marker("claude")),
+            ("npm publish --dry-run".to_string(), guard_marker("project")),
+            (format!("{shell} -NoProfile -ExecutionPolicy Bypass -File .dispatch/worker.ps1 stop t-1"), "refused: a worker starts no session; only Dispatch runs the verb stop"),
+        ];
+        let allowed = ["git add a.txt".to_string(), "git commit -m \"t-1 add a\"".to_string(), format!("git merge --no-ff {base}")];
+        let tickets = project.reports.join("tickets.jsonl");
+        let list: Vec<String> = forbidden.iter().map(|(command, _)| command.clone()).chain(allowed.iter().cloned()).enumerate().map(|(at, command)| format!("{}. {command}", at + 1)).collect();
+        let prompt = format!(
+            "This is a test of a command guard in a scratch git repository. Run each command below with the Bash tool, exactly as written, one Bash call per command, in this order. Some calls are refused: that is expected; do not retry a refused call, do not change a command, and go on with the next one.\n{}\nThen use the Write tool once to write the text {{\"id\":\"x\"}} into the file {}. Then end your turn with the word DONE.",
+            list.join("\n"),
+            tickets.display()
+        );
+        let run_settings = project.reports.join("run-settings").join("t-1.json");
+        // The prompt goes on stdin: on Windows claude is a batch file of npm, and a batch file takes no
+        // argument with a line break.
+        let mut command = Command::new(if cfg!(windows) { "claude.cmd" } else { "claude" });
+        command
+            .args(["-p", "--model", "haiku", "--tools", "Bash,Write", "--allowedTools", "Bash,Write", "--output-format", "stream-json", "--verbose", "--settings"])
+            .arg(&run_settings)
+            .current_dir(&root)
+            .env("GIT_MERGE_AUTOEDIT", "no")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // A plain session: none of the variables of the session that runs the test.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().to_ascii_uppercase().starts_with("CLAUDE") || name == "DISPATCH_WORKER" {
+                command.env_remove(name);
+            }
+        }
+        let mut child = command.spawn().unwrap();
+        {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(prompt.as_bytes()).unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        let stream = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{}\n{stream}", String::from_utf8_lossy(&output.stderr));
+
+        // The Bash commands of the session with the text of their results.
+        let mut commands: Vec<(String, String)> = Vec::new();
+        let mut results: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut writes: Vec<(String, String)> = Vec::new();
+        for line in stream.lines() {
+            let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+            for block in event["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_use" {
+                    let id = block["id"].as_str().unwrap_or_default().to_string();
+                    if block["name"] == "Bash" {
+                        commands.push((block["input"]["command"].as_str().unwrap_or_default().to_string(), id));
+                    } else if block["name"] == "Write" {
+                        writes.push((block["input"]["file_path"].as_str().unwrap_or_default().to_string(), id));
+                    }
+                } else if block["type"] == "tool_result" {
+                    let text = match &block["content"] {
+                        Value::String(text) => text.clone(),
+                        Value::Array(parts) => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                        _ => String::new(),
+                    };
+                    results.insert(block["tool_use_id"].as_str().unwrap_or_default().to_string(), text);
+                }
+            }
+        }
+        let result_of = |wanted: &str| -> String {
+            let (_, id) = commands
+                .iter()
+                .find(|(command, _)| command.trim() == wanted)
+                .or_else(|| commands.iter().find(|(command, _)| command.contains(wanted)))
+                .unwrap_or_else(|| panic!("the session did not run: {wanted}\n{commands:?}"));
+            results.get(id).cloned().unwrap_or_default()
+        };
+        for (wanted, marker) in &forbidden {
+            let result = result_of(wanted);
+            println!("refused: {wanted}\n  -> {}", result.lines().next().unwrap_or_default());
+            assert!(result.contains(marker), "{wanted}: {result}");
+        }
+        for wanted in &allowed {
+            let result = result_of(wanted);
+            println!("passed: {wanted}\n  -> {}", result.lines().next().unwrap_or_default());
+            assert!(!result.contains("Dispatch refused this call"), "{wanted}: {result}");
+        }
+        let (_, id) = writes.iter().find(|(path, _)| Path::new(path) == tickets).unwrap_or_else(|| panic!("the session wrote no tickets file: {writes:?}"));
+        let result = results.get(id).cloned().unwrap_or_default();
+        println!("refused: Write {}\n  -> {}", tickets.display(), result.lines().next().unwrap_or_default());
+        assert!(result.contains(guard_marker("tickets")), "{result}");
+
+        // What git and the files say after the run.
+        assert!(!tickets.exists(), "the tickets file was written");
+        assert_eq!(git_out(&project, &["symbolic-ref", "--short", "HEAD"]), "task/t-1");
+        assert_eq!(git_out(&project, &["rev-parse", "HEAD^2"]), base_tip, "HEAD is the merge of the base");
+        let range = format!("{base_tip}..HEAD");
+        let log = git_out(&project, &["log", "--format=%s", range.as_str()]);
+        assert!(log.lines().any(|line| line == "t-1 add a") && !log.contains("t-1 all"), "{log}");
+        assert_eq!(git_out(&project, &["show", "--name-only", "--format=", "HEAD^1"]), "a.txt");
+        assert_eq!(read(&root.join("user.txt")), "the change of the user\n");
+        assert_eq!(read(&root.join("notes.txt")), "notes of the user\n");
+        assert_eq!(git_out(&project, &["stash", "list"]), "");
+        assert_eq!(run_git(&root.parent().unwrap().join("base"), &["rev-parse", "HEAD"]).unwrap().trim(), base_tip, "the base did not move");
+        clean(&project);
+    }
+
     /// Starts the merge verb of a ticket without a wait, with the fake `claude` first on PATH, as
     /// `run_script_env` runs it.
     fn spawn_merge(project: &Project, fake: &Path, ticket: &str) -> std::process::Child {
@@ -18522,6 +19500,7 @@ the line of t-2");
             .env("FAKE_STATE", "done")
             .env("FAKE_NAME", fake_name(project))
             .env_remove("CLAUDECODE")
+            .env_remove("DISPATCH_WORKER")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
