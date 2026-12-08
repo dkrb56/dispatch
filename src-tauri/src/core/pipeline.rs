@@ -4179,6 +4179,34 @@ function Own-Changes([string[]]$Lines) {
   }
 }
 
+# The ticket of another running work run of this project that wrote every line of $Lines (ticket
+# an-approval-waits-while-a-running-work), or '': a listed worker "<ticket> [work]" of this project
+# (Own-Worker), not of this ticket, working, blocked or idle, and the newest file under each path (as
+# in Own-Changes) is not earlier than its start. A path without a file (a deletion) never counts.
+function Running-Holder([string[]]$Lines) {
+  $lines = @($Lines | Where-Object { $_ -and $_.Length -gt 3 })
+  if ($lines.Count -eq 0) { return '' }
+  $newest = @()
+  foreach ($line in $lines) {
+    $full = Join-Path $Project ((($line.Substring(3) -split ' -> ')[-1]).Trim().Trim('"'))
+    if (-not (Test-Path -LiteralPath $full)) { return '' }
+    $item = Get-Item -LiteralPath $full -Force
+    $files = if ($item.PSIsContainer) { @(Get-ChildItem -LiteralPath $full -Recurse -File -Force) } else { @($item) }
+    if ($files.Count -eq 0) { return '' }
+    $ticks = 0
+    foreach ($file in $files) { if ($file.LastWriteTimeUtc.Ticks -gt $ticks) { $ticks = $file.LastWriteTimeUtc.Ticks } }
+    $newest += [DateTimeOffset]::new($ticks, [TimeSpan]::Zero).ToUnixTimeMilliseconds()
+  }
+  $runs = @(Listed-Workers | Where-Object { "$($_.name)" -match '^(.+) \[work\]$' -and $Matches[1] -ne $Id -and $_.startedAt -and (Own-Worker $_) } | Sort-Object { [int64]$_.startedAt })
+  foreach ($run in $runs) {
+    $state = Worker-State $run
+    if ($state -ne 'working' -and $state -ne 'blocked' -and $state -ne 'idle') { continue }
+    $start = [int64]$run.startedAt
+    if (@($newest | Where-Object { $_ -lt $start }).Count -eq 0) { return ("$($run.name)" -replace ' \[work\]$', '') }
+  }
+  ''
+}
+
 # Commits the own changes of the work run (Own-Changes) by path on the current branch as "<ticket> WIP"
 # (ticket task-branches-blocked-work). Gives the reason of a failure, or ''.
 function Commit-Own([string[]]$Lines) {
@@ -4680,7 +4708,13 @@ switch ($Verb) {
       # the merge has committed or was undone.
       Wait-MergeLock
       $held = @(Task-Leftovers -Plan)
-      if ($held.Count -gt 0) { Refuse "these changes in files of this task are not committed; commit, stash or undo them first:`n$($held -join "`n")" }
+      if ($held.Count -gt 0) {
+        # The change of another running work run in the same folder is no change of the user (ticket
+        # an-approval-waits-while-a-running-work): Dispatch keeps the approval queued until it ended.
+        $holder = Running-Holder $held
+        if ($holder) { Refuse "a work run of this project runs (task $holder) and changed these files of this task; the approval waits until it has ended:`n$($held -join "`n")" }
+        Refuse "these changes in files of this task are not committed; commit, stash or undo them first:`n$($held -join "`n")"
+      }
     }
     Approve-Check
     $flags = Run-Flags 'work'
@@ -20301,6 +20335,74 @@ the line of t-2");
         git_out(&project, &["checkout", "--", "README.md"]);
         assert!(!listed_branch(&project, "t-1").checked_out);
         assert_eq!(current_branch(&project).unwrap(), base);
+        clean(&project);
+    }
+
+    /// Milliseconds since the Unix epoch, now.
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
+    }
+
+    /// A project without task branches and work folders, `shared.txt` committed, and a plan of t-2
+    /// that names it (ticket an-approval-waits-while-a-running-work).
+    fn holder_project(name: &str) -> (Project, PathBuf) {
+        let (project, fake) = action_scratch(name);
+        assert!(!project.options().task_branches && !project.options().work_folders);
+        write_file(&project.root.join("shared.txt"), "base\n").unwrap();
+        git_out(&project, &["add", "--", "shared.txt"]);
+        git_out(&project, &["commit", "-q", "-m", "base"]);
+        write_file(&project.briefs().join("t-2.md"), "# t-2: a scratch task\n").unwrap();
+        write_file(&project.reports.join("fake-name.txt"), "t-2").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-2"]);
+        assert_eq!(code, 0, "{out}");
+        write_file(&project.plans().join("t-2.md"), "# t-2: plan\n\n## Files to change\n- `shared.txt`: the change.\n").unwrap();
+        (project, fake)
+    }
+
+    /// The agents list of the fake: one worker "t-1 [work]" in the state `state`, started at `started` ms.
+    fn list_holder(fake: &Path, state: &str, started: u64) {
+        let worker = serde_json::json!({ "id": "bg-t1", "name": "t-1 [work]", "sessionId": "sess-t1", "startedAt": started, "state": state });
+        write_file(&fake.join("agents.json"), &serde_json::Value::Array(vec![worker]).to_string()).unwrap();
+    }
+
+    #[test]
+    fn an_approval_waits_for_the_running_work_run_of_another_task() {
+        let (project, fake) = holder_project("run-holder");
+        list_holder(&fake, "working", now_ms() - 10_000);
+        write_file(&project.root.join("shared.txt"), "a change of the work run of t-1\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-2"]);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("a work run of this project runs (task t-1)") && out.contains("shared.txt"), "{out}");
+        assert!(!out.contains("commit, stash or undo"), "{out}");
+        assert_eq!(read(&project.reports.join("t-2.state")), "planning\n");
+        // t-1 is done and its change committed: the approval starts the work run of t-2.
+        list_holder(&fake, "done", now_ms() - 10_000);
+        git_out(&project, &["add", "--", "shared.txt"]);
+        git_out(&project, &["commit", "-q", "-m", "t-1 work"]);
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-2"]);
+        assert_eq!(code, 0, "{out}");
+        clean(&project);
+    }
+
+    #[test]
+    fn a_change_that_no_running_work_run_made_still_refuses_the_approval() {
+        let (project, fake) = holder_project("run-holder-user");
+        let shared = project.root.join("shared.txt");
+        // (a) No running work run.
+        write_file(&fake.join("agents.json"), "[]").unwrap();
+        write_file(&shared, "a change of the user\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-2"]);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("these changes in files of this task are not committed; commit, stash or undo them first") && out.contains("shared.txt"), "{out}");
+        // (b) A running work run of t-1, but the change is older than its start.
+        let started = now_ms();
+        list_holder(&fake, "working", started);
+        set_modified_ms(&shared, started - 60_000);
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-2"]);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("these changes in files of this task are not committed; commit, stash or undo them first") && out.contains("shared.txt"), "{out}");
+        assert!(!out.contains("a work run of this project runs"), "{out}");
+        assert_eq!(read(&project.reports.join("t-2.state")), "planning\n");
         clean(&project);
     }
 

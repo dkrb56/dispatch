@@ -4,8 +4,9 @@
 // of a work run started all of them. The source checks read src/main.ts as text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, projectBusy, type QueuedFacts, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -486,6 +487,56 @@ test("main.ts: an Approve click and a queued approval that a merge refuses wait 
   assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
   assert.match(queued, /queuedApprovals\.set\(key, planTime\)/);
   assert.match(queued, /queuedApprovalTimes\.set\(key, clickTime\)/);
+});
+
+// Ticket an-approval-waits-while-a-running-work: in a project without work folders the change of a
+// running work run of another task in a file of the task refuses the start with its own text; the
+// approval waits in the queue until that work run has ended, and the card names it.
+const RUN_REFUSAL = "refused: a work run of this project runs (task t-1) and changed these files of this task; the approval waits until it has ended:\n M shared.txt";
+const DIRTY_REFUSAL = "refused: these changes in files of this task are not committed; commit, stash or undo them first:\n M shared.txt";
+
+test("runRefusal: the task of the running work run from the refusal of the worker script, else null", () => {
+  assert.equal(runRefusal(RUN_REFUSAL), "t-1");
+  assert.equal(runRefusal(DIRTY_REFUSAL), null, "a change of the user");
+  assert.equal(runRefusal("refused: a merge of this project runs (task t-1); try again when it has ended"), null, "a merge");
+  assert.equal(runRefusal("refused: the work folder of this project is in use (task t-1); the run starts when it is free"), null, "a work folder");
+  assert.equal(runRefusal(""), null);
+  assert.equal(mergeRefusal(RUN_REFUSAL), null, "no merge refusal");
+  assert.equal(folderRefusal(RUN_REFUSAL), null, "no folder refusal");
+});
+
+test("runWaitHolds: the wait holds while the other work run runs, and ends with its report or a lost run", () => {
+  const at = 1_000;
+  assert.equal(runWaitHolds({ state: "working", reportModified: null, lost: false, at }), true);
+  assert.equal(runWaitHolds({ state: "approved", reportModified: null, lost: false, at }), true);
+  assert.equal(runWaitHolds({ state: "working", reportModified: 900, lost: false, at }), true, "a report older than the refusal");
+  assert.equal(runWaitHolds({ state: "working", reportModified: 1_100, lost: false, at }), false, "a newer report");
+  assert.equal(runWaitHolds({ state: "working", reportModified: null, lost: true, at }), false, "a lost run");
+  assert.equal(runWaitHolds({ state: "done", reportModified: null, lost: false, at }), false);
+  assert.equal(runWaitHolds({ state: null, reportModified: null, lost: false, at }), false, "the task is gone");
+  // The wait is gone and no file of the task has a change: the queued approval starts without a click.
+  const free: StartFacts = { merging: null, runs: [], leased: null, queued: "t-2", auto: false, night: false, tasks: [] };
+  assert.deepEqual(chooseStart(free), { task: "t-2", kind: "queued" });
+});
+
+test("main.ts: a start that a running work run refuses waits in the queue, and the card names that run", () => {
+  // `body` (below) cuts one function out of main.ts.
+  const fn = body;
+  const refusal = fn("workRunRefusal");
+  assert.match(refusal, /runRefusal\(actionErrors\.get\(task\.name\) \?\? ""\)/);
+  assert.match(refusal, /runWaits\.set\(/);
+  assert.match(refusal, /actionErrors\.delete\(task\.name\)/);
+  assert.match(fn("runWaitOf"), /runWaitHolds\(\{[^}]*lost: workLostOf\(holder\)/);
+  const click = fn("approveOrQueue");
+  const direct = click.slice(0, click.indexOf("busyTasks.add("));
+  assert.match(direct, /workRunRefusal\(task\)/);
+  assert.match(direct, /Its work run starts when the work run of \$\{runner\} ends\./);
+  const poll = fn("approvePlans");
+  const queued = poll.slice(poll.indexOf('choice.kind === "queued"'), poll.indexOf('choice.kind === "night"'));
+  assert.match(queued, /workRunRefusal\(task\) === null\) return;/);
+  assert.match(fn("queueRefused"), /workRunRefusal\(task\) === null/);
+  assert.match(fn("nextQueued"), /runWaitOf\(task\) === null\) return task;/);
+  assert.match(fn("waitFacts"), /const editing = workRuns\(tasks\)\[0\]\?\.name \?\? leased \?\? runWaitOf\(task\);/);
 });
 
 // Ticket the-page-lets-more-than-one-work-run: with N work folders up to N work runs run at the same

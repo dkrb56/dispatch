@@ -211,6 +211,36 @@ export function mergeRefusal(text: string): string | null {
 }
 
 /**
+ * The task whose running work run refused a start (ticket an-approval-waits-while-a-running-work): the
+ * error text of the worker script holds `a work run of this project runs (task <name>)`. Else null.
+ */
+export function runRefusal(text: string): string | null {
+  return /a work run of this project runs \(task ([^)]+)\)/.exec(text)?.[1] ?? null;
+}
+
+/** The facts of the task whose work run refused a start, and the time of that refusal. */
+export interface RunWaitFacts {
+  /** The state of the holder task, or null when it is gone. */
+  state: string | null;
+  /** The time of the report of the holder task, or null without one. */
+  reportModified: number | null;
+  /** The work run of the holder ended for good without its report. */
+  lost: boolean;
+  /** The time of the refusal. */
+  at: number;
+}
+
+/**
+ * True while the work run of the holder still holds the start (ticket an-approval-waits-while-a-running-work):
+ * the holder is approved or working, has no report newer than the refusal, and its run is not lost.
+ */
+export function runWaitHolds(holder: RunWaitFacts): boolean {
+  if (holder.state !== "approved" && holder.state !== "working") return false;
+  if (holder.reportModified !== null && holder.reportModified > holder.at) return false;
+  return !holder.lost;
+}
+
+/**
  * The card text of a start that prepares a work folder (ticket approve-in-the-decisions-window-stays-on):
  * the title with the folder number, and the last line of the set-up log, or a plain line without one.
  */

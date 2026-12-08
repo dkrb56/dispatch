@@ -163,7 +163,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
@@ -3377,7 +3377,8 @@ function approvePlans(): void {
         // approve-during-a-merge-is-refused-by-the), or a work folder (ticket
         // the-page-lets-more-than-one-work-run): the approval waits in the queue again.
         if (started || planTime === undefined) return;
-        if (mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task)) return;
+        // Or the running work run of another task (ticket an-approval-waits-while-a-running-work).
+        if (mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
         actionErrors.delete(task.name);
         queuedApprovals.set(key, planTime);
         queuedApprovalTimes.set(key, clickTime);
@@ -3543,6 +3544,34 @@ function folderOrFilesRefusal(task: Task): boolean {
   return true;
 }
 
+/**
+ * A refusal of the worker script because the running work run of another task changed files of this
+ * task (ticket an-approval-waits-while-a-running-work): it goes from the card into `runWaits`, and the
+ * approval waits in the queue again. Gives the other task, or null for any other error.
+ */
+function workRunRefusal(task: Task): string | null {
+  const holder = runRefusal(actionErrors.get(task.name) ?? "");
+  if (holder === null) return null;
+  runWaits.set(task.name, { holder, at: Date.now() });
+  actionErrors.delete(task.name);
+  return holder;
+}
+
+/**
+ * The other task whose running work run holds the start of the task (`workRunRefusal`), while it holds
+ * (`runWaitHolds`); else null, and the wait is gone.
+ */
+function runWaitOf(task: Task): string | null {
+  const wait = runWaits.get(task.name);
+  if (!wait) return null;
+  const tasks = task.project ? projectTaskList(task.project, false) : taskList(workerList, taskInfos, undefined, false);
+  const holder = tasks.find((other) => other.name === wait.holder);
+  const info = holder?.info;
+  if (holder && runWaitHolds({ state: info?.state ?? null, reportModified: info?.report?.modified ?? null, lost: workLostOf(holder), at: wait.at })) return wait.holder;
+  runWaits.delete(task.name);
+  return null;
+}
+
 /** The worker script refused a start or a reply of the task for a work folder in the last 60 s. */
 function startRefused(task: Task): boolean {
   const wait = folderWaits.get(task.name);
@@ -3556,7 +3585,8 @@ function startRefused(task: Task): boolean {
  * the queue with the time of the written plan and starts when the project is free for it.
  */
 function queueRefused(task: Task, started: boolean, written: number | null): void {
-  if (started || written === null || !folderOrFilesRefusal(task)) return;
+  // A running work run of another task in the files of this task holds it too (ticket an-approval-waits-while-a-running-work).
+  if (started || written === null || (!folderOrFilesRefusal(task) && workRunRefusal(task) === null)) return;
   const key = queueKey(task);
   queuedApprovals.delete(key);
   queuedApprovals.set(key, written);
@@ -3587,7 +3617,8 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
     // An older time: the list was read before the decisions were written.
     // A change in a file of the task keeps it queued; the next one can start (ticket leftover-files-block-tasks).
     // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
-    if (planTime === modified && (planReady(task) || awayPlan(task)) && !busyTasks.has(task.name) && !startRefused(task) && taskLeftovers(project, task.info).length === 0) return task;
+    // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
+    if (planTime === modified && (planReady(task) || awayPlan(task)) && !busyTasks.has(task.name) && !startRefused(task) && taskLeftovers(project, task.info).length === 0 && runWaitOf(task) === null) return task;
   }
   return undefined;
 }
@@ -6395,7 +6426,10 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
     if (await approveWithDecisions(task, choices, how, wrote)) return true;
     const merge = mergeRefusal(actionErrors.get(task.name) ?? "");
     // A work folder refused it (ticket the-page-lets-more-than-one-work-run): it waits in the queue too.
-    if (written === null || (merge === null && !folderOrFilesRefusal(task))) return false;
+    // So does the running work run of another task in the files of this task (ticket an-approval-waits-while-a-running-work).
+    if (written === null) return false;
+    let runner = null as string | null;
+    if (merge === null && !folderOrFilesRefusal(task) && (runner = workRunRefusal(task)) === null) return false;
     actionErrors.delete(task.name);
     queuedApprovals.delete(queueKey(task));
     queuedApprovals.set(queueKey(task), written);
@@ -6403,7 +6437,7 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
     saveQueued();
     autoApproved.set(task.name, written);
-    const why = merge !== null ? `Its work run starts when the merge of ${merge} ends.` : approveWait(task).replace(/:\n[\s\S]*$/, ".") || "Its work run starts when a work folder is free.";
+    const why = merge !== null ? `Its work run starts when the merge of ${merge} ends.` : runner !== null ? `Its work run starts when the work run of ${runner} ends.` : approveWait(task).replace(/:\n[\s\S]*$/, ".") || "Its work run starts when a work folder is free.";
     tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}. ${why} Dispatch starts its work run then; do not start it yourself.`);
     renderChats();
     return true;
@@ -6557,7 +6591,8 @@ function waitFacts(task: Task): WaitFacts {
   const fullRun = fullRuns.has(projectKey(taskHost(task), taskCwd(task)));
   const approval = earlierApproval(task, tasks);
   if (!task.project || slotsOf(task.project) < 2) {
-    const editing = workRuns(tasks)[0]?.name ?? leased;
+    // A refusal for the running work run of another task names it (ticket an-approval-waits-while-a-running-work).
+    const editing = workRuns(tasks)[0]?.name ?? leased ?? runWaitOf(task);
     // The work folder of the project (ticket work-run-in-the-work-folder): its user holds it while that
     // user's work run runs; a stale record gives no wait.
     const user = task.project?.workFolders ? task.project.workFolderUser : null;
@@ -8590,6 +8625,13 @@ function mergeTryKey(task: Task): string {
  * one wait after another.
  */
 const folderWaits = new Map<string, { holders: string[]; at: number }>();
+
+/**
+ * The starts that the worker script refused because the running work run of another task changed files
+ * of the task (ticket an-approval-waits-while-a-running-work), by task name: that task and when. The
+ * approval waits while `runWaitHolds` says so; memory only, as `folderWaits`.
+ */
+const runWaits = new Map<string, { holder: string; at: number }>();
 
 /**
  * The other tasks that use the work folders of the project, or an empty list: with one work folder
