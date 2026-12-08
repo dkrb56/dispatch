@@ -388,7 +388,7 @@ fn auto_merge_rule() -> String {
 /// judge-files-need-the-user-s-click).
 fn judge_rule(reports: &str) -> String {
     format!(
-        "- This project lists its judge paths in `{reports}/judge-paths.txt`: the files that pass or fail a task (tests, gate scripts, the list of checks). `{reports}/checks.txt`, `{reports}/merge-gate.txt`, `{reports}/judge-paths.txt` and the file of the gate command are judge paths too. A plan whose Files to change names a judge path has a `HOLD:` decision that says in plain words what the check stops or starts to check.
+        "- This project lists its judge paths in `{reports}/judge-paths.txt`: the files that pass or fail a task (tests, gate scripts, the list of checks). `{reports}/checks.txt`, `{reports}/merge-gate.txt`, `{reports}/judge-paths.txt` and the file of the gate command are judge paths too. A plan whose Files to change names a judge path has a `HOLD:` decision that says in plain words what the check stops or starts to check. Such a plan also names under Acceptance a run that shows that the changed check still fails on the fault it guards, for example the check on the code before the fix. The report shows that run under Verification.
 "
     )
 }
@@ -22507,6 +22507,7 @@ process.exit(result.status === null ? 1 : result.status);
         let body = project.section_body();
         assert!(body.contains("- This project lists its judge paths in `.dispatch/judge-paths.txt`"), "{body}");
         assert!(body.contains("has a `HOLD:` decision that says in plain words what the check stops or starts to check"), "{body}");
+        assert!(body.contains("names under Acceptance a run that shows that the changed check still fails on the fault it guards"), "{body}");
         clean(&project);
     }
 
