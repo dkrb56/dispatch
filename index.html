@@ -132,6 +132,12 @@
                 <textarea id="setup-measure-commands" rows="3" spellcheck="false" placeholder="One command per line, for example: npm test&#10;{measure} stands for the scratch folder of the task&#10;# limit 600 as the first line sets the time limit in seconds" title="The commands that the plan run may run, one per line. Each runs with cmd.exe in the project folder. The box saves when you leave it"></textarea>
                 <small><code>{measure}</code> is the scratch folder of the task. <code># limit 600</code> as the first line sets the time limit in seconds.</small>
               </div>
+              <div class="switch-field setup-full">
+                <label>Context limit of a work run
+                  <input type="number" id="setup-context-limit" min="100000" max="1000000" step="10000" title="The context size in tokens at which a work run compacts, 100000 to 1000000. The box saves when you leave it" disabled />
+                </label>
+                <small>Tokens. The work run compacts its context at this size, also after an answer or a resume. Plan runs keep their own limit. Changes the step "Task files".</small>
+              </div>
             </div>
           </fieldset>
           <fieldset class="setup-group" data-tab-panel="branches">

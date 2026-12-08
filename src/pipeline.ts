@@ -63,6 +63,8 @@ interface Options {
   workFolders: boolean;
   /** The number of work folders `.dispatch/work/1` to `.dispatch/work/<n>`, 1 to 4: up to that many tasks are in their work run at the same time (ticket up-to-4-work-folders-more-than-one-task). Absent from an older host: 1. */
   workFolderCount?: number;
+  /** The context size in tokens at which a work run compacts, 100000 to 1000000 (ticket context-limit-for-work-runs). Absent from an older host: 250000. */
+  workContextLimit?: number;
 }
 
 /** The reply of the `pipeline_plan`, `pipeline_apply` and `set_project_options` commands. */
@@ -120,6 +122,8 @@ const gateEl = document.querySelector<HTMLTextAreaElement>("#setup-merge-gate")!
 const setupEl = document.querySelector<HTMLTextAreaElement>("#setup-work-setup")!;
 /** The number of work folders, under the switch "Work folder" (ticket up-to-4-work-folders-more-than-one-task). */
 const workCountEl = document.querySelector<HTMLInputElement>("#setup-work-count")!;
+/** The context limit of a work run in tokens (ticket context-limit-for-work-runs). */
+const contextLimitEl = document.querySelector<HTMLInputElement>("#setup-context-limit")!;
 /** The line under that number: what work folder 1 takes (ticket setup-pipeline-shows-the-cost-of-a). */
 const workSizeEl = document.querySelector<HTMLElement>("#setup-work-size")!;
 /** True once the dialog has asked for the size in this open: one walk per open. */
@@ -374,6 +378,8 @@ function currentOptions(): Options {
   options.fullChecksAfter = Number.isFinite(after) ? Math.min(999, Math.max(0, after)) : (shownOptions?.fullChecksAfter ?? 0);
   const count = Math.floor(Number(workCountEl.value));
   options.workFolderCount = Number.isFinite(count) && count > 0 ? Math.min(4, count) : (shownOptions?.workFolderCount ?? 1);
+  const limit = Math.floor(Number(contextLimitEl.value));
+  options.workContextLimit = Number.isFinite(limit) && limit > 0 ? Math.min(1000000, Math.max(100000, limit)) : (shownOptions?.workContextLimit ?? 250000);
   return options;
 }
 
@@ -407,6 +413,8 @@ function show(plan: Plan): void {
     sizeAsked = true;
     void showWorkSize(folderHost, folder);
   }
+  if (document.activeElement !== contextLimitEl) contextLimitEl.value = String(plan.options.workContextLimit ?? 250000);
+  contextLimitEl.disabled = false;
   if (document.activeElement !== checksEl) checksEl.value = plan.checks ?? "";
   checksEl.disabled = false;
   findChecksEl.disabled = false;
@@ -491,6 +499,10 @@ export function initPipeline(
   });
   // The number of work folders saves with the options when the field changes (ticket up-to-4-work-folders-more-than-one-task).
   workCountEl.addEventListener("change", () => {
+    if (folder) void run("set_project_options", currentOptions());
+  });
+  // The context limit of a work run saves the same way (ticket context-limit-for-work-runs).
+  contextLimitEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
   });
   // The list of checks is saved the same way (ticket task-checks).
@@ -585,6 +597,8 @@ function open(host: HostId, target: string | null): void {
   setupEl.disabled = true;
   workCountEl.value = "";
   workCountEl.disabled = true;
+  contextLimitEl.value = "";
+  contextLimitEl.disabled = true;
   workSizeEl.textContent = "";
   workSizeEl.hidden = true;
   sizeAsked = false;

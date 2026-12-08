@@ -212,13 +212,18 @@ pub struct Options {
     /// the same time. 1 to 4; 1 at the start, and a settings file without the field has 1 (the
     /// default of the struct).
     work_folder_count: u8,
+    /// The context size in tokens at which a work run compacts its context (ticket
+    /// context-limit-for-work-runs): `work-flags.txt` gets `--autocompact <tokens>`, so approve, reply
+    /// and resume use it. `WORK_CONTEXT_MIN` to `WORK_CONTEXT_MAX`; 250000 at the start, and a settings
+    /// file without the field has 250000 (the default of the struct).
+    work_context_limit: u32,
 }
 
 // A settings file of an older version has a field for answers in the triage chat. Serde drops a
 // field it does not know, so such a file reads without an error.
 impl Default for Options {
     fn default() -> Self {
-        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1 }
+        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, work_context_limit: WORK_CONTEXT_DEFAULT }
     }
 }
 
@@ -2078,10 +2083,19 @@ function Resume-Target([string]$Run) {
 function Run-Claude([string[]]$Arguments, [string]$StateOnFailure, [string]$BranchOnFailure, [string]$RunIn) {
   Push-Location -LiteralPath $(if ($RunIn) { $RunIn } else { $Project })
   if ($RunIn) { $env:DISPATCH_WORK_FOLDER = "$script:FolderNo" }
+  # A work run compacts at the limit of work-flags.txt (ticket context-limit-for-work-runs): the
+  # variable CLAUDE_CODE_AUTO_COMPACT_WINDOW takes precedence over --autocompact, so the call runs
+  # without it and the old value comes back after it.
+  $compactWindow = $null
+  if ($Arguments -contains '--autocompact' -and (Test-Path Env:CLAUDE_CODE_AUTO_COMPACT_WINDOW)) {
+    $compactWindow = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    Remove-Item Env:CLAUDE_CODE_AUTO_COMPACT_WINDOW -ErrorAction SilentlyContinue
+  }
   $global:LASTEXITCODE = 0
   $printed = @(& claude @Arguments)
   $ok = $?
   $code = $LASTEXITCODE
+  if ($null -ne $compactWindow) { $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $compactWindow }
   if ($RunIn) { Remove-Item Env:DISPATCH_WORK_FOLDER -ErrorAction SilentlyContinue }
   Pop-Location
   foreach ($line in $printed) { [Console]::Out.WriteLine("$line") }
@@ -4776,7 +4790,7 @@ fn plan(project: &Project) -> Result<Plan, String> {
                 && work_flags_current(project)
                 && project.joins_tickets(),
             detail: format!(
-                "The folder .dispatch in the project for the task files: the reports of the workers, a folder for the briefs, a folder for the plans, and the state of each task. {} Git joins the lines of the tickets file of two computers (.dispatch/.gitattributes). The options of the two runs go into plan-flags.txt and work-flags.txt, one argument per line; the files start with the defaults (plan run: {} {}, work run: {} {}). The work run names its permission mode ({}) and its tool list, so that the file says in full what the new session of the work run gets. The work run gets only Read, Edit, Write, Glob, Grep, Bash, ToolSearch and Agent (no Agent with \"no agents\"); one tool name per line in .dispatch/work-tools.txt adds one more tool. An older file gets these lines and the paths of this folder, its choice stays. The files name this folder relative to the project, so they are the same on each computer.{}",
+                "The folder .dispatch in the project for the task files: the reports of the workers, a folder for the briefs, a folder for the plans, and the state of each task. {} Git joins the lines of the tickets file of two computers (.dispatch/.gitattributes). The options of the two runs go into plan-flags.txt and work-flags.txt, one argument per line; the files start with the defaults (plan run: {} {}, work run: {} {}). The work run names its permission mode ({}) and its tool list, so that the file says in full what the new session of the work run gets. The work run gets only Read, Edit, Write, Glob, Grep, Bash, ToolSearch and Agent (no Agent with \"no agents\"); one tool name per line in .dispatch/work-tools.txt adds one more tool. The work run gets --autocompact {}: it compacts its context at that many tokens, the setting \"Context limit of a work run\"; approve, reply and resume use it, and the plan run keeps its own limit. An older file gets these lines and the paths of this folder, its choice stays. The files name this folder relative to the project, so they are the same on each computer.{}",
                 if options.ignore_tasks {
                     "Git ignores it (Task files local only is on): the task files stay on this computer, and a clone has none. Approve does not count them as changes."
                 } else {
@@ -4787,6 +4801,7 @@ fn plan(project: &Project) -> Result<Plan, String> {
                 WORK_DEFAULT.0,
                 WORK_DEFAULT.1,
                 WORK_PERMISSION_MODE,
+                options.work_context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX),
                 old_reports
                     .as_ref()
                     .map(|old| format!(
@@ -5463,10 +5478,19 @@ fn plan_flag_lines(project: &Project, plan: &Choice) -> Result<Vec<String>, Stri
 const WORK_PERMISSION_MODE: &str = "auto";
 const WORK_TOOLS: &str = "Read,Edit,Write,Glob,Grep,Bash,ToolSearch";
 
-/// The fixed part of the work run for an agent limit.
-fn work_fixed_lines(agents: &str) -> Vec<String> {
+/// The context limit of a work run in tokens (ticket context-limit-for-work-runs): the default of a
+/// project and the range that `--autocompact` of the CLI takes.
+const WORK_CONTEXT_DEFAULT: u32 = 250_000;
+const WORK_CONTEXT_MIN: u32 = 100_000;
+const WORK_CONTEXT_MAX: u32 = 1_000_000;
+
+/// The fixed part of the work run for an agent limit and a context limit. `--autocompact` makes the
+/// work run compact its context at the limit of the project (ticket context-limit-for-work-runs); a
+/// limit out of range (a settings file edited by hand) gets the nearest value of the range.
+fn work_fixed_lines(agents: &str, context_limit: u32) -> Vec<String> {
     let tools = if agents == "0" { WORK_TOOLS.to_string() } else { format!("{WORK_TOOLS},{AGENT_TOOL}") };
-    ["--permission-mode", WORK_PERMISSION_MODE, "--tools", &tools, "--disallowedTools", "AskUserQuestion,SendMessage"].map(str::to_string).to_vec()
+    let limit = context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX).to_string();
+    ["--permission-mode", WORK_PERMISSION_MODE, "--tools", &tools, "--disallowedTools", "AskUserQuestion,SendMessage", "--autocompact", &limit].map(str::to_string).to_vec()
 }
 
 /// The settings file of the workers as `work-flags.txt` names it: relative to the project, so the
@@ -5486,7 +5510,7 @@ fn work_flags_current(project: &Project) -> bool {
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     // The same reading as `read_worker_flags`: the limit counts only when the file names the settings.
     let agents = if lines.contains(&"--settings") { read_agent_limit(&project.worker_settings()) } else { String::new() };
-    let fixed = work_fixed_lines(&agents).join("\n");
+    let fixed = work_fixed_lines(&agents, project.options().work_context_limit).join("\n");
     // The settings file is always named (it keeps the claude.ai connectors out) and holds the setting.
     let settings_here = lines.iter().position(|line| *line == "--settings").is_some_and(|at| lines.get(at + 1) == Some(&settings.as_str()));
     text.contains(&fixed) && settings_here && worker_settings_current(project)
@@ -5505,7 +5529,7 @@ fn plan_flags_current(project: &Project) -> bool {
 /// out of each run, and holds the agent limit when the user set one.
 fn work_flag_lines(project: &Project, work: &Choice, agents: &str) -> Result<Vec<String>, String> {
     let mut lines = choice_lines(work)?;
-    lines.extend(work_fixed_lines(agents));
+    lines.extend(work_fixed_lines(agents, project.options().work_context_limit));
     let settings = agent_settings(agents)?;
     write_file(&project.worker_settings(), &format!("{}\n", serde_json::to_string_pretty(&settings).map_err(err)?))?;
     // Relative to the project with `/`: each computer and each shell reads it the same.
@@ -10660,7 +10684,8 @@ pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
 pub fn set_project_options(cwd: String, options: Options) -> Result<Plan, String> {
     let project = Project::find(&cwd)?;
     // The page sends the number of work folders as the user typed it (ticket up-to-4-work-folders-more-than-one-task).
-    let options = Options { work_folder_count: options.work_folder_count.clamp(1, MAX_WORK_FOLDERS), ..options };
+    // The context limit of a work run too (ticket context-limit-for-work-runs).
+    let options = Options { work_folder_count: options.work_folder_count.clamp(1, MAX_WORK_FOLDERS), work_context_limit: options.work_context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX), ..options };
     let text = serde_json::to_string_pretty(&options).map_err(err)?;
     write_file(&project.options_file(), &format!("{text}\n"))?;
     plan(&project)
@@ -10798,7 +10823,7 @@ pub(crate) mod tests {
     }
 
     /// The fixed part of `work-flags.txt`, as lines.
-    const WORK_FIXED: &str = "--permission-mode\nauto\n--tools\nRead,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent\n--disallowedTools\nAskUserQuestion,SendMessage\n";
+    const WORK_FIXED: &str = "--permission-mode\nauto\n--tools\nRead,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent\n--disallowedTools\nAskUserQuestion,SendMessage\n--autocompact\n250000\n";
 
     /// The two lines that name the settings file of the workers, at the end of both options files.
     const SETTINGS: &str = "--settings\n.dispatch/worker-settings.json\n";
@@ -10911,6 +10936,24 @@ pub(crate) mod tests {
         let after = plan(&project).unwrap();
         let open: Vec<&str> = after.steps.iter().filter(|step| !step.done).map(|step| step.title).collect();
         assert!(open.is_empty(), "steps still to do: {open:?}");
+
+        // Ticket context-limit-for-work-runs: the work run compacts at the limit of the project, the plan
+        // run keeps its own options. A changed limit opens the step "Task files", and Apply writes it with
+        // the kept choice; a limit out of range gets the nearest end of the range.
+        assert!(read(&project.work_flags()).contains("\n--autocompact\n250000\n"), "{}", read(&project.work_flags()));
+        assert!(!read(&project.plan_flags()).contains("--autocompact"), "{}", read(&project.plan_flags()));
+        let cwd = project.root.to_string_lossy().into_owned();
+        set_project_options(cwd.clone(), Options { work_context_limit: 300_000, ..project.options() }).unwrap();
+        assert_eq!(open_steps(&project), vec!["Task files"]);
+        apply(&project, &[]).unwrap();
+        assert_eq!(read(&project.work_flags()), format!("--model\nopus\n--effort\nxhigh\n{}{SETTINGS}", WORK_FIXED.replace("250000", "300000")));
+        assert!(!read(&project.plan_flags()).contains("--autocompact"), "{}", read(&project.plan_flags()));
+        assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
+        set_project_options(cwd.clone(), Options { work_context_limit: 5, ..project.options() }).unwrap();
+        assert_eq!(project.options().work_context_limit, 100_000);
+        set_project_options(cwd, Options { work_context_limit: 5_000_000, ..project.options() }).unwrap();
+        assert_eq!(project.options().work_context_limit, 1_000_000);
+        assert_eq!(Options::default().work_context_limit, 250_000);
         clean(&project);
     }
 
@@ -12582,6 +12625,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 } else if (args[0] === 'stop') {
   process.stdout.write('stopped ' + args[1] + '\\n');
 } else {
+  // The compact window that the run sees (ticket context-limit-for-work-runs): null without the variable.
+  fs.appendFileSync(__dirname + '/compact-env.txt', JSON.stringify(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null) + '\\n');
   // A run that starts a new session, or a resume that starts a copy, has its own session id (FAKE_COPY): the agents list gives it from now on.
   if (process.env.FAKE_COPY) fs.writeFileSync(__dirname + '/copy.txt', process.env.FAKE_COPY);
   // The start of a run (ticket stale-report-loop): the branch of the checkout and the times of the
@@ -13195,11 +13240,17 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(code, 2, "{out}");
         assert!(!project.reports.join("t-1.state").exists());
         write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
-        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
+        // Ticket context-limit-for-work-runs: a work run compacts at the limit of work-flags.txt and runs
+        // without the variable that would take precedence; the plan run keeps both as they are.
+        let compact = [("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "500000")];
+        let compact_env = || read(&fake.join("compact-env.txt")).lines().last().unwrap().to_string();
+        let (code, out) = run_script_env(&project, &fake, "done", &["plan", "t-1"], &compact);
         assert_eq!(code, 0, "{out}");
         assert_eq!(read(&project.reports.join("t-1.state")), "planning\n");
         assert_eq!(read(&project.plans().join("t-1.md")), "plan\n", "the plan prompt names a path the planner can write");
+        assert_eq!(compact_env(), "\"500000\"", "the plan run keeps the variable");
         let start = last_call(&fake);
+        assert!(!start.iter().any(|arg| arg == "--autocompact"), "{start:?}");
         assert!(start[0].starts_with("Plan ticket t-1. Read the brief "), "{start:?}");
         assert_eq!(&start[1..6], ["--bg", "--name", "t-1 [plan]", "--model", "fable"]);
         assert_eq!(start[start.len() - 7], "Read,Grep,Glob,Bash,WebFetch,Write");
@@ -13234,8 +13285,9 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // The checks that the user chose at Approve (ticket task-checks) go into the prompt by name.
         write_file(&project.task_checks_file("t-1"), "unit\tcargo test --lib\nui \"e2e\"\tnpm run e2e\n").unwrap();
         // Approve starts the work run as a new session with its own id: the file gets its line.
-        let (code, out) = run_script_env(&project, &fake, "done", &["approve", "t-1"], &[("FAKE_COPY", "sess-2")]);
+        let (code, out) = run_script_env(&project, &fake, "done", &["approve", "t-1"], &[("FAKE_COPY", "sess-2"), compact[0]]);
         assert_eq!(code, 0, "{out}");
+        assert_eq!(compact_env(), "null", "the work run runs without the variable");
         assert_eq!(read(&project.reports.join("t-1.state")), "working\n");
         assert_eq!(read(&project.session_file("t-1")), "plan sess-1\nwork sess-2\n");
         fs::remove_file(fake.join("copy.txt")).unwrap();
@@ -13252,7 +13304,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // The work run gets the settings of its task with the hook after a compaction (ticket
         // a-work-run-reads-its-task-files-again); the plan run keeps the settings of the workers.
         let run_settings = project.reports.join("run-settings").join("t-1.json").to_string_lossy().into_owned();
-        assert_eq!(&resume[1..], ["--bg", "--name", "t-1 [work]", "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage", "--settings", run_settings.as_str()]);
+        assert_eq!(&resume[1..], ["--bg", "--name", "t-1 [work]", "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage", "--autocompact", "250000", "--settings", run_settings.as_str()]);
         // claude runs in the project folder, whatever the folder of the caller is.
         assert_eq!(Path::new(read(&fake.join("cwd.txt")).trim()), project.root.as_path());
 
@@ -13374,11 +13426,15 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         fs::remove_file(project.reports.join("fake-name.txt")).unwrap();
 
         // reply: the words of the user first; the state working picks the work options.
-        let (code, out) = run_script(&project, &fake, "done", &["reply", "t-1", "yes, go on"]);
+        let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "yes, go on"], &compact);
         assert_eq!(code, 0, "{out}");
         let reply = last_call(&fake);
         assert_eq!(reply[0], "yes, go on");
         assert_eq!(&reply[1..7], ["--resume", "sess-1", "--bg", "--name", "t-1 [work]", "--model"]);
+        // A reply of the work run keeps the context limit, without the variable.
+        let at = reply.iter().position(|arg| arg == "--autocompact").unwrap_or_else(|| panic!("{reply:?}"));
+        assert_eq!(reply[at + 1], "250000");
+        assert_eq!(compact_env(), "null", "a reply of the work run runs without the variable");
         // A resume of a session that the file has already adds nothing.
         assert_eq!(read(&project.session_file("t-1")), "plan sess-1\nwork sess-2\n");
 
@@ -13440,7 +13496,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         fs::remove_file(project.reports.join("work-tools.txt")).unwrap();
         assert_eq!(
             &last_call(&fake)[1..],
-            ["--bg", "--name", "t-1 [work]", "--model", "sonnet", "--effort", "medium", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent,Skill", "--disallowedTools", "AskUserQuestion,SendMessage", "--settings", run_settings.as_str()]
+            ["--bg", "--name", "t-1 [work]", "--model", "sonnet", "--effort", "medium", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent,Skill", "--disallowedTools", "AskUserQuestion,SendMessage", "--autocompact", "250000", "--settings", run_settings.as_str()]
         );
         let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
         assert_eq!(code, 0, "{out}");
@@ -13470,7 +13526,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // resume (ticket i-need-an-option-here-to-resume-stopped): the stopped work run goes on in its
         // session with the work options, state working.
         write_file(&project.reports.join("fake-name.txt"), "t-1 [work]").unwrap();
-        let (code, out) = run_script(&project, &fake, "stopped", &["resume", "t-1"]);
+        let (code, out) = run_script_env(&project, &fake, "stopped", &["resume", "t-1"], &compact);
         assert_eq!(code, 0, "{out}");
         assert_eq!(read(&project.reports.join("t-1.state")), "working\n");
         assert_eq!(
@@ -13478,9 +13534,10 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             [
                 "The user stopped this run in Dispatch and now resumes it. Go on where you stopped.", "--resume", "sess-1", "--bg", "--name", "t-1 [work]",
                 "--model", "opus", "--effort", "xhigh", "--permission-mode", "auto", "--tools", "Read,Edit,Write,Glob,Grep,Bash,ToolSearch,Agent", "--disallowedTools", "AskUserQuestion,SendMessage",
-                "--settings", run_settings.as_str()
+                "--autocompact", "250000", "--settings", run_settings.as_str()
             ]
         );
+        assert_eq!(compact_env(), "null", "a resumed work run runs without the variable");
         // A task that is not stopped is not resumed.
         let calls_before = read(&fake.join("args.txt"));
         let (code, out) = run_script(&project, &fake, "done", &["resume", "t-1"]);
