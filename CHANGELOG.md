@@ -2,6 +2,11 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.10 (2026-12-09)
+- A report that needs a decision and asks no question gets a card with Continue and Stop, a status text on desktop and phone, and a Help line.
+- A plan can name the lines that its work run reads first; the plan prompt gives the form.
+- Option-drag selects in a terminal on a Mac and Cmd+C copies it; an OSC 52 write of the program goes to the clipboard through the Tauri clipboard plugin (write only) when the window has focus and the pane had input in the last 10 s; an OSC 52 read gets no answer.
+
 ## 0.2.9 (2026-12-08)
 - The plan rules require Parts for a task with more than one piece a test can check alone.
 - The Claude Code part of the bar warns below 2.1.334.
