@@ -22,6 +22,7 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { open as openDialog, message as messageBox } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { writeText as writeClipboard } from "@tauri-apps/plugin-clipboard-manager";
 import { FitAddon } from "@xterm/addon-fit";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -141,6 +142,7 @@ import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ti
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
 import { MENU_ABOVE_LINES, menuScreen, parseMenu, parseReview, SUBMIT_QUESTION } from "./menu";
+import { registerOsc52 } from "./osc52";
 import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurecord";
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
 import { getVersion } from "@tauri-apps/api/app";
@@ -334,6 +336,8 @@ interface Pane extends SavedPane {
   typed?: Typed;
   /** Dispatch pastes a text into the terminal now: its `onData` is no key of the user. */
   pasting?: boolean;
+  /** The time of the last key, mouse report or paste of the user in this pane: an OSC 52 copy needs it. */
+  inputAt?: number;
   /** The arguments of its `pty_spawn` without the size: a reconnect to the host calls it again (remote-client-mode). */
   spawnArgs?: Record<string, unknown>;
   /** The size of the terminal of a joined pane: the owner window sets it. */
@@ -14240,6 +14244,8 @@ function createPane(tabId: string, saved: SavedPane): Pane {
     fontSize: terminalFontSize(),
     cursorBlink: true,
     theme: terminalTheme(theme),
+    // On a Mac, Option-drag selects text also while the program takes the mouse (Shift-drag elsewhere).
+    macOptionClickForcesSelection: true,
     // Hyperlinks that a program writes with OSC 8. Claude Code writes file links this way.
     linkHandler: {
       allowNonHttpProtocols: true,
@@ -14390,6 +14396,11 @@ function buildNode(tabId: string, node: SavedNode, created: Pane[]): HTMLDivElem
   return split;
 }
 
+/** How long after the last input of the user in a pane an OSC 52 copy of its program reaches the clipboard. */
+const OSC52_INPUT_MS = 10_000;
+/** The window runs on a Mac: Cmd is the copy key there. */
+const IS_MAC = navigator.userAgent.includes("Mac");
+
 /**
  * Opens the terminal of a pane and starts its shell. The pane element must be visible.
  * With `start`, the shell starts Claude Code with a chat or a background session.
@@ -14440,6 +14451,15 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     }
     return true;
   });
+
+  // A program copies with OSC 52 (Claude Code after its own selection). Only the window in front where
+  // the user used this terminal in the last OSC52_INPUT_MS writes the clipboard: a joined pane in another
+  // window, and a replay of old output at a join or a reconnect, copy nothing. A read request gets no answer.
+  registerOsc52(
+    term,
+    () => document.hasFocus() && Date.now() - (pane.inputAt ?? 0) < OSC52_INPUT_MS,
+    (text) => void writeClipboard(text).catch((error) => console.error("the OSC 52 copy failed", error)),
+  );
 
   // A file path in plain text is a link when the file exists.
   term.registerLinkProvider({
@@ -14519,7 +14539,10 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
 
   // Let the webview do the paste, and the copy when text is selected.
   term.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown" || !event.ctrlKey) return true;
+    if (event.type !== "keydown") return true;
+    // On a Mac, Cmd+C copies the selection.
+    if (IS_MAC && event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "c" && term.hasSelection()) return false;
+    if (!event.ctrlKey) return true;
     const key = event.key.toLowerCase();
     if (key === "v") return false;
     if (key === "c" && term.hasSelection()) return false;
@@ -14529,6 +14552,7 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
   term.onData((data) => {
     // The owner window answers the queries of the program; a joined pane sends only keys and pastes.
     if (pane.joined && isTerminalReport(data)) return;
+    if (!isTerminalReport(data)) pane.inputAt = Date.now();
     // The keys of the user in a triage terminal hold the lines of Dispatch (typing-sent-by-line).
     // A report of the terminal (focus, mouse, cursor) starts with ESC and is no typing; a paste is.
     if (pane.role === "triage" && !pane.pasting && (!data.startsWith("\x1b") || data.startsWith("\x1b[200~"))) {
