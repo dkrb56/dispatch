@@ -1320,7 +1320,7 @@ impl Project {
         };
         format!(
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
-{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
+{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
 - Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
 - Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:` and `What I expect:`.
 {checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. {tasks_git}
@@ -4548,6 +4548,86 @@ function Run-Checks([string]$Place, [scriptblock]$LogOf, [int]$Limit, [switch]$S
   return $null
 }
 
+# The section Read first of the plan (ticket a-plan-names-the-lines-that-its-work-run): one list item
+# per range, <path>:<first>-<last> | <anchor>. At Approve the ranges go into run-settings\<ticket-id>.reads.md,
+# with the line numbers as the Read tool shows them, so the work run reads them in one step. $Root is
+# the folder where the run works, after the base came in. A range whose first line does not hold the
+# anchor moves to the one line that holds it; no such line, or more than one, leaves it out. The file
+# stays under 60 KB and 1,900 lines (one Read call). Gives the sentence for the prompt, or '' when no
+# range was copied: then no file stays and the prompt is as before. $Pending: the run merges the base itself.
+function Read-First([string]$Root, [bool]$Pending) {
+  $folder = Join-Path $Reports 'run-settings'
+  $file = [IO.Path]::GetFullPath((Join-Path $folder "$Id.reads.md"))
+  if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+  $plan = Join-Path $Reports "plans\$Id.md"
+  if (-not (Test-Path -LiteralPath $plan)) { return '' }
+  $items = @()
+  $inside = $false
+  foreach ($line in ([IO.File]::ReadAllText($plan, [Text.Encoding]::UTF8) -split "`r?`n")) {
+    if ($line -match '^##\s') { $inside = $line -match '^##\s+Read first\s*$'; continue }
+    if ($inside -and $line -match '^\s*[-*]\s+(.+)$') { $items += $Matches[1].Trim() }
+  }
+  if ($items.Count -eq 0) { return '' }
+  $maxBytes = 61440
+  $maxLines = 1900
+  $utf8 = New-Object Text.UTF8Encoding $false
+  $out = New-Object Text.StringBuilder
+  [void]$out.Append("# Read first: $Id`n`nThe lines that the plan names under Read first, copied by Dispatch at Approve from $Root.`n")
+  $bytes = $utf8.GetByteCount($out.ToString())
+  $lines = 3
+  $left = @()
+  $copied = 0
+  foreach ($item in $items) {
+    $head, $anchor = $item -split '\s+\|\s+', 2
+    $head = ($head -replace '`', '').Trim()
+    if ($null -ne $anchor) {
+      $anchor = $anchor.Trim()
+      if ($anchor.Length -ge 2 -and $anchor.StartsWith('`') -and $anchor.EndsWith('`')) { $anchor = $anchor.Substring(1, $anchor.Length - 2) }
+    }
+    if ($head -notmatch '^(.+?):(\d+)(?:-(\d+))?$') { $left += "- ${item}: not a range"; continue }
+    $path = $Matches[1].Trim()
+    $first = [int]$Matches[2]
+    $last = if ($Matches[3]) { [int]$Matches[3] } else { $first }
+    $name = "${path}:$first-$last"
+    if ($first -lt 1 -or $last -lt $first) { $left += "- ${name}: not a range"; continue }
+    if (-not $anchor) { $left += "- ${name}: no anchor"; continue }
+    $full = if ([IO.Path]::IsPathRooted($path)) { $path } else { Join-Path $Root $path }
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { $left += "- ${name}: file missing"; continue }
+    $text = @([IO.File]::ReadAllText($full, [Text.Encoding]::UTF8) -split "`r?`n")
+    # The line break at the end of the file starts no line of its own.
+    if ($text.Count -gt 1 -and $text[-1] -eq '') { $text = @($text[0..($text.Count - 2)]) }
+    if ($first -gt $text.Count -or -not $text[$first - 1].Contains($anchor)) {
+      $found = @()
+      for ($i = 0; $i -lt $text.Count; $i++) { if ($text[$i].Contains($anchor)) { $found += $i + 1 } }
+      if ($found.Count -eq 0) { $left += "- ${name}: anchor not found"; continue }
+      if ($found.Count -gt 1) { $left += "- ${name}: anchor found more than once"; continue }
+      $last += $found[0] - $first
+      $first = $found[0]
+    }
+    $last = [Math]::Min($last, $text.Count)
+    $block = New-Object Text.StringBuilder
+    [void]$block.Append("`n## $path lines $first-$last`n`n")
+    for ($n = $first; $n -le $last; $n++) { [void]$block.Append("$n`t$($text[$n - 1])`n") }
+    $size = $utf8.GetByteCount($block.ToString())
+    $count = $last - $first + 3
+    if ($bytes + $size -gt $maxBytes -or $lines + $count -gt $maxLines) { $left += "- ${name}: over the limit"; continue }
+    [void]$out.Append($block.ToString())
+    $bytes += $size
+    $lines += $count
+    $copied++
+  }
+  if ($copied -eq 0) { return '' }
+  if ($left.Count -gt 0) { [void]$out.Append("`n## Not copied`n`n$($left -join "`n")`n") }
+  if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+  $ignore = Join-Path $folder '.gitignore'
+  if (-not (Test-Path -LiteralPath $ignore)) { [IO.File]::WriteAllText($ignore, "*`n") }
+  [IO.File]::WriteAllText($file, $out.ToString(), $utf8)
+  $sentence = " Dispatch copied the lines that the plan names under Read first into $file. Read this file once now with one Read call, and do not read these lines again."
+  if ($left.Count -gt 0) { $sentence += ' The ranges under Not copied in that file are not in it; read them yourself.' }
+  if ($Pending) { $sentence += ' The copy shows the files before the merge of the base that this run makes; read again a copied range of a file that this merge changes.' }
+  $sentence
+}
+
 # The prompt of a new work run up to the end of its checks (ticket moving-a-project): approve, and a
 # reply or resume that takes over a work run whose session started in the project folder. The text
 # only; the caller removes the pick files first (Clear-Picks) when Pick the checks after the work run is on.
@@ -4665,6 +4745,12 @@ function Resume-Run([string]$Run, $Worker, [string]$Text, [string]$State, [strin
   Save-Session $Run $printed
 }
 
+# The form of the section Read first for the plan run (ticket a-plan-names-the-lines-that-its-work-run).
+# It stands in the prompt, not in the section Background workers, which keeps its size limit.
+function Read-FirstRule {
+  ' The section Read first is optional: one list item per range of an existing file that the work run must read, in the form src/main.rs:120-180 | fn main, with the path from the project root and as anchor a short text of the first line of the range; 60 KB together at most. At Approve Dispatch copies these lines into one file that the work run reads once, and leaves out a range whose anchor it does not find.'
+}
+
 # Starts a plan run as a new session: the verb plan, and a Reject of a plan whose plan run is not on
 # this computer (ticket reject-isnt-working). $Extra goes into the prompt before the measure note.
 function Start-Plan([string]$Extra) {
@@ -4674,7 +4760,7 @@ function Start-Plan([string]$Extra) {
   if (-not (Test-Path -LiteralPath $plans)) { New-Item -ItemType Directory -Path $plans | Out-Null }
   $plan = Join-Path $plans "$Id.md"
   $flags = Run-Flags 'plan'
-  $prompt = "Plan ticket $Id. Read the brief $brief. Write the plan to $plan with the sections that the section Background workers in CLAUDE.md names. When you start a long command in the background and have no other work, end your turn: its notification starts you again. Never repeat a status command or a sleep to wait. Edit nothing. Then end your turn."
+  $prompt = "Plan ticket $Id. Read the brief $brief. Write the plan to $plan with the sections that the section Background workers in CLAUDE.md names.$(Read-FirstRule) When you start a long command in the background and have no other work, end your turn: its notification starts you again. Never repeat a status command or a sleep to wait. Edit nothing. Then end your turn."
   if ($Extra) { $prompt += " $Extra" }
   # Task branches: the base of the task is the branch of the checkout at the plan run.
   if (Branches-On) { Ensure-BranchFile | Out-Null }
@@ -4725,6 +4811,7 @@ switch ($Verb) {
     # Work folder: it works in the work folder on that branch, and the project folder stays on the base.
     $back = ''
     $folder = ''
+    $note = ''
     if (Folders-On) {
       $note = Enter-WorkFolder 'work'
       $folder = Work-Folder
@@ -4734,8 +4821,11 @@ switch ($Verb) {
       $back = Enter-TaskBranch
       $prompt += " Task branches is on: the checkout is on the branch $((Read-BranchFile $Id).branch) of this task. Commit there; switch no branch, merge nothing, push nothing. When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP."
       # An existing branch (a new plan after an earlier work run) takes the newer commits of the base.
-      $prompt += Sync-Note
+      $note = Sync-Note
+      $prompt += $note
     }
+    # The lines of Read first, as the run sees them after the base came in.
+    $prompt += Read-First $(if ($folder) { $folder } else { $Project }) ($note -match 'This one merge is allowed')
     Set-State 'approved'
     # A new session, no resume: the work run gets the brief, the plan and the decisions of the user,
     # and nothing of the context of the plan run (ticket work-fresh-session); the model switch stays.
@@ -11409,6 +11499,7 @@ pub(crate) mod tests {
         let body = scratch("plain-words").section_body();
         assert!(body.contains("Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names;"), "{body}");
         assert!(body.contains("the technical detail goes into Files to change, Notes for the work run or Steps."), "{body}");
+        assert!(body.contains("Files read (one fact each); Read first; Notes for the work run"), "{body}");
         assert!(body.contains("A question has 20 words maximum, an option 15, its reason not counted."), "{body}");
         assert!(body.contains("For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`."), "{body}");
         assert!(body.contains("Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions."), "{body}");
@@ -13914,6 +14005,70 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let (code, out) = run_script(&project, &fake, "working", &["status"]);
         assert_eq!(code, 0, "{out}");
         assert!(out.lines().any(|line| line.trim_end() == "t-1\tworking\tdone"), "{out}");
+    }
+
+    /// Ticket a-plan-names-the-lines-that-its-work-run: approve copies the ranges of the section Read
+    /// first of the plan into run-settings\<ticket-id>.reads.md and names the file in the prompt; a
+    /// range moves to its anchor, a range without its anchor, file or room stays out, and a plan
+    /// without the section gives the prompt of before and no file.
+    #[test]
+    fn read_first_copies_the_ranges_of_the_plan() {
+        let project = scratch("read-first");
+        apply(&project, &[]).unwrap();
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        // The plan run gets the form of the section in its prompt; the section Background workers names it only.
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let plan_prompt = last_call(&fake).remove(0);
+        assert!(plan_prompt.contains("in CLAUDE.md names. The section Read first is optional: one list item per range of an existing file that the work run must read, in the form src/main.rs:120-180 | fn main, with the path from the project root and as anchor a short text of the first line of the range; 60 KB together at most. At Approve Dispatch copies these lines into one file that the work run reads once, and leaves out a range whose anchor it does not find. When you start a long command"), "{plan_prompt}");
+        let reads = project.reports.join("run-settings").join("t-1.reads.md");
+        let approve = |plan: &str| -> String {
+            write_file(&project.plans().join("t-1.md"), plan).unwrap();
+            write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+            let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            last_call(&fake).remove(0)
+        };
+        let lines: String = (1..=10).map(|n| format!("line {n}\n")).collect();
+        write_file(&project.root.join("src").join("a.rs"), &lines).unwrap();
+        write_file(&project.root.join("src").join("b.rs"), "head\r\nmore\r\nfn moved() {\r\n    body\r\n}\r\n").unwrap();
+        let sentence = format!(" Dispatch copied the lines that the plan names under Read first into {}. Read this file once now with one Read call, and do not read these lines again.", reads.to_string_lossy());
+
+        // 1. No section, and an empty section: the prompt of before, and an old file goes.
+        let plain = approve("# Plan\n\n## Steps\n1. x\n");
+        assert!(!plain.contains("Read first"), "{plain}");
+        write_file(&reads, "old\n").unwrap();
+        let empty = approve("# Plan\n\n## Read first\n\n## Steps\n1. x\n");
+        assert_eq!(empty, plain);
+        assert!(!reads.exists(), "an old reads file stays");
+
+        // 2. Copied ranges, a moved range, and the ranges that stay out with their reasons.
+        let prompt = approve("# Plan\n\n## Files read\n- src/a.rs:9-9 | line 9\n\n## Read first\n- `src/a.rs:3-4` | line 3\n- src/b.rs:2-3 | `fn moved() {`\n- src/gone.rs:1-2 | x\n- src/a.rs:20-21 | line 1\n- src/a.rs:5-6 | nothing here\n- src/a.rs:7-8\n\n## Steps\n1. x\n");
+        assert!(prompt.ends_with(&format!("{sentence} The ranges under Not copied in that file are not in it; read them yourself.")), "{prompt}");
+        let text = read(&reads);
+        assert!(text.starts_with("# Read first: t-1\n"), "{text}");
+        assert!(text.contains("\n## src/a.rs lines 3-4\n\n3\tline 3\n4\tline 4\n"), "{text}");
+        assert!(text.contains("\n## src/b.rs lines 3-4\n\n3\tfn moved() {\n4\t    body\n"), "{text}");
+        assert!(!text.contains("line 9"), "a range of another section is copied: {text}");
+        assert!(text.ends_with("\n## Not copied\n\n- src/gone.rs:1-2: file missing\n- src/a.rs:20-21: anchor found more than once\n- src/a.rs:5-6: anchor not found\n- src/a.rs:7-8: no anchor\n"), "{text}");
+
+        // 3. The limit: 60 KB and 1,900 lines together; a range over it stays out, the next can still come in.
+        let wide: String = (1..=3).map(|n| format!("{n}{}\n", "a".repeat(25_000))).collect();
+        write_file(&project.root.join("wide.txt"), &wide).unwrap();
+        let long: String = (1..=2000).map(|n| format!("x{n}\n")).collect();
+        write_file(&project.root.join("long.txt"), &long).unwrap();
+        let prompt = approve("## Read first\n- wide.txt:1-1 | 1\n- wide.txt:2-2 | 2\n- wide.txt:3-3 | 3\n- long.txt:1-2000 | x1\n- long.txt:5-5 | x5\n");
+        assert!(prompt.contains(&sentence), "{prompt}");
+        let text = read(&reads);
+        assert!(text.contains("\n## wide.txt lines 1-1\n") && text.contains("\n## wide.txt lines 2-2\n") && text.contains("\n## long.txt lines 5-5\n\n5\tx5\n"), "{}", &text[..200]);
+        assert!(text.ends_with("\n## Not copied\n\n- wide.txt:3-3: over the limit\n- long.txt:1-2000: over the limit\n"), "{}", &text[text.len() - 200..]);
+        assert!(text.len() <= 61_440, "{}", text.len());
+
+        // 4. No range copied: no file and no sentence.
+        let none = approve("## Read first\n- long.txt:1-2000 | x1\n");
+        assert_eq!(none, plain);
+        assert!(!reads.exists());
     }
 
     #[test]
