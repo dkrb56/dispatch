@@ -241,6 +241,8 @@ test("a ticket that does not run can be deleted (ticket add-option-to-delete-tic
   assert.equal(canDelete({ status: "new" }, false), true);
   assert.equal(canDelete({ status: "new" }, true), false, "a New ticket in flight stays");
   assert.equal(canDelete({ status: "in-progress" }, false), false, "a running ticket follows its task");
+  assert.equal(canDelete({ status: "in-progress" }, false, false), true, "an In progress ticket without a task can be deleted");
+  assert.equal(canDelete({ status: "in-progress" }, true, false), false);
   assert.equal(canDelete({ status: "done" }, false), true);
   assert.equal(canDelete({ status: "canceled" }, false), true);
   assert.match(MAIN, /ticket_delete/);
@@ -310,6 +312,7 @@ test("a card drags in New, Canceled and Done by hand; not in flight, In progress
   assert.equal(canDrag({ status: "new", note: "" }, true), false, "sent to triage: the task moves it");
   assert.equal(canDrag({ status: "backlog", note: "" }, false), true, "a Backlog ticket drags to New");
   assert.equal(canDrag({ status: "in-progress", note: "" }, false), false);
+  assert.equal(canDrag({ status: "in-progress", note: "" }, false, false), true, "In progress without a task: no task moves it");
   assert.equal(canDrag({ status: "canceled", note: "canceled" }, false), true);
   assert.equal(canDrag({ status: "canceled", note: "stopped" }, false), true);
   assert.equal(canDrag({ status: "done", note: USER_DONE }, false), true);
@@ -469,7 +472,7 @@ test("the tickets meet the page: the commands, the board, the dispatcher, the bo
   assert.match(CSS, /#tickets-resize,\n#git-state-resize \{/);
   assert.match(CSS, /\.ticket-card\.draggable \{/);
   assert.ok(MAIN.includes("TICKETS_SIZE_KEY"), "the size is kept");
-  assert.match(MAIN, /canDrag\(ticket, inFlight\)/);
+  assert.match(MAIN, /canDrag\(ticket, inFlight, hasTask\)/);
   assert.match(MAIN, /drop\.status === "done" \? USER_DONE/);
   // The Help names the board, its columns, the queue, the sign and Open terminal, and no longer Todo or Ask triage.
   const help = HTML.slice(HTML.indexOf("<h3>Tickets</h3>"), HTML.indexOf("<h3>Night mode</h3>"));

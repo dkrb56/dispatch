@@ -1361,7 +1361,10 @@ pub fn ticket_delete(cwd: String, id: String) -> Result<Vec<Ticket>, String> {
     let project = Project::find(&cwd)?;
     let tickets = read(&project);
     let ticket = find(&tickets, &id)?;
-    if ticket.status == IN_PROGRESS {
+    // An In progress ticket without a task (no brief, state or plan file) can be deleted: no task moves it.
+    let task = ticket.task_name();
+    let started = [project.briefs().join(format!("{task}.md")), project.reports.join(format!("{task}.state")), project.plans().join(format!("{task}.md"))];
+    if ticket.status == IN_PROGRESS && started.iter().any(|path| path.exists()) {
         return Err(format!("the ticket {id} runs now; it can be deleted when its task ends"));
     }
     let parts = parts_of(&tickets, &id);
@@ -3105,11 +3108,17 @@ mod tests {
         let (project, base) = scratch("delete-running");
         let a = ticket_add(cwd(&project), "one".into(), None, None, None).unwrap();
         append(&project, &[move_event(&a.id, now(), IN_PROGRESS, "", None)]).unwrap();
+        write_file(&project.reports.join(format!("{}.state", a.id)), "planning\n").unwrap();
         let text = || fs::read_to_string(project.tickets_file()).unwrap();
         let before = text();
         assert!(ticket_delete(cwd(&project), a.id.clone()).is_err());
         assert_eq!(text(), before, "a refused delete writes nothing");
         assert_eq!(find(&read(&project), &a.id).unwrap().status, IN_PROGRESS);
+        // An In progress ticket without a task (no brief, state or plan file) is deleted: no task moves it.
+        let b = ticket_add(cwd(&project), "two".into(), None, None, None).unwrap();
+        append(&project, &[move_event(&b.id, now(), IN_PROGRESS, "", None)]).unwrap();
+        let after = ticket_delete(cwd(&project), b.id.clone()).unwrap();
+        assert!(!after.iter().any(|t| t.id == b.id), "a ticket without a task is deleted");
         // A parent with a part in progress stays too.
         let (parent, parts) = chain(&project, 2);
         append(&project, &[move_event(&parts[0].id, now(), IN_PROGRESS, "", None)]).unwrap();

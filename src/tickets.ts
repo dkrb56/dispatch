@@ -192,9 +192,11 @@ export const USER_DONE = "done by hand";
 /**
  * A card drags: a New ticket that did not go to triage, a Backlog one, a Canceled one, and one that
  * the user put on Done. A ticket of a running task, or a Done one of a task, does not: the task moves it.
+ * An In progress ticket without a task (`hasTask` false) drags: no task moves it, so it would stay.
  */
-export function canDrag(ticket: Pick<Ticket, "status" | "note">, inFlight: boolean): boolean {
+export function canDrag(ticket: Pick<Ticket, "status" | "note">, inFlight: boolean, hasTask = true): boolean {
   if (ticket.status === "new") return !inFlight;
+  if (ticket.status === "in-progress") return !inFlight && !hasTask;
   if (ticket.status === "backlog") return true;
   if (ticket.status === "canceled") return true;
   return ticket.status === "done" && ticket.note === USER_DONE;
@@ -202,10 +204,12 @@ export function canDrag(ticket: Pick<Ticket, "status" | "note">, inFlight: boole
 
 /**
  * A card can be deleted (ticket add-option-to-delete-ticket) when it does not run: a Backlog, Done or
- * Canceled ticket, and a New one that did not go to triage. A ticket in progress follows its task.
+ * Canceled ticket, and a New one that did not go to triage. A ticket in progress follows its task;
+ * one without a task (`hasTask` false) can be deleted, as no task moves it.
  */
-export function canDelete(ticket: Pick<Ticket, "status">, inFlight: boolean): boolean {
+export function canDelete(ticket: Pick<Ticket, "status">, inFlight: boolean, hasTask = true): boolean {
   if (ticket.status === "new") return !inFlight;
+  if (ticket.status === "in-progress") return !inFlight && !hasTask;
   return ticket.status === "backlog" || ticket.status === "done" || ticket.status === "canceled";
 }
 
