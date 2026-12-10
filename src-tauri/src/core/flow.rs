@@ -480,6 +480,18 @@ fn tail_of(text: &str) -> Vec<String> {
     lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|line| cut_line(line, TAIL_CHARS)).collect()
 }
 
+/// Whether the content of a user line is a notice of Claude Code and no message of the user: the
+/// end of a background command, or the hand-back of an agent. Only the start of the text counts,
+/// as a reply of the user can quote a notice.
+fn notice_line(content: &Value) -> bool {
+    let text: String = match content.as_str() {
+        Some(text) => text.to_string(),
+        None => content.as_array().into_iter().flatten().filter_map(|part| part.get("text").and_then(Value::as_str)).collect(),
+    };
+    let text = text.trim_start();
+    text.starts_with("<task-notification>") || text.starts_with("Another Claude session sent a message:")
+}
+
 /// Adds what one transcript line gives: the reply of an assistant line with a message id and a
 /// usage, its Bash calls, and the results of the Bash calls of the file. The lines of the agents in
 /// the transcript of a session (`isSidechain`) count too: the message id and the tool call id
@@ -496,6 +508,7 @@ fn read_transcript_line(line: &str, read: &mut Transcript) {
     if let (false, Some(time)) = (entry.is_sidechain, entry.timestamp.as_ref()) {
         let prompt = entry.kind == "user"
             && !entry.is_meta
+            && !notice_line(&message.content)
             && (message.content.is_string()
                 || (!parts.is_empty() && parts.iter().all(|part| text_of(part, "type").as_deref() != Some("tool_result"))));
         if let (true, Some(last)) = (prompt, read.last_time.as_ref()) {
@@ -1272,6 +1285,26 @@ mod tests {
         assert_eq!(work_waits(&projects, &[work(copy), work(first)]), expected);
         // A plan run gives no wait.
         assert!(work_waits(&projects, &[("plan".to_string(), copy.to_string())]).is_empty());
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[test]
+    fn work_waits_skip_notices_of_background_commands_and_agents() {
+        let projects = scratch_projects("notice-waits");
+        let session = "77777777-0000-0000-0000-000000000003";
+        let handback = "Another Claude session sent a message: <agent-message from=\"a1\">done</agent-message>";
+        let lines = [
+            prompt_line("Plan approved", "2026-11-18T01:00:00.000Z"),
+            text_line("Step 1: Run the tests", "2026-11-18T01:00:01.000Z"),
+            prompt_line("<task-notification>\n<status>completed</status>\n</task-notification>", "2026-11-18T01:10:00.000Z"),
+            text_line("The tests passed.", "2026-11-18T01:11:00.000Z"),
+            serde_json::json!({"type": "user", "timestamp": "2026-11-18T01:20:00.000Z", "message": {"role": "user", "content": [{"type": "text", "text": handback}]}}).to_string(),
+            text_line("A question for you.", "2026-11-18T01:28:00.000Z"),
+            prompt_line("Answer to question 1: Yes", "2026-11-18T09:40:00.000Z"),
+        ];
+        fs::write(projects.join("D--project").join(format!("{session}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let expected = vec![("2026-11-18T01:28:00.000Z".to_string(), "2026-11-18T09:40:00.000Z".to_string())];
+        assert_eq!(work_waits(&projects, &[work(session)]), expected);
         fs::remove_dir_all(&projects).unwrap();
     }
 
