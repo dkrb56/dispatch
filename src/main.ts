@@ -12497,7 +12497,9 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   const inFlight = projectPending(project).some((card) => card.entry === ticket.id);
   // A dropped card that still saves shows a spinner and does not drag (ticket moving-ticket-from-cancelled-to-done).
   const saving = savingTickets.has(`${project}\n${ticket.id}`);
-  const draggable = canDrag(ticket, inFlight) && !saving && !still;
+  // An In progress ticket without a task (an old status line) drags and deletes: no task moves it. A board that still loads counts as with a task.
+  const hasTask = ticket.status !== "in-progress" || !record || projectTaskList(record).some((one) => one.name === (ticket.task || ticket.id));
+  const draggable = canDrag(ticket, inFlight, hasTask) && !saving && !still;
   const card = mapElement("div", `ticket-card ${ticket.status}${inFlight ? " in-flight" : ""}${draggable ? " draggable" : ""}${saving ? " saving" : ""}`);
   card.dataset.ticket = ticket.id;
   const top = mapElement("div", "ticket-top");
@@ -12657,7 +12659,7 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
         : ticketButton("✎", "Rename the ticket", rename),
   );
   // The bin deletes a ticket that does not run, after a second click within 4 s (ticket add-option-to-delete-ticket).
-  if (canDelete(ticket, inFlight) && !saving) {
+  if (canDelete(ticket, inFlight, hasTask) && !saving) {
     const armKey = `${project}
 ${ticket.id}`;
     const armed = ticketDeleteArmed?.key === armKey && ticketDeleteArmed.until > Date.now();
