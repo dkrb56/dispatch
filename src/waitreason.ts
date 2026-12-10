@@ -16,8 +16,6 @@ export interface WaitFacts {
   dirty: readonly string[];
   /** The task whose branch Dispatch merges now (ticket task-branches), or null. */
   merging?: string | null;
-  /** The user paused the project (ticket pause-tasks). */
-  paused?: boolean;
   /** The other task whose branch the main checkout is on, with the note why Dispatch did not switch back. */
   checkout?: { task: string; branch: string; base: string; note: string } | null;
   /** The other task that uses the work folder of the project now (ticket work-run-in-the-work-folder), or null. */
@@ -55,18 +53,11 @@ export interface WaitReason {
 }
 
 /**
- * The reason, or null when nothing holds the work run back. A pause comes first (Resume is the one
- * click that frees the queue), then a merge (it holds the main checkout and runs its gate there),
- * then all work folders in use (ticket the-page-lets-more-than-one-work-run), then the work folder that
+ * The reason, or null when nothing holds the work run back. A merge comes first (it holds the main
+ * checkout and runs its gate there), then all work folders in use (ticket the-page-lets-more-than-one-work-run), then the work folder that
  * another task uses (ticket work-run-in-the-work-folder), then the running work run.
  */
 export function waitReason(facts: WaitFacts): WaitReason | null {
-  if (facts.paused) {
-    return {
-      short: "Paused: its work run starts at Resume.",
-      full: "The project is paused. Its work run starts when you resume the project.",
-    };
-  }
   if (facts.merging) {
     return {
       short: `Waits for the merge of ${facts.merging}.`,
@@ -112,7 +103,7 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
 /**
  * Why a reply of the user to a worker waits in the queue (ticket an-answer-waits-in-the-queue-while):
  * answers, a Confirm of a check result or a Continue that came while the checkout was on the branch of
- * another task. The order of the holds of `approvePlans` and `chooseQueued` (pause, merge, full run of
+ * another task. The order of the holds of `approvePlans` and `chooseQueued` (merge, full run of
  * the checks, work folders, work run, checkout, an approval clicked earlier), with texts
  * about the reply; the folder of the session of the task comes first of the folders. The Continue
  * that Dispatch sends by itself (`autoContinue`) gets texts about Continue. Uncommitted changes hold
@@ -121,12 +112,6 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
 export function answerWait(facts: WaitFacts): WaitReason | null {
   const waits = facts.autoContinue ? "Continue waits" : "Your answers wait";
   const goes = facts.autoContinue ? "Dispatch sends Continue to the worker" : "Your answers go to the worker";
-  if (facts.paused) {
-    return {
-      short: facts.autoContinue ? "Paused: Continue goes out at Resume." : "Paused: your answers go out at Resume.",
-      full: `The project is paused. ${goes} when you resume the project.`,
-    };
-  }
   if (facts.merging) {
     return {
       short: `${waits} for the merge of ${facts.merging}.`,

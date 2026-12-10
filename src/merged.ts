@@ -62,8 +62,6 @@ export interface AutoMergeFacts {
    * the-page-lets-more-than-one-work-run); absent or empty while a folder is free.
    */
   folders?: readonly string[];
-  /** The user paused the project with Run queue; auto-merge does not start. */
-  paused?: boolean;
   /**
    * The last merge stopped on a conflict in a file (ticket a-finished-task-whose-merge-has-a):
    * `joining` when Dispatch sent the follow-up for this report, `again` when the follow-up for the
@@ -89,7 +87,6 @@ export function autoMergeNote(facts: AutoMergeFacts, base: string): string {
   if (facts.tried && facts.conflict === "joining") return `The merge had a conflict. Dispatch asked the task to join ${base} into its branch; auto-merge tries again after its new report.`;
   if (facts.tried && facts.conflict === "again") return `The merge still has a conflict after the task joined ${base}. Answer the task with a follow-up, or join the branch yourself.`;
   if (facts.tried) return "The automatic merge did not go through. Fix the cause, or click Merge.";
-  if (facts.paused) return "The project is paused, so auto-merge waits. It starts when you turn Run queue on again.";
   if (facts.folders && facts.folders.length > 0) return `Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
   if (facts.folder) return `Auto-merge waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;
   if (facts.held) return `Auto-merge waits until the checkout is on ${base} and the files of this task have no uncommitted changes.`;

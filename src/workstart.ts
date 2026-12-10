@@ -80,8 +80,6 @@ export interface BusyFacts {
   slots?: number;
   /** The task of the start lease, or null. */
   leased: string | null;
-  /** The user paused the project (ticket pause-tasks): nothing starts until Resume. */
-  paused?: boolean;
 }
 
 /** The number of work runs that can run in the project at the same time: 1 at least. */
@@ -91,12 +89,13 @@ function slotCount(facts: BusyFacts): number {
 }
 
 /**
- * Whether a work run of the project can start now. A paused project starts nothing (ticket pause-tasks).
+ * Whether a work run of the project can start now. Run queue off does not hold it: it holds only New
+ * tickets (ticket when-project-has-run-queue-disabled-it).
  * A merge or a start in flight holds the project; the running work runs hold it when they use every
  * work folder (ticket the-page-lets-more-than-one-work-run).
  */
 export function projectBusy(facts: BusyFacts): boolean {
-  return !!facts.paused || facts.merging !== null || facts.leased !== null || facts.runs.length >= slotCount(facts);
+  return facts.merging !== null || facts.leased !== null || facts.runs.length >= slotCount(facts);
 }
 
 /** The facts of `ticketFolder` for one task. */
@@ -344,12 +343,12 @@ export interface QueuedFacts extends BusyFacts {
  * place among the approvals by its click time: a startable approval clicked before it starts first.
  * After the reply the work run of its task holds the project, so the next approval waits for it.
  * With several work folders (ticket the-page-lets-more-than-one-work-run) a reply needs no free folder
- * of its own: it goes to the folder of its session, so it waits only for a pause, a merge, a start in
+ * of its own: it goes to the folder of its session, so it waits only for a merge, a start in
  * flight, the task that uses that folder (`folder`), or the checkout.
  */
 export function chooseQueued(facts: QueuedFacts): string | null {
   const several = slotCount(facts) >= 2;
-  if (several ? !!facts.paused || facts.merging !== null || facts.leased !== null : projectBusy(facts)) return null;
+  if (several ? facts.merging !== null || facts.leased !== null : projectBusy(facts)) return null;
   const held = (name: string) => !!facts.checkout && facts.checkout !== name;
   const reply = [...facts.replies].sort((a, b) => a.at - b.at).find((reply) => !held(reply.task) && !(several && !!reply.folder));
   if (!reply) return null;
@@ -361,8 +360,6 @@ export function chooseQueued(facts: QueuedFacts): string | null {
 export interface NightPlanFacts {
   /** Night mode of the host of the project. */
   night: boolean;
-  /** The user paused the project. */
-  paused: boolean;
   /** The plan has a HOLD decision. */
   hold: boolean;
   /** The part has no night box (`StartCandidate.nightHold`). */
@@ -395,7 +392,6 @@ export interface NightPlanFacts {
  */
 export function nightPlan(facts: NightPlanFacts): { approves: true; text: string } | { approves: false; why: string } | null {
   if (!facts.night) return null;
-  if (facts.paused) return { approves: false, why: "the project is paused" };
   if (facts.hold) return { approves: false, why: "a HOLD decision" };
   if (facts.nightHold) return { approves: false, why: "night mode may not start this part" };
   if (facts.blocked) return { approves: false, why: "changed files of this task" };

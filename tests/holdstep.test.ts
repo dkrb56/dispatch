@@ -76,8 +76,8 @@ test("another work run comes first: its short line, and the step after a blank l
   assert.ok(reason?.full.startsWith(`${waitReason(facts)?.full}\n\nDecision 1 names assets/gallery/`));
 });
 
-test("a pause without a match: the reason of waitReason, unchanged", () => {
-  const facts = { editing: null, dirty: [" M src/main.ts"], paused: true };
+test("a merge without a match: the reason of waitReason, unchanged", () => {
+  const facts = { editing: null, dirty: [" M src/main.ts"], merging: "t-1" };
   assert.deepEqual(holdWait(facts, [HOLD]), waitReason(facts));
 });
 

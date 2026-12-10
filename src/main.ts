@@ -2665,7 +2665,7 @@ interface ProjectTasks {
   ticketsStartPlans: boolean;
   /** No triage runs: Dispatch starts the plan of every New ticket and tells no triage chat (ticket no-triage-a-project-switch-no-triage-in). */
   noTriage: boolean;
-  /** The user paused the project: no ticket goes to triage and no work run starts (ticket pause-tasks). */
+  /** Run queue is off: Dispatch takes no New ticket; work on tasks goes on (ticket when-project-has-run-queue-disabled-it). */
   paused: boolean;
   /** Dispatch confirms the result of a check step with its first option (ticket confirm-a-check-step-s-result-on-the). */
   confirmResults: boolean;
@@ -3282,8 +3282,7 @@ function approvePlans(): void {
     if (!driverOf(project.host)) continue;
     const night = nightOf(project.host, project.cwd);
     const tasks = projectTaskList(project);
-    // A paused project gets no answer of night mode (ticket pause-tasks, user decision 4).
-    if (night && !project.paused) nightDefaults(project, tasks);
+    if (night) nightDefaults(project, tasks);
     // "Confirm check results automatically" (ticket confirm-a-check-step-s-result-on-the): a check
     // result that still arrives gets its first option, once per report.
     if (project.confirmResults) confirmDefaults(project, tasks);
@@ -3293,15 +3292,15 @@ function approvePlans(): void {
     // The pick of the checks of a done report, once per report (ticket test-picker-an-agent-picks-the-checks);
     // at night the picked checks run without a click, unless they run at the merge.
     startPicks(project, tasks);
-    if (night && !project.paused && !project.checksAtMerge) nightRunPicks(project, tasks);
+    if (night && !project.checksAtMerge) nightRunPicks(project, tasks);
     // A merge holds the main checkout and runs its gate there (ticket task-branches). A start in
-    // flight holds the project like a running work run. A pause holds every start (ticket pause-tasks).
+    // flight holds the project like a running work run.
     // An uncommitted change holds only the task whose files it touches (ticket leftover-files-block-tasks).
     // With several work folders up to that many work runs run at the same time (ticket the-page-lets-more-than-one-work-run).
     // After a restart the lease of a start is gone: a start that prepares a work folder holds the project
     // in its place (ticket approve-in-the-decisions-window-stays-on, user decision 2).
     const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task))?.name ?? null;
-    const busy = { merging: project.merging, ...runFacts(project, tasks), leased, paused: project.paused };
+    const busy = { merging: project.merging, ...runFacts(project, tasks), leased };
     // The scheduled full run of every check waits for a free project, and while it runs no merge and
     // no work run starts there (ticket scheduled-full-run-of-all-checks, user decision 2). With several
     // work folders it still waits until no work run runs (ticket the-page-lets-more-than-one-work-run, user decision 2).
@@ -6588,7 +6587,6 @@ function nightPlanOf(task: Task) {
   const editing = several ? null : (runs[0]?.task ?? startHolder(taskHost(task), taskCwd(task)));
   return nightPlan({
     night,
-    paused: !!project.paused,
     hold: !!task.info?.hold,
     nightHold: !!task.info?.nightHold,
     blocked: taskLeftovers(project, task.info).length > 0,
@@ -6630,8 +6628,6 @@ function waitFacts(task: Task): WaitFacts {
   const tasks = task.project ? projectTaskList(task.project, false) : taskList(workerList, taskInfos, undefined, false);
   const leased = startHolder(taskHost(task), taskCwd(task));
   const merging = task.project ? task.project.merging : mergingTask;
-  // A paused project queues an Approve click (ticket pause-tasks, user decision 3).
-  const paused = task.project?.paused ?? projectTasks.get(tasksFolder)?.paused ?? false;
   // Only the changes in files of the task hold it (ticket leftover-files-block-tasks); an older host gives the whole project.
   const dirty = task.info?.leftovers ?? task.project?.dirty ?? dirtyLines;
   const checkout = otherCheckout(tasks, task.name);
@@ -6646,7 +6642,7 @@ function waitFacts(task: Task): WaitFacts {
     // user's work run runs; a stale record gives no wait.
     const user = task.project?.workFolders ? task.project.workFolderUser : null;
     const folder = user && user !== task.name && editing === user ? user : null;
-    return { editing: editing && editing !== task.name ? editing : null, folder, dirty, merging, paused, checkout, fullRun, approval };
+    return { editing: editing && editing !== task.name ? editing : null, folder, dirty, merging, checkout, fullRun, approval };
   }
   // Several work folders (ticket the-page-lets-more-than-one-work-run): a running work run holds the
   // task only when every folder is in use or when it uses the folder of the session of the task. The
@@ -6660,7 +6656,6 @@ function waitFacts(task: Task): WaitFacts {
     sessionFolder: replyFolderHolder(task),
     dirty,
     merging,
-    paused,
     checkout,
     fullRun,
     approval,
@@ -6677,7 +6672,7 @@ function earlierApproval(task: Task, tasks: Task[]): string | null {
   const reply = queuedReplyOf(task);
   if (!project || !reply) return null;
   const { runs, slots } = runFacts(project, tasks);
-  if (projectBusy({ merging: project.merging, runs, slots, leased: startHolder(project.host, project.cwd), paused: project.paused })) return null;
+  if (projectBusy({ merging: project.merging, runs, slots, leased: startHolder(project.host, project.cwd) })) return null;
   const queued = nextQueued(project, tasks);
   if (!queued || queued.name === task.name) return null;
   const checkout = otherCheckout(tasks)?.task ?? null;
@@ -8763,7 +8758,6 @@ function autoMergeFacts(task: Task): AutoMergeFacts {
     held: mergeHeld(task),
     folder: holders.length === 1 ? holders[0] : null,
     folders: holders.length > 1 ? holders : [],
-    paused: task.project?.paused ?? projectTasks.get(tasksFolder)?.paused ?? false,
     conflict: conflictState(task),
   };
 }
@@ -11039,7 +11033,7 @@ function advanceActions(): void {
     const tasks: StepTask[] = project.infos.map((info) => ({ name: info.name, state: info.state, header: info.header }));
     for (const run of project.actions.runs) {
       const runKey = `${key}\n${run.id}`;
-      if (busyRuns.has(runKey) || !runReady(run, tasks, project.paused)) continue;
+      if (busyRuns.has(runKey) || !runReady(run, tasks)) continue;
       const step = run.steps[run.step];
       const task = tasks.find((one) => one.name === step?.ticket);
       const signature = JSON.stringify([run.state, run.step, step?.state, task?.state, task?.header?.state]);

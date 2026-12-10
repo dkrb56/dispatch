@@ -119,22 +119,21 @@ test("stepEnded: done after a done report (also taken as done), failed after a f
   assert.equal(stepEnded({ name: "t", state: "stopped", header: null }), "failed");
 });
 
-test("runReady: a waiting step, or a Claude step whose task ended; Pause holds a Claude step", () => {
+test("runReady: a waiting step, or a Claude step whose task ended; Run queue off holds none", () => {
   const tasks = [{ name: "release-0.1.62", state: "working", header: null }];
-  assert.equal(runReady(run({}), tasks, false), false, "the task runs");
-  assert.equal(runReady(run({}), [{ name: "release-0.1.62", state: "working", header: { state: "done" } }], false), true);
+  assert.equal(runReady(run({}), tasks), false, "the task runs");
+  assert.equal(runReady(run({}), [{ name: "release-0.1.62", state: "working", header: { state: "done" } }]), true);
   // The command step after the Claude step waits for the driver.
   const next = run({ step: 1, steps: [step({ kind: "claude", state: "done" }), step({ state: "waiting" })] });
-  assert.equal(runReady(next, tasks, false), true);
-  assert.equal(runReady(next, tasks, true), true, "a command runs also in a paused project");
-  // A held Claude step waits for Resume.
-  const held = run({ state: "held", steps: [step({ kind: "claude", ticket: "t", state: "waiting" })] });
-  assert.equal(runReady(held, [], true), false);
-  assert.equal(runReady(held, [], false), true);
+  assert.equal(runReady(next, tasks), true);
+  // A Claude step is ready, also in a run that was held before the update.
+  for (const state of ["running", "held"]) {
+    assert.equal(runReady(run({ state, steps: [step({ kind: "claude", ticket: "t", state: "waiting" })] }), []), true, state);
+  }
   // A running command moves on by itself on the host; an ended run never.
-  assert.equal(runReady(run({ steps: [step({ state: "running" })] }), [], false), false);
-  assert.equal(runReady(run({ state: "done" }), [], false), false);
-  assert.equal(runReady(run({ state: "failed", steps: [step({ state: "waiting" })] }), [], false), false);
+  assert.equal(runReady(run({ steps: [step({ state: "running" })] }), []), false);
+  assert.equal(runReady(run({ state: "done" }), []), false);
+  assert.equal(runReady(run({ state: "failed", steps: [step({ state: "waiting" })] }), []), false);
 });
 
 test("expandPlaceholders: one pass, an unknown word stays", () => {
@@ -164,7 +163,7 @@ test("main.ts: the button, the panel, the driver and the approval of an action",
   const driver = MAIN.slice(MAIN.indexOf("function advanceActions("));
   const body = driver.slice(0, driver.indexOf("\n}\n"));
   assert.match(body, /if \(!driverOf\(project\.host\)\) continue;/);
-  assert.match(body, /runReady\(run, tasks, project\.paused\)/);
+  assert.match(body, /runReady\(run, tasks\)/);
   assert.match(body, /"action_step"/);
   // approvePlans passes the flag of the task and moves the runs on at its end.
   const approve = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("const startLeases"));

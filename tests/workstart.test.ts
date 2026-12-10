@@ -153,41 +153,28 @@ test("main.ts: approvePlans chooses with chooseStart and every start claims the 
   assert.match(facts.slice(0, facts.indexOf("\n}\n")), /startHolder\(/);
 });
 
-// Pause tasks (ticket pause-tasks): a paused project starts nothing; at Resume one start comes.
-test("paused: no approve, also not with the setting, night mode or a queued approval", () => {
-  const facts: StartFacts = { merging: null, runs: [], leased: null, paused: true, queued: "ignore-tasks", auto: true, night: true, tasks: [candidate(NIGHT_PLAN)] };
-  assert.equal(chooseStart(facts), null);
-  assert.equal(chooseStart({ ...facts, queued: null }), null, "the setting and night mode start nothing");
-  assert.equal(chooseStart({ ...facts, paused: false }) !== null, true, "the same facts without the pause start one");
+// Run queue off (ticket when-project-has-run-queue-disabled-it) holds only New tickets: the setting
+// holds no work run, no reply and no merge, also when the facts carry it.
+test("Run queue off: a queued approval, the setting, night mode and an action candidate start; a reply goes out", () => {
+  const off = { paused: true };
+  const facts: StartFacts = { merging: null, runs: [], leased: null, queued: null, auto: false, night: false, tasks: [candidate(NIGHT_PLAN)], ...off };
+  assert.equal(projectBusy(facts), false);
+  assert.deepEqual(chooseStart({ ...facts, queued: "ignore-tasks" }), { task: "ignore-tasks", kind: "queued" });
+  assert.equal(chooseStart({ ...facts, auto: true })?.kind, "auto");
+  assert.equal(chooseStart({ ...facts, night: true })?.kind, "night");
+  assert.equal(chooseStart({ ...facts, tasks: [{ ...candidate("release-0.1.62"), auto: true }] })?.kind, "auto");
+  for (const slots of [1, 2]) {
+    const queue: QueuedFacts = { merging: null, runs: [], slots, leased: null, checkout: null, approval: null, replies: [{ task: "a", at: 1 }], ...off };
+    assert.equal(chooseQueued(queue), "a", `${slots} work folders`);
+  }
 });
 
-test("paused: no work run start in many polls; resumed: one start, and the lease holds the next poll", () => {
-  const leases = new StartLeases();
-  const queue = [...QUEUED];
-  let paused = true;
-  const starts: string[] = [];
-  const tick = () => {
-    const leased = leases.holder(PROJECT, { tasks: 0, workers: 0 });
-    const choice = chooseStart({ merging: null, runs: [], leased, paused, queued: queue[0] ?? null, auto: true, night: true, tasks: [candidate(NIGHT_PLAN)] });
-    if (!choice) return;
-    if (choice.kind === "queued") queue.shift();
-    assert.equal(leases.claim(PROJECT, choice.task, { tasks: 0, workers: 0 }), true);
-    starts.push(choice.task);
-  };
-  for (let i = 0; i < 15; i++) tick();
-  assert.deepEqual(starts, [], "paused: no start");
-  paused = false;
-  tick();
-  tick();
-  assert.deepEqual(starts, ["ignore-tasks"], "resumed: one start, the queue goes on where it stopped");
-});
-
-test("main.ts: approvePlans passes the pause, and night mode answers nothing on a paused project", () => {
+test("main.ts: approvePlans does not read the Run queue switch", () => {
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
-  assert.match(body, /paused: project\.paused/);
-  assert.match(body, /if \(night && !project\.paused\) nightDefaults\(/);
+  assert.doesNotMatch(body, /project\.paused/);
+  assert.match(body, /if \(night\) nightDefaults\(/);
   const facts = MAIN.slice(MAIN.indexOf("function waitFacts("));
-  assert.match(facts.slice(0, facts.indexOf("\n}\n")), /paused/);
+  assert.doesNotMatch(facts.slice(0, facts.indexOf("\n}\n")), /paused/);
 });
 
 test("a candidate of an action approves itself; HOLD stops it (ticket project-actions)", () => {
@@ -195,7 +182,6 @@ test("a candidate of an action approves itself; HOLD stops it (ticket project-ac
   assert.deepEqual(chooseStart(facts({ ...candidate("release-0.1.62"), auto: true })), { task: "release-0.1.62", kind: "auto" });
   assert.equal(chooseStart(facts({ ...candidate("release-0.1.62"), auto: true, hold: true })), null, "a HOLD decision waits for the user's click");
   assert.equal(chooseStart(facts(candidate("release-0.1.62"))), null, "without the switch of the action, nothing starts by itself");
-  assert.equal(chooseStart({ ...facts({ ...candidate("release-0.1.62"), auto: true }), paused: true }), null, "Pause holds it");
   assert.equal(chooseStart({ ...facts({ ...candidate("release-0.1.62"), auto: true }), night: true })?.kind, "night");
 });
 
@@ -252,7 +238,7 @@ test("the night merge needs night mode, a gate, a free project and a done report
   assert.equal(chooseNightMerge(mergeNight([waiting("a")])), "a");
   assert.equal(chooseNightMerge(mergeNight([waiting("a")], { night: false })), null, "by day only the Merge click merges");
   assert.equal(chooseNightMerge(mergeNight([waiting("a")], { gate: false })), null, "no merge check, no night merge");
-  for (const busy of [{ merging: "b" }, { runs: [{ task: "b", files: [] }] }, { leased: "b" }, { paused: true }]) {
+  for (const busy of [{ merging: "b" }, { runs: [{ task: "b", files: [] }] }, { leased: "b" }]) {
     assert.equal(chooseNightMerge(mergeNight([waiting("a")], busy)), null, JSON.stringify(busy));
   }
   assert.equal(chooseNightMerge(mergeNight([waiting("a"), { ...waiting("b"), waits: false, busy: true }])), null, "a click of another task runs");
@@ -275,8 +261,8 @@ test("auto-merge: no gate command, no merge", () => {
   assert.equal(chooseNightMerge(autoDay([waiting("a")], { gate: false })), null);
 });
 
-test("auto-merge: a busy or paused project does not merge", () => {
-  for (const busy of [{ merging: "b" }, { runs: [{ task: "b", files: [] }] }, { leased: "b" }, { paused: true }]) {
+test("auto-merge: a busy project does not merge", () => {
+  for (const busy of [{ merging: "b" }, { runs: [{ task: "b", files: [] }] }, { leased: "b" }]) {
     assert.equal(chooseNightMerge(autoDay([waiting("a")], busy)), null, JSON.stringify(busy));
   }
   assert.equal(chooseNightMerge(autoDay([waiting("a"), { ...waiting("b"), waits: false, busy: true }])), null, "a click of another task runs");
@@ -341,7 +327,6 @@ test("a plain plan starts with the setting and waits without it", () => {
   assert.equal(chooseStart(facts({ ...plainPlan, blocked: true }, true)), null, "uncommitted changes in its files");
   assert.equal(chooseStart(facts({ ...plainPlan, tried: 100 }, true)), null, "tried with the same plan file");
   assert.equal(chooseStart({ ...facts(plainPlan, true), runs: [{ task: "t-other", files: [] }] }), null, "another work run runs");
-  assert.equal(chooseStart({ ...facts(plainPlan, true), paused: true }), null, "the project is paused");
   assert.equal(chooseStart({ ...facts(plainPlan, true), merging: "t-other" }), null, "a merge runs");
 });
 
@@ -379,14 +364,13 @@ test("subtickets: night mode does not start a part without the night box; by day
 });
 
 test("nightPlan: night mode approves a plan without HOLD after the running work run, and names why it does not", () => {
-  const base: NightPlanFacts = { night: true, paused: false, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  const base: NightPlanFacts = { night: true, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
   assert.equal(nightPlan({ ...base, night: false, running: "t-a" }), null, "night mode off: no words");
   assert.deepEqual(nightPlan({ ...base, running: "t-a" }), { approves: true, text: "night mode approves it after t-a's work run" });
   assert.deepEqual(nightPlan({ ...base, merging: "t-m", running: "t-a" }), { approves: true, text: "night mode approves it after the merge of t-m" });
   assert.deepEqual(nightPlan({ ...base, checkout: "t-c" }), { approves: true, text: "night mode approves it after the checkout leaves t-c's branch" });
   assert.deepEqual(nightPlan(base), { approves: true, text: "night mode approves it now" });
   assert.deepEqual(nightPlan({ ...base, hold: true, running: "t-a" }), { approves: false, why: "a HOLD decision" });
-  assert.deepEqual(nightPlan({ ...base, paused: true }), { approves: false, why: "the project is paused" });
   assert.deepEqual(nightPlan({ ...base, nightHold: true }), { approves: false, why: "night mode may not start this part" });
   assert.deepEqual(nightPlan({ ...base, blocked: true }), { approves: false, why: "changed files of this task" });
   assert.deepEqual(nightPlan({ ...base, tried: true }), { approves: false, why: "night mode does not try this plan again" });
@@ -409,7 +393,6 @@ test("the queue: a waiting reply waits for the checkout and takes its place amon
   // Nothing goes while the project is busy.
   assert.equal(chooseQueued({ ...free, merging: A }), null, "a merge");
   assert.equal(chooseQueued({ ...free, leased: C }), null, "a start in flight");
-  assert.equal(chooseQueued({ ...free, paused: true }), null, "a pause");
   // Its place in the Approve queue: an approval clicked before it starts first, one clicked after it waits.
   assert.equal(chooseQueued({ ...free, approval: { task: C, at: 1_000 } }), null, "the earlier approval goes first");
   assert.equal(chooseQueued({ ...free, approval: { task: C, at: 3_000 } }), B, "the reply goes before a later approval");
@@ -554,7 +537,7 @@ test("slots and runs: one run leaves a project with two work folders free, two r
   assert.equal(projectBusy({ merging: null, runs: [run("t-1")], leased: null, slots: 1 }), true);
   assert.equal(projectBusy({ merging: null, runs: [], leased: null, slots: 0 }), false, "a count below 1 counts as 1");
   assert.equal(projectBusy({ merging: null, runs: [run("t-1")], leased: null, slots: 0 }), true);
-  for (const busy of [{ merging: "m" }, { leased: "l" }, { paused: true }]) {
+  for (const busy of [{ merging: "m" }, { leased: "l" }]) {
     assert.equal(projectBusy({ merging: null, runs: [], leased: null, slots: 4, ...busy }), true, JSON.stringify(busy));
   }
 });
@@ -632,7 +615,7 @@ test("chooseQueued with several work folders: a reply waits for the folder of it
   assert.equal(chooseQueued({ ...free, replies: [{ task: "a", at: 1, folder: "t-run" }] }), null, "another task uses the folder of its session");
   assert.equal(chooseQueued({ ...free, replies: [{ task: "a", at: 1, folder: "t-run" }, { task: "b", at: 2 }] }), "b", "the next reply goes");
   assert.equal(chooseQueued({ ...free, approval: { task: "c", at: 0 }, replies: [{ task: "b", at: 2 }] }), null, "an earlier approval that can start goes first");
-  for (const busy of [{ merging: "m" }, { leased: "l" }, { paused: true }, { checkout: "t-other" }]) {
+  for (const busy of [{ merging: "m" }, { leased: "l" }, { checkout: "t-other" }]) {
     assert.equal(chooseQueued({ ...free, ...busy, replies: [{ task: "a", at: 1 }] }), null, JSON.stringify(busy));
   }
   // One work folder: the rule of today, the run holds every reply, and the folder changes nothing.
@@ -641,7 +624,7 @@ test("chooseQueued with several work folders: a reply waits for the folder of it
 });
 
 test("nightPlan with several work folders: it names the tasks that use them, after a merge and before a run", () => {
-  const base: NightPlanFacts = { night: true, paused: false, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  const base: NightPlanFacts = { night: true, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"] }), { approves: true, text: "night mode approves it when a work folder is free (t-1, t-2 use them)" });
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"], running: "t-3" }), { approves: true, text: "night mode approves it when a work folder is free (t-1, t-2 use them)" });
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"], merging: "t-m" }), { approves: true, text: "night mode approves it after the merge of t-m" });
@@ -658,7 +641,7 @@ const body = (name: string) => {
 test("main.ts: the poll counts the runs against the work folders and holds no task for the same files", () => {
   const poll = body("approvePlans");
   assert.match(poll, /const leased = startHolder\(project\.host, project\.cwd\) \?\? tasks\.find\(\(task\) => startingOf\(task\)\)\?\.name \?\? null;/, "a start that prepares a work folder holds the project after a restart");
-  assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased, paused: project\.paused \};/);
+  assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased \};/);
   assert.match(poll, /startFullRun\(project, projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
   assert.doesNotMatch(poll, /planFiles/, "no candidate and no reply carries the files of its plan");
   assert.match(poll, /return \{ task: name, at: reply\.at, folder: task \? replyHolder\(task, busy\.runs\) : null \};/, "the folder of a reply");
@@ -831,7 +814,7 @@ test("two windows: an approval queued in window A while paused starts in window 
     [MARK_KEY],
     "window B drives after Resume but has nothing to start: a desktop Approve writes no host marker, so the approval lives only in the localStorage of window A",
   );
-  const facts: StartFacts = { merging: null, runs: [], leased: null, paused: false, queued: windowB.queue[0]?.key.slice(windowB.queue[0].key.lastIndexOf("\n") + 1) ?? null, auto: false, night: false, tasks: [candidate("t-approved-while-paused")] };
+  const facts: StartFacts = { merging: null, runs: [], leased: null, queued: windowB.queue[0]?.key.slice(windowB.queue[0].key.lastIndexOf("\n") + 1) ?? null, auto: false, night: false, tasks: [candidate("t-approved-while-paused")] };
   assert.deepEqual(chooseStart(facts), { task: "t-approved-while-paused", kind: "queued" }, "the first poll of window B after Resume starts the queued approval");
   assert.equal(windowB.queue[0]?.at, 5_000, "window B keeps the click time of window A");
   assert.equal(windowB.phone.has(MARK_KEY), false, "a desktop approval is no phone approval");

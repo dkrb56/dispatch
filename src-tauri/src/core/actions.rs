@@ -42,8 +42,6 @@ const RUNS_SHOWN: usize = 10;
 const COMMITS_MAX: usize = 200;
 /// The note of a command step whose process ended with Dispatch.
 const ORPHAN_NOTE: &str = "Dispatch ended while the command ran";
-/// The note of a Claude step that waits for Resume.
-const HELD_NOTE: &str = "held: the project is paused";
 /// The time limit of the load of a web address, in seconds.
 const FETCH_SECONDS: u64 = 30;
 /// The largest body of a web address: the limit of `file_read` (`MAX_VIEW_BYTES` in info.rs).
@@ -737,19 +735,13 @@ fn advance(cwd: &str, run_id: &str, start: Start) -> Result<ActionRun, String> {
     }
 }
 
-/// Marks the current step of a run as started, under the lock, and says what to start. A Claude
-/// step waits while the project is paused: the run is `held`.
+/// Marks the current step of a run as started, under the lock, and says what to start. Run queue off
+/// holds no step: the user started the action (ticket when-project-has-run-queue-disabled-it).
 fn start_next(project: &Project, run: &mut ActionRun, at: u64) -> Todo {
     let index = run.step;
-    let paused = project.options().paused;
     let path = run_path(project, &run.id);
     let Some(step) = run.steps.get_mut(index) else { return Todo::Nothing };
     if step.state != "waiting" {
-        return Todo::Nothing;
-    }
-    if step.kind == "claude" && paused {
-        run.state = "held".to_string();
-        step.note = HELD_NOTE.to_string();
         return Todo::Nothing;
     }
     run.state = "running".to_string();
@@ -1467,17 +1459,12 @@ mod tests {
         let start = |project: &Project, args: &[&str]| fake_script(project, &fake, args);
         commit(&root, "start.txt", "start");
         save(&cwd, "fix", vec![Step::Claude { brief: "Fix it".to_string(), ticket: "t-fix".to_string(), auto: false }, command("echo never> never.txt")]);
-        // Pause holds the Claude step: the run is held and starts nothing.
+        // Run queue off holds no Claude step: the click starts the plan run at once.
         pipeline::set_paused(cwd.clone(), true).unwrap();
         let run = run_with(&cwd, "fix", &start).unwrap();
-        assert_eq!((run.state.as_str(), run.steps[0].state.as_str(), run.steps[0].note.as_str()), ("held", "waiting", HELD_NOTE));
-        assert!(!project.briefs().join("t-fix.md").exists());
-        let run = advance(&cwd, &run.id, &start).unwrap();
-        assert_eq!(run.state, "held");
-        // Resume: the next call starts the plan run.
-        pipeline::set_paused(cwd.clone(), false).unwrap();
-        let run = advance(&cwd, &run.id, &start).unwrap();
         assert_eq!((run.state.as_str(), run.steps[0].state.as_str(), run.steps[0].note.as_str()), ("running", "running", ""));
+        assert!(project.briefs().join("t-fix.md").exists());
+        pipeline::set_paused(cwd.clone(), false).unwrap();
         // The task fails: the chain stops before the command, and the panel gets the failed run.
         write_file(&project.reports.join("t-fix.md"), "state: failed\nneeds: nothing\nfiles: none\nplan: x\n\nfailed\n").unwrap();
         let run = advance(&cwd, &run.id, &start).unwrap();

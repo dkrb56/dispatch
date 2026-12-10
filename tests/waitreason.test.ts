@@ -81,16 +81,6 @@ test("a merge holds the work run first, before another work run and changed file
   assert.equal(waitReason({ editing: null, dirty: [], merging: null }), null);
 });
 
-// Pause tasks (ticket pause-tasks): an Approve click of a paused project waits, and the card says why.
-test("paused: the reason comes before the merge, the work run and the changed files", () => {
-  const paused = { short: "Paused: its work run starts at Resume.", full: "The project is paused. Its work run starts when you resume the project." };
-  assert.deepEqual(waitReason({ editing: null, dirty: [], paused: true }), paused);
-  assert.deepEqual(waitReason({ editing: "x", dirty: [" M a.ts"], merging: "y", paused: true }), paused);
-  assert.equal(waitReason({ editing: null, dirty: [], paused: false }), null, "off changes nothing");
-  assert.equal(waitReason({ editing: "x", dirty: [], paused: false })?.short, "Waits for the work run of x.");
-  assert.ok(words(paused.short) <= 12);
-});
-
 test("the checkout on the branch of another task: the reason names the branches and keeps the note after :\\n", () => {
   const checkout = { task: "t-other", branch: "task/t-other", base: "main", note: "" };
   const reason = waitReason({ editing: null, dirty: [" M a.ts"], checkout });
@@ -161,10 +151,9 @@ test("answerWait: the text names the other task, its branch and the base; the sh
   assert.equal(running?.short, "Your answers wait for the work run of t-nightly-routes-20261120.", "the running work run comes first");
   assert.match(running?.full ?? "", /checkout is back on the base/);
   assert.match(answerWait({ editing: null, dirty: [], merging: "t-1", checkout })?.short ?? "", /merge of t-1/);
-  assert.match(answerWait({ editing: "x", dirty: [], paused: true })?.short ?? "", /^Paused/);
   assert.equal(answerWait({ editing: null, dirty: [" M a.ts"] }), null, "uncommitted changes hold no reply");
   assert.equal(answerWait({ editing: null, dirty: [], checkout: null }), null);
-  const cases = [reason, running, answerWait({ editing: null, dirty: [], paused: true }), answerWait({ editing: null, dirty: [], merging: "a-long-ticket-name" })];
+  const cases = [reason, running, answerWait({ editing: null, dirty: [], merging: "a-long-ticket-name" })];
   for (const one of cases) {
     assert.ok(one);
     assert.ok(words(one.short) <= 12, one.short);
@@ -211,7 +200,6 @@ test("several work folders: all in use names the tasks, after a merge and before
   assert.equal(waitReason({ editing: null, dirty: [], folders: ["a", "b", "c"] })?.short, "Waits for a work folder: a, b and c use them.");
   assert.equal(waitReason({ editing: "x", dirty: [], folders: ["t-1", "t-2"], merging: "t-0" })?.short, "Waits for the merge of t-0.", "a merge comes first");
   assert.equal(waitReason({ editing: "x", dirty: [" M a.ts"], folder: "t-3", folders: ["t-1", "t-2"] })?.short, "Waits for a work folder: t-1 and t-2 use them.", "before one folder and the work run");
-  assert.match(waitReason({ editing: null, dirty: [], folders: ["t-1", "t-2"], paused: true })?.short ?? "", /^Paused/);
   for (const folders of [null, undefined, []]) {
     assert.equal(waitReason({ editing: "t-1", dirty: [], folders })?.short, "Waits for the work run of t-1.", String(folders));
     assert.equal(waitReason({ editing: null, dirty: [], folders }), null, String(folders));
@@ -277,7 +265,6 @@ test("answerWait: the automatic Continue gets texts about Continue, not about yo
     short: "Continue waits: the approved plan of t-2 starts first.",
     full: "The plan of t-2 was approved before this Continue came, so its work run starts first. Then Dispatch sends Continue to the worker.",
   });
-  assert.equal(answerWait({ editing: null, dirty: [], paused: true, autoContinue: true })?.short, "Paused: Continue goes out at Resume.");
   assert.equal(answerWait({ editing: null, dirty: [], fullRun: true, autoContinue: true })?.short, "Continue waits for the full run of all checks.");
   assert.equal(answerWait({ editing: null, dirty: [], autoContinue: true }), null, "the flag alone holds nothing");
 });
@@ -286,20 +273,18 @@ test("answerWait: the reasons keep the order of the holds of the queue (ticket q
   const all = {
     editing: "t-run",
     dirty: [],
-    paused: true,
     merging: "t-merge",
     fullRun: true,
     sessionFolder: { number: 1, task: "t-folder" },
     checkout: { task: "t-out", branch: "task/t-out", base: "main", note: "" },
     approval: "t-approved",
   };
-  assert.match(answerWait(all)?.short ?? "", /^Paused/);
-  assert.match(answerWait({ ...all, paused: false })?.short ?? "", /merge of t-merge/);
-  assert.match(answerWait({ ...all, paused: false, merging: null })?.short ?? "", /full run of all checks/, "the full run holds the queue before the reply is chosen");
-  assert.match(answerWait({ ...all, paused: false, merging: null, fullRun: false })?.short ?? "", /work folder 1, which t-folder/);
-  assert.match(answerWait({ ...all, paused: false, merging: null, fullRun: false, sessionFolder: null })?.short ?? "", /work run of t-run/);
-  assert.match(answerWait({ ...all, paused: false, merging: null, fullRun: false, sessionFolder: null, editing: null })?.short ?? "", /checkout on the branch of t-out/);
-  assert.match(answerWait({ ...all, paused: false, merging: null, fullRun: false, sessionFolder: null, editing: null, checkout: null })?.short ?? "", /approved plan of t-approved starts first/, "the earlier approval comes last, as in chooseQueued");
+  assert.match(answerWait(all)?.short ?? "", /merge of t-merge/);
+  assert.match(answerWait({ ...all, merging: null })?.short ?? "", /full run of all checks/, "the full run holds the queue before the reply is chosen");
+  assert.match(answerWait({ ...all, merging: null, fullRun: false })?.short ?? "", /work folder 1, which t-folder/);
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, sessionFolder: null })?.short ?? "", /work run of t-run/);
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, sessionFolder: null, editing: null })?.short ?? "", /checkout on the branch of t-out/);
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, sessionFolder: null, editing: null, checkout: null })?.short ?? "", /approved plan of t-approved starts first/, "the earlier approval comes last, as in chooseQueued");
   const long = "a-long-ticket-name-with-many-parts";
   for (const reason of [
     answerWait({ editing: null, dirty: [], approval: long }),

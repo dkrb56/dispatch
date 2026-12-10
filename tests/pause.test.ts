@@ -1,7 +1,7 @@
 // Tests of Pause tasks (src/pause.ts, ticket pause-tasks): the texts of the switch, and the source
 // checks that main.ts writes the setting, tells triage, and starts the queue again at Resume. The
-// rules themselves are tested in tests/workstart.test.ts, tests/tickets.test.ts,
-// tests/waitreason.test.ts and tests/topbar.test.ts. Run: node --test tests/
+// rules themselves are tested in tests/workstart.test.ts, tests/tickets.test.ts and
+// tests/topbar.test.ts. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -17,7 +17,10 @@ test("the button says Pause, and Paused while the project is paused; each toolti
   assert.equal(pauseButton(true).text, "Paused");
   assert.match(pauseButton(false).title, /^Pause this project/);
   assert.match(pauseButton(true).title, /Click to resume/);
-  assert.match(pauseButton(false).title, /A worker that runs finishes/);
+  for (const paused of [false, true]) {
+    assert.match(pauseButton(paused).title, /takes no New ticket/);
+    assert.match(pauseButton(paused).title, /Approved plans, answers, night mode, merges and actions go on/);
+  }
 });
 
 test("the banner, the empty New column, the pill word and the Overview line", () => {
@@ -31,7 +34,9 @@ test("the banner, the empty New column, the pill word and the Overview line", ()
 
 test("the lines for triage at a pause and at a resume", () => {
   assert.match(pauseLine(true), /^Dispatch: the user paused this project in Dispatch\./);
-  assert.match(pauseLine(true), /also not in night mode/);
+  assert.match(pauseLine(true), /takes no New ticket/);
+  assert.match(pauseLine(true), /Approved plans, answers, night mode, merges and actions go on/);
+  assert.doesNotMatch(pauseLine(true), /also not in night mode/);
   assert.match(pauseLine(false), /^Dispatch: the user resumed this project in Dispatch\./);
 });
 
@@ -53,7 +58,7 @@ test("the strip above the board shows the state and the action (ticket i-need-mo
   assert.equal(on.kind, "on");
   assert.equal(on.label, "Run queue");
   assert.equal(on.on, true);
-  assert.equal(on.detail, "Run queue: Dispatch takes the New tickets one by one and starts each plan after you approve it. Night is off: turn it on when you go away, and Dispatch approves plans by itself.");
+  assert.equal(on.detail, "Run queue: Dispatch takes the New tickets one by one. Night is off: each work run starts after you approve its plan. Turn Night on when you go away, and Dispatch approves plans by itself.");
   assert.equal(on.title, pauseButton(false).title);
   assert.equal(autoSwitch(false, true).detail, "Run queue: Dispatch takes the New tickets one by one. Night is on: Dispatch approves plans and answers questions with the recommended choice; HOLD items and permissions wait for you.");
   const paused = autoSwitch(true, false);
@@ -61,7 +66,7 @@ test("the strip above the board shows the state and the action (ticket i-need-mo
   assert.equal(paused.label, "Run queue");
   assert.equal(paused.on, false);
   assert.equal(paused.detail, PAUSE_BANNER);
-  assert.equal(autoSwitch(true, true).detail, PAUSE_BANNER + " Night is on, but no work starts until you turn Run queue on.");
+  assert.equal(autoSwitch(true, true).detail, PAUSE_BANNER + " Night is on: Dispatch still approves plans and answers questions.");
   assert.equal(paused.title, pauseButton(true).title);
   assert.equal(on.tip, on.detail + " Click to pause.");
   assert.equal(paused.tip, PAUSE_BANNER + " Click to resume.");

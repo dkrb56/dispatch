@@ -228,15 +228,15 @@ export function stepEnded(task: StepTask | undefined): "done" | "failed" | null 
 }
 
 /**
- * The driver window must call `action_step` for this run now: its current step waits (a Claude
- * step waits for Resume while the project is paused), or the task of its running Claude step ended.
- * A running command step moves on by itself on the host.
+ * The driver window must call `action_step` for this run now: its current step waits, or the task of
+ * its running Claude step ended. A running command step moves on by itself on the host. A run that is
+ * `held` was saved before Run queue off stopped holding actions; it goes on.
  */
-export function runReady(run: ActionRun, tasks: StepTask[], paused: boolean): boolean {
+export function runReady(run: ActionRun, tasks: StepTask[]): boolean {
   if (run.state !== "running" && run.state !== "held") return false;
   const step = run.steps[run.step];
   if (!step) return false;
-  if (step.state === "waiting") return !(step.kind === "claude" && paused);
+  if (step.state === "waiting") return true;
   if (step.state === "running" && step.kind === "claude") return stepEnded(tasks.find((task) => task.name === step.ticket)) !== null;
   return false;
 }
