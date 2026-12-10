@@ -75,6 +75,7 @@ pub fn run() {
             commands::set_paused,
             commands::set_measure_commands,
             commands::set_merge_gate,
+            commands::set_plan_levels,
             commands::set_work_setup,
             commands::work_folder_size,
             commands::set_checks,

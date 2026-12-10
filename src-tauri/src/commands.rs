@@ -15,7 +15,7 @@ use crate::core::chats::{self, Chat, ChatView, Worker};
 use crate::core::context::{self, ContextUsage};
 use crate::core::flow::{self, FlowFile};
 use crate::core::info::{self, DirList, FileEntry, GitState, PaneInfo};
-use crate::core::pipeline::{self, Choice, Options, Plan, ProjectRoot, TaskCommitPreview, TaskList, WorkerFlags};
+use crate::core::pipeline::{self, Choice, Options, Plan, PlanLevel, ProjectRoot, TaskCommitPreview, TaskList, WorkerFlags};
 use crate::core::rules::{self, Rules};
 use crate::core::rules_check::{self, RulesCheck};
 use crate::core::status::{self, StatusInfo, UsageInfo};
@@ -247,6 +247,11 @@ pub fn set_measure_commands(cwd: String, text: String) -> Result<Plan, String> {
 #[tauri::command(async)]
 pub fn set_merge_gate(cwd: String, text: String) -> Result<Plan, String> {
     pipeline::set_merge_gate(cwd, text)
+}
+
+#[tauri::command(async)]
+pub fn set_plan_levels(cwd: String, levels: Vec<PlanLevel>) -> Result<Plan, String> {
+    pipeline::set_plan_levels(cwd, levels)
 }
 
 #[tauri::command(async)]

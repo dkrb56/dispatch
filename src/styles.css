@@ -5176,7 +5176,8 @@ button.ticket-level {
 }
 
 .setup-full input[type="time"],
-.setup-full input[type="number"] {
+.setup-full input[type="number"],
+.setup-full select {
   box-sizing: border-box;
   height: 28px;
   padding: 0 8px;

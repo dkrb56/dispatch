@@ -3,7 +3,7 @@ import { type BuildFolders, cleanable, type CleanResult, cleanText, rowCells, wo
 import { type FullRunInfo, fullRunLines, timeMinutes, timeText } from "./checks";
 import { initDialogTabs } from "./dialogtabs";
 import { type FileEntry, openViewer, statFile } from "./files";
-import { checkText, type Finding, findingElement, optionsText, type RulesCheck, removeAllButton, savedOptions, tick } from "./rulecheck";
+import { checkText, EFFORTS, type Finding, findingElement, MODELS, optionsText, type RulesCheck, removeAllButton, savedOptions, selector, tick } from "./rulecheck";
 
 /** One change that the setup makes in a project. */
 interface Step {
@@ -87,6 +87,15 @@ interface Plan {
   checksAll?: string;
   /** The last scheduled full run of every check (ticket scheduled-full-run-of-all-checks); null before the first. Absent from an older host. */
   fullChecks?: FullRunInfo | null;
+  /** The model and the effort of the plan run of each ticket level (ticket when-task-is-automatically-put-into). Absent from an older host. */
+  planLevels?: PlanLevel[];
+}
+
+/** The model and the effort of the plan run of one ticket level; empty for the plan choice of the Workers bar. */
+interface PlanLevel {
+  level: string;
+  model: string;
+  effort: string;
 }
 
 const dialog = document.querySelector<HTMLDialogElement>("#setup")!;
@@ -124,6 +133,16 @@ const setupEl = document.querySelector<HTMLTextAreaElement>("#setup-work-setup")
 const workCountEl = document.querySelector<HTMLInputElement>("#setup-work-count")!;
 /** The context limit of a work run in tokens (ticket context-limit-for-work-runs). */
 const contextLimitEl = document.querySelector<HTMLInputElement>("#setup-context-limit")!;
+/** The model and the effort selectors of the plan run of each ticket level (ticket when-task-is-automatically-put-into). */
+const levelEls = ["simple", "medium", "hard"].map((level) => {
+  const model = selector(MODELS, "model");
+  const effort = selector(EFFORTS, "effort");
+  model.disabled = effort.disabled = true;
+  const label = document.createElement("label");
+  label.append(level[0].toUpperCase() + level.slice(1), model, effort);
+  document.querySelector<HTMLElement>("#setup-plan-levels")!.append(label);
+  return { level, model, effort };
+});
 /** The line under that number: what work folder 1 takes (ticket setup-pipeline-shows-the-cost-of-a). */
 const workSizeEl = document.querySelector<HTMLElement>("#setup-work-size")!;
 /** True once the dialog has asked for the size in this open: one walk per open. */
@@ -415,6 +434,12 @@ function show(plan: Plan): void {
   }
   if (document.activeElement !== contextLimitEl) contextLimitEl.value = String(plan.options.workContextLimit ?? 250000);
   contextLimitEl.disabled = false;
+  for (const el of levelEls) {
+    const saved = plan.planLevels?.find((level) => level.level === el.level);
+    showChoice(el.model, saved?.model ?? "");
+    showChoice(el.effort, saved?.effort ?? "");
+    el.model.disabled = el.effort.disabled = !plan.planLevels;
+  }
   if (document.activeElement !== checksEl) checksEl.value = plan.checks ?? "";
   checksEl.disabled = false;
   findChecksEl.disabled = false;
@@ -445,17 +470,24 @@ function show(plan: Plan): void {
       : "Apply changes the files of the steps that are not done.";
 }
 
+/** Shows a value in a selector; a value that the list lacks, such as a full model name, gets its own option. */
+function showChoice(select: HTMLSelectElement, value: string): void {
+  if (![...select.options].some((option) => option.value === value)) select.append(new Option(value, value));
+  select.value = value;
+}
+
 /** Asks the backend for the steps, or to do them, and shows the result. */
 async function run(
-  command: "pipeline_plan" | "pipeline_apply" | "set_project_options" | "set_measure_commands" | "set_merge_gate" | "set_work_setup" | "set_checks" | "set_checks_all" | "find_checks",
+  command: "pipeline_plan" | "pipeline_apply" | "set_project_options" | "set_measure_commands" | "set_merge_gate" | "set_work_setup" | "set_checks" | "set_checks_all" | "find_checks" | "set_plan_levels",
   options?: Options,
   text?: string,
+  levels?: PlanLevel[],
 ): Promise<void> {
   applyEl.disabled = true;
   // The positions of the checked working rules. Apply adds these.
   const rules = [...stepsEl.querySelectorAll<HTMLInputElement>(".setup-rules input:checked")].map((box) => Number(box.dataset.rule));
   try {
-    show(await call<Plan>(folderHost, command, { cwd: folder, options, rules, text }));
+    show(await call<Plan>(folderHost, command, { cwd: folder, options, rules, text, levels }));
   } catch (error) {
     messageEl.textContent = String(error);
   }
@@ -505,6 +537,13 @@ export function initPipeline(
   contextLimitEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
   });
+  // The plan model and effort of each ticket level save at each change (ticket when-task-is-automatically-put-into).
+  for (const select of levelEls.flatMap((el) => [el.model, el.effort])) {
+    select.addEventListener("change", () => {
+      const levels = levelEls.map(({ level, model, effort }) => ({ level, model: model.value, effort: effort.value }));
+      if (folder) void run("set_plan_levels", undefined, undefined, levels);
+    });
+  }
   // The list of checks is saved the same way (ticket task-checks).
   checksEl.addEventListener("change", () => {
     if (folder) void run("set_checks", undefined, checksEl.value);
@@ -599,6 +638,7 @@ function open(host: HostId, target: string | null): void {
   workCountEl.disabled = true;
   contextLimitEl.value = "";
   contextLimitEl.disabled = true;
+  for (const el of levelEls) el.model.disabled = el.effort.disabled = true;
   workSizeEl.textContent = "";
   workSizeEl.hidden = true;
   sizeAsked = false;

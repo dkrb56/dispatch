@@ -205,6 +205,7 @@ pub fn run(
         "set_paused" => json(pipeline::set_paused(a.req("cwd")?, a.req("on")?)?),
         "set_measure_commands" => json(pipeline::set_measure_commands(a.req("cwd")?, a.req("text")?)?),
         "set_merge_gate" => json(pipeline::set_merge_gate(a.req("cwd")?, a.req("text")?)?),
+        "set_plan_levels" => json(pipeline::set_plan_levels(a.req("cwd")?, a.req("levels")?)?),
         "set_work_setup" => json(pipeline::set_work_setup(a.req("cwd")?, a.req("text")?)?),
         "work_folder_size" => json(pipeline::work_folder_size(a.req("cwd")?)?),
         "set_checks" => json(pipeline::set_checks(a.req("cwd")?, a.req("text")?)?),

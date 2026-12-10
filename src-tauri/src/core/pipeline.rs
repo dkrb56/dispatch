@@ -496,6 +496,9 @@ pub struct Plan {
     /// The last scheduled full run of every check (ticket scheduled-full-run-of-all-checks); none
     /// before the first run.
     full_checks: Option<FullRunInfo>,
+    /// The model and the effort of the plan run of each ticket level, Simple, Medium and Hard
+    /// (ticket when-task-is-automatically-put-into): the saved or the built-in values.
+    plan_levels: Vec<PlanLevel>,
 }
 
 /// The paths of one project.
@@ -799,6 +802,13 @@ impl Project {
     /// The gate command of the merge step, one line (ticket task-branches).
     pub(crate) fn merge_gate_file(&self) -> PathBuf {
         self.reports.join("merge-gate.txt")
+    }
+
+    /// The model and the effort of the plan run of each ticket level (ticket
+    /// when-task-is-automatically-put-into): one line per level, `<level> <model> <effort>`, `-` for
+    /// no value. Without a line, the level keeps its built-in choice.
+    fn plan_levels_file(&self) -> PathBuf {
+        self.reports.join("plan-levels.txt")
     }
 
     /// The folder of the merge lock and the gate logs. Git ignores it through `.dispatch/.gitignore`.
@@ -5565,7 +5575,18 @@ fn plan(project: &Project) -> Result<Plan, String> {
     let work_setup = fs::read_to_string(project.work_setup_file()).unwrap_or_default().replace("\r\n", "\n");
     let checks = if checks_saved { fs::read_to_string(project.checks_file()).unwrap_or_default().replace("\r\n", "\n") } else { found_checks };
     let checks_all = fs::read_to_string(project.checks_all_file()).unwrap_or_default().replace("\r\n", "\n");
-    Ok(Plan { root: show(project.root.clone()), git: project.in_git, options, steps, measure_commands, merge_gate, work_setup, checks, checks_all, full_checks: read_full_run(project) })
+    Ok(Plan { root: show(project.root.clone()), git: project.in_git, options, steps, measure_commands, merge_gate, work_setup, checks, checks_all, full_checks: read_full_run(project), plan_levels: plan_levels(project) })
+}
+
+/// The plan choice of each ticket level, Simple, Medium and Hard.
+fn plan_levels(project: &Project) -> Vec<PlanLevel> {
+    PLAN_LEVELS
+        .iter()
+        .map(|level| {
+            let choice = level_plan_choice(project, level);
+            PlanLevel { level: level.to_string(), model: choice.model, effort: choice.effort }
+        })
+        .collect()
 }
 
 /// The step with the reason why it waits, when there is one: it is then not done, and Apply skips it.
@@ -7628,10 +7649,42 @@ fn write_run_choice(project: &Project, id: &str, run: &str, choice: Option<&Choi
     write_file(&path, &format!("{}\n", lines.join("\n")))
 }
 
-/// The `plan` line of `<ticket>.models` from the level of the ticket.
+/// The levels of a ticket in the order of Setup pipeline (ticket when-task-is-automatically-put-into).
+const PLAN_LEVELS: [&str; 3] = ["simple", "medium", "hard"];
+
+/// The model and the effort of the plan run of one ticket level, for Setup pipeline.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct PlanLevel {
+    level: String,
+    model: String,
+    effort: String,
+}
+
+/// The model and the effort of the plan run of a level: the line of `plan-levels.txt`, else the
+/// built-in choice. An unknown or empty level reads as Medium, as in `level_choice`. A line with a
+/// bad value reads as absent; `-` reads as an empty value (the options of `plan-flags.txt` apply).
+fn level_plan_choice(project: &Project, level: &str) -> Choice {
+    let level = level.trim().to_ascii_lowercase();
+    let level = PLAN_LEVELS.iter().copied().find(|known| *known == level).unwrap_or("medium");
+    let text = fs::read_to_string(project.plan_levels_file()).unwrap_or_default();
+    let saved = text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        if words.next() != Some(level) {
+            return None;
+        }
+        let value = |word: Option<&str>| word.filter(|word| *word != "-").unwrap_or_default().to_string();
+        let choice = Choice { model: value(words.next()), effort: value(words.next()) };
+        session_flags(Some(&choice.model), Some(&choice.effort)).ok().map(|_| choice)
+    });
+    saved.unwrap_or_else(|| {
+        let (model, effort) = crate::core::tickets::level_choice(level);
+        Choice { model: model.to_string(), effort: effort.to_string() }
+    })
+}
+
+/// The `plan` line of `<ticket>.models` from the level of the ticket and the choice of the project.
 fn write_level(project: &Project, ticket: &crate::core::tickets::Ticket) -> Result<(), String> {
-    let (model, effort) = crate::core::tickets::level_choice(&ticket.level);
-    write_run_choice(project, &ticket.id, "plan", Some(&Choice { model: model.to_string(), effort: effort.to_string() }))
+    write_run_choice(project, &ticket.id, "plan", Some(&level_plan_choice(project, &ticket.level)))
 }
 
 /// Writes the model and the effort of the level of a ticket for its plan run, before Dispatch sends
@@ -11332,6 +11385,29 @@ pub fn set_merge_gate(cwd: String, text: String) -> Result<Plan, String> {
     }
     let text = if lines.is_empty() { String::new() } else { format!("{}\n", lines.join("\n")) };
     write_file(&project.merge_gate_file(), &text)?;
+    plan(&project)
+}
+
+/// Saves the model and the effort of the plan run of each ticket level (ticket
+/// when-task-is-automatically-put-into). Each value is checked as an option of a session; an unknown
+/// level is refused. The file gets one line per level, Simple, Medium and Hard; a level that the
+/// call does not name keeps its current choice.
+pub fn set_plan_levels(cwd: String, levels: Vec<PlanLevel>) -> Result<Plan, String> {
+    let project = Project::find(&cwd)?;
+    let mut current = plan_levels(&project);
+    for level in &levels {
+        let name = level.level.trim().to_ascii_lowercase();
+        let Some(slot) = current.iter_mut().find(|known| known.level == name) else {
+            return Err(format!("unknown level: {}", level.level));
+        };
+        let (model, effort) = (level.model.trim(), level.effort.trim());
+        session_flags(Some(model), Some(effort))?;
+        slot.model = model.to_string();
+        slot.effort = effort.to_string();
+    }
+    let value = |text: &str| if text.is_empty() { "-".to_string() } else { text.to_string() };
+    let text: String = current.iter().map(|level| format!("{} {} {}\n", level.level, value(&level.model), value(&level.effort))).collect();
+    write_file(&project.plan_levels_file(), &text)?;
     plan(&project)
 }
 
@@ -18647,6 +18723,73 @@ the line of t-2");
         let failed = crate::core::tickets::ticket_add(project.root.to_string_lossy().into_owned(), "A failing one".to_string(), None, Some("hard".to_string()), None).unwrap();
         assert!(ticket_plan_with(&project, &failed.id, &fake_start(&fake)).is_err());
         assert!(!project.models_file(&failed.id).exists());
+        clean(&project);
+    }
+
+    fn level_values(project: &Project) -> Vec<(String, String, String)> {
+        plan_levels(project).into_iter().map(|level| (level.level, level.model, level.effort)).collect()
+    }
+
+    fn plan_level(level: &str, model: &str, effort: &str) -> PlanLevel {
+        PlanLevel { level: level.to_string(), model: model.to_string(), effort: effort.to_string() }
+    }
+
+    #[test]
+    fn plan_level_saved_choice_goes_into_the_plan_start() {
+        let project = scratch("plan-level-saved");
+        apply(&project, &[0]).unwrap();
+        set_tickets(&project, true);
+        let fake = fake_claude(project.root.parent().unwrap());
+        let cwd = project.root.to_string_lossy().into_owned();
+        let saved = set_plan_levels(cwd.clone(), vec![plan_level("Hard", "opus", "xhigh"), plan_level("simple", "", "")]).unwrap();
+        assert_eq!(saved.plan_levels.iter().map(|level| level.model.as_str()).collect::<Vec<_>>(), ["", "opus", "opus"]);
+        assert_eq!(read(&project.plan_levels_file()), "simple - -\nmedium opus high\nhard opus xhigh\n");
+        // Hard plans with the saved choice; Medium keeps its built-in one.
+        for (level, model, effort) in [("hard", "opus", "xhigh"), ("medium", "opus", "high")] {
+            let ticket = crate::core::tickets::ticket_add(cwd.clone(), format!("Task at {level}"), None, Some(level.to_string()), None).unwrap();
+            ticket_plan_with(&project, &ticket.id, &fake_start(&fake)).unwrap();
+            assert_eq!(read(&project.models_file(&ticket.id)), format!("plan {model} {effort}\n"), "{level}");
+            let call = last_call(&fake);
+            let at = call.iter().position(|arg| arg == "--model").unwrap();
+            assert_eq!(&call[at..at + 4], ["--model", model, "--effort", effort], "{level}: {call:?}");
+        }
+        // An empty choice writes no plan line: the options of plan-flags.txt apply.
+        let simple = crate::core::tickets::ticket_add(cwd.clone(), "Task at simple".to_string(), None, Some("simple".to_string()), None).unwrap();
+        ticket_plan_with(&project, &simple.id, &fake_start(&fake)).unwrap();
+        assert!(!project.models_file(&simple.id).exists());
+        // A ticket sent to triage gets the saved choice too.
+        let triage = crate::core::tickets::ticket_add(cwd.clone(), "One for triage".to_string(), None, Some("hard".to_string()), None).unwrap();
+        ticket_level_file(cwd, triage.id.clone()).unwrap();
+        assert_eq!(read(&project.models_file(&triage.id)), "plan opus xhigh\n");
+        clean(&project);
+    }
+
+    #[test]
+    fn plan_level_no_file_keeps_the_built_in_values() {
+        let project = scratch("plan-level-none");
+        let built_in: Vec<(String, String, String)> = [("simple", "opus", "medium"), ("medium", "opus", "high"), ("hard", "fable", "high")]
+            .iter()
+            .map(|(level, model, effort)| (level.to_string(), model.to_string(), effort.to_string()))
+            .collect();
+        assert!(!project.plan_levels_file().exists());
+        assert_eq!(level_values(&project), built_in);
+        // A line with a bad value reads as absent; an unknown level reads as Medium.
+        write_file(&project.plan_levels_file(), "hard opus loud\nmedium sonnet low\n").unwrap();
+        assert_eq!(level_values(&project)[2], built_in[2]);
+        assert_eq!((level_plan_choice(&project, "").model, level_plan_choice(&project, "odd").effort), ("sonnet".to_string(), "low".to_string()));
+        clean(&project);
+    }
+
+    #[test]
+    fn plan_level_bad_value_is_refused() {
+        let project = scratch("plan-level-bad");
+        let cwd = project.root.to_string_lossy().into_owned();
+        set_plan_levels(cwd.clone(), vec![plan_level("hard", "opus", "high")]).unwrap();
+        let before = read(&project.plan_levels_file());
+        assert!(set_plan_levels(cwd.clone(), vec![plan_level("hard", "opus", "loud")]).is_err());
+        assert!(set_plan_levels(cwd.clone(), vec![plan_level("hard", "opus --x", "high")]).is_err());
+        assert!(set_plan_levels(cwd, vec![plan_level("huge", "opus", "high")]).is_err());
+        assert_eq!(read(&project.plan_levels_file()), before);
         clean(&project);
     }
 
