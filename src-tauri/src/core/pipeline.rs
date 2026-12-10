@@ -875,9 +875,11 @@ impl Project {
         self.reports.join(format!("{ticket}.taken"))
     }
 
-    /// The approval of a plan from the phone (ticket approve-or-reject-a-plan-from-the-phone): one
-    /// line, `approved: <plan millis> <iso time>`. The driver window starts the work run when the
-    /// project is free; the task read drops a marker whose plan changed or left `planning`.
+    /// The approval of a plan that waits for the project, from the phone (ticket
+    /// approve-or-reject-a-plan-from-the-phone) or from a Dispatch window (ticket
+    /// work-run-starts-minutes-after-resume): one line, `approved: <plan millis> <iso time>`, with the
+    /// third word `desktop` from a window. The driver window starts the work run when the project is
+    /// free; the task read drops a marker whose plan changed or left `planning`.
     fn approved_file(&self, ticket: &str) -> PathBuf {
         self.reports.join(format!("{ticket}.approved"))
     }
@@ -7308,6 +7310,27 @@ pub fn task_approve_queue(cwd: String, id: String, decisions: Vec<DecisionAnswer
     Ok(time)
 }
 
+/// Writes the marker `<ticket>.approved` of an approval that a Dispatch window queued (ticket
+/// work-run-starts-minutes-after-resume): the window has written the decisions already, and the marker
+/// lets every window, and so the one that drives the host, start the work run when the project is free.
+/// `time` is the plan time that the window wrote; another plan time or a task out of `planning` is an
+/// error. The third word `desktop` tells the windows and the phone where the click came from.
+pub fn task_approve_mark(cwd: String, id: String, time: u64) -> Result<(), String> {
+    check_ticket(&id)?;
+    let project = Project::find(&cwd)?;
+    let path = project.plans().join(format!("{id}.md"));
+    let Some(plan) = file_entry(&path) else {
+        return Err(format!("no plan at {}", path.display()));
+    };
+    if fs::read_to_string(project.reports.join(format!("{id}.state"))).unwrap_or_default().trim() != "planning" {
+        return Err(format!("the plan of {id} does not wait for Approve"));
+    }
+    if plan.modified != time {
+        return Err(format!("the plan of {id} changed after the approval"));
+    }
+    write_file(&project.approved_file(&id), &format!("approved: {time} {} desktop\n", crate::core::tickets::iso(now_millis())))
+}
+
 /// Takes back an approval of the phone that waits (ticket approve-or-reject-a-plan-from-the-phone):
 /// removes the marker `<ticket>.approved`. The decisions stay in the plan. Ok without a marker.
 pub fn task_approve_cancel(cwd: String, id: String) -> Result<(), String> {
@@ -7972,6 +7995,13 @@ pub struct TaskInfo {
     /// approve-or-reject-a-plan-from-the-phone): the marker `<ticket>.approved` of this plan while
     /// the task is in `planning`. None else.
     approved: Option<u64>,
+    /// The modified time of that marker, the time of the click (ticket
+    /// work-run-starts-minutes-after-resume): the windows keep the click order. None without `approved`.
+    #[serde(rename = "approvedAt")]
+    approved_at: Option<u64>,
+    /// The marker came from a Dispatch window (its third word `desktop`), not from the phone.
+    #[serde(rename = "approvedDesktop")]
+    approved_desktop: bool,
     /// A reply that the worker script kept because the project was busy (ticket
     /// keep-a-reply-that-the-worker-script), while it belongs to the current report and the task
     /// is not stopped. None else.
@@ -9071,6 +9101,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             checked: None,
             checks_open: false,
             approved: None,
+            approved_at: None,
+            approved_desktop: false,
             kept: None,
             pictures: Vec::new(),
             damaged: Vec::new(),
@@ -9109,13 +9141,18 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         tasks[at].plan = Some(entry);
     }
     // The approval of the phone holds only for the plan it was given for, while the task waits in
-    // `planning`; a stale marker goes (ticket approve-or-reject-a-plan-from-the-phone).
+    // `planning`; a stale marker goes (ticket approve-or-reject-a-plan-from-the-phone). The same holds
+    // for the marker of a Dispatch window (ticket work-run-starts-minutes-after-resume).
     for task in tasks.iter_mut() {
         let path = project.approved_file(&task.name);
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let time = text.trim().strip_prefix("approved:").and_then(|rest| rest.split_whitespace().next()).and_then(|millis| millis.parse::<u64>().ok());
         match (time, task.plan.as_ref()) {
-            (Some(time), Some(plan)) if task.state == "planning" && plan.modified == time => task.approved = Some(time),
+            (Some(time), Some(plan)) if task.state == "planning" && plan.modified == time => {
+                task.approved = Some(time);
+                task.approved_at = file_entry(&path).map(|entry| entry.modified);
+                task.approved_desktop = text.split_whitespace().nth(3) == Some("desktop");
+            }
             _ => {
                 let _ = fs::remove_file(&path);
             }
@@ -12411,6 +12448,53 @@ pub(crate) mod tests {
         clean(&project);
     }
 
+    /// Ticket work-run-starts-minutes-after-resume: a Dispatch window writes the marker of its queued
+    /// approval, so every window lists it; a wrong plan time or state writes none, and it goes as a
+    /// marker of the phone does.
+    #[test]
+    fn a_desktop_approval_marker_lists_for_every_window() {
+        let project = scratch("approve-mark");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let plan = project.plans().join("t-1.md");
+        write_file(&plan, QUEUE_PLAN).unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        let time = file_entry(&plan).unwrap().modified;
+        let marker = project.approved_file("t-1");
+        // A wrong plan time, another state or a bad id: no marker.
+        assert!(task_approve_mark(cwd.clone(), "t-1".into(), time - 1).is_err());
+        assert!(!marker.exists());
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+        assert!(task_approve_mark(cwd.clone(), "t-1".into(), time).is_err());
+        assert!(!marker.exists());
+        assert!(task_approve_mark(cwd.clone(), "../x".into(), time).is_err());
+        assert!(task_approve_mark(cwd.clone(), "t-2".into(), time).is_err());
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        task_approve_mark(cwd.clone(), "t-1".into(), time).unwrap();
+        let text = read(&marker);
+        assert!(text.starts_with(&format!("approved: {time} ")) && text.trim_end().ends_with(" desktop"), "{text}");
+        let listed = listed_task(&project, "t-1");
+        assert_eq!(listed.approved, Some(time));
+        assert_eq!(listed.approved_at, Some(file_entry(&marker).unwrap().modified));
+        assert!(listed.approved_desktop);
+        // A marker of the phone has no third word.
+        write_file(&marker, &format!("approved: {time} 2026-11-21T00:00:00Z\n")).unwrap();
+        let phone = listed_task(&project, "t-1");
+        assert_eq!(phone.approved, Some(time));
+        assert!(phone.approved_at.is_some());
+        assert!(!phone.approved_desktop);
+        // The planner rewrote the plan: the marker goes, as for the phone.
+        write_file(&marker, &format!("approved: {} 2026-11-21T00:00:00Z desktop\n", time - 1)).unwrap();
+        let stale = listed_task(&project, "t-1");
+        assert_eq!((stale.approved, stale.approved_at, stale.approved_desktop), (None, None, false));
+        assert!(!marker.exists());
+        // The start uses it up.
+        task_approve_mark(cwd.clone(), "t-1".into(), time).unwrap();
+        let ok = |_: &Project, _: &[&str]| -> Result<String, String> { Ok("started".to_string()) };
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        assert!(!marker.exists());
+        clean(&project);
+    }
+
     #[test]
     fn apply_saves_the_tests_found_and_a_saved_list_stays() {
         let project = scratch("found-checks");
@@ -13291,6 +13375,8 @@ Blockers: none
             checked: None,
             checks_open: false,
             approved: None,
+            approved_at: None,
+            approved_desktop: false,
             kept: None,
             pictures: Vec::new(),
             damaged: Vec::new(),

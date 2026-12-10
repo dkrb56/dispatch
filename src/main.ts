@@ -165,7 +165,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
@@ -2474,6 +2474,10 @@ interface TaskInfo {
   runModels?: { plan: WorkChoice | null; work: WorkChoice | null } | null;
   /** The plan time of an approval from the phone that waits (ticket approve-or-reject-a-plan-from-the-phone). Null or absent without one. */
   approved?: number | null;
+  /** The time of the marker of that approval, the click (ticket work-run-starts-minutes-after-resume). An older host gives none. */
+  approvedAt?: number | null;
+  /** The marker came from a Dispatch window, not from the phone (ticket work-run-starts-minutes-after-resume). An older host gives none. */
+  approvedDesktop?: boolean;
   /** A reply that the worker script kept for a busy project (ticket keep-a-reply-that-the-worker-script). Null or absent without one. */
   kept?: KeptReply | null;
   /** The parts of the plan that follow its work run (ticket subtickets); empty for a part. Absent from an older host. */
@@ -3271,7 +3275,7 @@ async function refreshTasks(poll = false): Promise<void> {
  * (ticket one-work-run-race), and the work run then holds the others until it ends.
  */
 function approvePlans(): void {
-  adoptPhoneApprovals();
+  adoptApprovalMarks();
   adoptKeptReplies();
   for (const project of projectTasks.values()) {
     // Only the window that drives the project's host approves by itself (remote-shared-state).
@@ -3376,6 +3380,8 @@ function approvePlans(): void {
       queuedApprovals.delete(key);
       saveQueued();
       const where = phoneApprovals.delete(key) ? "on the phone" : "in Dispatch";
+      // The start uses the host marker up: the next read must not take its absence for a Cancel.
+      markedApprovals.delete(key);
       void leasedStart(task, () => taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name}, approved earlier by the user ${where}: the project is free now, and the work run started.`)).then((started) => {
         // A merge that the list did not show refused the start (ticket
         // approve-during-a-merge-is-refused-by-the), or a work folder (ticket
@@ -3386,6 +3392,7 @@ function approvePlans(): void {
         actionErrors.delete(task.name);
         queuedApprovals.set(key, planTime);
         queuedApprovalTimes.set(key, clickTime);
+        markApproval(task, planTime);
         saveQueued();
         renderChats();
       });
@@ -3419,37 +3426,49 @@ function approvePlans(): void {
   advanceActions();
 }
 
-/** The queued approvals by `queueKey` that came from the phone (ticket approve-or-reject-a-plan-from-the-phone). */
-const phoneApprovals = new Set<string>();
-/** The approvals of the phone that the user took back in this window, by `queueKey`, with their plan time: until the next read shows the marker gone. */
-const phoneCancelled = new Map<string, number>();
+/** The queued approvals by `queueKey` whose host marker came from the phone (ticket approve-or-reject-a-plan-from-the-phone). */
+let phoneApprovals = new Set<string>();
+/**
+ * The queued approvals by `queueKey` that a task read showed with a host marker, from the phone or from
+ * any window (ticket work-run-starts-minutes-after-resume): only these leave the queue when the marker goes.
+ */
+let markedApprovals = new Set<string>();
+/** The approvals with a host marker that the user took back in this window, by `queueKey`, with their plan time: until the next read shows the marker gone. */
+const cancelledMarks = new Map<string, number>();
 
 /**
- * Takes the approvals of the phone into the queue of the window (ticket
- * approve-or-reject-a-plan-from-the-phone): the host keeps a marker with the plan time, and the queue
- * starts the work run when the project is free, as for an approval of this window. An approval of
- * the phone whose marker went (Cancel approval on the phone) leaves the queue.
+ * Takes the waiting approvals of the host into the queue of the window (tickets
+ * approve-or-reject-a-plan-from-the-phone and work-run-starts-minutes-after-resume): the phone and each
+ * window write a marker with the plan time, and the window that drives the host starts the work run when
+ * the project is free, whichever window or phone took the click. An approval whose marker went (Cancel
+ * approval elsewhere) leaves the queue.
  */
-function adoptPhoneApprovals(): void {
-  let changed = false;
-  for (const project of projectTasks.values()) {
-    for (const task of projectTaskList(project)) {
+function adoptApprovalMarks(): void {
+  const queue = [...queuedApprovals].map(([key, planTime]) => ({ key, planTime, at: queuedApprovalTimes.get(key) ?? 0 }));
+  const tasks = [...projectTasks.values()].flatMap((project) =>
+    projectTaskList(project).map((task) => {
       const key = queueKey(task);
-      const time = task.info?.plan?.modified;
-      if (planReady(task) && time !== undefined && task.info?.approved === time && phoneCancelled.get(key) !== time) {
-        phoneApprovals.add(key);
-        if (!queuedApprovals.has(key)) {
-          queuedApprovals.set(key, time);
-          queuedApprovalTimes.set(key, Date.now());
-          changed = true;
-        }
-      } else if (phoneApprovals.has(key) && planReady(task)) {
-        phoneApprovals.delete(key);
-        changed = queuedApprovals.delete(key) || changed;
-      }
-    }
+      const approved = task.info?.approved ?? null;
+      return {
+        key,
+        ready: planReady(task),
+        planTime: task.info?.plan?.modified ?? null,
+        approved: approved !== null && cancelledMarks.get(key) === approved ? null : approved,
+        approvedAt: task.info?.approvedAt ?? null,
+        desktop: !!task.info?.approvedDesktop,
+      };
+    }),
+  );
+  const next = adoptMarks({ queue, tasks, seen: markedApprovals, phone: phoneApprovals, now: Date.now() });
+  markedApprovals = next.seen;
+  phoneApprovals = next.phone;
+  if (!next.changed) return;
+  queuedApprovals.clear();
+  for (const entry of next.queue) {
+    queuedApprovals.set(entry.key, entry.planTime);
+    queuedApprovalTimes.set(entry.key, entry.at);
   }
-  if (changed) saveQueued();
+  saveQueued();
 }
 
 /** The kept replies of the host that the user took back in this window, by `queueKey`, with their time: until the next read shows the file gone. */
@@ -3595,8 +3614,21 @@ function queueRefused(task: Task, started: boolean, written: number | null): voi
   queuedApprovals.delete(key);
   queuedApprovals.set(key, written);
   queuedApprovalTimes.set(key, Date.now());
+  markApproval(task, written);
   saveQueued();
   renderChats();
+}
+
+/**
+ * Writes the host marker of an approval that waits in the queue of this window (ticket
+ * work-run-starts-minutes-after-resume), so the window that drives the host starts it. `written` is the
+ * plan time with the decisions in. An older host has no such call: the approval then waits only in this
+ * window, as before, and the card shows no error.
+ */
+function markApproval(task: Task, written: number): void {
+  // A new approval of the plan ends the guard of an earlier Cancel in this window.
+  cancelledMarks.delete(queueKey(task));
+  call(taskHost(task), "task_approve_mark", { cwd: taskCwd(task), id: task.name, time: written }).catch((error) => console.warn("the host marker of the approval was not written", task.name, error));
 }
 
 /**
@@ -6445,6 +6477,7 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
     queuedApprovals.set(queueKey(task), written);
     queuedApprovalTimes.set(queueKey(task), Date.now());
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
+    markApproval(task, written);
     saveQueued();
     autoApproved.set(task.name, written);
     const why = merge !== null ? `Its work run starts when the merge of ${merge} ends.` : runner !== null ? `Its work run starts when the work run of ${runner} ends.` : approveWait(task).replace(/:\n[\s\S]*$/, ".") || "Its work run starts when a work folder is free.";
@@ -6464,6 +6497,7 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
   queuedApprovals.set(queueKey(task), written);
   queuedApprovalTimes.set(queueKey(task), Date.now());
   holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
+  markApproval(task, written);
   saveQueued();
   autoApproved.set(task.name, written);
   tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}.${checks} ${wait.replace(/:\n[\s\S]*$/, ".")} Dispatch starts its work run then; do not start it yourself.`);
@@ -6476,17 +6510,22 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
 
 /** Cancels an approval that waits for the project. The decisions stay written in the plan. */
 function cancelQueued(task: Task): void {
-  if (!queuedApprovals.delete(queueKey(task))) return;
+  const planTime = queuedApprovals.get(queueKey(task));
+  if (planTime === undefined || !queuedApprovals.delete(queueKey(task))) return;
   saveQueued();
   phoneApprovals.delete(queueKey(task));
-  // An approval of the phone has its marker on the host: it goes too, or the next poll queues it again.
-  if (task.info?.approved) {
-    phoneCancelled.set(queueKey(task), task.info.approved);
-    call(taskHost(task), "task_approve_cancel", { cwd: taskCwd(task), id: task.name }).catch((error) => {
-      actionErrors.set(task.name, String(error));
-      renderChats();
-    });
-  }
+  markedApprovals.delete(queueKey(task));
+  // An approval of the phone or of any window has its marker on the host: it goes too, or the next poll
+  // queues it again. A marker that this window wrote and no read showed yet goes as well (ticket
+  // work-run-starts-minutes-after-resume); a read that began before the removal must not queue it again.
+  cancelledMarks.set(queueKey(task), task.info?.approved ?? planTime);
+  const shown = !!task.info?.approved;
+  call(taskHost(task), "task_approve_cancel", { cwd: taskCwd(task), id: task.name }).catch((error) => {
+    // An older host without markers knows no such call: the approval was only in this window.
+    if (!shown) return console.warn("the host marker of the approval was not removed", task.name, error);
+    actionErrors.set(task.name, String(error));
+    renderChats();
+  });
   tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name}: the user took back the approval in Dispatch. The plan waits for Approve again.`);
   renderChats();
 }

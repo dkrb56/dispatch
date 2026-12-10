@@ -461,3 +461,71 @@ export function chooseNightMerge(facts: MergeFacts): string | null {
   }
   return null;
 }
+
+/** One approval in the queue of a window: `queueKey`, the plan time that it approved, and the time of the click. */
+export interface QueuedApproval {
+  key: string;
+  planTime: number;
+  at: number;
+}
+
+/** One listed task for the markers of approvals (ticket work-run-starts-minutes-after-resume). */
+export interface MarkTask {
+  key: string;
+  /** The plan waits for Approve (`planReady` of main.ts). */
+  ready: boolean;
+  planTime: number | null;
+  /** The plan time of the host marker of a waiting approval; null or absent without one. */
+  approved?: number | null;
+  /** The time of the marker, the click; absent from an older host. */
+  approvedAt?: number | null;
+  /** The marker came from a Dispatch window, not from the phone; absent from an older host. */
+  desktop?: boolean;
+}
+
+/** The facts of one task read of a window for the markers of approvals. */
+export interface MarkFacts {
+  /** The queue of the window, in its order. */
+  queue: readonly QueuedApproval[];
+  tasks: readonly MarkTask[];
+  /** The keys that an earlier read showed with a marker. */
+  seen: ReadonlySet<string>;
+  /** The keys whose marker came from the phone. */
+  phone: ReadonlySet<string>;
+  /** The click time of a marker from an older host, which gives none. */
+  now: number;
+}
+
+/**
+ * The queue of a window after a task read (ticket work-run-starts-minutes-after-resume). A waiting
+ * approval has a marker on the host, from the phone or from any Dispatch window, so the window that
+ * drives the host starts it whichever window took the click. A marker of the plan that waits joins the
+ * queue, new ones in the order of their clicks. A marker seen before that went while the plan still
+ * waits leaves the queue: the user took the approval back elsewhere. A queued approval that no read
+ * showed with a marker stays: its marker may not be written yet, or the host is older.
+ */
+export function adoptMarks(facts: MarkFacts): { queue: QueuedApproval[]; seen: Set<string>; phone: Set<string>; changed: boolean } {
+  const seen = new Set(facts.seen);
+  const phone = new Set(facts.phone);
+  const queue = [...facts.queue];
+  const added: QueuedApproval[] = [];
+  let changed = false;
+  for (const task of facts.tasks) {
+    if (task.ready && task.planTime !== null && task.approved === task.planTime) {
+      seen.add(task.key);
+      if (task.desktop) phone.delete(task.key);
+      else phone.add(task.key);
+      if (!queue.some((entry) => entry.key === task.key)) added.push({ key: task.key, planTime: task.planTime, at: task.approvedAt ?? facts.now });
+    } else if (task.ready && seen.has(task.key)) {
+      seen.delete(task.key);
+      phone.delete(task.key);
+      const at = queue.findIndex((entry) => entry.key === task.key);
+      if (at >= 0) {
+        queue.splice(at, 1);
+        changed = true;
+      }
+    }
+  }
+  added.sort((a, b) => a.at - b.at);
+  return { queue: [...queue, ...added], seen, phone, changed: changed || added.length > 0 };
+}

@@ -381,6 +381,12 @@ pub fn task_approve(cwd: String, id: String) -> Result<String, String> {
     pipeline::task_approve(cwd, id)
 }
 
+/// Writes the host marker of an approval that a Dispatch window queued (ticket work-run-starts-minutes-after-resume).
+#[tauri::command(async)]
+pub fn task_approve_mark(cwd: String, id: String, time: u64) -> Result<(), String> {
+    pipeline::task_approve_mark(cwd, id, time)
+}
+
 /// Takes back an approval of the phone that waits (ticket approve-or-reject-a-plan-from-the-phone).
 #[tauri::command(async)]
 pub fn task_approve_cancel(cwd: String, id: String) -> Result<(), String> {

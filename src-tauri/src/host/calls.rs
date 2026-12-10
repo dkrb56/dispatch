@@ -257,6 +257,7 @@ pub fn run(
         "task_approve" => json(pipeline::task_approve(a.req("cwd")?, a.req("id")?)?),
         "task_approve_queue" => json(pipeline::task_approve_queue(a.req("cwd")?, a.req("id")?, a.req("decisions")?, a.req("checks")?, a.opt("model")?, a.opt("effort")?)?),
         "task_approve_cancel" => json(pipeline::task_approve_cancel(a.req("cwd")?, a.req("id")?)?),
+        "task_approve_mark" => json(pipeline::task_approve_mark(a.req("cwd")?, a.req("id")?, a.req("time")?)?),
         "task_reply_cancel" => json(pipeline::task_reply_cancel(a.req("cwd")?, a.req("id")?)?),
         "report_pictures" => json(pictures::report_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
         "ticket_plan" => json(pipeline::ticket_plan(a.req("cwd")?, a.req("id")?)?),

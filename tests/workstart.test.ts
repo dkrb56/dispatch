@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
+import * as workstart from "../src/workstart.ts";
 import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -800,4 +801,76 @@ test("a start that prepares a work folder: the card text and no second start of 
   const base: StartFacts = { merging: null, runs: [], leased: null, queued: null, auto: true, night: true, plain: true, tasks: [starting] };
   assert.equal(chooseStart(base), null, "the starting task does not start again");
   assert.equal(chooseStart({ ...base, leased: NIGHT_PLAN, tasks: [candidate("other")] }), null, "another task waits for the end of the set-up");
+});
+
+// Ticket work-run-starts-minutes-after-resume: two windows share one host, and only the window that
+// drives the host starts work runs. An Approve while the project was paused queued the approval only in
+// the localStorage of the window of the click; after Resume the other window drove and had nothing to start.
+const MARK_KEY = `${PROJECT}\nt-approved-while-paused`;
+type Adopt = (input: { queue: { key: string; planTime: number; at: number }[]; tasks: { key: string; ready: boolean; planTime: number | null; approved?: number | null; approvedAt?: number | null; desktop?: boolean }[]; seen: ReadonlySet<string>; phone: ReadonlySet<string>; now: number }) => { queue: { key: string; planTime: number; at: number }[]; seen: Set<string>; phone: Set<string>; changed: boolean };
+/** Before this ticket every window took a marker into its queue as `adoptPhoneApprovals` did. */
+const adoptToday: Adopt = ({ queue, tasks, seen, phone, now }) => {
+  const next = [...queue];
+  for (const task of tasks) if (task.ready && task.planTime !== null && task.approved === task.planTime && !next.some((entry) => entry.key === task.key)) next.push({ key: task.key, planTime: task.planTime, at: now });
+  return { queue: next, seen: new Set(seen), phone: new Set(phone), changed: next.length !== queue.length };
+};
+const adopt: Adopt = (workstart as { adoptMarks?: Adopt }).adoptMarks ?? adoptToday;
+
+test("two windows: an approval queued in window A while paused starts in window B, the driver, at the first poll after Resume", () => {
+  // Window A: the click while paused writes the decisions, queues the approval, and calls the marker helper.
+  const approve = MAIN.slice(MAIN.indexOf("async function approveOrQueue("), MAIN.indexOf("/** Cancels an approval that waits for the project."));
+  const marked = /markApproval\(task, written\)/.test(approve);
+  const windowA = [{ key: MARK_KEY, planTime: 100, at: 5_000 }];
+  // The host: the task list that every window reads. The marker is there only when window A wrote it.
+  const host = [{ key: MARK_KEY, ready: true, planTime: 100, approved: marked ? 100 : null, approvedAt: marked ? 5_000 : null, desktop: marked }];
+  // Window B drives after Resume: its own queue is empty, so it has only what the host shows.
+  const windowB = adopt({ queue: [], tasks: host, seen: new Set(), phone: new Set(), now: 9_000 });
+  assert.equal(windowA.length, 1);
+  assert.deepEqual(
+    windowB.queue.map((entry) => entry.key),
+    [MARK_KEY],
+    "window B drives after Resume but has nothing to start: a desktop Approve writes no host marker, so the approval lives only in the localStorage of window A",
+  );
+  const facts: StartFacts = { merging: null, runs: [], leased: null, paused: false, queued: windowB.queue[0]?.key.slice(windowB.queue[0].key.lastIndexOf("\n") + 1) ?? null, auto: false, night: false, tasks: [candidate("t-approved-while-paused")] };
+  assert.deepEqual(chooseStart(facts), { task: "t-approved-while-paused", kind: "queued" }, "the first poll of window B after Resume starts the queued approval");
+  assert.equal(windowB.queue[0]?.at, 5_000, "window B keeps the click time of window A");
+  assert.equal(windowB.phone.has(MARK_KEY), false, "a desktop approval is no phone approval");
+});
+
+test("adoptMarks: new markers in click order, a seen marker that went drops, a just-queued approval stays", () => {
+  const k = (name: string) => `${PROJECT}\n${name}`;
+  const task = (name: string, approved: number | null, at: number | null, desktop?: boolean) => ({ key: k(name), ready: true, planTime: 100, approved, approvedAt: at, desktop });
+  const first = adopt({ queue: [{ key: k("local"), planTime: 100, at: 1 }], tasks: [task("local", null, null), task("late", 100, 30, true), task("early", 100, 20), task("old-host", 100, null)], seen: new Set(), phone: new Set(), now: 50 });
+  assert.deepEqual(first.queue, [{ key: k("local"), planTime: 100, at: 1 }, { key: k("early"), planTime: 100, at: 20 }, { key: k("late"), planTime: 100, at: 30 }, { key: k("old-host"), planTime: 100, at: 50 }]);
+  assert.equal(first.changed, true);
+  assert.deepEqual([...first.seen].sort(), [k("early"), k("late"), k("old-host")]);
+  // A marker without the word `desktop` came from the phone, also from an older host.
+  assert.deepEqual([...first.phone].sort(), [k("early"), k("old-host")]);
+  // The next read: "early" was cancelled in another window (its marker went while the plan is ready); "local"
+  // has no marker yet (the read began before the mark call ended) and stays; a plan that left planning keeps its entry.
+  const second = adopt({ queue: first.queue, tasks: [task("local", null, null), task("late", 100, 30, true), task("early", null, null), { ...task("old-host", null, null), ready: false }], seen: first.seen, phone: first.phone, now: 60 });
+  assert.deepEqual(second.queue.map((entry) => entry.key), [k("local"), k("late"), k("old-host")]);
+  assert.equal(second.seen.has(k("early")), false);
+  assert.equal(second.phone.has(k("early")), false);
+  assert.equal(second.changed, true);
+  // A marker of an older plan time is no approval of this plan.
+  const stale = adopt({ queue: [], tasks: [{ ...task("x", 99, 5), planTime: 100 }], seen: new Set(), phone: new Set(), now: 1 });
+  assert.deepEqual(stale.queue, []);
+  assert.equal(stale.changed, false);
+});
+
+test("main.ts: each queue path writes the host marker, and every window adopts every marker", () => {
+  const approve = MAIN.slice(MAIN.indexOf("async function approveOrQueue("), MAIN.indexOf("/** Cancels an approval that waits for the project."));
+  assert.equal(approve.match(/markApproval\(task, written\);/g)?.length, 2, "both queue paths of approveOrQueue");
+  const refused = MAIN.slice(MAIN.indexOf("function queueRefused("), MAIN.indexOf("function nextQueued("));
+  assert.match(refused, /markApproval\(task, written\);/);
+  const plans = MAIN.slice(MAIN.indexOf("function approvePlans(): void {"), MAIN.indexOf("function adoptApprovalMarks(): void {"));
+  assert.match(plans, /adoptApprovalMarks\(\);/);
+  assert.match(plans, /queuedApprovals\.set\(key, planTime\);[\s\S]{0,200}markApproval\(task, planTime\);/, "a refused queued start writes its marker again");
+  assert.match(plans, /markedApprovals\.delete\(key\);/, "the start uses the marker up");
+  const adoption = MAIN.slice(MAIN.indexOf("function adoptApprovalMarks(): void {"), MAIN.indexOf("function adoptApprovalMarks(): void {") + 2000);
+  assert.match(adoption, /adoptMarks\(/);
+  const mark = MAIN.slice(MAIN.indexOf("function markApproval("), MAIN.indexOf("function markApproval(") + 800);
+  assert.match(mark, /"task_approve_mark"/);
+  assert.match(mark, /console\.warn\(/);
 });
