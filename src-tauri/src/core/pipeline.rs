@@ -285,7 +285,7 @@ fn powershell_missing() -> Option<String> {
 /// `reports` is the reports folder with `/`, `script` the command of the worker script.
 fn measure_rule(reports: &str, script: &str) -> String {
     format!(
-        "- Measure before the plan is on in this project. Before it writes the plan, the plan run may run the commands of `{reports}/measure-commands.txt`, and only these, each with `{script} measure <ticket-id> <n>` (`pwsh` in place of `powershell` on macOS): `<n>` is the number of the command in that list (1 for the first; empty lines and lines that start with `#` do not count). The output goes to `{reports}/measure/<ticket-id>/<n>.log`; a command past its time limit ends with exit code 124. `{{measure}}` in a listed command stands for the folder `{reports}/measure/<ticket-id>`, where the plan run may write throw-away scripts. A failed or stopped command is a result, not an end. The plan then has the section Measured after TL;DR: each command, what it showed and what it means for the plan; a fault that did not reproduce is marked \"not reproduced\", and a stopped command \"stopped after N s\". The plan run runs no other command and writes only its plan and into its measure folder.
+        "- Measure before the plan is on in this project. Before it writes the plan, the plan run may run the commands of `{reports}/measure-commands.txt`, and only these, each with `{script} measure <ticket-id> <n>` (`pwsh` in place of `powershell` on macOS): `<n>` is the number of the command in that list (1 for the first; empty lines and lines that start with `#` do not count). Send each as its own Bash call, the script command alone: no loop, `;`, `&&`, `|`, `cd` or `echo`; the script prints the exit code. The output goes to `{reports}/measure/<ticket-id>/<n>.log`; a command past its time limit ends with exit code 124. `{{measure}}` in a listed command stands for the folder `{reports}/measure/<ticket-id>`, where the plan run may write throw-away scripts. A failed or stopped command is a result, not an end. The plan then has the section Measured after TL;DR: each command, what it showed and what it means for the plan; a fault that did not reproduce is marked \"not reproduced\", and a stopped command \"stopped after N s\". The plan run runs no other command and writes only its plan and into its measure folder.
 "
     )
 }
@@ -4767,7 +4767,7 @@ function Start-Plan([string]$Extra) {
   # The scratch folder of an earlier plan run of the ticket goes: its logs belong to that plan.
   $scratch = Join-Path $Reports "measure\$Id"
   if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
-  if (Measure-On) { $prompt += " Measure before the plan is on: first run the listed measuring commands as the section Background workers says, and write the section Measured." }
+  if (Measure-On) { $prompt += " Measure before the plan is on: first run the listed measuring commands as the section Background workers says, and write the section Measured. Run each listed command as its own Bash call, one call per command, nothing joined." }
   Set-State 'planning'
   $printed = Run-Claude (@($prompt, '--bg', '--name', (Run-Name 'plan')) + $flags)
   Save-Session 'plan' $printed
@@ -13434,9 +13434,13 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     const brief = /Read the brief (.+?)\\. Write/.exec(args[0])[1];
     const id = /Plan ticket (\\S+)\\./.exec(args[0])[1];
     const script = path.join(path.dirname(path.dirname(brief)), 'worker.ps1');
-    const run = require('child_process').spawnSync(process.platform === 'win32' ? 'powershell' : 'pwsh', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, 'measure', id, '1'], { encoding: 'utf8' });
-    fs.appendFileSync(__dirname + '/args.txt', JSON.stringify(['(planner)', 'measure', id, '1', String(run.status)]) + '\\n');
-    text = '# ' + id + ': plan\\n\\n## Measured\\n- Command 1 ended with exit code ' + run.status + '.\\n\\n' + run.stdout;
+    text = '# ' + id + ': plan\\n\\n## Measured\\n';
+    // One call per command, as the prompt says. FAKE_MEASURES: how many commands the list holds.
+    for (let n = 1; n <= Number(process.env.FAKE_MEASURES || 1); n++) {
+      const run = require('child_process').spawnSync(process.platform === 'win32' ? 'powershell' : 'pwsh', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, 'measure', id, String(n)], { encoding: 'utf8' });
+      fs.appendFileSync(__dirname + '/args.txt', JSON.stringify(['(planner)', 'measure', id, String(n), String(run.status)]) + '\\n');
+      text += '- Command ' + n + ' ended with exit code ' + run.status + '.\\n\\n' + run.stdout;
+    }
   }
   if (plan) fs.writeFileSync(plan[1], text);
   const report = /Write the report to (.+?[.]md)[.]/.exec(args[0]);
@@ -13586,6 +13590,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let tasks = project.reports_text();
         assert!(claude_on.contains(&format!("the commands of `{tasks}/measure-commands.txt`, and only these")), "{claude_on}");
         assert!(claude_on.contains("/worker.ps1 measure <ticket-id> <n>`") && claude_on.contains("the section Measured after TL;DR"), "{claude_on}");
+        assert!(claude_on.contains("Send each as its own Bash call"), "{claude_on}");
         assert!(claude_on.contains("\"not reproduced\""), "{claude_on}");
         // The choice of the user stays when the switch rewrites the file.
         write_worker_flags(&project, &choice("sonnet", "high"), &choice("opus", "xhigh"), "").unwrap();
@@ -13686,7 +13691,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(code, 0, "{out}");
         let calls = read(&fake.join("args.txt"));
         let start: Vec<String> = serde_json::from_str(calls.lines().rev().filter(|line| !line.starts_with("[\"agents\"")).nth(1).unwrap()).unwrap();
-        assert!(start[0].ends_with("Then end your turn. Measure before the plan is on: first run the listed measuring commands as the section Background workers says, and write the section Measured."), "{start:?}");
+        assert!(start[0].ends_with("Then end your turn. Measure before the plan is on: first run the listed measuring commands as the section Background workers says, and write the section Measured. Run each listed command as its own Bash call, one call per command, nothing joined."), "{start:?}");
         assert_eq!(last_call(&fake), ["(planner)", "measure", "t-1", "1", "0"]);
         let plan_text = read(&project.plans().join("t-1.md"));
         assert!(plan_text.contains("## Measured") && plan_text.contains("measured-one"), "{plan_text}");
@@ -13697,6 +13702,32 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(code, 0, "{out}");
         assert!(last_call(&fake)[0].ends_with("Edit nothing. Then end your turn."), "{:?}", last_call(&fake));
         assert_eq!(read(&project.plans().join("t-1.md")), "plan\n");
+        clean(&project);
+    }
+
+    #[test]
+    fn a_plan_run_measures_each_listed_command() {
+        let project = git_scratch("measure-each");
+        apply(&project, &[0]).unwrap();
+        set_measure(&project, true);
+        write_file(&project.measure_commands_file(), shell("cmd /c echo m1\ncmd /c echo m2\ncmd /c echo m3\n", "echo m1\necho m2\necho m3\n")).unwrap();
+        apply(&project, &[]).unwrap();
+        let rules = read(&project.instructions());
+        assert!(rules.contains("Send each as its own Bash call, the script command alone"), "{rules}");
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        let (code, out) = run_script_env(&project, &fake, "done", &["plan", "t-1"], &[("FAKE_MEASURES", "3")]);
+        assert_eq!(code, 0, "{out}");
+        let calls: Vec<Vec<String>> = read(&fake.join("args.txt")).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let start = calls.iter().find(|call| call[0].starts_with("Plan ticket t-1.")).unwrap();
+        assert!(start[0].ends_with("Run each listed command as its own Bash call, one call per command, nothing joined."), "{start:?}");
+        let measured: Vec<&Vec<String>> = calls.iter().filter(|call| call[0] == "(planner)").collect();
+        assert_eq!(measured.len(), 3, "{calls:?}");
+        for (n, call) in (1..=3).zip(measured) {
+            assert_eq!(call[1..], ["measure".to_string(), "t-1".to_string(), n.to_string(), "0".to_string()]);
+            let log = read(&project.measure_dir().join("t-1").join(format!("{n}.log")));
+            assert!(log.contains(&format!("m{n}")), "{log}");
+        }
         clean(&project);
     }
 
