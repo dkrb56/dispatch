@@ -856,6 +856,17 @@ test("an old ticket has the level Medium; each level has its label, its next lev
   assert.equal(goalHint("hard"), "Say the result, do not list steps.");
   assert.equal(goalHint("simple"), "Name the screen or the button.");
   assert.equal(goalHint("medium"), "Name the screen or the button.");
+  // The saved choices of Setup pipeline replace the built-in model and effort.
+  const saved = [
+    { level: "simple", model: "", effort: "" },
+    { level: "hard", model: "opus", effort: "xhigh" },
+  ];
+  assert.equal(levelLabel("hard", saved), "Hard (plan: Opus, effort xhigh)");
+  assert.equal(goalHint("hard", saved), "Name the screen or the button.");
+  assert.equal(levelLabel("simple", saved), "Simple (plan: the Workers bar choice)");
+  assert.equal(levelLabel("medium", saved), "Medium (plan: Opus, effort high)", "a level without a saved entry");
+  assert.equal(levelLabel("extreme", saved), "Medium (plan: Opus, effort high)", "an unknown level");
+  assert.equal(goalHint("medium", [{ level: "medium", model: "fable", effort: "high" }]), "Say the result, do not list steps.");
   assert.deepEqual(
     FIELDS.map((field) => field.label),
     ["Why", "Done when", "Do not change", "Context", "What I see", "What I expect"],
@@ -880,7 +891,7 @@ test("the message to triage has each filled field once, in order, and nothing fo
 test("the form keeps its draft outside, sends the level, the type and the fields, and the card has a level tag", () => {
   assert.match(MAIN, /const addTicketDrafts = new Map<string, TicketDraft>\(\);/);
   assert.match(MAIN, /"ticket_add", \{ text, kind: draft\.kind \|\| null, level: draft\.level, fields: filled \? fields : null, column: addTicketColumn \}/);
-  assert.match(MAIN, /goalHint\(draft\.level\)/);
+  assert.match(MAIN, /goalHint\(draft\.level, choices\)/);
   assert.match(MAIN, /labelled\("Plan level", level, "ticket-add-level"\)/);
   assert.match(MAIN, /ticket-level level-\$\{level\}/);
   assert.match(MAIN, /updateTicket\(project, ticket\.id, \{ level: nextLevel\(level\) \}\)/);
@@ -891,7 +902,7 @@ test("the form keeps its draft outside, sends the level, the type and the fields
   const choiceAt = continueBody.indexOf('"task_run_choice", { cwd: taskCwd(task), id: task.name, run,');
   assert.ok(choiceAt > 0 && choiceAt < continueBody.indexOf("replyOrQueue("), "task_run_choice comes before replyOrQueue");
   assert.match(CSS, /\.ticket-new \.ticket-options/);
-  assert.ok(HTML.includes("<b>Level.</b> Each ticket has a level for its plan: Simple (Opus, effort medium), Medium (Opus, effort high) or Hard (Fable, effort high)."));
+  assert.ok(HTML.includes("<b>Level.</b> Each ticket has a level for its plan: Simple (Opus, effort medium), Medium (Opus, effort high) or Hard (Fable, effort high). These are the built-in values; change them for a project in Setup pipeline &rsaquo; Plans and work runs &rsaquo; \"Plan model of each ticket level\"."));
   assert.ok(HTML.includes("<b>Work run.</b> The Plan ready card shows the model and the effort that the plan advises for the work run"));
   assert.ok(read("../README.md").includes("Each ticket has a level for its plan run: Simple (Opus, effort medium)"));
 });

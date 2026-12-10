@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, LEVELS, levelLabel, levelOf, nextLevel, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -10620,19 +10620,20 @@ function addTicketForm(draft: TicketDraft, edit: TicketEdit | null = null): HTML
     }
   });
   const goalField = labelled("Goal", goal, "ticket-add-goal", "ticket-add-field ticket-add-goal");
-  const hint = mapElement("div", "ticket-add-hint", goalHint(draft.level));
+  const choices = addTicketRef ? setupLevels.get(refKey(addTicketRef)) : undefined;
+  const hint = mapElement("div", "ticket-add-hint", goalHint(draft.level, choices));
   goalField.append(hint);
   const level = mapElement("select");
   level.title = "The plan level: the model and the effort of the plan run of the ticket. The work run takes its own model at Approve.";
   for (const one of LEVELS) {
-    const option = mapElement("option", "", levelLabel(one.level));
+    const option = mapElement("option", "", levelLabel(one.level, choices));
     option.value = one.level;
     level.append(option);
   }
   level.value = draft.level;
   level.addEventListener("change", () => {
     draft.level = level.value;
-    hint.textContent = goalHint(draft.level);
+    hint.textContent = goalHint(draft.level, choices);
   });
   const kind = mapElement("select");
   kind.title = "The type of the ticket. Auto guesses it from the words. Fix also shows What I see and What I expect.";
@@ -10846,7 +10847,7 @@ function renderTicketDetails(): void {
   const column = COLUMNS.find((one) => one.status === where)?.name ?? ticket.status;
   const meta = mapElement("div", "ticket-details-meta");
   const end = mapElement("span", endFailed(ticket) ? "failed" : "", endWord(ticket) ? `${column} · ${endWord(ticket)}` : column);
-  meta.append(mapElement("span", "", ticket.id), mapElement("span", "", typeName(ticket.type)), mapElement("span", "", levelLabel(levelOf(ticket))), end);
+  meta.append(mapElement("span", "", ticket.id), mapElement("span", "", typeName(ticket.type)), mapElement("span", "", levelLabel(levelOf(ticket), setupLevels.get(key))), end);
   body.push(meta, mapElement("div", "ticket-details-meta", `Created ${chatTime(ticket.created)} · Last change ${chatTime(ticket.updated)}`));
   const place = partPlace(ticket, tickets);
   if (place) {
@@ -12389,7 +12390,8 @@ function newTicketForm(project: string, part: PartForm): HTMLElement {
   box.placeholder = "The goal of the part. Enter saves it in Backlog; it starts in its turn of the chain. Shift+Enter makes a new line.";
   box.setAttribute("aria-label", "Goal");
   box.addEventListener("input", () => (draft.text = box.value));
-  const hint = mapElement("div", "ticket-hint", goalHint(draft.level));
+  const choices = setupLevels.get(project);
+  const hint = mapElement("div", "ticket-hint", goalHint(draft.level, choices));
   const add = mapElement("button", "", "Add");
   const cancel = mapElement("button", "", "Cancel");
   const close = () => {
@@ -12428,7 +12430,7 @@ function newTicketForm(project: string, part: PartForm): HTMLElement {
   level.title = "The plan level: the model and the effort of the plan run of the ticket. The work run takes its own model at Approve.";
   level.setAttribute("aria-label", "Plan level");
   for (const one of LEVELS) {
-    const option = mapElement("option", "", levelLabel(one.level));
+    const option = mapElement("option", "", levelLabel(one.level, choices));
     option.value = one.level;
     level.append(option);
   }
@@ -12585,7 +12587,7 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
     title.type = "button";
     // A closed ticket opens its details; every other ticket renames (user decisions 2 and 3).
     const closed = ticket.status === "done" || ticket.status === "canceled";
-    title.title = `${ticket.title}\n${ticket.id}\nPlan level: ${levelLabel(levelOf(ticket))}\n\n${ticket.summary}\n\n${closed ? "Click for the details." : "Click to rename."}`;
+    title.title = `${ticket.title}\n${ticket.id}\nPlan level: ${levelLabel(levelOf(ticket), setupLevels.get(project))}\n\n${ticket.summary}\n\n${closed ? "Click for the details." : "Click to rename."}`;
     title.addEventListener("click", closed ? () => openTicketDetails(project, ticket) : rename);
     top.append(title);
   }
@@ -12599,7 +12601,8 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   const level = levelOf(ticket);
   const waiting = (ticket.status === "new" && !inFlight) || ticket.status === "backlog";
   const levelTag = mapElement(waiting ? "button" : "span", `ticket-level level-${level}`, LEVELS.find((one) => one.level === level)?.name ?? "Medium");
-  levelTag.title = waiting ? `The plan level: ${levelLabel(level)}. Click for the next level.` : `The plan level: ${levelLabel(level)}.`;
+  const label = levelLabel(level, setupLevels.get(project));
+  levelTag.title = waiting ? `The plan level: ${label}. Click for the next level.` : `The plan level: ${label}.`;
   if (levelTag instanceof HTMLButtonElement) {
     levelTag.type = "button";
     levelTag.addEventListener("click", () => void updateTicket(project, ticket.id, { level: nextLevel(level) }));
@@ -13200,6 +13203,8 @@ reducedMotion.addEventListener("change", () => renderChats());
  * and the time of the check, by project key. A project without an entry has no mark.
  */
 const setupStates = new Map<string, { stamp: string; checkedAt: number }>();
+/** The saved plan model and effort of each ticket level, by project key; no entry means the built-in values. */
+const setupLevels = new Map<string, LevelChoice[]>();
 /** The stamp that the user saw with a click on Setup, by project key: in memory for one run. */
 const setupSeen = new Map<string, string>();
 /** The workers that were blocked at the last call, and how often each one became blocked. */
@@ -16473,12 +16478,19 @@ async function refreshSetupStates(roots: Iterable<ProjectRef>): Promise<void> {
     return !setupChecking.has(key) && setupDue(setupStates.get(key)?.checkedAt, now);
   });
   if (due.length === 0) return;
+  let levelsChanged = false;
   await Promise.all(
     due.map(async (ref) => {
       const key = refKey(ref);
       setupChecking.add(key);
       try {
-        setupStates.set(key, { stamp: setupStamp(await setupTodo(ref.host, ref.root)), checkedAt: Date.now() });
+        const { steps, planLevels } = await setupTodo(ref.host, ref.root);
+        setupStates.set(key, { stamp: setupStamp(steps), checkedAt: Date.now() });
+        if (JSON.stringify(planLevels) !== JSON.stringify(setupLevels.get(key))) {
+          if (planLevels) setupLevels.set(key, planLevels);
+          else setupLevels.delete(key);
+          levelsChanged = true;
+        }
       } catch {
         setupStates.delete(key);
       } finally {
@@ -16487,6 +16499,7 @@ async function refreshSetupStates(roots: Iterable<ProjectRef>): Promise<void> {
     }),
   );
   showSetupButtons();
+  if (levelsChanged) renderTickets();
 }
 
 /** The last task reply of each project, as text: the poll draws only when one changed (ticket dispatch-lags). */

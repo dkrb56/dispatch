@@ -76,8 +76,18 @@ export function levelOf(ticket: Pick<Ticket, "level">): string {
   return LEVELS.some((one) => one.level === level) ? level : "medium";
 }
 
-function levelEntry(level: string) {
-  return LEVELS.find((one) => one.level === level) ?? LEVELS[1];
+/** The saved plan choice of one level in a project; an empty value means the plan choice of the Workers bar. */
+export interface LevelChoice {
+  level: string;
+  model: string;
+  effort: string;
+}
+
+/** The level with the saved model and effort of the project, else with the built-in ones. */
+function levelEntry(level: string, choices?: readonly LevelChoice[]) {
+  const entry = LEVELS.find((one) => one.level === level) ?? LEVELS[1];
+  const saved = choices?.find((one) => one.level === entry.level);
+  return saved ? { ...entry, model: saved.model, effort: saved.effort } : entry;
 }
 
 function capital(word: string): string {
@@ -85,9 +95,11 @@ function capital(word: string): string {
 }
 
 /** The label of a level with its model and effort, for example `Medium (plan: Opus, effort high)`. */
-export function levelLabel(level: string): string {
-  const entry = levelEntry(level);
-  return `${entry.name} (plan: ${capital(entry.model)}, effort ${entry.effort})`;
+export function levelLabel(level: string, choices?: readonly LevelChoice[]): string {
+  const entry = levelEntry(level, choices);
+  // A full model name such as `claude-opus-5-5` stays as it is.
+  const model = entry.model === "" ? "the Workers bar choice" : entry.model.includes("-") ? entry.model : capital(entry.model);
+  return `${entry.name} (plan: ${model}${entry.effort === "" ? "" : `, effort ${entry.effort}`})`;
 }
 
 /** The level after this one on a click of the level tag: Simple, Medium, Hard, then Simple again. */
@@ -97,8 +109,8 @@ export function nextLevel(level: string): string {
 }
 
 /** The hint at the Goal box: it follows the model of the level. */
-export function goalHint(level: string): string {
-  return levelEntry(level).model === "fable" ? "Say the result, do not list steps." : "Name the screen or the button.";
+export function goalHint(level: string, choices?: readonly LevelChoice[]): string {
+  return levelEntry(level, choices).model.includes("fable") ? "Say the result, do not list steps." : "Name the screen or the button.";
 }
 
 /** The optional fields of the form in the order of the user; `fix`: only on a ticket of the type fix. */

@@ -682,9 +682,10 @@ export async function setupNeeded(host: HostId, root: string): Promise<boolean> 
 }
 
 /** The steps of the setup of a project with their state, for the mark of its Setup button (ticket setup-attention). It changes no file. */
-export async function setupTodo(host: HostId, root: string): Promise<{ title: string; done: boolean }[]> {
+export async function setupTodo(host: HostId, root: string): Promise<{ steps: { title: string; done: boolean }[]; planLevels?: PlanLevel[] }> {
   const plan = await call<Plan>(host, "pipeline_plan", { cwd: root, rules: [] });
-  return plan.steps.map((step) => ({ title: step.title, done: step.done }));
+  // An older host sends no plan levels.
+  return { steps: plan.steps.map((step) => ({ title: step.title, done: step.done })), planLevels: plan.planLevels };
 }
 
 /**
