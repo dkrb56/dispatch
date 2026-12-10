@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.11 (2026-12-10)
+- A task notification and an agent hand-back are no prompt of the user, so the gap before them is work time and no wait.
+- The rule line and the plan prompt tell a plan run to send each measure command as its own Bash call, nothing joined; a test measures three commands.
+- A queued desktop approval writes the host marker, so the window that drives the host starts it at the next poll after Resume.
+- An In progress ticket without a task (no brief, state or plan file) can be deleted and dragged.
+
 ## 0.2.10 (2026-12-09)
 - A report that needs a decision and asks no question gets a card with Continue and Stop, a status text on desktop and phone, and a Help line.
 - A plan can name the lines that its work run reads first; the plan prompt gives the form.
