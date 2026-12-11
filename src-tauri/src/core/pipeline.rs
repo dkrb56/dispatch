@@ -9141,9 +9141,9 @@ fn running_worker_override() -> &'static std::sync::Mutex<std::collections::Hash
 /// report, and the merge of the work folder takes the card files of the base.
 /// The branch file and the text of `merge/<ticket>.aborted` come through the look of the task read
 /// (ticket the-task-list-reads-only-the-task-files).
-fn task_branch(project: &Project, look: &mut TaskLook, ticket: &str, current: &str, check_merged: bool) -> Option<(BranchInfo, bool)> {
+fn task_branch(project: &Project, look: &mut TaskLook, names: Option<&std::collections::HashSet<String>>, ticket: &str, current: &str, check_merged: bool) -> Option<(BranchInfo, bool)> {
     let mut info = look.text(&project.branch_file(ticket)).and_then(|text| branch_info_of(&text))?;
-    info.exists = info.merge.is_empty() && branch_hash(project, &info.name).is_some();
+    info.exists = info.merge.is_empty() && branch_exists(project, names, &info.name);
     info.checked_out = current == info.name;
     if info.merge.is_empty() {
         info.aborted = look.text(&project.merge_dir().join(format!("{ticket}.aborted"))).as_deref().unwrap_or_default().trim().to_string();
@@ -9254,6 +9254,26 @@ fn branch_hash(project: &Project, name: &str) -> Option<String> {
     match project.repo() {
         Some(repo) if repo.refs_readable() => repo.ref_hash(&full),
         _ => git(&project.root, &["rev-parse", "--verify", "--quiet", &full]).map(|text| text.trim().to_string()).filter(|text| !text.is_empty()),
+    }
+}
+
+/// The task branches (`task/<ticket>`) of a project from one list of the files of git, for one task
+/// read (ticket one-list-of-the-task-branches-for-each). None without a readable repo (reftable) and
+/// with the test switch that turns the kept results off: each branch is then asked alone.
+fn task_branch_names(project: &Project) -> Option<std::collections::HashSet<String>> {
+    #[cfg(test)]
+    if tests::kept_off() {
+        return None;
+    }
+    project.repo().and_then(|repo| gitfiles::branch_names(repo, "task"))
+}
+
+/// Whether a local branch exists. A task branch that is not on the list of the read does not exist;
+/// a name of the list, or any name without a list, is confirmed with `branch_hash`.
+fn branch_exists(project: &Project, names: Option<&std::collections::HashSet<String>>, name: &str) -> bool {
+    match names {
+        Some(names) if name.starts_with("task/") && !names.contains(name) => false,
+        _ => branch_hash(project, name).is_some(),
     }
 }
 
@@ -10208,12 +10228,15 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     let merging = project.merging();
     // A task that lost its branch file gets it again from its branch (ticket
     // local-only-deletes-task-files, user decision 2); the file then counts below.
+    // One list of the task branches for the whole read (ticket one-list-of-the-task-branches-for-each).
+    let names = if project.in_git { task_branch_names(project) } else { None };
     if project.in_git {
-        restore_branch_files(project, &mut look, &tasks);
+        restore_branch_files(project, &mut look, names.as_ref(), &tasks);
     }
     if project.in_git && (options.task_branches || tasks.iter().any(|task| look.is_file(&project.branch_file(&task.name)))) {
         let current = if merging.is_none() { current_branch(&project).unwrap_or_default() } else { String::new() };
         for task in tasks.iter_mut() {
+            part_mark!(if tests::kept_finished(&project.root, &task.name) { "branches finished" } else { "branches" });
             // Only a branch whose card shows Merge is checked for an outside merge (ticket
             // merged-outside): a report that waits for nobody, or a stopped task. A worker that asked
             // a question before its first commit has a branch that the base holds, and its reply
@@ -10221,7 +10244,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             let header = task.header.as_ref();
             let waits = header.is_some_and(|header| matches!(header.needs.as_str(), "decision" | "permission" | "merge") || header.state == "needs-decision");
             let check = merging.is_none() && ((task.report.is_some() && !waits) || task.state == "stopped");
-            if let Some((branch, changed)) = task_branch(project, &mut look, &task.name, &current, check) {
+            if let Some((branch, changed)) = task_branch(project, &mut look, names.as_ref(), &task.name, &current, check) {
                 task.branch = Some(branch);
                 moved |= changed;
                 // A switch of the checkout or a report from a branch changed task files: the rest of
@@ -10296,7 +10319,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
 /// checkout or a sync could delete the file, and the Merge card needs it. The base is the branch of
 /// the oldest reflog entry `branch: Created from <base>` when that branch exists; else the current
 /// branch when it is no task branch; else no file. No git start while no task lost its file.
-fn restore_branch_files(project: &Project, look: &mut TaskLook, tasks: &[TaskInfo]) {
+fn restore_branch_files(project: &Project, look: &mut TaskLook, names: Option<&std::collections::HashSet<String>>, tasks: &[TaskInfo]) {
     let missing: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).filter(|name| !look.is_file(&project.branch_file(name))).collect();
     if missing.is_empty() {
         return;
@@ -10304,10 +10327,11 @@ fn restore_branch_files(project: &Project, look: &mut TaskLook, tasks: &[TaskInf
     let Some(current) = current_branch(project) else { return };
     // Whether the branch exists comes from the files of git, in place of one `for-each-ref` per read
     // (ticket dispatch-starts-the-git-program-for-each).
+    // The task branch comes from the one list of the read; the base is asked alone.
     let exists = |name: &str| branch_hash(project, name).is_some();
     for name in missing {
         let branch = format!("task/{name}");
-        if !exists(&branch) {
+        if !branch_exists(project, names, &branch) {
             continue;
         }
         if git(&project.root, &["merge-base", "--is-ancestor", &branch, &current]).is_some() {
@@ -23114,6 +23138,48 @@ process.exit(result.status === null ? 1 : result.status);
         fs::remove_file(project.branch_file("t-1")).unwrap();
         let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
         assert!(list.tasks.iter().find(|task| task.name == "t-1").is_some_and(|task| task.branch.is_none()));
+        clean(&project);
+    }
+
+    #[test]
+    fn a_lost_branch_file_comes_back_from_the_one_list() {
+        // Ticket one-list-of-the-task-branches-for-each: the repair takes the task branches from one
+        // list of the loose refs and of `packed-refs`.
+        let (project, fake, base) = branch_project("lost-branch-list");
+        plan_and_approve(&project, &fake, "t-1");
+        write_report(&project, "t-1");
+        write_file(&project.briefs().join("t-2.md"), "# t-2: a scratch task\n").unwrap();
+        write_file(&project.reports.join("fake-name.txt"), "t-2").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["plan", "t-2"]);
+        assert_eq!(code, 0, "{out}");
+        // The plan run names the branch before it exists: t-2 then has neither a file nor a branch.
+        let _ = fs::remove_file(project.branch_file("t-2"));
+        assert!(!listed_branch(&project, "t-1").checked_out);
+        let names = task_branch_names(&project).expect("the refs are plain files");
+        assert!(names.contains("task/t-1") && !names.contains("task/t-2"), "{names:?}");
+        // A loose ref.
+        fs::remove_file(project.branch_file("t-1")).unwrap();
+        let branch = listed_branch(&project, "t-1");
+        assert!(branch.exists && branch.merge.is_empty(), "{branch:?}");
+        assert_eq!(read(&project.branch_file("t-1")), format!("branch: task/t-1\nbase: {base}\n"));
+        // The same branch in `packed-refs` only.
+        assert!(git(&project.root, &["pack-refs", "--all"]).is_some());
+        assert!(!project.repo().unwrap().common_dir.join("refs").join("heads").join("task").join("t-1").exists());
+        assert!(task_branch_names(&project).is_some_and(|names| names.contains("task/t-1")));
+        fs::remove_file(project.branch_file("t-1")).unwrap();
+        let branch = listed_branch(&project, "t-1");
+        assert!(branch.exists && branch.merge.is_empty(), "{branch:?}");
+        assert_eq!(read(&project.branch_file("t-1")), format!("branch: task/t-1\nbase: {base}\n"));
+        // A task without a branch gets no branch file.
+        assert!(!project.branch_file("t-2").exists());
+        // A merged branch gets no branch file.
+        let merged = task_merge(project.root.to_string_lossy().into_owned(), "t-1".to_string());
+        assert!(merged.is_ok(), "{merged:?}");
+        fs::remove_file(project.branch_file("t-1")).unwrap();
+        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+        assert!(list.tasks.iter().find(|task| task.name == "t-1").is_some_and(|task| task.branch.is_none()));
+        assert!(list.tasks.iter().find(|task| task.name == "t-2").is_some_and(|task| task.branch.is_none()));
+        assert!(!project.branch_file("t-1").exists() && !project.branch_file("t-2").exists());
         clean(&project);
     }
 

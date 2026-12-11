@@ -514,6 +514,38 @@ pub(crate) fn tag_refs(repo: &Repo) -> Option<Vec<(String, String)>> {
     Some(refs)
 }
 
+/// The short names (`<folder>/<name>`) of the local branches below `refs/heads/<folder>`, from the
+/// files of git: each loose file of that folder tree and each line of `packed-refs` with that prefix
+/// (ticket one-list-of-the-task-branches-for-each). A name of the list can be a deleted branch of
+/// `packed-refs` only in theory: the caller confirms each name. None when the refs are not plain
+/// files (reftable).
+pub(crate) fn branch_names(repo: &Repo, folder: &str) -> Option<std::collections::HashSet<String>> {
+    if !repo.refs_readable() {
+        return None;
+    }
+    let mut names = std::collections::HashSet::new();
+    let mut folders = vec![(repo.common_dir.join("refs").join("heads").join(folder), folder.to_string())];
+    while let Some((path, prefix)) = folders.pop() {
+        for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+            let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push((entry.path(), name));
+            } else if !name.ends_with(".lock") {
+                names.insert(name);
+            }
+        }
+    }
+    let prefix = format!("refs/heads/{folder}/");
+    let packed = fs::read_to_string(repo.common_dir.join("packed-refs")).unwrap_or_default();
+    for line in packed.lines().filter(|line| !line.starts_with('#') && !line.starts_with('^')) {
+        let Some((hash, name)) = line.trim_end().split_once(' ') else { continue };
+        if name.starts_with(&prefix) && is_hash(hash) {
+            names.insert(name["refs/heads/".len()..].to_string());
+        }
+    }
+    Some(names)
+}
+
 /// The output of `git for-each-ref --format=%(refname:short) %(creatordate:unix) refs/tags`, kept
 /// per common folder while `tag_refs` gives the same list (user decision 2 of ticket
 /// the-side-panel-and-the-token-events-read): the time of a tag is fixed by its object, so the same
