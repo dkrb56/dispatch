@@ -2,6 +2,9 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.13 (2026-12-11)
+- Plan now on a Scheduled or Backlog card and a drop on Planning start the plan of that ticket, also with Run queue off.
+
 ## 0.2.12 (2026-12-11)
 - Setup pipeline sets the plan model and effort of each ticket level; a ticket that starts its plan by itself uses them (plan-levels.txt).
 - Run queue off holds only New tickets; approved plans, answers, night mode, merges and actions go on.
