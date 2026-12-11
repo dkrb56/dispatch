@@ -5,7 +5,8 @@
 pub mod core;
 mod commands;
 
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
@@ -166,6 +167,9 @@ pub fn run() {
                 Arc::new(WindowSink(app.handle().clone())),
             );
             app.manage(core);
+            if let Ok(dir) = app.state::<Core>().app_data_dir() {
+                open_app_log(&dir, &app.package_info().version.to_string());
+            }
             // A host that the update stopped starts again with the new version.
             if let Err(error) = core::hostrun::resume_after_update(&app.state::<Core>()) {
                 eprintln!("the host did not start again after the update: {error}");
@@ -174,9 +178,53 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. } => {
+                set_end_cause("the user: window closed", false);
+            }
+            tauri::RunEvent::ExitRequested { code, .. } => match code {
+                Some(tauri::RESTART_EXIT_CODE) => set_end_cause("a restart", true),
+                Some(code) => set_end_cause(&format!("exit code {code}"), true),
+                None => set_end_cause("the last window closed", false),
+            },
+            tauri::RunEvent::Exit => {
+                // The end line comes first: the terminals can take up to `CLOSE_WAIT` to end, and a
+                // kill in that time must not lose it.
+                if let Ok(dir) = app.state::<Core>().app_data_dir() {
+                    let cause = END_CAUSE.lock().ok().and_then(|cause| cause.clone()).unwrap_or_else(|| "the app".into());
+                    let _ = core::endlog::append(&dir, core::endlog::APP_LOG, &core::endlog::end_line(core::endlog::now(), &cause));
+                }
                 core::pty::close_terminals(&app.state::<Core>());
             }
+            _ => {}
         });
+}
+
+/// The cause of the end of the window, from the close events before `RunEvent::Exit`.
+static END_CAUSE: Mutex<Option<String>> = Mutex::new(None);
+
+/// Keeps `cause` for the end line. A weak cause does not replace a cause that is already known.
+fn set_end_cause(cause: &str, strong: bool) {
+    if let Ok(mut known) = END_CAUSE.lock() {
+        if strong || known.is_none() {
+            *known = Some(cause.to_string());
+        }
+    }
+}
+
+/// Opens `app.log` of the data folder for this start (the verdict of the run before, then the start
+/// line with the version and the process id), writes `app.alive` each minute and writes a panic
+/// line into `app.log`.
+fn open_app_log(dir: &Path, version: &str) {
+    let window_runs = |pid: u32| {
+        core::hostrun::processes()
+            .get(&pid)
+            .is_some_and(|(_, name)| matches!(name.to_ascii_lowercase().as_str(), "dispatch.exe" | "dispatch"))
+    };
+    let start = core::endlog::window_start(version, std::process::id());
+    if let Err(error) = core::endlog::open(dir, core::endlog::APP_LOG, core::endlog::APP_ALIVE, &start, Some(version), &window_runs) {
+        eprintln!("no app log: {error}");
+    }
+    core::endlog::start_alive(dir.to_path_buf(), core::endlog::APP_ALIVE);
+    core::endlog::set_panic_hook(Some(dir.join(core::endlog::APP_LOG)));
 }

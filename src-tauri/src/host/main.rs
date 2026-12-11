@@ -19,7 +19,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dispatch_lib::core::{hostrun, pty, Core, EventSink};
+use dispatch_lib::core::{endlog, hostrun, pty, Core, EventSink};
 
 use clients::Clients;
 use server::Host;
@@ -110,12 +110,15 @@ fn computer_name() -> String {
         .unwrap_or_default()
 }
 
+/// Ends the host with an error. Stderr goes to `host.log` when the window started the host.
 fn fail(text: &str) -> ! {
     eprintln!("dispatch-host: {text}");
+    eprintln!("{}", endlog::end_line(endlog::now(), &format!("an error: {text}")));
     std::process::exit(1)
 }
 
 fn main() {
+    endlog::set_panic_hook(None);
     let flags = parse_flags(std::env::args().skip(1)).unwrap_or_else(|e| fail(&format!("{e}\nusage: {USAGE}")));
     if flags.address.is_some_and(|address| address.is_unspecified()) {
         fail("the host never listens on all addresses (0.0.0.0 or ::); name the Tailscale address of this computer");
@@ -138,6 +141,7 @@ fn main() {
     }
     let key = pairing_key(&data_dir).unwrap_or_else(|e| fail(&e));
     hostrun::ensure_phone_key(&data_dir).unwrap_or_else(|e| fail(&e));
+    endlog::start_alive(data_dir.clone(), endlog::HOST_ALIVE);
 
     // The window on this computer needs only 127.0.0.1, so the host listens there at once. When
     // Tailscale has no address yet (a sign-in start), a thread asks again and adds it later.
@@ -157,6 +161,7 @@ fn main() {
     let at_stop = core.clone();
     let dir_at_stop = data_dir.clone();
     ctrlc::set_handler(move || {
+        eprintln!("{}", endlog::end_line(endlog::now(), "Ctrl+C"));
         println!("stopping: the terminals end");
         hostrun::remove_host_file(&dir_at_stop);
         pty::close_terminals(&at_stop);

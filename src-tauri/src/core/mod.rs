@@ -9,6 +9,7 @@ pub mod actions;
 pub mod builds;
 pub mod chats;
 pub mod context;
+pub mod endlog;
 pub mod flow;
 pub mod gitfiles;
 pub mod hostrun;

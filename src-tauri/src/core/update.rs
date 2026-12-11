@@ -177,7 +177,14 @@ pub fn update_install(core: &Core) -> Result<String, String> {
     hostrun::stop_for_update(core)?;
     // One step, no questions (Tauri's NSIS installer): `/P` shows only the progress bar and closes
     // the running app itself, `/UPDATE` skips the page that offers to uninstall the old version
-    // first, `/R` starts the new version when it is done.
+    // first, `/R` starts the new version when it is done. The installer ends the app, so the app
+    // log gets the cause now.
+    #[cfg(windows)]
+    if let Ok(dir) = core.app_data_dir() {
+        use crate::core::endlog;
+        let version = release.tag_name.trim_start_matches('v');
+        let _ = endlog::append(&dir, endlog::APP_LOG, &endlog::update_line(endlog::now(), version));
+    }
     #[cfg(windows)]
     let child = Command::new(&file).args(INSTALLER_ARGS).spawn().map_err(err)?;
     // The Finder mounts the disk image and shows it; nothing installs without the user.

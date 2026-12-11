@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::core::info::{self, NoWindow};
-use crate::core::{err, phonepin, tickets, Core};
+use crate::core::endlog;
+use crate::core::{err, phonepin, Core};
 
 /// The default port of the host (the same as in `host/main.rs`).
 pub const DEFAULT_PORT: u16 = 7470;
@@ -25,8 +25,6 @@ const KEY_FILE: &str = "host-key.txt";
 /// The key of the phone page: it opens only the phone calls of the host (`host/phone.rs`).
 pub const PHONE_KEY_FILE: &str = "phone-key.txt";
 const LOG_FILE: &str = "host.log";
-/// Above this size the host log starts new at the next start; else each start appends.
-const LOG_MAX: u64 = 256 * 1024;
 /// Written by the update when it stopped a host; the next start of the app starts it again.
 const AFTER_UPDATE: &str = "host-after-update";
 /// How long a start waits for the host to listen.
@@ -100,7 +98,7 @@ fn is_host_name(name: &str) -> bool {
 
 /// Each process id with its parent id and its program name.
 #[cfg(windows)]
-fn processes() -> HashMap<u32, (u32, String)> {
+pub(crate) fn processes() -> HashMap<u32, (u32, String)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -128,7 +126,7 @@ fn processes() -> HashMap<u32, (u32, String)> {
 
 /// Each process id with its parent id and its program name, from `ps`.
 #[cfg(not(windows))]
-fn processes() -> HashMap<u32, (u32, String)> {
+pub(crate) fn processes() -> HashMap<u32, (u32, String)> {
     let Ok(output) = Command::new("ps").args(["-axo", "pid=,ppid=,comm="]).stdin(Stdio::null()).output() else {
         return HashMap::new();
     };
@@ -292,14 +290,10 @@ impl StartBy {
 
 /// Opens the host log for one more start and writes its header line. The log keeps the lines of
 /// the earlier starts, so a failed sign-in start stays readable after a later start; above
-/// `LOG_MAX` it starts new.
+/// `LOG_MAX` it starts new. A run before without an end line gets a `--- before` line first
+/// (`endlog::open`); `start_in` already refused a host that still runs.
 fn open_log(dir: &Path, by: StartBy) -> Result<fs::File, String> {
-    let path = dir.join(LOG_FILE);
-    let big = fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_MAX);
-    let mut log = fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(&path).map_err(err)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
-    writeln!(log, "--- start {} by {}", tickets::iso(now), by.name()).map_err(err)?;
-    Ok(log)
+    endlog::open(dir, LOG_FILE, endlog::HOST_ALIVE, &format!("by {}", by.name()), None, &|_| false)
 }
 
 /// Starts the host of the data folder `dir` on `port`. With `wait` this waits until the host
@@ -335,7 +329,9 @@ fn start_in(dir: &Path, port: u16, by: StartBy, wait: bool) -> Result<u32, Strin
 }
 
 /// Stops the host of the data folder `dir` and every process it started. Gives its port when one ran.
-fn stop_in(dir: &Path) -> Result<Option<u16>, String> {
+/// The host log gets the end line with `cause`: on Windows the host ends by `TerminateProcess`, so
+/// it cannot write that line itself.
+fn stop_in(dir: &Path, cause: &str) -> Result<Option<u16>, String> {
     let Some(file) = read_host_file(dir) else { return Ok(None) };
     if !alive_host(file.pid) {
         remove_host_file(dir);
@@ -356,6 +352,7 @@ fn stop_in(dir: &Path) -> Result<Option<u16>, String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    let _ = endlog::append(dir, LOG_FILE, &endlog::end_line(endlog::now(), &format!("the window: {cause}")));
     // The shells and their console hosts outlive a host that was ended from outside.
     let now = processes();
     for (pid, name) in children {
@@ -385,7 +382,7 @@ pub fn host_run_start(core: &Core, port: Option<u16>) -> Result<HostRun, String>
 /// Stops the host and its terminals.
 pub fn host_run_stop(core: &Core) -> Result<HostRun, String> {
     let dir = core.app_data_dir()?;
-    stop_in(&dir)?;
+    stop_in(&dir, "Stop")?;
     Ok(status_in(&dir))
 }
 
@@ -393,7 +390,7 @@ pub fn host_run_stop(core: &Core) -> Result<HostRun, String> {
 /// keeps its port; `port` counts when no host ran.
 pub fn host_run_new_key(core: &Core, port: Option<u16>) -> Result<HostRun, String> {
     let dir = core.app_data_dir()?;
-    let ran = stop_in(&dir)?;
+    let ran = stop_in(&dir, "new key")?;
     match fs::remove_file(dir.join(KEY_FILE)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(err(e)),
         _ => {}
@@ -479,7 +476,7 @@ pub fn stop_for_update(core: &Core) -> Result<(), String> {
     let dir = core.app_data_dir()?;
     let Some(file) = read_host_file(&dir).filter(|file| alive_host(file.pid)) else { return Ok(()) };
     fs::write(dir.join(AFTER_UPDATE), file.port.to_string()).map_err(err)?;
-    stop_in(&dir).map(|_| ())
+    stop_in(&dir, "update").map(|_| ())
 }
 
 /// At the start of the app: the host that the update stopped starts again.
@@ -495,6 +492,10 @@ pub fn resume_after_update(core: &Core) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::io::Write;
+
+    use crate::core::endlog::LOG_MAX;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dispatch-hostrun-{name}-{}", std::process::id()));
@@ -537,7 +538,7 @@ mod tests {
         assert!(running_host(&dir).is_none());
         let status = status_in(&dir);
         assert!(!status.running && status.pid.is_none());
-        assert_eq!(stop_in(&dir).unwrap(), None);
+        assert_eq!(stop_in(&dir, "Stop").unwrap(), None);
         assert!(!dir.join(HOST_FILE).exists(), "the stale file is gone");
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -551,10 +552,18 @@ mod tests {
         drop(open_log(&dir, StartBy::Window).unwrap());
         let text = fs::read_to_string(dir.join(LOG_FILE)).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 3, "{text}");
+        assert_eq!(lines.len(), 4, "{text}");
         assert!(lines[0].starts_with("--- start ") && lines[0].ends_with(" by sign-in"), "{text}");
         assert_eq!(lines[1], "no address");
-        assert!(lines[2].ends_with(" by window"), "{text}");
+        // The first host wrote no end line: the next start says so.
+        assert!(lines[2].starts_with("--- before ") && lines[2].contains(" ended without an end line; last alive "), "{text}");
+        assert!(lines[3].ends_with(" by window"), "{text}");
+        // An end line of a stop: the next start writes no before line.
+        endlog::append(&dir, LOG_FILE, &endlog::end_line(endlog::now(), "the window: Stop")).unwrap();
+        drop(open_log(&dir, StartBy::Window).unwrap());
+        let text = fs::read_to_string(dir.join(LOG_FILE)).unwrap();
+        assert_eq!(text.lines().count(), 6, "{text}");
+        assert!(!text.lines().nth(5).unwrap().starts_with("--- before "), "{text}");
         // A log above the limit starts new.
         fs::write(dir.join(LOG_FILE), vec![b'x'; LOG_MAX as usize + 1]).unwrap();
         drop(open_log(&dir, StartBy::Update).unwrap());
