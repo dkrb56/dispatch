@@ -2,6 +2,11 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.14 (2026-12-11)
+- A transcript index and kept task facts end the search of every chat folder on each task read.
+- One look at the task folders per read and kept results by file stamp; a task file is opened only when its time or length changed.
+- The save of the task files walks the task folders at each read and the other folders of .dispatch at most once a minute or after a task file or the tip changed.
+
 ## 0.2.13 (2026-12-11)
 - Plan now on a Scheduled or Backlog card and a drop on Planning start the plan of that ticket, also with Run queue off.
 
