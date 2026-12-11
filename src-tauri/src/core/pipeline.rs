@@ -11405,30 +11405,92 @@ fn tasks_branch_excludes(project: &Project) -> Vec<String> {
 /// modified time and its length.
 type DiskFile = (String, Option<std::time::SystemTime>, u64);
 
+/// The folders of `.dispatch` in the task half of the walk (ticket the-save-of-the-task-files-lists-the):
+/// with the files directly in `.dispatch` they hold the task files, which change often. The other
+/// folders (`proof`, `old`, `actions` and others) form the other half.
+const TASK_HALF_DIRS: [&str; 3] = ["plans", "briefs", "logs"];
+
+/// The time between two walks of the other half while the task half and the tip stay the same.
+const OTHER_HALF_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The files under `.dispatch` that the commit on `dispatch/tasks` takes, with their modified times
 /// and lengths, in path order; the excluded folders are not entered (a work folder is a whole
 /// checkout). The same list as at the last commit means: nothing to commit, and git is not started.
-fn tasks_disk_files(project: &Project, excludes: &[String]) -> Vec<DiskFile> {
-    fn walk(root: &Path, dir: &Path, excludes: &[String], files: &mut Vec<DiskFile>) {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let name = path.strip_prefix(root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-            if excludes.iter().any(|out| *out == name) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                walk(root, &path, excludes, files);
-            } else {
-                files.push((name, meta.modified().ok(), meta.len()));
-            }
+/// The task half (the files directly in `.dispatch` and `TASK_HALF_DIRS`) and the folders of the
+/// other half that the list of the top folder found; `tasks_other_files` walks these folders.
+fn tasks_disk_files(project: &Project, excludes: &[String]) -> (Vec<DiskFile>, Vec<PathBuf>) {
+    let root = &project.root;
+    let (mut files, mut other_dirs) = (Vec::new(), Vec::new());
+    #[cfg(test)]
+    tests::count_walk(1, 0);
+    for entry in fs::read_dir(&project.reports).into_iter().flatten().flatten() {
+        #[cfg(test)]
+        tests::count_walk(0, 1);
+        let path = entry.path();
+        let name = path.strip_prefix(root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        if excludes.iter().any(|out| *out == name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() {
+            files.push((name, meta.modified().ok(), meta.len()));
+        } else if TASK_HALF_DIRS.iter().any(|dir| entry.file_name() == *dir) {
+            walk_tasks_dir(root, &path, excludes, &mut files);
+        } else {
+            other_dirs.push(path);
         }
     }
+    files.sort_by(|one, two| one.0.cmp(&two.0));
+    (files, other_dirs)
+}
+
+/// The other half of the walk: the files of the folders of `.dispatch` outside `TASK_HALF_DIRS` that
+/// `tasks_disk_files` found, in path order.
+fn tasks_other_files(project: &Project, excludes: &[String], other_dirs: &[PathBuf]) -> Vec<DiskFile> {
     let mut files = Vec::new();
-    walk(&project.root, &project.reports, excludes, &mut files);
+    for dir in other_dirs {
+        walk_tasks_dir(&project.root, dir, excludes, &mut files);
+    }
     files.sort_by(|one, two| one.0.cmp(&two.0));
     files
 }
+
+/// Adds the files of `dir` and of its folders to `files`, with their paths from `root`; the
+/// excluded paths are not entered.
+fn walk_tasks_dir(root: &Path, dir: &Path, excludes: &[String], files: &mut Vec<DiskFile>) {
+    #[cfg(test)]
+    tests::count_walk(1, 0);
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        #[cfg(test)]
+        tests::count_walk(0, 1);
+        let path = entry.path();
+        let name = path.strip_prefix(root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        if excludes.iter().any(|out| *out == name) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            walk_tasks_dir(root, &path, excludes, files);
+        } else {
+            files.push((name, meta.modified().ok(), meta.len()));
+        }
+    }
+}
+
+/// The files of the two halves of the walk in path order, as one walk of both gives them.
+fn both_halves<'a>(one: &'a [DiskFile], two: &'a [DiskFile]) -> impl Iterator<Item = &'a DiskFile> {
+    let (mut one, mut two) = (one.iter().peekable(), two.iter().peekable());
+    std::iter::from_fn(move || match (one.peek(), two.peek()) {
+        (Some(first), Some(second)) if second.0 < first.0 => two.next(),
+        (Some(_), _) => one.next(),
+        (None, _) => two.next(),
+    })
+}
+
+/// The files of the other half of the walk and the moment of that walk, per project root (ticket
+/// the-save-of-the-task-files-lists-the): a read in the same minute with the same task half and tip
+/// as the last look takes the other half from here and lists none of its folders.
+static OTHER_HALVES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, Vec<DiskFile>)>>> = std::sync::OnceLock::new();
 
 /// The tip of `dispatch/tasks` and the files of the disk at the last commit on it (or the last look
 /// that found nothing), per project root: the next look with the same tip and the same files starts
@@ -11457,13 +11519,32 @@ fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
     let excludes = tasks_branch_excludes(project);
     // The look at the disk comes before the add: a write between the two is in the commit, and the
     // next look sees it as new and finds nothing to commit.
+    // The task half at each read; the other half again only when it is one minute old or older, or
+    // when the task half or the tip differs from the last look (ticket
+    // the-save-of-the-task-files-lists-the). Git starts only after a fresh walk of both halves.
     part_mark!("commit walk");
-    let look: TasksLook = (tip.clone(), tasks_disk_files(project, &excludes));
-    part_mark!("commit git");
     let looks = TASKS_LOOKS.get_or_init(Default::default);
-    if looks.lock().ok().is_some_and(|map| map.get(root) == Some(&look)) {
+    let halves = OTHER_HALVES.get_or_init(Default::default);
+    #[cfg(not(test))]
+    let every = OTHER_HALF_EVERY;
+    #[cfg(test)]
+    let every = tests::other_half_every();
+    let (task_half, other_dirs) = tasks_disk_files(project, &excludes);
+    let same = |tip: &Option<String>, other_half: &[DiskFile]| looks.lock().ok().is_some_and(|map| map.get(root).is_some_and(|(seen, files)| seen == tip && files.iter().eq(both_halves(&task_half, other_half))));
+    let kept = halves.lock().ok().is_some_and(|map| map.get(root).is_some_and(|(at, other_half)| at.elapsed() < every && same(&tip, other_half)));
+    if kept {
+        part_mark!("commit git");
         return Ok(0);
     }
+    let other_half = tasks_other_files(project, &excludes, &other_dirs);
+    if let Ok(mut map) = halves.lock() {
+        map.insert(root.clone(), (std::time::Instant::now(), other_half.clone()));
+    }
+    part_mark!("commit git");
+    if same(&tip, &other_half) {
+        return Ok(0);
+    }
+    let look: TasksLook = (tip.clone(), both_halves(&task_half, &other_half).cloned().collect());
     let remember = |tip: Option<String>, files: Vec<DiskFile>| {
         if let Ok(mut map) = looks.lock() {
             map.insert(root.clone(), (tip, files));
@@ -16056,6 +16137,57 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         write_file(&root.join(TASKS_DIR).join("checks").join("x.log"), "a check\n").unwrap();
         assert_eq!(keep_tasks_committed(&project), Ok(0), "only excluded folders");
         assert_eq!(branch_hash(&project, TASKS_BRANCH), None);
+        clean(&project);
+    }
+
+    /// Ticket the-save-of-the-task-files-lists-the: with the time of the app between two walks of the
+    /// other half, a new proof file alone starts no git and stays off the branch until a task file
+    /// changes or the minute ends; a read with no change lists no folder of the other half.
+    #[test]
+    fn a_new_proof_file_is_saved_after_a_task_change_or_a_minute() {
+        let project = git_scratch("tasks-other-half");
+        let root = project.root.clone();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        write_file(&root.join("README.md"), "the project\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "the project"]);
+        set_other_half_every(OTHER_HALF_EVERY);
+        let on_branch = |path: &str| git(&["ls-tree", "-r", "--name-only", TASKS_BRANCH]).lines().any(|line| line == path);
+        let subject = || git(&["log", "-1", "--format=%s", TASKS_BRANCH]);
+        let proof = project.reports.join("proof").join("the-ticket");
+        // The first read saves the task file and the proof file that are there.
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        write_file(&proof.join("one.txt"), "one\n").unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(2));
+        assert!(subject().starts_with("Dispatch: "), "{}", subject());
+        assert!(on_branch(".dispatch/proof/the-ticket/one.txt"));
+        // A read with no change: no git, and only the top folder is listed (no task folder exists).
+        let _ = take_walk_count();
+        let (count, all, _) = git_starts(|| keep_tasks_committed(&project));
+        assert_eq!((count, all), (Ok(0), 0));
+        let (lists, entries) = take_walk_count();
+        assert_eq!(lists, 1, "{lists} folder lists, {entries} entries for an unchanged task folder");
+        // A new proof file alone: no git, and it is not on the branch.
+        write_file(&proof.join("two.txt"), "two\n").unwrap();
+        let (count, all, _) = git_starts(|| keep_tasks_committed(&project));
+        assert_eq!((count, all), (Ok(0), 0));
+        assert!(!on_branch(".dispatch/proof/the-ticket/two.txt"));
+        // A changed state file: one save with the state file and the proof file.
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(2));
+        assert!(subject().starts_with("Dispatch: "), "{}", subject());
+        let changed = git(&["show", "--name-only", "--format=", TASKS_BRANCH]);
+        assert!(changed.lines().any(|line| line == ".dispatch/t-1.state"), "{changed}");
+        assert!(changed.lines().any(|line| line == ".dispatch/proof/the-ticket/two.txt"), "{changed}");
+        // A second new proof file alone stays off the branch; after the minute the next read saves it.
+        write_file(&proof.join("three.txt"), "three\n").unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(0));
+        assert!(!on_branch(".dispatch/proof/the-ticket/three.txt"));
+        age_other_half(&root);
+        assert_eq!(keep_tasks_committed(&project), Ok(1));
+        assert!(subject().starts_with("Dispatch: "), "{}", subject());
+        assert!(on_branch(".dispatch/proof/the-ticket/three.txt"));
+        set_other_half_every(std::time::Duration::ZERO);
         clean(&project);
     }
 
@@ -24181,6 +24313,53 @@ The second words.
         /// The task files that the reads of this thread read or asked of the disk through the look
         /// and the kept results.
         static TASK_FILE_READS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// The folder lists and the entries of the walk of the commit on `dispatch/tasks` on this
+        /// thread (ticket the-save-of-the-task-files-lists-the).
+        static WALK_COUNT: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+        /// The time between two walks of the other half for the reads of this thread: zero, so
+        /// each read walks both halves as before, unless a test sets it.
+        static OTHER_HALF_EVERY_HERE: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    }
+
+    /// The time between two walks of the other half for the reads of this thread.
+    pub(super) fn other_half_every() -> std::time::Duration {
+        OTHER_HALF_EVERY_HERE.with(std::cell::Cell::get)
+    }
+
+    /// Sets the time between two walks of the other half for the reads of this thread.
+    fn set_other_half_every(every: std::time::Duration) {
+        OTHER_HALF_EVERY_HERE.with(|here| here.set(every));
+    }
+
+    /// Makes the kept other half of `root` older than one minute; without such a moment it goes,
+    /// which also makes the next read walk it.
+    fn age_other_half(root: &Path) {
+        if let Ok(mut map) = OTHER_HALVES.get_or_init(Default::default).lock() {
+            let older = map.get(root).and_then(|(at, _)| at.checked_sub(OTHER_HALF_EVERY + std::time::Duration::from_secs(1)));
+            match older {
+                Some(older) => {
+                    if let Some(entry) = map.get_mut(root) {
+                        entry.0 = older;
+                    }
+                }
+                None => {
+                    map.remove(root);
+                }
+            }
+        }
+    }
+
+    /// Counts the folder lists and the entries of the walk of the commit on `dispatch/tasks`.
+    pub(super) fn count_walk(lists: u64, entries: u64) {
+        WALK_COUNT.with(|count| {
+            let (old_lists, old_entries) = count.get();
+            count.set((old_lists + lists, old_entries + entries));
+        });
+    }
+
+    /// The folder lists and the entries of the walk on this thread since the last call.
+    fn take_walk_count() -> (u64, u64) {
+        WALK_COUNT.with(|count| count.replace((0, 0)))
     }
 
     /// The look and the kept results are off for the reads of this thread.
@@ -24278,13 +24457,19 @@ The second words.
         let seconds: u64 = std::env::var("DISPATCH_LOAD_SECONDS").ok().and_then(|text| text.parse().ok()).unwrap_or(45);
         // The app refreshes the transcript index at most every 2 s; the other tests take zero.
         crate::core::flow::INDEX_REFRESH_MS.store(2000, std::sync::atomic::Ordering::Relaxed);
+        // The app walks the other half of the task folder at most once a minute.
+        set_other_half_every(OTHER_HALF_EVERY);
         let after_first = std::env::var_os("DISPATCH_LOAD_AFTER_FIRST").is_some();
         let mut started = std::time::Instant::now();
         // Each pass: the other operations, the reads, the milliseconds and the operations of each part.
         let mut passes: Vec<(u64, u64, u128, Vec<(&'static str, u64)>)> = Vec::new();
+        // Each pass: the folder lists and the entries of the walk of the commit on `dispatch/tasks`
+        // (ticket the-save-of-the-task-files-lists-the).
+        let mut walks: Vec<(u64, u64)> = Vec::new();
         loop {
             let (at, first) = (std::time::Instant::now(), io_operations());
             PART_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
+            let _ = take_walk_count();
             let mut tasks = 0;
             for folder in &folders {
                 part_mark("find");
@@ -24294,6 +24479,7 @@ The second words.
             let end = io_operations();
             let marks = PART_MARKS.with(|marks| marks.borrow_mut().take()).unwrap_or_default();
             let file_reads = take_task_reads().len();
+            let (walk_lists, walk_entries) = take_walk_count();
             let mut parts: Vec<(&'static str, u64)> = Vec::new();
             for pair in marks.windows(2) {
                 let ops = pair[1].1 - pair[0].1;
@@ -24304,7 +24490,7 @@ The second words.
             }
             let sum = |names: &[&str]| parts.iter().filter(|(name, _)| names.contains(name)).map(|(_, ops)| ops).sum::<u64>();
             println!(
-                "pass {} ended at {} s: ops {} task_file_ops {} transcript_ops {} walk_ops {} reads {} ms {} tasks {tasks} task_file_reads {file_reads}",
+                "pass {} ended at {} s: ops {} task_file_ops {} transcript_ops {} walk_ops {} walk_lists {walk_lists} walk_entries {walk_entries} reads {} ms {} tasks {tasks} task_file_reads {file_reads}",
                 passes.len() + 1,
                 started.elapsed().as_secs(),
                 end.0 - first.0,
@@ -24315,6 +24501,7 @@ The second words.
                 at.elapsed().as_millis()
             );
             passes.push((end.0 - first.0, end.1 - first.1, at.elapsed().as_millis(), parts));
+            walks.push((walk_lists, walk_entries));
             if after_first && passes.len() == 1 {
                 started = std::time::Instant::now();
                 println!("first pass done");
@@ -24401,6 +24588,9 @@ The second words.
         println!("task_file_ops_per_pass: {}", part_mean(&TASK_FILE_PARTS));
         println!("transcript_ops_per_pass: {}", part_mean(&["transcripts"]));
         println!("walk_ops_per_pass: {}", part_mean(&["commit walk"]));
+        let later_walks = &walks[1.min(walks.len() - 1)..];
+        println!("walk_lists_per_pass: {}", later_walks.iter().map(|walk| walk.0).sum::<u64>() / count);
+        println!("walk_entries_per_pass: {}", later_walks.iter().map(|walk| walk.1).sum::<u64>() / count);
         for name in names {
             let kind = if TASK_FILE_PARTS.contains(&name) { "task files" } else { "other" };
             println!("part_ops: {name}: {} ({kind})", part_mean(&[name]));
@@ -24410,5 +24600,6 @@ The second words.
             fs::write(path, lines.join("\n") + "\n").unwrap();
         }
         crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+        set_other_half_every(std::time::Duration::ZERO);
     }
 }
