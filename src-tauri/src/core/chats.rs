@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -38,9 +38,10 @@ pub struct Chat {
 /// What the app read from one transcript. `None` is a transcript without a title.
 type Summary = Option<(String, Option<String>)>;
 
-/// The summary of each transcript, with the change time and the size of the file at the read.
+/// The summary of each transcript, with the change time, the size and the start time of the file
+/// at the read.
 #[derive(Default)]
-pub struct ChatCache(Mutex<HashMap<PathBuf, (u64, u64, Summary)>>);
+pub struct ChatCache(Mutex<HashMap<PathBuf, (u64, u64, u64, Summary)>>);
 
 /// The lines in which Claude Code writes the title of a chat.
 #[derive(Deserialize)]
@@ -276,12 +277,14 @@ const AGENT_ACTIVE_TIME: Duration = Duration::from_secs(60);
 
 /// Counts the agents of a session: all of them, and the ones that are active.
 /// Claude Code writes `<project>/<session>/subagents/agent-<id>.jsonl` for each agent.
-fn count_agents(projects: &[PathBuf], session_id: &str) -> (u32, u32) {
+/// `folders` is `flow::session_folders`: only the folders that hold a folder `<session>` are asked.
+fn count_agents(folders: &HashMap<String, Vec<PathBuf>>, session_id: &str) -> (u32, u32) {
     // The id becomes a part of a path.
     if !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return (0, 0);
     }
-    let dir = projects.iter().map(|project| project.join(session_id).join("subagents")).find(|dir| dir.is_dir());
+    let candidates = folders.get(session_id).map(Vec::as_slice).unwrap_or_default();
+    let dir = candidates.iter().map(|project| project.join(session_id).join("subagents")).find(|dir| dir.is_dir());
     let (mut all, mut active) = (0, 0);
     for entry in dir.and_then(|dir| fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
         if entry.path().extension().is_none_or(|ext| ext != "jsonl") {
@@ -609,12 +612,16 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).map_err(err)?;
-    // The list has the interactive sessions too. They have no `id`, and are not workers.
-    let mut workers: Vec<Worker> = sessions
+    // The list has the interactive sessions too. They have no `id`, and are not workers. The text
+    // of each entry is a part of the key of the kept facts of an ended worker.
+    let (mut workers, entries): (Vec<Worker>, Vec<String>) = sessions
         .into_iter()
         .filter(|session| session.get("kind").is_some_and(|kind| kind != "interactive"))
-        .filter_map(|session| serde_json::from_value(session).ok())
-        .collect();
+        .filter_map(|session| {
+            let entry = session.to_string();
+            Some((serde_json::from_value(session).ok()?, entry))
+        })
+        .unzip();
     let claude: Option<PathBuf> = core.home_dir().ok().map(|home| home.join(".claude"));
     let projects: Vec<PathBuf> = claude
         .as_ref()
@@ -624,7 +631,9 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         .flatten()
         .map(|dir| dir.path())
         .collect();
-    for worker in &mut workers {
+    let folders = claude.as_ref().map(|claude| crate::core::flow::session_folders(&claude.join("projects"))).unwrap_or_default();
+    let mut ended = ENDED_WORKERS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (worker, entry) in workers.iter_mut().zip(&entries) {
         worker.settle();
         // Only a session at a permission prompt runs `claude logs`.
         if worker.state.as_deref() == Some("blocked") && worker.status.as_deref() == Some("waiting") {
@@ -633,7 +642,7 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         // A worker that runs has no end yet: the window counts from its start until now.
         let live = matches!(worker.state.as_deref(), Some("working" | "blocked"));
         if !live {
-            let end = claude.as_deref().and_then(|claude| worker_end(claude, &worker.id));
+            let (end, agents) = ended.facts(claude.as_deref(), &folders, worker, entry);
             let last_state = end.as_ref().and_then(|(_, state)| state.clone());
             worker.ended_at = end.map(|(at, _)| at);
             // The report check runs git; only a failed worker whose last step is blocked needs it.
@@ -641,18 +650,26 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
                 let has_report = crate::core::pipeline::Project::has_report(worker.cwd.as_deref(), worker.name.as_deref());
                 worker.settle_late_crash(last_state.as_deref(), has_report);
             }
+            // A worker that ended has no active agent.
+            (worker.agents, worker.agents_active) = (agents, 0);
+            continue;
         }
         let Some(session_id) = &worker.session_id else { continue };
-        (worker.agents, worker.agents_active) = count_agents(&projects, session_id);
+        (worker.agents, worker.agents_active) = count_agents(&folders, session_id);
         // A worker that ended has no active agent.
         if worker.state.as_deref() != Some("working") {
             worker.agents_active = 0;
         }
     }
+    ended.keep_only(workers.iter().map(|worker| worker.id.as_str()).collect());
+    drop(ended);
     // The result of each done run. `Project::find` runs git: once per folder.
     let starts: Vec<(Option<String>, Option<String>, Option<u64>)> =
         workers.iter().map(|worker| (worker.name.clone(), worker.cwd.clone(), worker.started_at)).collect();
     let mut found: HashMap<String, Option<crate::core::pipeline::Project>> = HashMap::new();
+    // The plans and the reports of each project: one folder list per folder and call, not one file
+    // call per worker. A plan can change after its run, so nothing of it is kept between calls.
+    let mut listed: HashMap<PathBuf, HashMap<String, FileStamp>> = HashMap::new();
     for worker in &mut workers {
         let Some(cwd) = worker.cwd.clone() else { continue };
         let next_start = worker.started_at.and_then(|start| {
@@ -664,8 +681,8 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         });
         let mut modified = |ticket: &str, plan: bool| {
             let project = found.entry(cwd.clone()).or_insert_with(|| crate::core::pipeline::Project::find(&cwd).ok()).as_ref()?;
-            let file = if plan { project.plans().join(format!("{ticket}.md")) } else { project.reports.join(format!("{ticket}.md")) };
-            let time = fs::metadata(file).ok()?.modified().ok()?;
+            let dir = if plan { project.plans() } else { project.reports.clone() };
+            let (time, _) = listed.entry(dir).or_insert_with_key(|dir| listed_files(dir)).get(&format!("{ticket}.md")).copied()?;
             Some(time.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
         };
         // A run that is idle but still `working` ended when it wrote its result in this run.
@@ -718,15 +735,115 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         }
     }
     // The state of the report of each done work run with its result, from the same project cache.
+    // A report is read again only when its time or its length in the folder list changed.
+    let mut reports = REPORT_STATES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut asked = std::collections::HashSet::new();
     for worker in &mut workers {
         let (Some(true), Some(cwd)) = (worker.result, worker.cwd.as_deref()) else { continue };
         let Some((ticket, false)) = worker.name.as_deref().and_then(run_of) else { continue };
         let Some(project) = found.entry(cwd.to_string()).or_insert_with(|| crate::core::pipeline::Project::find(cwd).ok()).as_ref() else { continue };
-        let text = fs::read_to_string(project.reports.join(format!("{ticket}.md"))).ok();
-        worker.report_state = text.as_deref().and_then(crate::core::pipeline::report_state);
+        let name = format!("{ticket}.md");
+        let stamp = listed.entry(project.reports.clone()).or_insert_with_key(|dir| listed_files(dir)).get(&name).copied();
+        let path = project.reports.join(name);
+        worker.report_state = reports.state(&path, stamp);
+        asked.insert(path);
     }
+    reports.0.retain(|path, _| asked.contains(path));
     Ok(workers)
 }
+
+/// The change time and the length of a file.
+type FileStamp = (SystemTime, u64);
+
+/// The change time and the length of each `.md` file of a folder, from the folder list: on Windows
+/// the list gives both with no call per file (ticket remove-the-cause-of-the-bursts-that-the,
+/// keys-check.txt: the list and the file agree for each closed file). Empty without the folder.
+fn listed_files(dir: &Path) -> HashMap<String, FileStamp> {
+    let mut files = HashMap::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if !name.ends_with(".md") {
+            continue;
+        }
+        let Some(meta) = entry.metadata().ok().filter(|meta| meta.is_file()) else { continue };
+        let Ok(time) = meta.modified() else { continue };
+        files.insert(name, (time, meta.len()));
+    }
+    files
+}
+
+/// The change time and the length of `<home>/.claude/jobs/<id>/timeline.jsonl`, from the file.
+fn timeline_stamp(claude: &Path, id: &str) -> Option<FileStamp> {
+    // The id becomes a part of a path.
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let meta = fs::metadata(claude.join("jobs").join(id).join("timeline.jsonl")).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// What `worker_list` keeps of a worker that does not run (ticket
+/// remove-the-cause-of-the-bursts-that-the): the text of its entry of `claude agents`, the stamp of
+/// its timeline, its end and its agent count. A read of each timeline and a question to each chat
+/// folder for each worker at each call was the burst of the worker list. Claude Code gives no change
+/// time in the entry, so the timeline is asked at each call: a follow-up that starts and ends between
+/// two calls changes it.
+struct EndedFacts {
+    entry: String,
+    timeline: Option<FileStamp>,
+    end: Option<(String, Option<String>)>,
+    agents: u32,
+}
+
+/// The kept facts of the workers that do not run, by job id.
+#[derive(Default)]
+struct EndedWorkers(HashMap<String, EndedFacts>);
+
+impl EndedWorkers {
+    /// The end of a worker that does not run and its agent count: the kept ones when the entry text
+    /// and the timeline stamp are the same as at the last read, else read again and kept.
+    fn facts(&mut self, claude: Option<&Path>, folders: &HashMap<String, Vec<PathBuf>>, worker: &Worker, entry: &str) -> (Option<(String, Option<String>)>, u32) {
+        let timeline = claude.and_then(|claude| timeline_stamp(claude, &worker.id));
+        if let Some(known) = self.0.get(&worker.id).filter(|known| known.entry == entry && known.timeline == timeline) {
+            return (known.end.clone(), known.agents);
+        }
+        let end = claude.and_then(|claude| worker_end(claude, &worker.id));
+        let agents = worker.session_id.as_deref().map_or(0, |session| count_agents(folders, session).0);
+        self.0.insert(worker.id.clone(), EndedFacts { entry: entry.to_string(), timeline, end: end.clone(), agents });
+        (end, agents)
+    }
+
+    /// Drops the facts of the ids that left the list.
+    fn keep_only(&mut self, ids: std::collections::HashSet<&str>) {
+        self.0.retain(|id, _| ids.contains(id.as_str()));
+    }
+}
+
+static ENDED_WORKERS: std::sync::OnceLock<Mutex<EndedWorkers>> = std::sync::OnceLock::new();
+
+/// The `state` line of each report that `worker_list` read, by path, with the stamp of the file at
+/// that read.
+#[derive(Default)]
+struct ReportStates(HashMap<PathBuf, (FileStamp, Option<String>)>);
+
+impl ReportStates {
+    /// The `state` line of the report at `path`: the kept one while `stamp` is the same, else read
+    /// again. None without the file.
+    fn state(&mut self, path: &Path, stamp: Option<FileStamp>) -> Option<String> {
+        let Some(stamp) = stamp else {
+            self.0.remove(path);
+            return None;
+        };
+        if let Some((_, state)) = self.0.get(path).filter(|(known, _)| *known == stamp) {
+            return state.clone();
+        }
+        let state = fs::read_to_string(path).ok().as_deref().and_then(crate::core::pipeline::report_state);
+        self.0.insert(path.to_path_buf(), (stamp, state.clone()));
+        state
+    }
+}
+
+static REPORT_STATES: std::sync::OnceLock<Mutex<ReportStates>> = std::sync::OnceLock::new();
 
 /// The id of a background session: letters, digits and `-`, as `claude agents` gives it.
 fn check_session_id(id: &str) -> Result<(), String> {
@@ -765,7 +882,7 @@ pub fn end_session(id: String) -> Result<String, String> {
 
 #[cfg(test)]
 mod worker_tests {
-    use super::{check_session_id, end_session, from_later_run, job_finished, job_needs, job_reaped, permission_prompt, run_result, timeline_end, transcript_error, transcript_error_kind, worker_finished, Worker, WorkerPrompt};
+    use super::{check_session_id, count_agents, end_session, from_later_run, job_finished, job_needs, job_reaped, listed_files, permission_prompt, run_result, timeline_end, transcript_error, transcript_error_kind, transcript_facts, worker_finished, EndedWorkers, FileStamp, ReportStates, Worker, WorkerPrompt};
 
     /// The form of `~/.claude/jobs/<id>/state.json` (Claude Code 2.1.319, job 6a54e3cc: a plan run
     /// that ended without its plan; job 68b71856: a done run with queued work).
@@ -1214,6 +1331,115 @@ mod worker_tests {
         let screen = format!("{}\r\n Edit file\r\n  note.txt\r\n  + hello\r\n Do you want to make this edit to note.txt?\r\n", "─".repeat(40));
         assert_eq!(permission_prompt(&screen), prompt("Edit file", "note.txt\n+ hello", None, None));
     }
+
+    /// A scratch folder of a test, empty at the start.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("dispatch-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The worker list asks only the chat folders that hold a folder of the session (ticket
+    /// remove-the-cause-of-the-bursts-that-the).
+    #[test]
+    fn count_agents_asks_only_the_folders_of_the_session() {
+        let projects = scratch("agents");
+        let session = "5e55-a1";
+        std::fs::create_dir_all(projects.join("a--first").join("other-session")).unwrap();
+        let agents = projects.join("b--second").join(session).join("subagents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("agent-1.jsonl"), "{}\n").unwrap();
+        std::fs::write(agents.join("agent-2.jsonl"), "{}\n").unwrap();
+        std::fs::write(agents.join("notes.txt"), "not an agent").unwrap();
+        let folders = crate::core::flow::session_folders(&projects);
+        assert_eq!(folders.get(session), Some(&vec![projects.join("b--second")]));
+        // Both agents wrote just now: both are active.
+        assert_eq!(count_agents(&folders, session), (2, 2));
+        // No folder of the session: nothing, and no folder is asked.
+        assert_eq!(count_agents(&folders, "no-such-session"), (0, 0));
+        assert_eq!(count_agents(&folders, "../b--second"), (0, 0));
+        std::fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[test]
+    fn a_kept_end_is_reused_until_the_entry_or_the_timeline_changes() {
+        let claude = scratch("ended");
+        let job = claude.join("jobs").join("e1");
+        std::fs::create_dir_all(&job).unwrap();
+        std::fs::write(job.join("timeline.jsonl"), "{\"at\":\"2026-12-11T10:00:00Z\",\"state\":\"done\"}\n").unwrap();
+        let worker: Worker = serde_json::from_value(serde_json::json!({ "id": "e1", "state": "done" })).unwrap();
+        let folders = std::collections::HashMap::new();
+        let mut ended = EndedWorkers::default();
+        let first = ended.facts(Some(&claude), &folders, &worker, "entry-1");
+        assert_eq!(first.0.as_ref().map(|(at, _)| at.as_str()), Some("2026-12-11T10:00:00Z"));
+        // The same entry and timeline: the kept end, even when the kept text differs from the file.
+        ended.0.get_mut("e1").unwrap().end = Some(("kept".to_string(), None));
+        assert_eq!(ended.facts(Some(&claude), &folders, &worker, "entry-1").0.map(|(at, _)| at), Some("kept".to_string()));
+        // A changed entry reads the timeline again.
+        assert_eq!(ended.facts(Some(&claude), &folders, &worker, "entry-2").0.map(|(at, _)| at), Some("2026-12-11T10:00:00Z".to_string()));
+        // A changed timeline (a follow-up that started and ended between two calls) reads it again.
+        std::fs::write(job.join("timeline.jsonl"), "{\"at\":\"2026-12-11T10:00:00Z\",\"state\":\"done\"}\n{\"at\":\"2026-12-11T11:00:00Z\",\"state\":\"done\"}\n").unwrap();
+        assert_eq!(ended.facts(Some(&claude), &folders, &worker, "entry-2").0.map(|(at, _)| at), Some("2026-12-11T11:00:00Z".to_string()));
+        // An id that left the list goes.
+        ended.keep_only(["other"].into_iter().collect());
+        assert!(ended.0.is_empty());
+        std::fs::remove_dir_all(&claude).unwrap();
+    }
+
+    #[test]
+    fn the_folder_list_gives_the_time_and_length_of_the_file() {
+        let dir = scratch("listed");
+        std::fs::write(dir.join("t-1.md"), "state: done\n").unwrap();
+        std::fs::write(dir.join("t-1.txt"), "not a plan").unwrap();
+        let files = listed_files(&dir);
+        let meta = std::fs::metadata(dir.join("t-1.md")).unwrap();
+        assert_eq!(files.get("t-1.md"), Some(&(meta.modified().unwrap(), meta.len())));
+        assert_eq!(files.len(), 1);
+        assert!(listed_files(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_report_state_is_read_again_after_the_report_changed() {
+        let dir = scratch("report-state");
+        let path = dir.join("t-1.md");
+        std::fs::write(&path, "state: needs-decision\nneeds: decision\nfiles: none\nplan: p.md\n").unwrap();
+        let stamp = |files: &std::collections::HashMap<String, FileStamp>| files.get("t-1.md").copied();
+        let mut reports = ReportStates::default();
+        assert_eq!(reports.state(&path, stamp(&listed_files(&dir))).as_deref(), Some("needs-decision"));
+        // The same stamp gives the kept state.
+        reports.0.get_mut(&path).unwrap().1 = Some("kept".to_string());
+        assert_eq!(reports.state(&path, stamp(&listed_files(&dir))).as_deref(), Some("kept"));
+        // A changed report (another length) is read again.
+        std::fs::write(&path, "state: done\nneeds: nothing\nfiles: none\nplan: p.md\n").unwrap();
+        assert_eq!(reports.state(&path, stamp(&listed_files(&dir))).as_deref(), Some("done"));
+        // No file: no state, and nothing kept.
+        assert_eq!(reports.state(&path, None), None);
+        assert!(reports.0.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_facts_of_a_closed_transcript_from_the_folder_list_equal_the_file() {
+        let dir = scratch("transcript-facts");
+        std::fs::write(dir.join("s-1.jsonl"), "{\"type\":\"user\"}\n").unwrap();
+        let entry = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap();
+        let listed = transcript_facts(&entry, false).unwrap();
+        assert_eq!(listed.1, 16);
+        assert_eq!(listed, transcript_facts(&entry, true).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The change time, the size and the start time of a transcript (milliseconds since the Unix epoch
+/// and bytes). A closed transcript takes them from the folder list: on Windows that needs no call per
+/// file (ticket remove-the-cause-of-the-bursts-that-the). NTFS can keep an old size and time in the
+/// list while a writer holds the file open, so the transcript of a running session asks the file.
+fn transcript_facts(file: &fs::DirEntry, running: bool) -> Option<(u64, u64, u64)> {
+    let meta = if running { fs::metadata(file.path()) } else { file.metadata() }.ok()?;
+    let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_millis() as u64);
+    Some((millis(meta.modified()), meta.len(), millis(meta.created())))
 }
 
 pub fn chat_list(core: &Core) -> Vec<Chat> {
@@ -1246,25 +1472,20 @@ pub fn chat_list(core: &Core) -> Vec<Chat> {
     let mut cache = core.chat_cache.0.lock().unwrap();
     let mut chats = Vec::new();
     let projects = fs::read_dir(claude.join("projects")).into_iter().flatten().flatten();
-    for path in projects.flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten()).map(|file| file.path()) {
+    for file in projects.flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten()) {
+        let path = file.path();
         if path.extension().is_none_or(|ext| ext != "jsonl") {
             continue;
         }
-        let (Some(id), Ok(meta)) = (path.file_stem().and_then(|stem| stem.to_str()), fs::metadata(&path)) else {
-            continue;
-        };
-        let millis = |time: std::io::Result<std::time::SystemTime>| {
-            time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_millis() as u64)
-        };
-        let modified = millis(meta.modified());
-        let created = millis(meta.created());
-        let known = cache.get(&path).filter(|(time, size, _)| (*time, *size) == (modified, meta.len()));
-        let summary = match known {
-            Some((_, _, summary)) => summary.clone(),
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        let Some((modified, len, created)) = transcript_facts(&file, running.contains_key(id)) else { continue };
+        let known = cache.get(&path).filter(|(time, size, _, _)| (*time, *size) == (modified, len));
+        let (created, summary) = match known {
+            Some((_, _, created, summary)) => (*created, summary.clone()),
             None => {
-                let summary = read_summary(&path, meta.len());
-                cache.insert(path.clone(), (modified, meta.len(), summary.clone()));
-                summary
+                let summary = read_summary(&path, len);
+                cache.insert(path.clone(), (modified, len, created, summary.clone()));
+                (created, summary)
             }
         };
         let Some((title, cwd)) = summary else { continue };

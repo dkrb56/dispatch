@@ -333,6 +333,23 @@ fn indexed_transcripts(projects: &Path, session: &str) -> Vec<(PathBuf, bool)> {
     timed.into_iter().map(|(_, path, folder)| (path, folder)).collect()
 }
 
+/// For each folder name in the folders of `projects`, the folders that hold a folder of that name,
+/// from one refresh of the transcript index. A session has agents only in a folder `<id>` beside its
+/// transcript; the worker list asks only these folders, not each folder for each session (ticket
+/// remove-the-cause-of-the-bursts-that-the).
+pub(crate) fn session_folders(projects: &Path) -> HashMap<String, Vec<PathBuf>> {
+    let mut indexes = TRANSCRIPT_INDEX.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let index = indexes.entry(projects.to_path_buf()).or_default();
+    index.refresh(projects);
+    let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for (path, folder) in &index.folders {
+        for name in &folder.folders {
+            found.entry(name.clone()).or_default().push(path.clone());
+        }
+    }
+    found
+}
+
 /// The new events of a session and of its agents. `from` holds the position of the last read of
 /// each transcript by its key; a transcript without one is read from the start.
 fn flow_of(projects: &Path, session: &str, from: &HashMap<String, u64>) -> Result<Vec<FlowFile>, String> {
