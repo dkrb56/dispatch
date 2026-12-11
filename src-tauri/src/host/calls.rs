@@ -213,6 +213,7 @@ pub fn run(
         "find_checks" => json(pipeline::find_checks(a.req("cwd")?, a.req("text")?)?),
         "task_list" => json(pipeline::task_list(a.req("cwd")?)?),
         "task_evidence" => json(pipeline::task_evidence(a.req("cwd")?, a.req("id")?)?),
+        "task_opened" => json(pipeline::task_opened(a.req("cwd")?, a.req("id")?)?),
         "ticket_add" => json(tickets::ticket_add_in(
             a.req("cwd")?,
             a.req("text")?,

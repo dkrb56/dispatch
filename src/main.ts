@@ -4330,6 +4330,21 @@ async function readProjectTasks(host: HostId, cwd: string): Promise<void> {
 }
 
 /**
+ * The user opened the card of a task (ticket finished-tasks-leave-the-live-picture-of, user
+ * decision 2): the host compares its chat files at the next read, and the window reads the project
+ * again and draws it. An older host does not know `task_opened`: the poll keeps its numbers.
+ */
+function taskCardOpened(key: string, name: string): void {
+  const record = projectTasks.get(key);
+  if (!record) return;
+  const { host, cwd } = record;
+  call<null>(host, "task_opened", { cwd, id: name })
+    .then(() => readProjectTasks(host, cwd))
+    .then(() => renderChats())
+    .catch(() => undefined);
+}
+
+/**
  * A message of the user in the box of the triage chat of a project. It becomes a ticket in New, the
  * queue (ticket auto-todo), a question too, and the text for the line of the chat says so. Only a
  * command of Claude Code (`/clear`) goes at once: null. A failure throws, and the box keeps the text.
@@ -11587,6 +11602,7 @@ function openTokenConsumer(row: Ranked): void {
     setFocusCurrent(row.project);
     taskOpenChoice.set(`${row.project}|${row.id}`, true);
     renderChats();
+    taskCardOpened(row.project, row.id);
     requestAnimationFrame(() => {
       const card = [...document.querySelectorAll<HTMLElement>(".task")].find((el) => el.querySelector(".task-title")?.textContent === row.id);
       card?.scrollIntoView({ block: "center" });
@@ -13022,6 +13038,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     head.addEventListener("click", () => {
       taskOpenChoice.set(key, !open);
       renderChats();
+      if (!open) taskCardOpened(projectKey(taskHost(task), taskCwd(task)), task.name);
     });
   }
   const dot = document.createElement("span");
@@ -13929,6 +13946,7 @@ function openFirstLimitStop(): void {
   setFocusCurrent(first.key);
   taskOpenChoice.set(`${first.key}|${first.task}`, true);
   renderChats();
+  taskCardOpened(first.key, first.task);
   requestAnimationFrame(() => {
     // A hidden view can hold a card of the same task: the shown one comes first.
     const cards = [...document.querySelectorAll<HTMLElement>(".task")].filter((el) => el.querySelector(".task-title")?.textContent === first.task);
@@ -17073,6 +17091,7 @@ function mapSection(ref: ProjectRef): HTMLElement {
     const select = () => {
       mapSelected = `${key}|${task.name}`;
       renderMap();
+      taskCardOpened(key, task.name);
     };
     const plan = mapCard(planNode(task, select));
     plan.style.gridRow = row;

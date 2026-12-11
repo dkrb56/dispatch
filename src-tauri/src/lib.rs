@@ -83,6 +83,7 @@ pub fn run() {
             commands::find_checks,
             commands::task_list,
             commands::task_evidence,
+            commands::task_opened,
             commands::ticket_add,
             commands::ticket_update,
             commands::ticket_move,

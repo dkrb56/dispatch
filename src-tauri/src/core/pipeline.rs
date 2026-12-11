@@ -6686,6 +6686,10 @@ struct KeptFacts {
     /// The newest change time of the files of the task at that compare.
     newest: u64,
     facts: TranscriptFacts,
+    /// The last task read found the task finished (`task_finished`, ticket
+    /// finished-tasks-leave-the-live-picture-of): its files are compared again only after a change
+    /// of its stamp, in its live window or after `task_opened`. False in a new entry.
+    finished: bool,
 }
 
 /// The kept transcript facts by project folder and task name (ticket
@@ -6702,17 +6706,25 @@ const QUIET_CHECK_MS: u64 = 60 * 1000;
 /// The transcript facts of a task for `read_tasks`, through the kept facts. A live task (a run can
 /// be going on, or one of its files changed in the last 10 minutes) compares its session file and
 /// the length and time of each transcript file at each read; another task does it at most once a
-/// minute. A change of the stamp compares at once; a change of the files computes the facts again.
-/// `now` is the time of the read in milliseconds since the Unix epoch.
+/// minute, and a finished task only after a change of its stamp or `task_opened`. A change of the
+/// stamp compares at once; a change of the files computes the facts again. `now` is the time of the
+/// read in milliseconds since the Unix epoch.
 fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &TaskStamp, brief: &str, now: u64) -> TranscriptFacts {
     let kept_facts = || TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let key = (project.root.clone(), name.to_string());
     // The rule of `work_live`, and a plan run before its plan.
     let running = (stamp.state == "planning" && stamp.plan.is_none()) || (matches!(stamp.state.as_str(), "approved" | "working") && stamp.report.is_none());
+    // Without the kept results (a test switch) the files of each task are compared at this read.
+    #[cfg(test)]
+    let compare_all = tests::kept_off();
+    #[cfg(not(test))]
+    let compare_all = false;
     let kept = kept_facts();
-    if let Some(known) = kept.get(&key) {
+    if let Some(known) = kept.get(&key).filter(|_| !compare_all) {
         let live = running || now.saturating_sub(known.newest) < LIVE_MS;
-        if !live && known.stamp == *stamp && now.abs_diff(known.checked) < QUIET_CHECK_MS {
+        // A finished task waits for a change of its stamp, its live window or `task_opened`, with no
+        // limit of time (ticket finished-tasks-leave-the-live-picture-of).
+        if !live && known.stamp == *stamp && (known.finished || now.abs_diff(known.checked) < QUIET_CHECK_MS) {
             return known.facts.clone();
         }
     }
@@ -6731,8 +6743,38 @@ fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &Task
     }
     drop(kept);
     let facts = transcript_facts(project, projects, name, &runs, brief);
-    kept_facts().insert(key, KeptFacts { stamp: stamp.clone(), runs, files, checked: now, newest, facts: facts.clone() });
+    kept_facts().insert(key, KeptFacts { stamp: stamp.clone(), runs, files, checked: now, newest, facts: facts.clone(), finished: false });
     facts
+}
+
+/// The task is finished (ticket finished-tasks-leave-the-live-picture-of, user decision 1): no run
+/// can be going on, and its ticket is closed (`ticket_closed`), its branch has a merge line, it was
+/// stopped, or its report (after the report check) says done or failed and nothing waits.
+fn task_finished(task: &TaskInfo, ticket_closed: bool) -> bool {
+    // The rule of `work_live`, and a plan run before its plan.
+    let running = (task.state == "planning" && task.plan.is_none()) || (matches!(task.state.as_str(), "approved" | "working") && task.report.is_none());
+    if running || task.approved.is_some() || task.kept.is_some() || task.starting.is_some() {
+        return false;
+    }
+    let merged = task.branch.as_ref().is_some_and(|branch| !branch.merge.is_empty());
+    let unmerged = task.branch.as_ref().is_some_and(|branch| branch.merge.is_empty());
+    let ended = task.header.as_ref().is_some_and(|header| matches!(header.state.as_str(), "done" | "failed") && matches!(header.needs.as_str(), "" | "nothing"));
+    ticket_closed || merged || task.state == "stopped" || (ended && !task.checks_open && !unmerged)
+}
+
+/// Stores the finished flag of each task of a read in its kept transcript facts, from the tasks and
+/// the tickets of that read: a reopened ticket or a new wait makes the task open again at once.
+fn keep_finished(project: &Project, tasks: &[TaskInfo], tickets: &[crate::core::tickets::Ticket]) {
+    use crate::core::tickets::{CANCELED, DONE};
+    let closed: std::collections::HashSet<&str> = tickets.iter().filter(|ticket| ticket.status == DONE || ticket.status == CANCELED).map(|ticket| ticket.task_name()).collect();
+    let finished: std::collections::HashMap<&str, bool> = tasks.iter().map(|task| (task.name.as_str(), task_finished(task, closed.contains(task.name.as_str())))).collect();
+    let Some(kept) = TASK_FACTS.get() else { return };
+    let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for ((root, name), known) in kept.iter_mut() {
+        if *root == project.root {
+            known.finished = finished.get(name.as_str()).copied().unwrap_or(false);
+        }
+    }
 }
 
 /// A kept result of a task file counts only when the file was this old or older at the read that
@@ -9575,6 +9617,22 @@ pub fn task_evidence(cwd: String, id: String) -> Result<Vec<crate::core::flow::E
     Ok(crate::core::flow::evidence_of(&projects, &runs))
 }
 
+/// The user opened the card of a task (ticket finished-tasks-leave-the-live-picture-of, user decision
+/// 2): the next task read compares its chat files once, also when it is finished. The read lock
+/// keeps a read in progress from setting the flag again after this call.
+pub fn task_opened(cwd: String, id: String) -> Result<(), String> {
+    let project = Project::find(&cwd)?;
+    check_ticket(&id)?;
+    let lock = read_lock(&project.root);
+    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(kept) = TASK_FACTS.get() else { return Ok(()) };
+    let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(known) = kept.get_mut(&(project.root.clone(), id)) {
+        (known.finished, known.checked) = (false, 0);
+    }
+    Ok(())
+}
+
 /// The tasks of the project of a folder: every ticket with a state file, a plan or a report.
 /// The briefs and the options files are not tasks.
 pub fn task_list(cwd: String) -> Result<TaskList, String> {
@@ -9909,7 +9967,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         let brief_path = project.briefs().join(format!("{}.md", task.name));
         let brief = look.text(&brief_path);
         let brief_read = brief.as_ref().and_then(|_| look.part(&brief_path, BriefRead::of));
-        part_mark!("transcripts");
+        part_mark!(if tests::kept_finished(&project.root, &task.name) { "transcripts finished" } else { "transcripts" });
         let mut work_transcript = false;
         if let Some(projects) = projects.as_ref() {
             let text = brief.as_deref().unwrap_or_default();
@@ -10174,6 +10232,9 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             }
         }
     }
+    // The finished tasks of this read keep their chat facts until a change (ticket
+    // finished-tasks-leave-the-live-picture-of).
+    keep_finished(project, &tasks, &tickets);
     // The changes of the project outside the task files; each task gets those that touch its files.
     part_mark!("dirty");
     let dirty: Vec<String> = if project.in_git {
@@ -24002,6 +24063,182 @@ process.exit(result.status === null ? 1 : result.status);
         clean(&project);
     }
 
+    /// A task of the task list with a name and a state file text, and nothing else, for the rule of
+    /// a finished task.
+    fn finished_rule_task(name: &str, state: &str) -> TaskInfo {
+        TaskInfo {
+            name: name.to_string(),
+            state: state.to_string(),
+            plan: None,
+            summary: Vec::new(),
+            hold: false,
+            decisions: Vec::new(),
+            report: None,
+            header: None,
+            questions: Vec::new(),
+            check_result: Vec::new(),
+            waits_for: Vec::new(),
+            brief: None,
+            about: String::new(),
+            did: String::new(),
+            words: Vec::new(),
+            goal: Vec::new(),
+            tldr: Vec::new(),
+            measure_changed: Vec::new(),
+            leftovers: Vec::new(),
+            plan_files: Vec::new(),
+            branch: None,
+            tokens: Vec::new(),
+            run_tokens: Vec::new(),
+            cost: Vec::new(),
+            evidence: Vec::new(),
+            work_commands: 0,
+            work_steps: Vec::new(),
+            work_waits: Vec::new(),
+            unverified: Vec::new(),
+            taken: None,
+            log: None,
+            checks: Vec::new(),
+            auto: false,
+            plain: false,
+            elsewhere: false,
+            work_choice: None,
+            run_models: RunModels::default(),
+            parts: Vec::new(),
+            night_hold: false,
+            picked: None,
+            checked: None,
+            checks_open: false,
+            approved: None,
+            approved_at: None,
+            approved_desktop: false,
+            kept: None,
+            pictures: Vec::new(),
+            damaged: Vec::new(),
+            starting: None,
+            setup_error: None,
+        }
+    }
+
+    /// A work run that wrote a report with this header, after its plan.
+    fn finished_rule_reported(project: &Project, name: &str, state: &str, needs: &str) -> TaskInfo {
+        let file = project.root.join(format!("{name}.md"));
+        write_file(&file, "x\n").unwrap();
+        let header = Some(ReportHeader { state: state.into(), needs: needs.into(), ..ReportHeader::default() });
+        TaskInfo { plan: file_entry(&file), report: file_entry(&file), header, ..finished_rule_task(name, "working") }
+    }
+
+    /// Ticket finished-tasks-leave-the-live-picture-of, user decision 1: a closed ticket, a merge
+    /// line, a stop and a done or failed report that waits for nothing make a task finished; a run
+    /// that can be going on, a question, a wait for Merge, open checks, an approval mark and a kept
+    /// reply keep it open, also with a closed ticket for a run.
+    #[test]
+    fn the_rule_of_a_finished_task() {
+        let project = scratch("finished-rule");
+        let branch = |merge: &str| Some(BranchInfo { name: "task/t".into(), merge: merge.into(), ..BranchInfo::default() });
+        // Finished.
+        assert!(task_finished(&finished_rule_task("t-closed", ""), true));
+        assert!(task_finished(&TaskInfo { branch: branch("done abc 1"), ..finished_rule_reported(&project, "t-merged", "needs-decision", "merge") }, false));
+        assert!(task_finished(&finished_rule_task("t-stopped", "stopped"), false));
+        assert!(task_finished(&finished_rule_reported(&project, "t-done", "done", "nothing"), false));
+        assert!(task_finished(&finished_rule_reported(&project, "t-failed", "failed", ""), false));
+        // Open.
+        assert!(!task_finished(&finished_rule_task("t-plan", "planning"), true));
+        let working = TaskInfo { plan: finished_rule_reported(&project, "t-work", "done", "nothing").plan, ..finished_rule_task("t-work", "working") };
+        assert!(!task_finished(&working, true));
+        assert!(!task_finished(&finished_rule_reported(&project, "t-ask", "needs-decision", "decision"), false));
+        assert!(!task_finished(&finished_rule_reported(&project, "t-wait", "waiting", "merge"), false));
+        assert!(!task_finished(&TaskInfo { branch: branch(""), ..finished_rule_reported(&project, "t-merge", "done", "nothing") }, false));
+        assert!(!task_finished(&TaskInfo { checks_open: true, ..finished_rule_reported(&project, "t-checks", "done", "nothing") }, false));
+        assert!(!task_finished(&TaskInfo { approved: Some(1), ..finished_rule_reported(&project, "t-approved", "done", "nothing") }, true));
+        let kept = Some(KeptReply { text: "go on".into(), at: 1, report: 1 });
+        assert!(!task_finished(&TaskInfo { kept, ..finished_rule_reported(&project, "t-kept", "done", "nothing") }, true));
+        clean(&project);
+    }
+
+    /// A task of `finished_chat` whose work run wrote a done report two hours ago, with one reply in
+    /// its chat file: the project, the folder of the chat files, the chat file, the stamp and the
+    /// time of the first read.
+    fn finished_chat(name: &str) -> (Project, PathBuf, PathBuf, TaskStamp, u64) {
+        let project = scratch(name);
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let work = "88888888-0000-0000-0000-000000000010";
+        let main = projects.join("D--project").join(format!("{work}.jsonl"));
+        write_file(&main, &format!("{}\n", facts_reply("msg_1", "claude-opus-5-5", 5))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("work {work}\n")).unwrap();
+        let now = now_millis();
+        let hours_ago = now - 2 * 3600 * 1000;
+        set_file_millis(&main, hours_ago);
+        let stamp = TaskStamp { state: "working".into(), state_time: Some(hours_ago), plan: Some(hours_ago), report: Some(hours_ago), brief_steps: false };
+        (project, projects, main, stamp, now)
+    }
+
+    /// Adds a reply to the chat file and gives it a time one second after its old one, so the task
+    /// is not live. The reader of a chat file reads it again only for a new time.
+    fn finished_chat_reply(main: &Path, id: &str, output: u64) {
+        let modified = fs::metadata(main).unwrap().modified().unwrap() + std::time::Duration::from_secs(1);
+        append_line(main, &facts_reply(id, "claude-opus-5-5", output));
+        fs::OpenOptions::new().write(true).open(main).unwrap().set_modified(modified).unwrap();
+    }
+
+    /// Ticket finished-tasks-leave-the-live-picture-of: a finished task with an old chat file does not
+    /// compare it after a minute or after an hour; the same task without the flag does after a minute.
+    #[test]
+    fn a_finished_task_keeps_its_chat_facts() {
+        let (project, projects, main, stamp, now) = finished_chat("finished-keeps");
+        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at));
+        let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
+        assert_eq!(read(now), opus(5));
+        keep_finished(&project, &[finished_rule_reported(&project, "t-1", "done", "nothing")], &[]);
+        assert!(tests::kept_finished(&project.root, "t-1"));
+        finished_chat_reply(&main, "msg_2", 6);
+        assert_eq!(read(now + 61_000), opus(5));
+        assert_eq!(read(now + 3600 * 1000), opus(5));
+        // The same task with a question: open, so the minute rule holds.
+        keep_finished(&project, &[finished_rule_reported(&project, "t-1", "needs-decision", "decision")], &[]);
+        assert!(!tests::kept_finished(&project.root, "t-1"));
+        assert_eq!(read(now + 61_000), opus(11));
+        clean(&project);
+    }
+
+    /// Ticket finished-tasks-leave-the-live-picture-of: a finished task whose report time changes
+    /// compares its chat files at that read.
+    #[test]
+    fn a_finished_task_compares_after_a_change_of_its_files() {
+        let (project, projects, main, stamp, now) = finished_chat("finished-change");
+        let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
+        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", now)), opus(5));
+        keep_finished(&project, &[finished_rule_reported(&project, "t-1", "done", "nothing")], &[]);
+        finished_chat_reply(&main, "msg_2", 6);
+        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", now + 1000)), opus(5));
+        let newer = TaskStamp { report: stamp.report.map(|report| report + 1000), ..stamp.clone() };
+        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &newer, "", now + 2000)), opus(11));
+        clean(&project);
+    }
+
+    /// Ticket finished-tasks-leave-the-live-picture-of, user decision 2: after `task_opened` the next
+    /// read compares the chat files of a finished task once; the read after it compares nothing.
+    #[test]
+    fn an_opened_card_of_a_finished_task_compares_once() {
+        let (project, projects, main, stamp, now) = finished_chat("finished-opened");
+        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at));
+        let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
+        let done = finished_rule_reported(&project, "t-1", "done", "nothing");
+        assert_eq!(read(now), opus(5));
+        keep_finished(&project, std::slice::from_ref(&done), &[]);
+        finished_chat_reply(&main, "msg_2", 6);
+        assert_eq!(read(now + 61_000), opus(5));
+        task_opened(project.root.to_string_lossy().into_owned(), "t-1".into()).unwrap();
+        assert!(!tests::kept_finished(&project.root, "t-1"));
+        assert_eq!(read(now + 62_000), opus(11));
+        // The end of that read finds the task finished again.
+        keep_finished(&project, std::slice::from_ref(&done), &[]);
+        finished_chat_reply(&main, "msg_3", 7);
+        assert_eq!(read(now + 63_000), opus(11));
+        assert_eq!(read(now + 3600 * 1000), opus(11));
+        clean(&project);
+    }
+
     /// Ticket the-host-stops-the-search-for-the-chat: a quiet task whose report or state changed
     /// compares its files at that read.
     #[test]
@@ -24395,6 +24632,24 @@ The second words.
         let _ = name;
     }
 
+    /// The kept transcript facts of a task say that it is finished (ticket
+    /// finished-tasks-leave-the-live-picture-of): its part mark gets the word `finished`.
+    pub(super) fn kept_finished(root: &Path, name: &str) -> bool {
+        let Some(kept) = TASK_FACTS.get() else { return false };
+        let kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.get(&(root.to_path_buf(), name.to_string())).is_some_and(|known| known.finished)
+    }
+
+    /// The finished and the open tasks of the project folders among the kept transcript facts.
+    #[cfg(windows)]
+    fn finished_counts(roots: &[PathBuf]) -> (usize, usize) {
+        let Some(kept) = TASK_FACTS.get() else { return (0, 0) };
+        let kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ours: Vec<&KeptFacts> = kept.iter().filter(|((root, _), _)| roots.contains(root)).map(|(_, known)| known).collect();
+        let finished = ours.iter().filter(|known| known.finished).count();
+        (finished, ours.len() - finished)
+    }
+
     /// The file in the top folder of a copy that `measure-list.ps1` made, with the project folder of
     /// the copy as its text. `load_of_the_task_list` reads only a folder with it: a task read commits,
     /// switches branches and moves tickets.
@@ -24522,6 +24777,10 @@ The second words.
                 }
             }
         }
+        // The finished and open tasks after the passes (ticket finished-tasks-leave-the-live-picture-of).
+        let roots: Vec<PathBuf> = folders.iter().map(|folder| Project::find(folder).unwrap().root).collect();
+        let (finished_tasks, open_tasks) = finished_counts(&roots);
+        let finished_parts: Vec<&str> = names.iter().copied().filter(|name| name.ends_with(" finished")).collect();
         // The proof (Step 7): for each copy one read with the kept results and one without, compared
         // task by task. A task whose chat facts changed between the two reads (a live session) is
         // named apart: its chat files changed, not its task files.
@@ -24588,11 +24847,20 @@ The second words.
         println!("task_file_ops_per_pass: {}", part_mean(&TASK_FILE_PARTS));
         println!("transcript_ops_per_pass: {}", part_mean(&["transcripts"]));
         println!("walk_ops_per_pass: {}", part_mean(&["commit walk"]));
+        println!("finished_tasks: {finished_tasks}");
+        println!("open_tasks: {open_tasks}");
+        println!("finished_ops_per_pass: {}", part_mean(&finished_parts));
         let later_walks = &walks[1.min(walks.len() - 1)..];
         println!("walk_lists_per_pass: {}", later_walks.iter().map(|walk| walk.0).sum::<u64>() / count);
         println!("walk_entries_per_pass: {}", later_walks.iter().map(|walk| walk.1).sum::<u64>() / count);
         for name in names {
-            let kind = if TASK_FILE_PARTS.contains(&name) { "task files" } else { "other" };
+            let kind = if name.ends_with(" finished") {
+                "finished"
+            } else if TASK_FILE_PARTS.contains(&name) {
+                "task files"
+            } else {
+                "other"
+            };
             println!("part_ops: {name}: {} ({kind})", part_mean(&[name]));
         }
         if let Some(path) = std::env::var_os("DISPATCH_LOAD_TASKS") {

@@ -290,6 +290,11 @@ pub fn task_evidence(cwd: String, id: String) -> Result<Vec<flow::Evidence>, Str
 }
 
 #[tauri::command(async)]
+pub fn task_opened(cwd: String, id: String) -> Result<(), String> {
+    pipeline::task_opened(cwd, id)
+}
+
+#[tauri::command(async)]
 pub fn ticket_add(
     cwd: String,
     text: String,
