@@ -26,6 +26,7 @@ use dispatch_lib::core::{hostrun, store, Core};
 
 use crate::calls::{self, Reply};
 use crate::clients::{Clients, Out, Sender};
+use crate::load;
 use crate::phone;
 use crate::protocol::{self, Incoming};
 use crate::unlock;
@@ -297,6 +298,9 @@ fn start_call(
                 }
             }
         }
+        // The call load record (ticket find-and-remove-the-load-bursts-of-the-2): the start now, the end
+        // when the guard drops after the call. Off, it costs one atomic read.
+        let _load = load::call(&host.data_dir, &command);
         match calls::run(&host.core, &host.clients, &window, &command, &args, body.as_deref()) {
             Ok(Reply::Json(value)) => Out::Text(protocol::reply_value(id, value)),
             Ok(Reply::Bytes(bytes)) => Out::Binary(protocol::binary(id, &bytes)),
