@@ -1030,14 +1030,18 @@ impl Project {
 
     /// "Work folder" works in the project: a git repository, task branches and the switch.
     pub(crate) fn work_folders_on(&self) -> bool {
-        let options = self.options();
+        self.work_folders_with(&self.options())
+    }
+
+    /// `work_folders_on` with the options that the caller has read (ticket the-task-list-reads-only-the-task-files).
+    fn work_folders_with(&self, options: &Options) -> bool {
         self.in_git && options.task_branches && options.work_folders
     }
 
     /// The number of work folders of the project (ticket up-to-4-work-folders-more-than-one-task): the
     /// setting, 1 to 4; a file edited by hand with another number gets the nearest of them.
     pub(crate) fn work_folder_count(&self) -> u8 {
-        self.options().work_folder_count.clamp(1, MAX_WORK_FOLDERS)
+        work_folder_count_of(&self.options())
     }
 
     /// The set-up command of the work folder: the first line of its file that is not empty and not a
@@ -1057,26 +1061,12 @@ impl Project {
         list_limit(&self.work_setup_file(), SETUP_LIMIT)
     }
 
-    /// The ticket that the record of the work folder names, or none without a record. The record can be
-    /// stale (its run ended); the page shows a wait only while that task's work run runs.
-    fn work_folder_user(&self) -> Option<String> {
-        self.folder_user(1)
-    }
-
-    /// The ticket that the record of the work folder `n` names, or none without a record.
+    /// The ticket that the record of the work folder `n` names, or none without a record. The record
+    /// can be stale (its run ended); the page shows a wait only while that task's work run runs. The
+    /// task read takes the ticket of each record from the texts that it read once (`record_ticket`,
+    /// ticket the-task-list-reads-only-the-task-files).
     pub(crate) fn folder_user(&self, n: u8) -> Option<String> {
-        let text = fs::read_to_string(self.folder_record(n)).ok()?;
-        text.lines()
-            .find_map(|line| line.trim().strip_prefix("ticket:"))
-            .map(|ticket| ticket.trim().to_string())
-            .filter(|ticket| !ticket.is_empty())
-    }
-
-    /// The ticket of the record of each work folder 1 to the number of work folders, in that order
-    /// (ticket up-to-4-work-folders-more-than-one-task); none for a folder without a record. The
-    /// record can be stale, as for `work_folder_user`.
-    fn work_folder_users(&self) -> Vec<Option<String>> {
-        (1..=self.work_folder_count()).map(|n| self.folder_user(n)).collect()
+        record_ticket(&fs::read_to_string(self.folder_record(n)).ok()?)
     }
 
     /// The ticket whose merge holds the merge lock, while the lock is younger than the time limit of
@@ -1513,10 +1503,33 @@ fn check_lines(text: &str, title: &str) -> Vec<(String, bool, String)> {
 /// The checks of a task (ticket task-checks): each check of the list of the project, recommended
 /// when the list marks it always or the section `Checks` of the plan ticks it, and chosen as the
 /// section `Checks chosen` says, when the plan has it. A name that is not in the list is left out.
+#[cfg(test)]
 fn plan_checks(text: &str, list: &[Check]) -> Vec<CheckInfo> {
-    let planned = check_lines(text, "Checks");
-    let decided = has_heading(text, &CHECKS_CHOSEN_HEADING[3..]);
-    let chosen = check_lines(text, &CHECKS_CHOSEN_HEADING[3..]);
+    checks_of(&plan_check_lines(text), list)
+}
+
+/// The check lines of a plan for `plan_checks`: the section `Checks`, whether the plan has the
+/// section `Checks chosen`, and its lines. The task read keeps them with the plan (ticket
+/// the-task-list-reads-only-the-task-files); the list of the project can change without the plan.
+#[derive(Clone, Default)]
+struct PlanCheckLines {
+    planned: Vec<(String, bool, String)>,
+    decided: bool,
+    chosen: Vec<(String, bool, String)>,
+}
+
+fn plan_check_lines(text: &str) -> PlanCheckLines {
+    PlanCheckLines {
+        planned: check_lines(text, "Checks"),
+        decided: has_heading(text, &CHECKS_CHOSEN_HEADING[3..]),
+        chosen: check_lines(text, &CHECKS_CHOSEN_HEADING[3..]),
+    }
+}
+
+/// The checks of a task from the check lines of its plan and the list of the project (`plan_checks`).
+fn checks_of(lines: &PlanCheckLines, list: &[Check]) -> Vec<CheckInfo> {
+    let PlanCheckLines { planned, decided, chosen } = lines;
+    let decided = *decided;
     list.iter()
         .map(|check| {
             let named = |lines: &[(String, bool, String)]| lines.iter().find(|(name, _, _)| name.eq_ignore_ascii_case(&check.name)).cloned();
@@ -1628,8 +1641,13 @@ fn pick_text(info: &PickInfo) -> String {
 }
 
 /// Reads a pick file (`pick_text`). None without the file or without its first line.
+#[cfg(test)]
 fn read_pick(path: &Path) -> Option<PickInfo> {
-    let text = fs::read_to_string(path).ok()?;
+    pick_of(&fs::read_to_string(path).ok()?)
+}
+
+/// The pick of the text of a pick file (`read_pick`).
+fn pick_of(text: &str) -> Option<PickInfo> {
     let mut lines = text.lines();
     let mut head = lines.next()?.split('\t');
     if head.next()? != "picked" {
@@ -1655,6 +1673,7 @@ fn read_pick(path: &Path) -> Option<PickInfo> {
 /// Reads the check run of a task (`<ticket>.checked`): the command of each check from `<ticket>.checks`,
 /// and its log from the folder of the place (`checks/<ticket>/<n>.log` or `merge/<ticket>-<n>.log`,
 /// `n` the position of the check in `<ticket>.checks`). None without the file.
+#[cfg(test)]
 fn read_checked(project: &Project, ticket: &str) -> Option<CheckRunInfo> {
     let log_of = |place: &str, at: usize| if place == "merge" { project.merge_dir().join(format!("{ticket}-{}.log", at + 1)) } else { project.checks_dir().join(ticket).join(format!("{}.log", at + 1)) };
     read_check_run(&project.checked_file(ticket), &project.task_checks_file(ticket), &log_of)
@@ -1665,6 +1684,12 @@ fn read_checked(project: &Project, ticket: &str) -> Option<CheckRunInfo> {
 /// position of the check in the list from 0. None without the file.
 fn read_check_run(checked: &Path, list: &Path, log_of: &dyn Fn(&str, usize) -> PathBuf) -> Option<CheckRunInfo> {
     let text = fs::read_to_string(checked).ok()?;
+    check_run_of(&text, &fs::read_to_string(list).unwrap_or_default(), &|place, at| file_entry(&log_of(place, at)))
+}
+
+/// The check run of the text of a results file and of a list file (`read_check_run`), with the entry
+/// of the log of each check from `log_entry(place, n)`.
+fn check_run_of(text: &str, list: &str, log_entry: &dyn Fn(&str, usize) -> Option<FileEntry>) -> Option<CheckRunInfo> {
     let mut lines = text.lines();
     let mut head = lines.next()?.split('\t');
     if head.next()? != "running" {
@@ -1672,8 +1697,7 @@ fn read_check_run(checked: &Path, list: &Path, log_of: &dyn Fn(&str, usize) -> P
     }
     let started = head.next().unwrap_or_default().to_string();
     let place = head.next().unwrap_or("run").to_string();
-    let chosen: Vec<(String, String)> = fs::read_to_string(list)
-        .unwrap_or_default()
+    let chosen: Vec<(String, String)> = list
         .lines()
         .filter_map(|line| line.split_once('\t').map(|(name, command)| (name.trim().to_string(), command.trim().to_string())))
         .collect();
@@ -1689,7 +1713,7 @@ fn read_check_run(checked: &Path, list: &Path, log_of: &dyn Fn(&str, usize) -> P
         let seconds = fields.next().and_then(|value| value.trim().parse().ok()).unwrap_or(0);
         let at = chosen.iter().position(|(known, _)| known.eq_ignore_ascii_case(name));
         let command = at.map(|at| chosen[at].1.clone()).unwrap_or_default();
-        let log = at.map(|at| log_of(&info.place, at)).and_then(|path| file_entry(&path));
+        let log = at.and_then(|at| log_entry(&info.place, at));
         info.results.push(CheckResult { name: name.to_string(), command, exit, seconds, log });
     }
     Some(info)
@@ -6317,7 +6341,7 @@ pub fn project_root(cwd: String) -> Result<ProjectRoot, String> {
 
 /// The first lines of a report, as the "Background workers" section asks for them: `state`,
 /// `needs`, `files` and `plan`, each as `key: value` on its own line.
-#[derive(Serialize, Default, PartialEq, Debug)]
+#[derive(Clone, Serialize, Default, PartialEq, Debug)]
 pub struct ReportHeader {
     state: String,
     needs: String,
@@ -6328,7 +6352,7 @@ pub struct ReportHeader {
 /// One question of a report: a numbered item under the heading `## Questions`, with its options
 /// as list items below it, the recommended option first. A numbered item without options is a
 /// detail text, not a question, and the reader drops it.
-#[derive(Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct Question {
     number: u32,
     text: String,
@@ -6711,6 +6735,122 @@ fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &Task
     facts
 }
 
+/// A kept result of a task file counts only when the file was this old or older at the read that
+/// kept it (ticket the-task-list-reads-only-the-task-files): two writes in one clock tick with the
+/// same length (`planning` and `approved` have 8 letters) give the same time and the same length.
+const KEPT_AGE_MS: u64 = 5_000;
+
+/// What the task reads keep of one task file: its stamp (modified time and length) when it was read,
+/// the time and the number of the look of that read, its text when a step needs the text, and the
+/// parsed parts, one per type.
+struct KeptFile {
+    modified: Option<std::time::SystemTime>,
+    size: u64,
+    read_at: u64,
+    look: u64,
+    text: Option<std::sync::Arc<str>>,
+    parts: Vec<std::sync::Arc<dyn std::any::Any + Send + Sync>>,
+}
+
+impl KeptFile {
+    fn new(seen: &Seen, read_at: u64, look: u64) -> KeptFile {
+        KeptFile { modified: seen.modified, size: seen.size, read_at, look, text: None, parts: Vec::new() }
+    }
+
+    /// The kept result holds for a file that the look sees so: the same stamp, and the same look or
+    /// a file that was `KEPT_AGE_MS` old at the read that kept it.
+    fn holds(&self, seen: &Seen, look: u64) -> bool {
+        if self.modified != seen.modified || self.size != seen.size {
+            return false;
+        }
+        self.look == look || seen.modified.and_then(epoch_millis).is_some_and(|modified| self.read_at >= modified.saturating_add(KEPT_AGE_MS))
+    }
+}
+
+/// The kept results of the task files by project root and by `look_key` of the path (ticket
+/// the-task-list-reads-only-the-task-files): each task read opened every file of every task, also
+/// of a task that ended weeks ago. The lock is held only for one look-up or one store, never over a
+/// read of the disk.
+type KeptFiles = std::collections::HashMap<String, KeptFile>;
+static KEPT_FILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, KeptFiles>>> = std::sync::OnceLock::new();
+
+fn kept_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, KeptFiles>> {
+    KEPT_FILES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The number of the next look at the task folders: a result kept in the same look always holds.
+static LOOK_NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Milliseconds since the Unix epoch of a time; none for a time before it.
+fn epoch_millis(time: std::time::SystemTime) -> Option<u64> {
+    time.duration_since(std::time::UNIX_EPOCH).ok().map(|time| time.as_millis() as u64)
+}
+
+/// Reads a task file for the kept results; the tests count each read.
+fn read_task_file(path: &Path) -> Option<String> {
+    #[cfg(test)]
+    tests::count_task_read(path);
+    fs::read_to_string(path).ok()
+}
+
+/// The text of a task file through the kept results: the kept text for a stamp that holds, else a
+/// read of the disk, which the kept results then hold. None when the read fails; a failed read is
+/// not kept.
+fn kept_text(root: &Path, key: &str, path: &Path, seen: &Seen, at: u64, look: u64) -> Option<std::sync::Arc<str>> {
+    if let Some(text) = kept_files().get(root).and_then(|files| files.get(key)).filter(|file| file.holds(seen, look)).and_then(|file| file.text.clone()) {
+        return Some(text);
+    }
+    let text: std::sync::Arc<str> = read_task_file(path)?.into();
+    let mut kept = kept_files();
+    let files = kept.entry(root.to_path_buf()).or_default();
+    match files.get_mut(key).filter(|file| file.holds(seen, look)) {
+        Some(file) => file.text = Some(text.clone()),
+        None => {
+            let mut file = KeptFile::new(seen, at, look);
+            file.text = Some(text.clone());
+            files.insert(key.to_string(), file);
+        }
+    }
+    Some(text)
+}
+
+/// A part that `make` parses from the text of a task file, through the kept results: the kept part
+/// of that type for a stamp that holds, else `make` over the kept text or over a read of the disk.
+/// The text of such a read is not kept: a plan, a report and a log are only parsed.
+fn kept_part<T: std::any::Any + Send + Sync>(root: &Path, key: &str, path: &Path, seen: &Seen, at: u64, look: u64, make: impl FnOnce(&str) -> T) -> Option<std::sync::Arc<T>> {
+    let text = {
+        let kept = kept_files();
+        match kept.get(root).and_then(|files| files.get(key)).filter(|file| file.holds(seen, look)) {
+            Some(file) => {
+                if let Some(part) = file.parts.iter().find_map(|part| part.clone().downcast::<T>().ok()) {
+                    return Some(part);
+                }
+                file.text.clone()
+            }
+            None => None,
+        }
+    };
+    let text: std::sync::Arc<str> = match text {
+        Some(text) => text,
+        None => read_task_file(path)?.into(),
+    };
+    let part = std::sync::Arc::new(make(&text));
+    keep_part(root, key, seen, at, look, part.clone());
+    Some(part)
+}
+
+/// Keeps a part of a task file in place of the kept part of the same type.
+fn keep_part<T: std::any::Any + Send + Sync>(root: &Path, key: &str, seen: &Seen, at: u64, look: u64, part: std::sync::Arc<T>) {
+    let mut kept = kept_files();
+    let files = kept.entry(root.to_path_buf()).or_default();
+    if !files.get(key).is_some_and(|file| file.holds(seen, look)) {
+        files.insert(key.to_string(), KeptFile::new(seen, at, look));
+    }
+    let Some(file) = files.get_mut(key) else { return };
+    file.parts.retain(|known| !known.is::<T>());
+    file.parts.push(part);
+}
+
 /// Tells the work run of a task to write its step lines: the section goes into the brief, which the
 /// work run reads first, and not into the plan, whose change time holds the choices of the card. A
 /// plan without numbered steps, a missing brief and a brief with the section change nothing. A failed
@@ -7068,8 +7208,14 @@ impl RunCost {
 }
 
 /// The entries of a cost file: empty for a missing or broken file.
+#[cfg(test)]
 fn read_cost_file(path: &Path) -> Vec<RunCost> {
-    fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    cost_of(fs::read_to_string(path).ok().as_deref())
+}
+
+/// The entries of the text of a cost file (`read_cost_file`): empty without a text or for a broken one.
+fn cost_of(text: Option<&str>) -> Vec<RunCost> {
+    text.and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default()
 }
 
 /// The cost entries of the runs with a transcript, merged into the old entries: a run of the old
@@ -7090,17 +7236,31 @@ fn merge_cost(old: &[RunCost], runs: &[crate::core::flow::RunUsage]) -> Vec<RunC
 /// is newer than the file, or the file is missing and the plan is there. Nothing without a run with a
 /// transcript, nothing over a file with conflict markers, and no write when the entries are the same.
 /// True when it wrote the file.
+#[cfg(test)]
 fn update_cost_file(path: &Path, plan: Option<u64>, report: Option<u64>, runs: &[crate::core::flow::RunUsage]) -> Result<bool, String> {
-    if runs.is_empty() || !log_needed(plan, report, file_entry(path).map(|entry| entry.modified)) {
+    update_cost_file_with(path, file_entry(path).map(|entry| entry.modified), || fs::read_to_string(path).ok().map(Into::into), plan, report, runs)
+}
+
+/// `update_cost_file` with the modified time of the cost file that the caller has, and its text from
+/// `old_text`, asked only when the rule of the log writes (ticket the-task-list-reads-only-the-task-files).
+fn update_cost_file_with(
+    path: &Path,
+    modified: Option<u64>,
+    old_text: impl FnOnce() -> Option<std::sync::Arc<str>>,
+    plan: Option<u64>,
+    report: Option<u64>,
+    runs: &[crate::core::flow::RunUsage],
+) -> Result<bool, String> {
+    if runs.is_empty() || !log_needed(plan, report, modified) {
         return Ok(false);
     }
-    let old_text = fs::read_to_string(path).unwrap_or_default();
-    if has_markers(&old_text) {
+    let old_text = old_text();
+    if has_markers(old_text.as_deref().unwrap_or_default()) {
         return Ok(false);
     }
-    let old = read_cost_file(path);
+    let old = cost_of(old_text.as_deref());
     let merged = merge_cost(&old, runs);
-    if path.is_file() && merged == old {
+    if modified.is_some() && merged == old {
         return Ok(false);
     }
     let text = serde_json::to_string_pretty(&merged).map_err(err)?;
@@ -7111,7 +7271,7 @@ fn update_cost_file(path: &Path, plan: Option<u64>, report: Option<u64>, runs: &
 /// One decision of a plan: a numbered item of the section `Decisions` with its options as list
 /// items. The plan rule puts the recommended option first, as `Default:` or as `HOLD:` when only
 /// the user takes it; the others are `Other:`.
-#[derive(Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct Decision {
     number: u32,
     title: String,
@@ -7120,7 +7280,7 @@ pub struct Decision {
     options: Vec<DecisionOption>,
 }
 
-#[derive(Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct DecisionOption {
     /// `default`, `hold` or `other`; `other` also for an option without a mark.
     kind: String,
@@ -7834,15 +7994,16 @@ pub fn task_run_choice(cwd: String, id: String, run: String, model: String, effo
 }
 
 /// The lines of `<ticket>.models`: the model and the effort of the plan run and of the work run.
-#[derive(Serialize, Default)]
+#[derive(Serialize, Default, Clone)]
 pub struct RunModels {
     plan: Option<Choice>,
     work: Option<Choice>,
 }
 
-/// Reads `<ticket>.models`; `-` reads as an empty value. None for a run without a line.
-fn read_run_models(project: &Project, id: &str) -> RunModels {
-    let text = fs::read_to_string(project.models_file(id)).unwrap_or_default();
+/// The run models of the text of `<ticket>.models`; `-` reads as an empty value. None for a run
+/// without a line. The task read takes the text through the kept results (ticket
+/// the-task-list-reads-only-the-task-files).
+fn run_models_of(text: &str) -> RunModels {
     let mut models = RunModels::default();
     for line in text.lines() {
         let mut words = line.split_whitespace();
@@ -8216,11 +8377,12 @@ fn last_log_line(path: &Path) -> String {
 
 /// The start of the ticket that prepares a work folder: the first folder whose record names the ticket
 /// with `use: start` and whose script still runs. The set-up log counts only when it is not older
-/// than the record: an older log is of an earlier set-up.
-fn task_starting(project: &Project, ticket: &str) -> Option<Starting> {
+/// than the record: an older log is of an earlier set-up. `records` holds the text of the record of
+/// each folder from 1 on, read once per task read (ticket the-task-list-reads-only-the-task-files).
+fn task_starting(project: &Project, look: &TaskLook, records: &[Option<std::sync::Arc<str>>], ticket: &str) -> Option<Starting> {
     (1..=MAX_WORK_FOLDERS).find_map(|n| {
         let path = project.folder_record(n);
-        let text = fs::read_to_string(&path).ok()?;
+        let text = records.get(usize::from(n) - 1)?.as_deref()?;
         let field = |key: &str| text.lines().find_map(|line| line.trim().strip_prefix(key)).map(|value| value.trim().to_string()).unwrap_or_default();
         if field("ticket:") != ticket || field("use:") != "start" {
             return None;
@@ -8230,7 +8392,7 @@ fn task_starting(project: &Project, ticket: &str) -> Option<Starting> {
         if !lock_owner_runs(pid, &since) {
             return None;
         }
-        let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
+        let modified = |path: &Path| look.seen(path).and_then(|seen| seen.modified);
         let log = project.work_dir().join(format!("{n}-setup.log"));
         let line = match (modified(&log), modified(&path)) {
             (Some(log_time), Some(record_time)) if log_time >= record_time => last_log_line(&log),
@@ -8296,7 +8458,11 @@ pub struct BranchInfo {
 
 /// Reads a branch file: the lines `branch:`, `base:`, `merge:` and `push:`. None without the file.
 pub(crate) fn read_branch_file(path: &Path) -> Option<BranchInfo> {
-    let text = fs::read_to_string(path).ok()?;
+    branch_info_of(&fs::read_to_string(path).ok()?)
+}
+
+/// The branch of the text of a branch file (`read_branch_file`).
+fn branch_info_of(text: &str) -> Option<BranchInfo> {
     let mut info = BranchInfo::default();
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else { continue };
@@ -8931,12 +9097,14 @@ fn running_worker_override() -> &'static std::sync::Mutex<std::collections::Hash
 /// flag says that the checkout or a task file changed, so the task read reads the files again.
 /// Also with "Work folder" on (ticket moving-a-project): a branch of the old path can hold the newest
 /// report, and the merge of the work folder takes the card files of the base.
-fn task_branch(project: &Project, ticket: &str, current: &str, check_merged: bool) -> Option<(BranchInfo, bool)> {
-    let mut info = read_branch_file(&project.branch_file(ticket))?;
+/// The branch file and the text of `merge/<ticket>.aborted` come through the look of the task read
+/// (ticket the-task-list-reads-only-the-task-files).
+fn task_branch(project: &Project, look: &mut TaskLook, ticket: &str, current: &str, check_merged: bool) -> Option<(BranchInfo, bool)> {
+    let mut info = look.text(&project.branch_file(ticket)).and_then(|text| branch_info_of(&text))?;
     info.exists = info.merge.is_empty() && branch_hash(project, &info.name).is_some();
     info.checked_out = current == info.name;
     if info.merge.is_empty() {
-        info.aborted = fs::read_to_string(project.merge_dir().join(format!("{ticket}.aborted"))).unwrap_or_default().trim().to_string();
+        info.aborted = look.text(&project.merge_dir().join(format!("{ticket}.aborted"))).as_deref().unwrap_or_default().trim().to_string();
     }
     let mut changed = false;
     if info.checked_out && info.merge.is_empty() {
@@ -8971,6 +9139,7 @@ fn task_branch(project: &Project, ticket: &str, current: &str, check_merged: boo
             if let Err(error) = write_file(&project.branch_file(ticket), &text) {
                 eprintln!("branch file of {ticket} not written after the outside merge: {error}");
             }
+            look.refresh(&project.branch_file(ticket));
         }
     }
     if info.exists {
@@ -9047,18 +9216,36 @@ fn branch_hash(project: &Project, name: &str) -> Option<String> {
 }
 
 /// "Checks at the gate" works in the project (ticket simpler-process, change 3): the switch, task
-/// branches and a gate command. Without one of them the work run runs the chosen checks.
-fn checks_at_gate(project: &Project) -> bool {
-    let options = project.options();
-    options.checks_at_gate && options.task_branches && !project.merge_gate().is_empty()
+/// branches and a gate command. Without one of them the work run runs the chosen checks. The task
+/// read gives the options and the gate command that it read once (ticket
+/// the-task-list-reads-only-the-task-files).
+fn checks_at_gate_with(options: &Options, gate: &str) -> bool {
+    options.checks_at_gate && options.task_branches && !gate.is_empty()
 }
 
 /// The checks that the report check looks for in the work run: the chosen checks, or none with
 /// "Checks at the gate" on, because the gate runs them at the merge (ticket simpler-process, change 3),
 /// and none with "Pick the checks after the work run" on, because the picked checks run after the
 /// report (ticket test-picker-an-agent-picks-the-checks).
+#[cfg(test)]
 fn checks_to_look_for(project: &Project, checks: &[CheckInfo]) -> Vec<(String, String)> {
-    if checks_at_gate(project) || project.options().pick_checks { Vec::new() } else { chosen_checks(checks) }
+    if no_checks_to_look_for(&project.options(), &project.merge_gate()) { Vec::new() } else { chosen_checks(checks) }
+}
+
+/// The report check looks for no check (`checks_to_look_for`): once per task read, not per task
+/// (ticket the-task-list-reads-only-the-task-files).
+fn no_checks_to_look_for(options: &Options, gate: &str) -> bool {
+    checks_at_gate_with(options, gate) || options.pick_checks
+}
+
+/// The number of work folders of the settings (`Project::work_folder_count`).
+fn work_folder_count_of(options: &Options) -> u8 {
+    options.work_folder_count.clamp(1, MAX_WORK_FOLDERS)
+}
+
+/// The ticket that the text of a record of a work folder names (`Project::folder_user`).
+fn record_ticket(text: &str) -> Option<String> {
+    text.lines().find_map(|line| line.trim().strip_prefix("ticket:")).map(|ticket| ticket.trim().to_string()).filter(|ticket| !ticket.is_empty())
 }
 
 /// The reply of the `task_list` command.
@@ -9130,6 +9317,227 @@ pub struct TaskList {
     head_damaged: bool,
 }
 
+/// What the list of a folder says about one file (ticket the-task-list-reads-only-the-task-files):
+/// its modified time, its creation time and its length. On Windows the list gives them with no open
+/// of the file; on macOS and Linux each costs one call, as `fs::metadata`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Seen {
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    size: u64,
+}
+
+impl Seen {
+    fn of(meta: &fs::Metadata) -> Seen {
+        Seen { modified: meta.modified().ok(), created: meta.created().ok(), size: meta.len() }
+    }
+}
+
+/// The key of a path in the look and in the kept results: the file systems of Windows and macOS
+/// match names without case, a map does not.
+fn look_key(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    return text.replace('/', "\\").to_lowercase();
+    #[cfg(target_os = "macos")]
+    return text.to_lowercase();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    return text.into_owned();
+}
+
+/// One listed folder of the look: its files in the order of the list, and the keys of its folders.
+#[derive(Default)]
+struct Listed {
+    files: Vec<PathBuf>,
+    dirs: std::collections::HashSet<String>,
+}
+
+/// One look at the task folders for one task read (ticket the-task-list-reads-only-the-task-files):
+/// one list each of `.dispatch`, `plans`, `briefs`, `logs`, `work`, `merge`, `measure` and of each
+/// folder in `measure`, with what the list says of each file. A file of a listed folder that the list
+/// does not hold is not there, with no look at the disk; a path elsewhere is asked of the disk. The
+/// texts and the parsed parts of the files come through the kept results (`kept_text`, `kept_part`).
+struct TaskLook {
+    root: PathBuf,
+    /// The time of the look in milliseconds since the Unix epoch.
+    at: u64,
+    number: u64,
+    folders: std::collections::HashMap<String, Listed>,
+    files: std::collections::HashMap<String, Seen>,
+}
+
+impl TaskLook {
+    fn new(project: &Project) -> TaskLook {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+        let number = LOOK_NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut look = TaskLook { root: project.root.clone(), at, number, folders: Default::default(), files: Default::default() };
+        // Without the kept results (a test switch) each question goes to the disk, as before the look.
+        #[cfg(test)]
+        if tests::kept_off() {
+            return look;
+        }
+        for dir in [project.reports.clone(), project.plans(), project.briefs(), project.reports.join("logs"), project.work_dir(), project.merge_dir()] {
+            look.list(&dir);
+        }
+        for dir in look.list(&project.measure_dir()) {
+            look.list(&dir);
+        }
+        // A file that left the look loses its kept results.
+        if let Some(kept) = kept_files().get_mut(&look.root) {
+            kept.retain(|key, _| look.files.contains_key(key));
+        }
+        look
+    }
+
+    /// Lists a folder into the look and gives its folders. A folder that is not there counts as
+    /// listed and empty; a folder that cannot be listed stays unlisted, so its files are asked of
+    /// the disk.
+    fn list(&mut self, dir: &Path) -> Vec<PathBuf> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.folders.insert(look_key(dir), Listed::default());
+                return Vec::new();
+            }
+            Err(_) => return Vec::new(),
+        };
+        let mut listed = Listed::default();
+        let mut dirs = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let path = entry.path();
+            if meta.is_dir() {
+                listed.dirs.insert(look_key(&path));
+                dirs.push(path);
+            } else if meta.is_file() {
+                self.files.insert(look_key(&path), Seen::of(&meta));
+                listed.files.push(path);
+            }
+        }
+        self.folders.insert(look_key(dir), listed);
+        dirs
+    }
+
+    /// What the look knows of a file: none for a file that is not there. A file of a folder that is
+    /// not listed is asked of the disk, except in a folder that its listed parent does not hold.
+    fn seen(&self, path: &Path) -> Option<Seen> {
+        if let Some(seen) = self.files.get(&look_key(path)) {
+            return Some(*seen);
+        }
+        let parent = path.parent()?;
+        let parent_key = look_key(parent);
+        if self.folders.contains_key(&parent_key) {
+            return None;
+        }
+        if parent.parent().and_then(|grand| self.folders.get(&look_key(grand))).is_some_and(|grand| !grand.dirs.contains(&parent_key)) {
+            return None;
+        }
+        #[cfg(test)]
+        tests::count_task_read(path);
+        fs::metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| Seen::of(&meta))
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.seen(path).is_some()
+    }
+
+    /// The entry of a file, as `file_entry` gives it.
+    fn entry(&self, path: &Path) -> Option<FileEntry> {
+        let seen = self.seen(path)?;
+        Some(crate::core::info::file_entry_of(path, epoch_millis(seen.modified?)?, seen.size))
+    }
+
+    /// The modified time of a file in milliseconds since the Unix epoch, as `file_entry` gives it.
+    fn modified(&self, path: &Path) -> Option<u64> {
+        self.entry(path).map(|entry| entry.modified)
+    }
+
+    /// The files with an extension in a folder, as `files_with` gives them.
+    fn files_with(&self, dir: &Path, extension: &str) -> Vec<(String, PathBuf, FileEntry)> {
+        let Some(listed) = self.folders.get(&look_key(dir)) else { return files_with(dir, extension) };
+        listed
+            .files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)))
+            .filter_map(|path| {
+                let name = path.file_stem()?.to_string_lossy().into_owned();
+                let entry = self.entry(path)?;
+                Some((name, path.clone(), entry))
+            })
+            .collect()
+    }
+
+    /// The text of a file, as `fs::read_to_string(path).ok()` gives it.
+    fn text(&self, path: &Path) -> Option<std::sync::Arc<str>> {
+        #[cfg(test)]
+        if tests::kept_off() {
+            return read_task_file(path).map(Into::into);
+        }
+        let seen = self.seen(path)?;
+        kept_text(&self.root, &look_key(path), path, &seen, self.at, self.number)
+    }
+
+    /// A part that `make` parses from the text of a file; none when the file cannot be read.
+    fn part<T: std::any::Any + Send + Sync>(&self, path: &Path, make: impl FnOnce(&str) -> T) -> Option<std::sync::Arc<T>> {
+        #[cfg(test)]
+        if tests::kept_off() {
+            return read_task_file(path).map(|text| std::sync::Arc::new(make(&text)));
+        }
+        let seen = self.seen(path)?;
+        kept_part(&self.root, &look_key(path), path, &seen, self.at, self.number, make)
+    }
+
+    /// A part that `make` gives for the inputs `with`, kept with a file for the same stamp of the
+    /// file and equal inputs; `make` runs again for other inputs. None without the file.
+    fn part_with<W: PartialEq + Clone + Send + Sync + 'static, T: Clone + Send + Sync + 'static>(&self, path: &Path, with: &W, make: impl FnOnce() -> T) -> Option<T> {
+        #[cfg(test)]
+        if tests::kept_off() {
+            return Some(make());
+        }
+        let seen = self.seen(path)?;
+        let key = look_key(path);
+        let known = kept_files()
+            .get(&self.root)
+            .and_then(|files| files.get(&key))
+            .filter(|file| file.holds(&seen, self.number))
+            .and_then(|file| file.parts.iter().find_map(|part| part.clone().downcast::<(W, T)>().ok()))
+            .filter(|known| known.0 == *with);
+        if let Some(known) = known {
+            return Some(known.1.clone());
+        }
+        let made = make();
+        keep_part(&self.root, &key, &seen, self.at, self.number, std::sync::Arc::new((with.clone(), made.clone())));
+        Some(made)
+    }
+
+    /// The file is a damaged small task file, as `damaged_task_file` says.
+    fn damaged(&self, path: &Path) -> bool {
+        self.seen(path).is_some_and(|seen| damaged_seen(&self.root, path, &seen, self.at, self.number))
+    }
+
+    /// Takes the facts of a file from the disk again after the read wrote or removed it, and drops
+    /// its kept results.
+    fn refresh(&mut self, path: &Path) {
+        let key = look_key(path);
+        if let Some(kept) = kept_files().get_mut(&self.root) {
+            kept.remove(&key);
+        }
+        let Some(listed) = path.parent().and_then(|parent| self.folders.get_mut(&look_key(parent))) else { return };
+        match fs::metadata(path).ok().filter(|meta| meta.is_file()) {
+            Some(meta) => {
+                if self.files.insert(key, Seen::of(&meta)).is_none() {
+                    listed.files.push(path.to_path_buf());
+                }
+            }
+            None => {
+                if self.files.remove(&key).is_some() {
+                    listed.files.retain(|known| look_key(known) != key);
+                }
+            }
+        }
+    }
+}
+
 /// The files with an extension in a folder: the name without the extension, the path, the entry.
 pub(crate) fn files_with(dir: &Path, extension: &str) -> Vec<(String, PathBuf, FileEntry)> {
     fs::read_dir(dir)
@@ -9149,16 +9557,11 @@ pub(crate) fn files_with(dir: &Path, extension: &str) -> Vec<(String, PathBuf, F
 /// When the project got its Dispatch setup, in milliseconds since the Unix epoch: the earliest
 /// creation time of the task folder and of its state files. A move into a `.dispatch` that the
 /// planned entries made first keeps the creation times of the moved state files.
-fn setup_time(project: &Project) -> Option<u64> {
-    let created = |path: &Path| {
-        fs::metadata(path)
-            .and_then(|meta| meta.created())
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|time| time.as_millis() as u64)
-    };
-    let folder = created(&project.reports)?;
-    let states = files_with(&project.reports, "state").into_iter().filter_map(|(_, path, _)| created(&path));
+/// The creation times of the state files come from the look of the task read (ticket
+/// the-task-list-reads-only-the-task-files); no value is kept across reads.
+fn setup_time(project: &Project, look: &TaskLook) -> Option<u64> {
+    let folder = fs::metadata(&project.reports).and_then(|meta| meta.created()).ok().and_then(epoch_millis)?;
+    let states = look.files_with(&project.reports, "state").into_iter().filter_map(|(_, path, _)| look.seen(&path)?.created.and_then(epoch_millis));
     states.chain([folder]).min()
 }
 
@@ -9205,9 +9608,100 @@ pub(crate) fn read_lock(root: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
     locks.entry(root.to_path_buf()).or_default().clone()
 }
 
+/// Marks the start of a part of the task read for the measuring test `load_of_the_task_list`
+/// (ticket the-task-list-reads-only-the-task-files): the test counts the operations of each part.
+/// No code outside the tests.
+macro_rules! part_mark {
+    ($name:expr) => {
+        #[cfg(test)]
+        tests::part_mark($name);
+    };
+}
+
+/// The parts of a plan that the task list shows, parsed once per stamp of the plan (ticket
+/// the-task-list-reads-only-the-task-files). The hold of the judge paths and the checks of the list of
+/// the project come from these parts at each read: those files can change without the plan.
+struct PlanRead {
+    about: String,
+    summary: Vec<String>,
+    /// The hold of `parse_plan`.
+    hold: bool,
+    decisions: Vec<Decision>,
+    /// `plan_is_plain` without a hold.
+    plain: bool,
+    goal: Vec<String>,
+    tldr: Vec<String>,
+    checks: PlanCheckLines,
+    work_choice: Option<Choice>,
+    parts: Vec<PlanPart>,
+    files: Vec<String>,
+}
+
+impl PlanRead {
+    fn of(text: &str) -> PlanRead {
+        let (summary, hold) = parse_plan(text);
+        PlanRead {
+            about: title_after_colon(text),
+            summary,
+            hold,
+            decisions: parse_decisions(text),
+            plain: plan_is_plain(text, false),
+            goal: section_lines(text, "Goal"),
+            tldr: section_lines(text, "TL;DR"),
+            checks: plan_check_lines(text),
+            work_choice: plan_work_choice(text),
+            parts: plan_parts(text),
+            files: plan_files(text),
+        }
+    }
+}
+
+/// The parts of a report that the task list shows, parsed once per stamp of the report.
+struct ReportRead {
+    header: Option<ReportHeader>,
+    questions: Vec<Question>,
+    did: String,
+    check_result: Vec<String>,
+    pictures: Vec<String>,
+    waits_for: Vec<String>,
+}
+
+impl ReportRead {
+    /// `name`: the ticket of the report, for the names of its pictures.
+    fn of(text: &str, name: &str) -> ReportRead {
+        let (header, questions) = parse_report(text);
+        ReportRead {
+            header,
+            questions,
+            did: report_gist(text),
+            check_result: section_block(text, "Check result"),
+            pictures: crate::core::pictures::report_pictures(text, name).names,
+            waits_for: parse_waits_for(text),
+        }
+    }
+}
+
+/// The parts of a brief that the task list takes, parsed once per stamp of the brief.
+struct BriefRead {
+    about: String,
+    words: Vec<String>,
+    /// The brief has the section of the step lines.
+    steps: bool,
+}
+
+impl BriefRead {
+    fn of(text: &str) -> BriefRead {
+        BriefRead { about: parse_brief(text), words: section_block(text, "The user's words"), steps: has_heading(text, &STEP_LINES_HEADING[3..]) }
+    }
+}
+
+/// The number of complete conflict blocks of a report or a log (`repair_conflicts`), kept per stamp.
+struct ConflictBlocks(usize);
+
 /// One read of the tasks of a project for `task_list`, and whether the branch step changed the
 /// checkout or a task file.
 fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
+    part_mark!("restore");
     // A clone gets the task files of the remote branch `dispatch/tasks` before the files are read
     // (ticket dispatch-commits-the-task-files-on-its), so this read lists them.
     if let Err(error) = restore_tasks_branch(project) {
@@ -9216,8 +9710,16 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // A merge that a killed merge script left open is cancelled first (ticket
     // title-auto-merge-left-the-main-checkout); it would hold every repair and commit below.
     let cancelled = cancel_left_merge(project);
+    // One look at the task folders for this read (ticket the-task-list-reads-only-the-task-files):
+    // each file below is opened only when its time or length changed since the read that kept it.
+    // The options and the gate command are read once for the whole read.
+    part_mark!("look");
+    let mut look = TaskLook::new(project);
+    let options = project.options();
+    let gate = project.merge_gate();
+    part_mark!("repair");
     // Task files with conflict markers get one side before the read (ticket board-in-progress).
-    let mut repairs = repair_conflicts(project);
+    let mut repairs = repair_conflicts(project, &mut look);
     repairs.splice(0..0, cancelled);
     let mut tasks: Vec<TaskInfo> = Vec::new();
     // The position of the task with a name; a new task when none has it.
@@ -9279,114 +9781,135 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         });
         tasks.len() - 1
     }
+    part_mark!("state");
     // The change time of each state file, for the transcript facts below.
     let mut state_times: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
-    for (name, path, entry) in files_with(&project.reports, "state") {
+    for (name, path, entry) in look.files_with(&project.reports, "state") {
         let at = task_at(&mut tasks, &name);
         // A damaged state file reads as no state: the card shows no zero bytes.
-        tasks[at].state = if damaged_task_file(&path) { String::new() } else { fs::read_to_string(&path).unwrap_or_default().trim().to_string() };
-        tasks[at].run_models = read_run_models(project, &name);
+        tasks[at].state = if look.damaged(&path) { String::new() } else { look.text(&path).as_deref().unwrap_or_default().trim().to_string() };
+        tasks[at].run_models = run_models_of(look.text(&project.models_file(&name)).as_deref().unwrap_or_default());
         state_times.insert(name, entry.modified);
     }
+    part_mark!("plan");
     let check_list = project.checks();
     // A plan that names a judge path waits for the click like a HOLD decision (ticket
     // judge-files-need-the-user-s-click); without the list file nothing is held.
     let judge = project.judge_paths();
-    for (name, path, entry) in files_with(&project.plans(), "md") {
+    for (name, path, entry) in look.files_with(&project.plans(), "md") {
         let at = task_at(&mut tasks, &name);
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        let (summary, hold) = parse_plan(&text);
-        let hold = hold || !judge_matches(&plan_files(&text), &judge).is_empty();
+        // A plan that cannot be read reads as an empty text, as before the kept results.
+        let plan = look.part(&path, PlanRead::of).unwrap_or_else(|| std::sync::Arc::new(PlanRead::of("")));
+        let hold = plan.hold || !judge_matches(&plan.files, &judge).is_empty();
         // The plan title is the "about" of a task whose brief does not give one.
-        tasks[at].about = title_after_colon(&text);
-        tasks[at].summary = summary;
+        tasks[at].about = plan.about.clone();
+        tasks[at].summary = plan.summary.clone();
         tasks[at].hold = hold;
-        tasks[at].decisions = parse_decisions(&text);
-        tasks[at].plain = plan_is_plain(&text, hold);
-        tasks[at].goal = section_lines(&text, "Goal");
-        tasks[at].tldr = section_lines(&text, "TL;DR");
-        tasks[at].checks = plan_checks(&text, &check_list);
-        tasks[at].work_choice = plan_work_choice(&text);
-        tasks[at].parts = plan_parts(&text);
-        tasks[at].plan_files = plan_files(&text);
+        tasks[at].decisions = plan.decisions.clone();
+        tasks[at].plain = plan.plain && !hold;
+        tasks[at].goal = plan.goal.clone();
+        tasks[at].tldr = plan.tldr.clone();
+        tasks[at].checks = checks_of(&plan.checks, &check_list);
+        tasks[at].work_choice = plan.work_choice.clone();
+        tasks[at].parts = plan.parts.clone();
+        tasks[at].plan_files = plan.files.clone();
         tasks[at].plan = Some(entry);
     }
+    part_mark!("approved");
     // The approval of the phone holds only for the plan it was given for, while the task waits in
     // `planning`; a stale marker goes (ticket approve-or-reject-a-plan-from-the-phone). The same holds
     // for the marker of a Dispatch window (ticket work-run-starts-minutes-after-resume).
     for task in tasks.iter_mut() {
         let path = project.approved_file(&task.name);
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Some(text) = look.text(&path) else { continue };
         let time = text.trim().strip_prefix("approved:").and_then(|rest| rest.split_whitespace().next()).and_then(|millis| millis.parse::<u64>().ok());
         match (time, task.plan.as_ref()) {
             (Some(time), Some(plan)) if task.state == "planning" && plan.modified == time => {
                 task.approved = Some(time);
-                task.approved_at = file_entry(&path).map(|entry| entry.modified);
+                task.approved_at = look.modified(&path);
                 task.approved_desktop = text.split_whitespace().nth(3) == Some("desktop");
             }
             _ => {
                 let _ = fs::remove_file(&path);
+                look.refresh(&path);
             }
         }
     }
-    for (name, path, entry) in files_with(&project.reports, "md") {
+    part_mark!("report");
+    for (name, path, entry) in look.files_with(&project.reports, "md") {
         let at = task_at(&mut tasks, &name);
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        let (header, questions) = parse_report(&text);
-        tasks[at].header = header;
-        tasks[at].questions = questions;
-        tasks[at].did = report_gist(&text);
-        tasks[at].check_result = section_block(&text, "Check result");
-        tasks[at].pictures = crate::core::pictures::report_pictures(&text, &name).names;
-        tasks[at].waits_for = parse_waits_for(&text);
+        let report = look.part(&path, |text| ReportRead::of(text, &name)).unwrap_or_else(|| std::sync::Arc::new(ReportRead::of("", &name)));
+        tasks[at].header = report.header.clone();
+        tasks[at].questions = report.questions.clone();
+        tasks[at].did = report.did.clone();
+        tasks[at].check_result = report.check_result.clone();
+        tasks[at].pictures = report.pictures.clone();
+        tasks[at].waits_for = report.waits_for.clone();
         tasks[at].report = Some(entry);
     }
+    part_mark!("reply");
     // A reply that the worker script kept holds for the report it answers, while the task is not
     // stopped; a stale or broken file goes (ticket keep-a-reply-that-the-worker-script).
     for task in tasks.iter_mut() {
         let path = project.reply_file(&task.name);
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Some(text) = look.text(&path) else { continue };
         let report = task.report.as_ref().map_or(0, |entry| entry.modified);
         match serde_json::from_str::<KeptReply>(text.trim_start_matches('\u{feff}')) {
             Ok(kept) if task.state != "stopped" && kept.report == report && !kept.text.trim().is_empty() => task.kept = Some(kept),
             _ => {
                 let _ = fs::remove_file(&path);
+                look.refresh(&path);
             }
         }
     }
     // The checks picked after the work run (ticket test-picker-an-agent-picks-the-checks): with the
     // switch on and a list, a done report gets the pick that belongs to it and the run of the picks;
     // the task waits while the pick is missing, the run did not end, or a check failed.
-    let pick_on = project.options().pick_checks && !check_list.is_empty();
+    part_mark!("pick");
+    let pick_on = options.pick_checks && !check_list.is_empty();
     if pick_on {
         for task in tasks.iter_mut() {
             let (Some(report), Some(header)) = (task.report.as_ref(), task.header.as_ref()) else { continue };
             if header.state != "done" {
                 continue;
             }
-            task.picked = read_pick(&project.picked_file(&task.name)).filter(|pick| pick.report == report.modified);
-            task.checked = read_checked(project, &task.name);
+            task.picked = look.text(&project.picked_file(&task.name)).and_then(|text| pick_of(&text)).filter(|pick| pick.report == report.modified);
+            // `read_checked` through the look.
+            task.checked = look.text(&project.checked_file(&task.name)).and_then(|text| {
+                let ticket = task.name.as_str();
+                let list = look.text(&project.task_checks_file(ticket));
+                let log_of = |place: &str, at: usize| if place == "merge" { project.merge_dir().join(format!("{ticket}-{}.log", at + 1)) } else { project.checks_dir().join(ticket).join(format!("{}.log", at + 1)) };
+                check_run_of(&text, list.as_deref().unwrap_or_default(), &|place, at| look.entry(&log_of(place, at)))
+            });
             // Take as done (ticket take-as-done) closes the task also when its checks wait or failed.
-            let taken = project.taken_file(&task.name).is_file();
+            let taken = look.is_file(&project.taken_file(&task.name));
             task.checks_open = !taken && (task.picked.is_none() || task.checked.as_ref().is_none_or(|run| run.ended.is_none() || !run.failed().is_empty()));
         }
     }
     // A measuring command that changed the working tree left a note in the scratch folder.
+    part_mark!("measure");
     for task in tasks.iter_mut() {
         let note = project.measure_dir().join(&task.name).join("changed.txt");
-        task.measure_changed = fs::read_to_string(note).unwrap_or_default().lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
+        task.measure_changed = look.text(&note).as_deref().unwrap_or_default().lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
     }
     // The tokens of each task from the transcripts of its sessions (ticket task-tokens), and the
     // Bash commands of its runs (ticket task-evidence).
+    part_mark!("transcripts");
     let projects = claude_projects_dir();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
     // The tasks with sessions of which no transcript is on this computer (ticket second-computer):
     // their log keeps what the computer of the sessions wrote.
     let mut no_transcript: Vec<String> = Vec::new();
-    // The text of each brief: the step lines need it here, and the brief loop below takes it.
-    let mut brief_texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+    // The parts of each brief: the step lines need them here, and the brief loop below takes them.
+    let mut brief_reads: std::collections::HashMap<String, Option<std::sync::Arc<BriefRead>>> = std::collections::HashMap::new();
+    // The report check looks for no check with "Checks at the gate" or "Pick the checks" on.
+    let no_checks = no_checks_to_look_for(&options, &gate);
     for task in tasks.iter_mut() {
-        let brief = fs::read_to_string(project.briefs().join(format!("{}.md", task.name))).ok();
+        part_mark!("brief read");
+        let brief_path = project.briefs().join(format!("{}.md", task.name));
+        let brief = look.text(&brief_path);
+        let brief_read = brief.as_ref().and_then(|_| look.part(&brief_path, BriefRead::of));
+        part_mark!("transcripts");
         let mut work_transcript = false;
         if let Some(projects) = projects.as_ref() {
             let text = brief.as_deref().unwrap_or_default();
@@ -9395,7 +9918,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
                 state_time: state_times.get(&task.name).copied(),
                 plan: task.plan.as_ref().map(|entry| entry.modified),
                 report: task.report.as_ref().map(|entry| entry.modified),
-                brief_steps: has_heading(text, &STEP_LINES_HEADING[3..]),
+                brief_steps: brief_read.as_ref().is_some_and(|brief| brief.steps),
             };
             let facts = task_transcripts(project, projects, &task.name, &stamp, text, now);
             task.work_commands = facts.evidence.iter().filter(|item| item.stage == "WORK").count();
@@ -9406,14 +9929,20 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
                 no_transcript.push(task.name.clone());
             }
         }
-        brief_texts.insert(task.name.clone(), brief);
+        brief_reads.insert(task.name.clone(), brief_read);
+        part_mark!("report check");
         // A done report needs a command of its work run, and a run of each check that the user
         // chose (ticket the-report-check-uses-the-commands-of). The report file stays; the task
         // list shows it as working. Without the transcript of the work run there is no check.
+        // The result is kept with the report for the same commands and checks (ticket
+        // the-task-list-reads-only-the-task-files).
         if work_transcript && task.header.as_ref().is_some_and(|header| header.state == "done") {
-            let text = fs::read_to_string(project.reports.join(format!("{}.md", task.name))).unwrap_or_default();
-            let taken = fs::read_to_string(project.taken_file(&task.name)).ok();
-            let check = check_report(&text, &task.evidence, work_transcript, &checks_to_look_for(project, &task.checks));
+            let path = project.reports.join(format!("{}.md", task.name));
+            let taken = look.text(&project.taken_file(&task.name));
+            let chosen = if no_checks { Vec::new() } else { chosen_checks(&task.checks) };
+            let inputs = (task.evidence.clone(), chosen);
+            let check_text = |text: &str| check_report(text, &inputs.0, work_transcript, &inputs.1);
+            let check = look.part_with(&path, &inputs, || check_text(&read_task_file(&path).unwrap_or_default())).unwrap_or_else(|| check_text(""));
             (task.unverified, task.taken) = apply_report_check(&mut task.header, &mut task.did, check, taken.as_deref());
         }
         // A failed picked check (ticket test-picker-an-agent-picks-the-checks, user decision 2) goes
@@ -9421,7 +9950,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         // taken file closes the task by hand. A report that the check above sent back stays as it is.
         let failed: Vec<(String, String, i64)> = task.checked.as_ref().map(|run| run.failed().iter().map(|result| (result.name.clone(), result.command.clone(), result.exit)).collect()).unwrap_or_default();
         if !failed.is_empty() && task.header.as_ref().is_some_and(|header| header.state == "done") && task.taken.is_none() {
-            let taken = fs::read_to_string(project.taken_file(&task.name)).ok();
+            let taken = look.text(&project.taken_file(&task.name));
             let (name, _, exit) = &failed[0];
             let reason = if failed.len() == 1 {
                 format!("The check {name} failed with exit code {exit}.")
@@ -9433,42 +9962,44 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     }
     // A brief alone makes no task; a task that exists gets its brief. The title of the brief is
     // what the ticket of the task takes (ticket tickets).
+    part_mark!("brief");
     let mut brief_titles: Vec<(String, String)> = Vec::new();
     for task in tasks.iter_mut() {
         let path = project.briefs().join(format!("{}.md", task.name));
-        let Some(entry) = file_entry(&path) else { continue };
-        let text = brief_texts.remove(&task.name).flatten().unwrap_or_else(|| fs::read_to_string(&path).unwrap_or_default());
-        let about = parse_brief(&text);
-        if !about.is_empty() {
-            brief_titles.push((task.name.clone(), about.clone()));
-            task.about = about;
+        let Some(entry) = look.entry(&path) else { continue };
+        let brief = brief_reads.remove(&task.name).flatten().or_else(|| look.part(&path, BriefRead::of)).unwrap_or_else(|| std::sync::Arc::new(BriefRead::of("")));
+        if !brief.about.is_empty() {
+            brief_titles.push((task.name.clone(), brief.about.clone()));
+            task.about = brief.about.clone();
         }
-        task.words = section_block(&text, "The user's words");
+        task.words = brief.words.clone();
         task.brief = Some(entry);
     }
     // The tickets (ticket tickets): the planned messages of the old layout become tickets, each
     // ticket follows its task, and a task with a ticket shows the title of the ticket. A failure is
     // logged; the next task read tries again.
+    part_mark!("tickets");
     let mut tickets = crate::core::tickets::list(&project);
+    part_mark!("follow");
     {
         let brief = |name: &str| brief_titles.iter().find(|(task, _)| task == name).map_or("", |(_, title)| title.as_str());
-        let branches_on = project.options().task_branches;
+        let branches_on = options.task_branches;
         let facts: Vec<crate::core::tickets::TaskFacts> = tasks
             .iter()
             .map(|task| {
                 // The branch step runs after `follow`: the branch file gives the merge here (ticket
                 // board-in-progress).
-                let branch = read_branch_file(&project.branch_file(&task.name));
+                let branch_path = project.branch_file(&task.name);
+                let branch = look.text(&branch_path).and_then(|text| branch_info_of(&text));
                 let merged = branch.as_ref().is_some_and(|branch| !branch.merge.is_empty());
                 let started = [project.reports.join(format!("{}.state", task.name)), project.session_file(&task.name)]
                     .iter()
-                    .filter_map(|path| file_entry(path))
-                    .map(|entry| entry.modified)
+                    .filter_map(|path| look.modified(path))
                     .max()
                     .unwrap_or(0);
                 // The end of the task for the chain of its parts (ticket subtickets).
                 let report_time = task.report.as_ref().map_or(0, |entry| entry.modified);
-                let merge = if merged { file_entry(&project.branch_file(&task.name)).map_or(0, |entry| entry.modified) } else { 0 };
+                let merge = if merged { look.modified(&branch_path).unwrap_or(0) } else { 0 };
                 crate::core::tickets::TaskFacts {
                     name: &task.name,
                     state: &task.state,
@@ -9499,6 +10030,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // The actions and their runs (ticket project-actions): a command step whose process ended with
     // Dispatch is marked failed, and a task of a running Claude step with "Approve the plan by
     // itself" gets `auto`.
+    part_mark!("actions");
     let actions = crate::core::actions::list(project);
     for task in tasks.iter_mut() {
         task.auto = actions.approves(&task.name);
@@ -9507,6 +10039,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // the report or the plan is newer than the log, before the commit of the task files. No log
     // during an unfinished git merge, and none from a plan or a report with conflict markers (ticket
     // board-in-progress).
+    part_mark!("log");
     let unfinished = unfinished_git(project);
     for task in tasks.iter_mut() {
         let path = project.log_file(&task.name);
@@ -9516,25 +10049,32 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         // log; a task without a transcript here keeps the file of the other computer.
         let cost_path = project.cost_file(&task.name);
         if !unfinished && !no_transcript.contains(&task.name) {
-            if let Err(error) = update_cost_file(&cost_path, plan, report, &task.run_tokens) {
+            let written = update_cost_file_with(&cost_path, look.modified(&cost_path), || look.text(&cost_path), plan, report, &task.run_tokens);
+            if written != Ok(false) {
+                look.refresh(&cost_path);
+            }
+            if let Err(error) = written {
                 eprintln!("cost file not written for {}: {error}", task.name);
             }
         }
-        task.cost = read_cost_file(&cost_path);
+        task.cost = look.part(&cost_path, |text| cost_of(Some(text))).map(|cost| cost.as_ref().clone()).unwrap_or_default();
         // Without a transcript here the log would lose the commands and the tokens of the other
         // computer, and the two computers would commit their logs in turn.
-        if !no_transcript.contains(&task.name) && log_needed(plan, report, file_entry(&path).map(|entry| entry.modified)) {
-            let plan_text = fs::read_to_string(project.plans().join(format!("{}.md", task.name))).unwrap_or_default();
-            let report_text = task.report.is_some().then(|| fs::read_to_string(project.reports.join(format!("{}.md", task.name))).unwrap_or_default());
-            if unfinished || has_markers(&plan_text) || report_text.as_deref().is_some_and(has_markers) {
-                task.log = file_entry(&path);
+        if !no_transcript.contains(&task.name) && log_needed(plan, report, look.modified(&path)) {
+            let plan_text = look.text(&project.plans().join(format!("{}.md", task.name)));
+            let plan_text = plan_text.as_deref().unwrap_or_default();
+            let report_kept = task.report.is_some().then(|| look.text(&project.reports.join(format!("{}.md", task.name))));
+            let report_text = report_kept.as_ref().map(|text| text.as_deref().unwrap_or_default());
+            if unfinished || has_markers(plan_text) || report_text.is_some_and(has_markers) {
+                task.log = look.entry(&path);
                 continue;
             }
             let newest = plan.into_iter().chain(report).max().unwrap_or(0);
             let date = crate::core::tickets::iso(newest)[..10].to_string();
             // The old log keeps the commands and the tokens of the other computer (ticket
-            // dispatch-wrote-a-task-log-again-from-the); a log with markers adds nothing.
-            let old_text = fs::read_to_string(&path).unwrap_or_default();
+            // dispatch-wrote-a-task-log-again-from-the); a log with markers adds nothing. Its text is
+            // not kept: the write below drops it.
+            let old_text = read_task_file(&path).unwrap_or_default();
             let (evidence, tokens) = if has_markers(&old_text) {
                 (task.evidence.clone(), task.tokens.clone())
             } else {
@@ -9544,8 +10084,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
                 id: &task.name,
                 title: &task.about,
                 date: &date,
-                plan: &plan_text,
-                report: report_text.as_deref(),
+                plan: plan_text,
+                report: report_text,
                 header: task.header.as_ref(),
                 did: &task.did,
                 questions: &task.questions,
@@ -9555,26 +10095,31 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             if let Err(error) = write_file(&path, &text) {
                 eprintln!("task log not written for {}: {error}", task.name);
             }
+            look.refresh(&path);
         }
-        task.log = file_entry(&path);
+        task.log = look.entry(&path);
     }
     // The damaged small task files of each task (ticket damaged-task-files-no-commit-and-a): the
     // commit below leaves them out, and the card names them.
+    part_mark!("damaged");
     for task in tasks.iter_mut() {
         task.damaged = DAMAGE_KINDS
             .iter()
             .map(|kind| format!("{}.{kind}", task.name))
-            .filter(|name| damaged_task_file(&project.reports.join(name)))
+            .filter(|name| look.damaged(&project.reports.join(name)))
             .map(|name| format!("{TASKS_DIR}/{name}"))
             .collect();
         task.damaged.sort();
     }
     // A start that prepares a work folder, and the error of a failed set-up (ticket
     // approve-in-the-decisions-window-stays-on): from the disk, so a restart of Dispatch keeps them.
+    part_mark!("starting");
+    // The records of the work folders, read once for all tasks.
+    let records: Vec<Option<std::sync::Arc<str>>> = (1..=MAX_WORK_FOLDERS).map(|n| look.text(&project.folder_record(n))).collect();
     for task in tasks.iter_mut() {
-        task.starting = task_starting(project, &task.name);
-        task.setup_error = fs::read_to_string(project.work_dir().join(format!("{}.setup-error", task.name)))
-            .ok()
+        task.starting = task_starting(project, &look, &records, &task.name);
+        task.setup_error = look
+            .text(&project.work_dir().join(format!("{}.setup-error", task.name)))
             .map(|text| text.trim().to_string())
             .filter(|text| !text.is_empty());
     }
@@ -9583,12 +10128,13 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // second-computer). A failure (an index lock of a git command of the user, no git
     // identity) is logged, and the next task read tries again. A task branch holds the commit too
     // (ticket merge-issue): the read after the switch back commits on the base.
-    let work_live = tasks.iter().any(|task| matches!(task.state.as_str(), "approved" | "working") && task.report.is_none() && !task.elsewhere);
+    part_mark!("commit");
+    let work_live =tasks.iter().any(|task| matches!(task.state.as_str(), "approved" | "working") && task.report.is_none() && !task.elsewhere);
     // A join of the task files of another computer (ticket the-task-branch-of-two-computers-joins)
     // wrote files that this read did not list: `moved` makes `task_list` read again.
     let mut moved = false;
     if !work_live {
-        let result = commit_and_join_tasks(project);
+        let result = commit_and_join_tasks(project, &options);
         if let Ok((_, joined)) = result {
             moved = joined;
         }
@@ -9600,13 +10146,14 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // Task branches: the branch of each task, and the way back to the base after a work run. Only
     // the task branch that is checked out can switch back; a merge in progress keeps the checkout.
     // A switch back or a report taken from a branch sets `moved`: `task_list` reads again.
+    part_mark!("branches");
     let merging = project.merging();
     // A task that lost its branch file gets it again from its branch (ticket
     // local-only-deletes-task-files, user decision 2); the file then counts below.
     if project.in_git {
-        restore_branch_files(project, &tasks);
+        restore_branch_files(project, &mut look, &tasks);
     }
-    if project.in_git && (project.options().task_branches || tasks.iter().any(|task| project.branch_file(&task.name).is_file())) {
+    if project.in_git && (options.task_branches || tasks.iter().any(|task| look.is_file(&project.branch_file(&task.name)))) {
         let current = if merging.is_none() { current_branch(&project).unwrap_or_default() } else { String::new() };
         for task in tasks.iter_mut() {
             // Only a branch whose card shows Merge is checked for an outside merge (ticket
@@ -9616,13 +10163,19 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             let header = task.header.as_ref();
             let waits = header.is_some_and(|header| matches!(header.needs.as_str(), "decision" | "permission" | "merge") || header.state == "needs-decision");
             let check = merging.is_none() && ((task.report.is_some() && !waits) || task.state == "stopped");
-            if let Some((branch, changed)) = task_branch(project, &task.name, &current, check) {
+            if let Some((branch, changed)) = task_branch(project, &mut look, &task.name, &current, check) {
                 task.branch = Some(branch);
                 moved |= changed;
+                // A switch of the checkout or a report from a branch changed task files: the rest of
+                // this read takes a new look (ticket the-task-list-reads-only-the-task-files).
+                if changed {
+                    look = TaskLook::new(project);
+                }
             }
         }
     }
     // The changes of the project outside the task files; each task gets those that touch its files.
+    part_mark!("dirty");
     let dirty: Vec<String> = if project.in_git {
         git(&project.root, &["status", "--porcelain", "--", ".", NOT_TASKS]).unwrap_or_default().lines().map(str::to_string).collect()
     } else {
@@ -9633,7 +10186,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         let current = fs::read_to_string(project.script()).is_ok_and(|text| text.replace("\r\n", "\n") == WORKER_SCRIPT);
         // "Work folder" (ticket work-run-in-the-work-folder): the work run uses its own folder, so an
         // uncommitted change of the user in the project folder holds no task.
-        let work_folders = project.work_folders_on();
+        let work_folders = project.work_folders_with(&options);
         for task in tasks.iter_mut() {
             task.leftovers = if work_folders {
                 Vec::new()
@@ -9644,8 +10197,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             };
         }
     }
-    let setup = setup_time(&project);
-    let options = project.options();
+    part_mark!("setup");
+    let setup = setup_time(&project, &look);
     Ok((
         TaskList {
             tasks,
@@ -9665,11 +10218,11 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             tickets,
             repairs,
             merging,
-            work_folders: project.work_folders_on(),
-            work_folder_user: project.work_folder_user(),
-            work_folder_count: project.work_folder_count(),
-            work_folder_users: project.work_folder_users(),
-            gate: project.merge_gate(),
+            work_folders: project.work_folders_with(&options),
+            work_folder_user: records[0].as_deref().and_then(record_ticket),
+            work_folder_count: work_folder_count_of(&options),
+            work_folder_users: records[..usize::from(work_folder_count_of(&options))].iter().map(|text| text.as_deref().and_then(record_ticket)).collect(),
+            gate,
             actions,
             head_damaged: head_damaged(project),
         },
@@ -9682,8 +10235,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
 /// checkout or a sync could delete the file, and the Merge card needs it. The base is the branch of
 /// the oldest reflog entry `branch: Created from <base>` when that branch exists; else the current
 /// branch when it is no task branch; else no file. No git start while no task lost its file.
-fn restore_branch_files(project: &Project, tasks: &[TaskInfo]) {
-    let missing: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).filter(|name| !project.branch_file(name).is_file()).collect();
+fn restore_branch_files(project: &Project, look: &mut TaskLook, tasks: &[TaskInfo]) {
+    let missing: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).filter(|name| !look.is_file(&project.branch_file(name))).collect();
     if missing.is_empty() {
         return;
     }
@@ -9709,6 +10262,7 @@ fn restore_branch_files(project: &Project, tasks: &[TaskInfo]) {
         if let Err(error) = write_file(&project.branch_file(name), &format!("branch: {branch}\nbase: {base}\n")) {
             eprintln!("branch file of {name} not written again: {error}");
         }
+        look.refresh(&project.branch_file(name));
     }
 }
 
@@ -10125,8 +10679,28 @@ fn damaged_task_file(path: &Path) -> bool {
         return false;
     }
     let Ok(bytes) = fs::read(path) else { return false };
+    damaged_bytes(kind, &bytes)
+}
+
+/// The content of a small task file of a kind of `DAMAGE_KINDS` is damaged (`damaged_task_file`).
+fn damaged_bytes(kind: &str, bytes: &[u8]) -> bool {
     let zeros = bytes.iter().all(|byte| *byte == 0);
     if kind == "checks" { !bytes.is_empty() && zeros } else { zeros }
+}
+
+/// `damaged_task_file` for a file that a look at its folder saw (ticket
+/// the-task-list-reads-only-the-task-files): an empty file from the list, else the text through the
+/// kept results. A file that is not UTF-8 holds a byte that is not zero, as its failed read says.
+fn damaged_seen(root: &Path, path: &Path, seen: &Seen, at: u64, look: u64) -> bool {
+    #[cfg(test)]
+    if tests::kept_off() {
+        return damaged_task_file(path);
+    }
+    let Some(kind) = path.extension().and_then(|ext| ext.to_str()).filter(|kind| DAMAGE_KINDS.contains(kind)) else { return false };
+    if seen.size == 0 {
+        return kind != "checks";
+    }
+    kept_text(root, &look_key(path), path, seen, at, look).is_some_and(|text| damaged_bytes(kind, text.as_bytes()))
 }
 
 /// The `HEAD` file of the git folder of the project is empty or only zero bytes (ticket
@@ -10540,14 +11114,20 @@ fn keep_second_side(text: &str) -> (String, usize) {
 /// conflict blocks: each block keeps its second side, the side of the task branch in a `git merge`
 /// (ticket board-in-progress, user decision 5). Writes each such file once and gives one note per
 /// file. Does nothing during an unfinished git merge: git still needs the markers then.
-fn repair_conflicts(project: &Project) -> Vec<String> {
+/// A file whose stamp has a kept count of 0 blocks is not read again (ticket
+/// the-task-list-reads-only-the-task-files).
+fn repair_conflicts(project: &Project, look: &mut TaskLook) -> Vec<String> {
     let mut notes = Vec::new();
     if unfinished_git(project) {
         return notes;
     }
     let logs = project.reports.join("logs");
-    for (_, path, _) in files_with(&project.reports, "md").into_iter().chain(files_with(&logs, "md")) {
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+    let files: Vec<PathBuf> = look.files_with(&project.reports, "md").into_iter().chain(look.files_with(&logs, "md")).map(|(_, path, _)| path).collect();
+    for path in files {
+        if look.part(&path, |text| ConflictBlocks(keep_second_side(text).1)).is_none_or(|blocks| blocks.0 == 0) {
+            continue;
+        }
+        let Some(text) = read_task_file(&path) else { continue };
         let (repaired, blocks) = keep_second_side(&text);
         if blocks == 0 {
             continue;
@@ -10557,6 +11137,7 @@ fn repair_conflicts(project: &Project) -> Vec<String> {
             Ok(()) => notes.push(format!("{shown}: kept the task branch side of {blocks} conflict {}", if blocks == 1 { "block" } else { "blocks" })),
             Err(error) => eprintln!("conflict markers not repaired in {shown}: {error}"),
         }
+        look.refresh(&path);
     }
     notes
 }
@@ -10657,7 +11238,7 @@ fn tasks_message(paths: &[&str], notes: usize) -> String {
 /// When the commit or the join moved the branch, it goes to the remote with a copy of it, in the
 /// background and never with force (`start_tasks_push`, ticket dispatch-pushes-the-task-branch).
 fn keep_tasks_committed(project: &Project) -> Result<usize, String> {
-    commit_and_join_tasks(project).map(|(count, _)| count)
+    commit_and_join_tasks(project, &project.options()).map(|(count, _)| count)
 }
 
 /// The last logged error of the commit of the task files, per project root.
@@ -10685,8 +11266,9 @@ fn task_commit_failure_line(root: &Path, result: Result<(), &str>) -> Option<Str
 /// files and whether the join wrote or removed a file of the disk (the task read reads again then).
 /// The disk commit comes first, so a file that the join writes never covers an uncommitted local
 /// change. A failure of the join is logged here and does not hold the notes commit.
-fn commit_and_join_tasks(project: &Project) -> Result<(usize, bool), String> {
-    if !project.in_git || project.options().ignore_tasks {
+/// `options`: the settings that the caller read (ticket the-task-list-reads-only-the-task-files).
+fn commit_and_join_tasks(project: &Project, options: &Options) -> Result<(usize, bool), String> {
+    if !project.in_git || options.ignore_tasks {
         return Ok((0, false));
     }
     // A zero-filled `HEAD` (ticket damaged-task-files-no-commit-and-a): no git command works, so
@@ -10726,7 +11308,7 @@ fn commit_and_join_tasks(project: &Project) -> Result<(usize, bool), String> {
         #[cfg(not(test))]
         start_tasks_push(project);
     }
-    let notes = if project.options().notes_in_git { commit_in_checkout(project, false)? } else { 0 };
+    let notes = if options.notes_in_git { commit_in_checkout(project, false)? } else { 0 };
     Ok((tasks + notes, joined))
 }
 
@@ -10802,8 +11384,17 @@ fn tasks_branch_excludes(project: &Project) -> Vec<String> {
             paths.push(path);
         }
     }
+    // The damaged flag through the kept results of the task read (ticket
+    // the-task-list-reads-only-the-task-files): the list of the folder gives the stamp of each file.
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+    let look = LOOK_NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     for entry in fs::read_dir(&project.reports).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_file()) && damaged_task_file(&entry.path()) {
+        let path = entry.path();
+        if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|kind| DAMAGE_KINDS.contains(&kind)) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_file() && damaged_seen(&project.root, &path, &Seen::of(&meta), at, look) {
             paths.push(format!("{TASKS_DIR}/{}", entry.file_name().to_string_lossy()));
         }
     }
@@ -10862,10 +11453,13 @@ fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
     let Some(repo) = project.repo() else { return Ok(0) };
     let root = &project.root;
     let tip = branch_hash(project, TASKS_BRANCH);
+    part_mark!("commit excludes");
     let excludes = tasks_branch_excludes(project);
     // The look at the disk comes before the add: a write between the two is in the commit, and the
     // next look sees it as new and finds nothing to commit.
+    part_mark!("commit walk");
     let look: TasksLook = (tip.clone(), tasks_disk_files(project, &excludes));
+    part_mark!("commit git");
     let looks = TASKS_LOOKS.get_or_init(Default::default);
     if looks.lock().ok().is_some_and(|map| map.get(root) == Some(&look)) {
         return Ok(0);
@@ -23307,6 +23901,139 @@ process.exit(result.status === null ? 1 : result.status);
         clean(&project);
     }
 
+    /// The state, the plan, the report and the brief of the task t-1 of a scratch project, with the
+    /// modified time `at` (ticket the-task-list-reads-only-the-task-files).
+    fn old_task_files(project: &Project, at: u64) -> [PathBuf; 4] {
+        let files = [project.reports.join("t-1.state"), project.plans().join("t-1.md"), project.reports.join("t-1.md"), project.briefs().join("t-1.md")];
+        write_file(&files[0], "working
+").unwrap();
+        write_file(&files[1], "# t-1: one
+
+## Summary
+- The first gist.
+").unwrap();
+        write_file(&files[2], "state: needs-decision
+needs: decision
+files: none
+plan: p
+
+## What changed
+- Nothing yet.
+").unwrap();
+        write_file(&files[3], "# t-1: one
+
+## The user's words
+The first words.
+").unwrap();
+        for file in &files {
+            set_file_millis(file, at);
+        }
+        files
+    }
+
+    /// The task list of a scratch project as JSON text, the fields of the whole list included.
+    fn list_text(project: &Project) -> String {
+        serde_json::to_string(&task_list(project.root.to_string_lossy().into_owned()).unwrap()).unwrap()
+    }
+
+    /// Ticket the-task-list-reads-only-the-task-files: a read after a read opens no task file whose
+    /// time and length stayed, and gives the list that a read without the kept results gives.
+    #[test]
+    fn a_second_read_opens_no_task_file() {
+        let project = scratch("kept-second");
+        let _ = take_task_reads();
+        old_task_files(&project, now_millis() - 2 * 3600 * 1000);
+        list_text(&project);
+        assert!(take_task_reads().len() >= 4);
+        // The first read wrote the log of the task: it gets the time of a log of an earlier read.
+        let log = project.log_file("t-1");
+        set_file_millis(&log, now_millis() - 60_000);
+        let second = list_text(&project);
+        assert_eq!(take_task_reads(), [log.clone()], "the second read opened more than the log with its new time");
+        let third = list_text(&project);
+        assert_eq!(take_task_reads(), Vec::<PathBuf>::new(), "the third read opened a task file");
+        assert_eq!(third, second);
+        set_kept_off(true);
+        let without = list_text(&project);
+        set_kept_off(false);
+        assert_eq!(without, third, "the list without the kept results differs");
+        clean(&project);
+    }
+
+    /// Ticket the-task-list-reads-only-the-task-files: a changed state, plan, report and brief each
+    /// show at the next read, and that read opens only the changed file.
+    #[test]
+    fn a_changed_task_file_shows_at_the_next_read() {
+        let project = scratch("kept-change");
+        let _ = take_task_reads();
+        let hours_ago = now_millis() - 2 * 3600 * 1000;
+        let [state, plan, report, brief] = old_task_files(&project, hours_ago);
+        list_text(&project);
+        set_file_millis(&project.log_file("t-1"), now_millis() - 60_000);
+        list_text(&project);
+        let _ = take_task_reads();
+        // Each change gets a new time that stays older than the log, so the log is not written again.
+        let mut step = 0;
+        let mut change = |path: &Path, text: &str| {
+            step += 1;
+            write_file(path, text).unwrap();
+            set_file_millis(path, hours_ago + step * 1_000);
+            let task = listed_task(&project, "t-1");
+            let reads = take_task_reads();
+            assert!(!reads.is_empty() && reads.iter().all(|read| read == path), "the read after a change of {} opened {reads:?}", path.display());
+            task
+        };
+        assert_eq!(change(&state, "stopped
+").state, "stopped");
+        let task = change(&plan, "# t-1: one
+
+## Summary
+- The second gist.
+");
+        assert!(task.summary.concat().contains("The second gist."), "{:?}", task.summary);
+        let task = change(&report, "state: done
+needs: nothing
+files: none
+plan: p
+
+## What changed
+- The work.
+");
+        assert_eq!(task.header.map(|header| header.state).as_deref(), Some("done"));
+        let task = change(&brief, "# t-1: one
+
+## The user's words
+The second words.
+");
+        assert!(task.words.concat().contains("The second words."), "{:?}", task.words);
+        let last = list_text(&project);
+        assert_eq!(take_task_reads(), Vec::<PathBuf>::new(), "a read with no change opened a task file");
+        set_kept_off(true);
+        let without = list_text(&project);
+        set_kept_off(false);
+        assert_eq!(without, last, "the list without the kept results differs");
+        clean(&project);
+    }
+
+    /// Ticket the-task-list-reads-only-the-task-files: two writes of a state file in one clock tick
+    /// give the same time and the same length (`planning` and `approved`); the read after the second
+    /// write shows its text, as the first read kept a file younger than 5 seconds.
+    #[test]
+    fn a_young_state_file_with_the_same_length_shows_its_new_text() {
+        let project = scratch("kept-young");
+        let state = project.reports.join("t-1.state");
+        write_file(&state, "planning
+").unwrap();
+        let young = now_millis() - 1_000;
+        set_file_millis(&state, young);
+        assert_eq!(listed_task(&project, "t-1").state, "planning");
+        write_file(&state, "approved
+").unwrap();
+        set_file_millis(&state, young);
+        assert_eq!(listed_task(&project, "t-1").state, "approved");
+        clean(&project);
+    }
+
     /// The inputs of the transcript facts of each task of a project, read as `read_tasks` reads
     /// them: the name, the stamp and the text of the brief. Only reads.
     #[cfg(windows)]
@@ -23438,6 +24165,248 @@ process.exit(result.status === null ? 1 : result.status);
         }
         if let Some(path) = std::env::var_os("DISPATCH_LOAD_FACTS") {
             lines.sort();
+            fs::write(path, lines.join("\n") + "\n").unwrap();
+        }
+        crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    thread_local! {
+        /// The marks of the parts of a task read (`part_mark!`) while `load_of_the_task_list` records
+        /// them: the name of the part that starts and the other operations of the process so far.
+        #[cfg(windows)]
+        static PART_MARKS: std::cell::RefCell<Option<Vec<(&'static str, u64)>>> = const { std::cell::RefCell::new(None) };
+        /// The switch that turns the look and the kept results off for the reads of this thread
+        /// (ticket the-task-list-reads-only-the-task-files): each question goes to the disk as before.
+        static KEPT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The task files that the reads of this thread read or asked of the disk through the look
+        /// and the kept results.
+        static TASK_FILE_READS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The look and the kept results are off for the reads of this thread.
+    pub(super) fn kept_off() -> bool {
+        KEPT_OFF.with(std::cell::Cell::get)
+    }
+
+    /// Counts a task file that a read of this thread read or asked of the disk.
+    pub(super) fn count_task_read(path: &Path) {
+        TASK_FILE_READS.with(|reads| reads.borrow_mut().push(path.to_path_buf()));
+    }
+
+    /// The task files that the reads of this thread read or asked of the disk since the last call.
+    fn take_task_reads() -> Vec<PathBuf> {
+        TASK_FILE_READS.with(|reads| std::mem::take(&mut *reads.borrow_mut()))
+    }
+
+    /// Turns the look and the kept results off or on for the reads of this thread.
+    fn set_kept_off(off: bool) {
+        KEPT_OFF.with(|kept| kept.set(off));
+    }
+
+    /// Records the start of a part of the task read for `load_of_the_task_list`: nothing while that
+    /// test does not record, and nothing outside Windows.
+    pub(super) fn part_mark(name: &'static str) {
+        #[cfg(windows)]
+        PART_MARKS.with(|marks| {
+            if let Some(marks) = marks.borrow_mut().as_mut() {
+                marks.push((name, io_operations().0));
+            }
+        });
+        #[cfg(not(windows))]
+        let _ = name;
+    }
+
+    /// The file in the top folder of a copy that `measure-list.ps1` made, with the project folder of
+    /// the copy as its text. `load_of_the_task_list` reads only a folder with it: a task read commits,
+    /// switches branches and moves tickets.
+    #[cfg(windows)]
+    const LOAD_COPY_MARKER: &str = ".dispatch-load-copy";
+
+    /// The parts of the task read (`part_mark!`) that read the files of the tasks: their sum is the
+    /// load that ticket the-task-list-reads-only-the-task-files takes away. The other parts are the
+    /// chat files (`transcripts`), the walk of the commit on `dispatch/tasks` (part 1 of the ticket),
+    /// the files of the tickets and of the actions, and the git files and starts.
+    #[cfg(windows)]
+    const TASK_FILE_PARTS: [&str; 19] = ["look", "repair", "state", "plan", "approved", "report", "reply", "pick", "measure", "brief read", "report check", "brief", "follow", "log", "damaged", "starting", "commit excludes", "branches", "setup"];
+
+    /// One read of a copy: each task as JSON text by `<project folder>|<task name>`, the task names in
+    /// the order of the list, and the other fields of the list as JSON text. The paths of the copy read
+    /// as those of the project folder.
+    #[cfg(windows)]
+    fn load_task_texts(folder: &str, source: &str) -> (std::collections::BTreeMap<String, String>, Vec<String>, String) {
+        let escaped = |path: &str| serde_json::to_string(path).unwrap().trim_matches('"').to_string();
+        let (from, to) = (escaped(folder), escaped(source));
+        let mut list = task_list(folder.to_string()).unwrap();
+        let tasks = std::mem::take(&mut list.tasks);
+        let order = tasks.iter().map(|task| task.name.clone()).collect();
+        let texts = tasks.iter().map(|task| (format!("{source}|{}", task.name), serde_json::to_string(task).unwrap().replace(&from, &to))).collect();
+        (texts, order, serde_json::to_string(&list).unwrap().replace(&from, &to))
+    }
+
+    /// The kept transcript facts of the tasks of a project folder (`TASK_FACTS`), by task name.
+    #[cfg(windows)]
+    fn kept_facts_of(root: &Path) -> std::collections::HashMap<String, TranscriptFacts> {
+        let Some(kept) = TASK_FACTS.get() else { return Default::default() };
+        let kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.iter().filter(|((known, _), _)| known == root).map(|((_, name), facts)| (name.clone(), facts.facts.clone())).collect()
+    }
+
+    /// Ticket the-task-list-reads-only-the-task-files: the load of the task list on the copies that
+    /// `measure-list.ps1` made, named in `DISPATCH_LOAD_PROJECTS` (separated by `;`), for
+    /// `DISPATCH_LOAD_SECONDS` seconds (45 without it). A pass calls `task_list` on each copy as the
+    /// window does, then waits 5 s like its poll. It prints the other operations of each pass and of
+    /// each part of the read (`part_mark!`). With `DISPATCH_LOAD_AFTER_FIRST` the seconds count from
+    /// the end of the first pass. With `DISPATCH_LOAD_TASKS` it writes a fingerprint of each task of a
+    /// last read into that file. It fails for a folder without the marker file of the script.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn load_of_the_task_list() {
+        let folders: Vec<String> = std::env::var("DISPATCH_LOAD_PROJECTS").unwrap_or_default().split(';').map(str::trim).filter(|folder| !folder.is_empty()).map(str::to_string).collect();
+        if folders.is_empty() {
+            println!("DISPATCH_LOAD_PROJECTS names no copy: nothing measured");
+            return;
+        }
+        let sources: Vec<String> = folders
+            .iter()
+            .map(|folder| {
+                let marker = Path::new(folder).join(LOAD_COPY_MARKER);
+                assert!(marker.is_file(), "{folder} has no file {LOAD_COPY_MARKER}: the test reads only a copy of measure-list.ps1");
+                fs::read_to_string(marker).unwrap().trim().to_string()
+            })
+            .collect();
+        let seconds: u64 = std::env::var("DISPATCH_LOAD_SECONDS").ok().and_then(|text| text.parse().ok()).unwrap_or(45);
+        // The app refreshes the transcript index at most every 2 s; the other tests take zero.
+        crate::core::flow::INDEX_REFRESH_MS.store(2000, std::sync::atomic::Ordering::Relaxed);
+        let after_first = std::env::var_os("DISPATCH_LOAD_AFTER_FIRST").is_some();
+        let mut started = std::time::Instant::now();
+        // Each pass: the other operations, the reads, the milliseconds and the operations of each part.
+        let mut passes: Vec<(u64, u64, u128, Vec<(&'static str, u64)>)> = Vec::new();
+        loop {
+            let (at, first) = (std::time::Instant::now(), io_operations());
+            PART_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
+            let mut tasks = 0;
+            for folder in &folders {
+                part_mark("find");
+                tasks += task_list(folder.clone()).unwrap().tasks.len();
+            }
+            part_mark("end");
+            let end = io_operations();
+            let marks = PART_MARKS.with(|marks| marks.borrow_mut().take()).unwrap_or_default();
+            let file_reads = take_task_reads().len();
+            let mut parts: Vec<(&'static str, u64)> = Vec::new();
+            for pair in marks.windows(2) {
+                let ops = pair[1].1 - pair[0].1;
+                match parts.iter_mut().find(|(name, _)| *name == pair[0].0) {
+                    Some(part) => part.1 += ops,
+                    None => parts.push((pair[0].0, ops)),
+                }
+            }
+            let sum = |names: &[&str]| parts.iter().filter(|(name, _)| names.contains(name)).map(|(_, ops)| ops).sum::<u64>();
+            println!(
+                "pass {} ended at {} s: ops {} task_file_ops {} transcript_ops {} walk_ops {} reads {} ms {} tasks {tasks} task_file_reads {file_reads}",
+                passes.len() + 1,
+                started.elapsed().as_secs(),
+                end.0 - first.0,
+                sum(&TASK_FILE_PARTS),
+                sum(&["transcripts"]),
+                sum(&["commit walk"]),
+                end.1 - first.1,
+                at.elapsed().as_millis()
+            );
+            passes.push((end.0 - first.0, end.1 - first.1, at.elapsed().as_millis(), parts));
+            if after_first && passes.len() == 1 {
+                started = std::time::Instant::now();
+                println!("first pass done");
+            }
+            if started.elapsed() >= std::time::Duration::from_secs(seconds) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        let later = &passes[1.min(passes.len() - 1)..];
+        let count = later.len() as u64;
+        let part_mean = |names: &[&str]| later.iter().map(|pass| pass.3.iter().filter(|(name, _)| names.contains(name)).map(|(_, ops)| ops).sum::<u64>()).sum::<u64>() / count;
+        let mut names: Vec<&'static str> = Vec::new();
+        for pass in later {
+            for (name, _) in &pass.3 {
+                if !names.contains(name) {
+                    names.push(name);
+                }
+            }
+        }
+        // The proof (Step 7): for each copy one read with the kept results and one without, compared
+        // task by task. A task whose chat facts changed between the two reads (a live session) is
+        // named apart: its chat files changed, not its task files.
+        let mut texts = std::collections::BTreeMap::new();
+        let (mut differing, mut changed_during, mut other_fields, mut order_differs) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (folder, source) in folders.iter().zip(&sources) {
+            let root = Project::find(folder).unwrap().root;
+            let (with, with_order, with_rest) = load_task_texts(folder, source);
+            let facts_with = kept_facts_of(&root);
+            set_kept_off(true);
+            let (without, without_order, without_rest) = load_task_texts(folder, source);
+            set_kept_off(false);
+            let facts_without = kept_facts_of(&root);
+            let keys: std::collections::BTreeSet<&String> = with.keys().chain(without.keys()).collect();
+            for key in keys {
+                if with.get(key) == without.get(key) {
+                    continue;
+                }
+                let name = key.rsplit_once('|').map_or(key.as_str(), |(_, name)| name);
+                if facts_with.get(name) != facts_without.get(name) {
+                    changed_during.push(key.clone());
+                } else {
+                    differing.push(key.clone());
+                }
+            }
+            if with_rest != without_rest {
+                // The names of the fields that differ, with both values around the first letter that
+                // differs (200 letters before it and 200 from it).
+                let (with_rest, without_rest): (serde_json::Value, serde_json::Value) = (serde_json::from_str(&with_rest).unwrap(), serde_json::from_str(&without_rest).unwrap());
+                let names: std::collections::BTreeSet<&String> = with_rest.as_object().into_iter().chain(without_rest.as_object()).flat_map(|fields| fields.keys()).collect();
+                for name in names.into_iter().filter(|name| with_rest.get(name.as_str()) != without_rest.get(name.as_str())) {
+                    let text = |value: Option<&serde_json::Value>| value.map(|value| value.to_string().chars().collect::<Vec<char>>()).unwrap_or_default();
+                    let (with_text, without_text) = (text(with_rest.get(name.as_str())), text(without_rest.get(name.as_str())));
+                    let first = with_text.iter().zip(&without_text).take_while(|(a, b)| a == b).count();
+                    let around = |letters: &[char]| letters[first.saturating_sub(200).min(letters.len())..(first + 200).min(letters.len())].iter().collect::<String>();
+                    other_fields.push(format!("{source} {name} at letter {first}: with {} without {}", around(&with_text), around(&without_text)));
+                }
+            }
+            if with_order != without_order {
+                order_differs.push(source.clone());
+            }
+            texts.extend(with);
+        }
+        let _ = take_task_reads();
+        println!("differing_tasks: {}", differing.len());
+        for key in &differing {
+            println!("differing_task: {key}");
+        }
+        println!("changed_during_compare: {}", changed_during.len());
+        for key in &changed_during {
+            println!("changed_during_compare_task: {key}");
+        }
+        println!("differing_list_fields: {}", other_fields.len());
+        for source in &other_fields {
+            println!("differing_list_fields_of: {source}");
+        }
+        println!("differing_task_order: {}", order_differs.len());
+        println!("tasks: {}", texts.len());
+        println!("passes: {}", passes.len());
+        println!("ops_per_pass_first: {}", passes[0].0);
+        println!("ops_per_pass: {}", later.iter().map(|pass| pass.0).sum::<u64>() / count);
+        println!("reads_per_pass: {}", later.iter().map(|pass| pass.1).sum::<u64>() / count);
+        println!("ms_per_pass: {}", later.iter().map(|pass| pass.2 as u64).sum::<u64>() / count);
+        println!("task_file_ops_per_pass: {}", part_mean(&TASK_FILE_PARTS));
+        println!("transcript_ops_per_pass: {}", part_mean(&["transcripts"]));
+        println!("walk_ops_per_pass: {}", part_mean(&["commit walk"]));
+        for name in names {
+            let kind = if TASK_FILE_PARTS.contains(&name) { "task files" } else { "other" };
+            println!("part_ops: {name}: {} ({kind})", part_mean(&[name]));
+        }
+        if let Some(path) = std::env::var_os("DISPATCH_LOAD_TASKS") {
+            let lines: Vec<String> = texts.iter().map(|(key, text)| format!("{key}\t{:016x}", text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3)))).collect();
             fs::write(path, lines.join("\n") + "\n").unwrap();
         }
         crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);

@@ -133,6 +133,12 @@ pub(crate) fn file_entry(path: &Path) -> Option<FileEntry> {
     })
 }
 
+/// The entry of a file whose modified time and length the caller already has, for example from the
+/// list of its folder (ticket the-task-list-reads-only-the-task-files): no look at the disk.
+pub(crate) fn file_entry_of(path: &Path, modified: u64, size: u64) -> FileEntry {
+    FileEntry { path: path.to_string_lossy().into_owned(), kind: file_kind(path), modified, size }
+}
+
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     // `--no-optional-locks`: a poll must not take the index lock from a git command of the user.
     // The program is the real git behind the launcher (ticket dispatch-starts-the-git-program-for-each).
