@@ -305,14 +305,32 @@ fn read_flow(path: &Path, from: Option<u64>, main: bool) -> Option<(Vec<FlowEven
 /// folder of the session; look in all of them. One id can be in two folders (2026-11-09: a project
 /// that moved from D: to E: has `d--…` and `E--…`); the one changed last comes first.
 fn find_transcripts(projects: &Path, session: &str) -> Vec<PathBuf> {
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(projects)
-        .map(|dirs| dirs.flatten().map(|dir| dir.path().join(format!("{session}.jsonl"))).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|path| Some((fs::metadata(&path).ok().filter(|meta| meta.is_file())?.modified().ok()?, path)))
+    indexed_transcripts(projects, session).into_iter().map(|(path, _)| path).collect()
+}
+
+/// The transcripts of a session as `find_transcripts` gives them, from the transcript index, each
+/// with whether the folder `<id>` of the session is beside it: only then can it have agents. Only an
+/// id in two folders costs a file call: the modification time gives the order.
+fn indexed_transcripts(projects: &Path, session: &str) -> Vec<(PathBuf, bool)> {
+    let mut indexes = TRANSCRIPT_INDEX.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let index = indexes.entry(projects.to_path_buf()).or_default();
+    index.refresh(projects);
+    let found: Vec<(PathBuf, bool)> = index
+        .folders
+        .iter()
+        .filter(|(_, folder)| folder.sessions.contains(session))
+        .map(|(path, folder)| (path.join(format!("{session}.jsonl")), folder.folders.contains(session)))
         .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0));
-    found.into_iter().map(|(_, path)| path).collect()
+    drop(indexes);
+    if found.len() < 2 {
+        return found;
+    }
+    let mut timed: Vec<(std::time::SystemTime, PathBuf, bool)> = found
+        .into_iter()
+        .filter_map(|(path, folder)| Some((fs::metadata(&path).ok().filter(|meta| meta.is_file())?.modified().ok()?, path, folder)))
+        .collect();
+    timed.sort_by(|a, b| b.0.cmp(&a.0));
+    timed.into_iter().map(|(_, path, folder)| (path, folder)).collect()
 }
 
 /// The new events of a session and of its agents. `from` holds the position of the last read of
@@ -323,17 +341,18 @@ fn flow_of(projects: &Path, session: &str, from: &HashMap<String, u64>) -> Resul
         return Err(format!("invalid session id: {session}"));
     }
     // A session has no transcript before its first prompt.
-    let paths = find_transcripts(projects, session);
-    let Some(path) = paths.first() else { return Ok(Vec::new()) };
+    let paths = indexed_transcripts(projects, session);
+    let Some((path, _)) = paths.first() else { return Ok(Vec::new()) };
     let mut files = Vec::new();
     if let Some((events, next, restart)) = read_flow(path, from.get(MAIN_KEY).copied(), true) {
         files.push(FlowFile { key: MAIN_KEY.into(), description: None, tool_use_id: None, finished: false, next, restart, events });
     }
     // Claude Code writes `<folder>/<id>/subagents/agent-<agent>.jsonl` and a `.meta.json` beside it,
-    // in the folder of the session or of an earlier copy of it.
+    // in the folder of the session or of an earlier copy of it. Without the folder `<id>` there is none.
     let mut entries: Vec<PathBuf> = paths
         .iter()
-        .flat_map(|path| fs::read_dir(path.with_extension("").join("subagents")).map(|dir| dir.flatten().map(|entry| entry.path()).collect::<Vec<_>>()).unwrap_or_default())
+        .filter(|(_, folder)| *folder)
+        .flat_map(|(path, _)| fs::read_dir(path.with_extension("").join("subagents")).map(|dir| dir.flatten().map(|entry| entry.path()).collect::<Vec<_>>()).unwrap_or_default())
         .collect();
     entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     entries.dedup_by(|a, b| a.file_name() == b.file_name());
@@ -604,6 +623,91 @@ fn transcript_of(path: &Path) -> Transcript {
     transcript
 }
 
+/// What the transcript index knows of one folder of `projects` (ticket
+/// the-host-stops-the-search-for-the-chat): its modification time and the time of its last list,
+/// the ids of its `<id>.jsonl` files and the names of its folders (`<id>` holds the agents of a
+/// session).
+struct IndexedFolder {
+    modified: Option<std::time::SystemTime>,
+    listed: std::time::SystemTime,
+    sessions: std::collections::HashSet<String>,
+    folders: std::collections::HashSet<String>,
+}
+
+/// The transcript index of one `projects` folder: its folders by path, and when it was refreshed.
+#[derive(Default)]
+struct TranscriptIndex {
+    refreshed: Option<std::time::Instant>,
+    folders: std::collections::BTreeMap<PathBuf, IndexedFolder>,
+}
+
+/// The transcript index of each `projects` folder. The task list asks for the transcripts of each
+/// session of each task every 5 s; a list of every folder for each of them was the load of an idle
+/// Dispatch (ticket the-host-stops-the-search-for-the-chat).
+static TRANSCRIPT_INDEX: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, TranscriptIndex>>> = std::sync::OnceLock::new();
+
+/// The shortest time between two refreshes of an index: 2 s.
+#[cfg(not(test))]
+fn index_refresh() -> std::time::Duration {
+    std::time::Duration::from_secs(2)
+}
+
+/// The tests write a transcript and ask for it at once: there the time between two refreshes is
+/// zero, unless a test sets it in milliseconds (the measuring test of the task reads sets the 2 s).
+#[cfg(test)]
+pub(crate) static INDEX_REFRESH_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+fn index_refresh() -> std::time::Duration {
+    std::time::Duration::from_millis(INDEX_REFRESH_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A folder whose modification time is less than this before its last list is listed again: a file
+/// made in the same clock tick as that list leaves the time as it was.
+const INDEX_RECENT: std::time::Duration = std::time::Duration::from_secs(5);
+
+impl TranscriptIndex {
+    /// Lists `projects`, takes the modification time of each folder in it, and lists again only a
+    /// folder that is new, whose time changed, or whose time is recent. A new transcript makes its
+    /// folder newer; an append to a transcript needs no new list. A folder that is gone leaves.
+    fn refresh(&mut self, projects: &Path) {
+        if self.refreshed.is_some_and(|at| at.elapsed() < index_refresh()) {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for entry in fs::read_dir(projects).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            // The folder itself gives its time: on Windows the list of its parent can give the time
+            // before its last change.
+            let path = entry.path();
+            let Some(meta) = fs::metadata(&path).ok().filter(|meta| meta.is_dir()) else { continue };
+            let modified = meta.modified().ok();
+            seen.insert(path.clone());
+            if let Some(known) = self.folders.get(&path) {
+                let settled = modified.is_some_and(|time| known.listed.duration_since(time).is_ok_and(|age| age >= INDEX_RECENT));
+                if known.modified == modified && settled {
+                    continue;
+                }
+            }
+            let listed = std::time::SystemTime::now();
+            let mut folder = IndexedFolder { modified, listed, sessions: Default::default(), folders: Default::default() };
+            for item in fs::read_dir(&path).into_iter().flatten().flatten() {
+                let (Ok(kind), Ok(name)) = (item.file_type(), item.file_name().into_string()) else { continue };
+                if kind.is_dir() {
+                    folder.folders.insert(name);
+                } else if let Some(id) = name.strip_suffix(".jsonl") {
+                    folder.sessions.insert(id.to_string());
+                }
+            }
+            self.folders.insert(path, folder);
+        }
+        self.folders.retain(|path, _| seen.contains(path));
+        self.refreshed = Some(std::time::Instant::now());
+    }
+}
+
 /// An id that can be a part of a path.
 fn valid_session(session: &str) -> bool {
     !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -611,9 +715,10 @@ fn valid_session(session: &str) -> bool {
 
 /// The transcripts of a session in every folder of `projects`, and the agents beside them.
 fn transcripts_of(projects: &Path, session: &str) -> Vec<PathBuf> {
-    let paths = find_transcripts(projects, session);
-    let mut files = paths.clone();
-    for path in &paths {
+    let paths = indexed_transcripts(projects, session);
+    let mut files: Vec<PathBuf> = paths.iter().map(|(path, _)| path.clone()).collect();
+    // Most sessions have no agents: only a session with its folder `<id>` can have them.
+    for (path, _) in paths.iter().filter(|(_, folder)| *folder) {
         let agents = fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten().flatten().map(|entry| entry.path());
         files.extend(agents.filter(|agent| {
             let name = agent.file_name().and_then(|name| name.to_str()).unwrap_or_default();
@@ -657,6 +762,31 @@ pub(crate) fn modified_millis(path: &Path) -> Option<u64> {
 /// session id counts as none.
 pub fn has_transcript(projects: &Path, sessions: &[String]) -> bool {
     sessions.iter().any(|session| valid_session(session) && !find_transcripts(projects, session).is_empty())
+}
+
+/// One transcript file with its length and modification time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileStamp {
+    pub path: PathBuf,
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// The main transcripts and the agent files of the sessions, as the token and evidence functions
+/// read them, each with its length and modification time (ticket
+/// the-host-stops-the-search-for-the-chat): while these stay the same, the task list keeps what
+/// they gave. A file that is gone has the length 0 and no time; an id that is no session id is left
+/// out.
+pub fn transcript_stamps(projects: &Path, sessions: &[String]) -> Vec<FileStamp> {
+    sessions
+        .iter()
+        .filter(|session| valid_session(session))
+        .flat_map(|session| transcripts_of(projects, session))
+        .map(|path| {
+            let meta = fs::metadata(&path).ok();
+            FileStamp { len: meta.as_ref().map_or(0, |meta| meta.len()), modified: meta.and_then(|meta| meta.modified().ok()), path }
+        })
+        .collect()
 }
 
 /// The tokens of the sessions of a task per model (ticket task-tokens): the transcripts of each
@@ -1417,6 +1547,88 @@ mod tests {
         assert_eq!(list.len(), 4);
         assert_eq!(row(&list[3]), ("toolu_w2", "WORK", "0", vec!["built"]));
         assert!(evidence_of(&projects, &[]).is_empty());
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Sets the modification time of a file or a folder.
+    fn set_time(path: &Path, time: std::time::SystemTime) {
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, which opens a folder.
+            fs::OpenOptions::new().access_mode(0x0100).custom_flags(0x0200_0000).open(path).unwrap()
+        };
+        #[cfg(not(windows))]
+        let file = fs::File::open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    /// Ticket the-host-stops-the-search-for-the-chat: the transcript index finds a transcript that
+    /// a known folder gets later, one in a new folder, and the agents of a session whose folder
+    /// comes later. A folder that is gone leaves the index.
+    #[test]
+    fn the_index_finds_new_transcripts_in_known_and_new_folders() {
+        let projects = scratch_projects("index");
+        let folder = projects.join("D--project");
+        let (first, second, third) = ("33333333-0000-0000-0000-000000000001", "33333333-0000-0000-0000-000000000002", "33333333-0000-0000-0000-000000000003");
+        let line = format!("{}\n", reply_line("msg_1", "claude-opus-5-5", 1, 0, 0, 1));
+        let main = folder.join(format!("{first}.jsonl"));
+        fs::write(&main, &line).unwrap();
+        // A folder that changed an hour ago: the index lists it again only when its time changes.
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        set_time(&folder, hour_ago);
+        assert_eq!(find_transcripts(&projects, first), [main.clone()]);
+        assert!(find_transcripts(&projects, second).is_empty());
+        // The proof that the folder is not listed again: a file whose folder gets its old time back
+        // stays unknown.
+        fs::write(folder.join(format!("{second}.jsonl")), &line).unwrap();
+        set_time(&folder, hour_ago);
+        assert!(find_transcripts(&projects, second).is_empty());
+
+        // A new transcript in the known folder changes its time.
+        fs::write(folder.join(format!("{third}.jsonl")), &line).unwrap();
+        assert_eq!(find_transcripts(&projects, second), [folder.join(format!("{second}.jsonl"))]);
+        assert_eq!(find_transcripts(&projects, third), [folder.join(format!("{third}.jsonl"))]);
+
+        // A new folder with a transcript.
+        let other = projects.join("E--other");
+        let fourth = "33333333-0000-0000-0000-000000000004";
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join(format!("{fourth}.jsonl")), &line).unwrap();
+        assert_eq!(find_transcripts(&projects, fourth), [other.join(format!("{fourth}.jsonl"))]);
+
+        // The agents of a session whose folder comes after the first read.
+        set_time(&folder, hour_ago);
+        assert_eq!(transcripts_of(&projects, first), [main.clone()]);
+        let agents = folder.join(first).join("subagents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join("agent-a.jsonl"), &line).unwrap();
+        assert_eq!(transcripts_of(&projects, first), [main.clone(), agents.join("agent-a.jsonl")]);
+
+        // A folder that is gone leaves the index.
+        fs::remove_dir_all(&other).unwrap();
+        assert!(find_transcripts(&projects, fourth).is_empty());
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Ticket the-host-stops-the-search-for-the-chat: an id in two folders gives the transcript that
+    /// changed last first, also through the index.
+    #[test]
+    fn an_id_in_two_folders_gives_the_newest_transcript_first() {
+        let projects = scratch_projects("index-two");
+        let (old, new) = (projects.join("D--project"), projects.join("E--project"));
+        fs::create_dir_all(&new).unwrap();
+        let session = "33333333-0000-0000-0000-000000000005";
+        let (a, b) = (old.join(format!("{session}.jsonl")), new.join(format!("{session}.jsonl")));
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
+        let now = std::time::SystemTime::now();
+        set_time(&a, now - std::time::Duration::from_secs(60));
+        set_time(&b, now - std::time::Duration::from_secs(30));
+        assert_eq!(find_transcripts(&projects, session), [b.clone(), a.clone()]);
+        // The copy in the first folder changes last: it comes first.
+        set_time(&a, now);
+        assert_eq!(find_transcripts(&projects, session), [a, b]);
         fs::remove_dir_all(&projects).unwrap();
     }
 }

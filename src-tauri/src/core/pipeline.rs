@@ -6598,6 +6598,119 @@ fn task_work_waits(project: &Project, projects: &Path, name: &str) -> Vec<WorkWa
         .collect()
 }
 
+/// What the task list takes from the transcripts of the sessions of one task (ticket
+/// the-host-stops-the-search-for-the-chat): the fields of `TaskInfo` that come from the flow
+/// functions, in one place to keep and to measure.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TranscriptFacts {
+    tokens: Vec<crate::core::flow::ModelUsage>,
+    run_tokens: Vec<crate::core::flow::RunUsage>,
+    evidence: Vec<crate::core::flow::Evidence>,
+    /// The task has sessions, and none of them has a transcript on this computer (ticket
+    /// second-computer).
+    no_transcript: bool,
+    /// The newest session of the task has no transcript on this computer.
+    elsewhere: bool,
+    /// A work run of the task has its own transcript.
+    work_transcript: bool,
+    work_steps: Vec<WorkStep>,
+    work_waits: Vec<WorkWait>,
+}
+
+/// What the task list knows of a task from its own files when it asks for the transcript facts:
+/// the state text, the change times of the state file, the plan and the report in milliseconds
+/// since the Unix epoch, and whether the brief has the section of the step lines.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TaskStamp {
+    state: String,
+    state_time: Option<u64>,
+    plan: Option<u64>,
+    report: Option<u64>,
+    brief_steps: bool,
+}
+
+/// The transcript facts of a task from the `(run, session id)` lines of its session file. `brief`
+/// is the text of its brief, empty without one.
+fn transcript_facts(project: &Project, projects: &Path, name: &str, runs: &[(String, String)], brief: &str) -> TranscriptFacts {
+    use crate::core::flow::{evidence_of, has_transcript, run_token_usage, token_usage};
+    let mut facts = TranscriptFacts::default();
+    if !runs.is_empty() {
+        let sessions: Vec<String> = runs.iter().map(|(_, id)| id.clone()).collect();
+        facts.tokens = token_usage(projects, &sessions);
+        facts.run_tokens = run_token_usage(projects, runs);
+        facts.evidence = evidence_of(projects, runs);
+        facts.no_transcript = !has_transcript(projects, &sessions);
+        facts.elsewhere = runs.last().is_some_and(|(_, newest)| !has_transcript(projects, std::slice::from_ref(newest)));
+        // A work run with its own transcript: an old work run that resumed the plan session has
+        // its commands under the plan run, so it is not checked.
+        facts.work_transcript = runs.iter().any(|(run, id)| run == "work" && has_transcript(projects, std::slice::from_ref(id)));
+    }
+    facts.work_steps = task_work_steps(project, projects, name, brief);
+    if !facts.work_steps.is_empty() {
+        facts.work_waits = task_work_waits(project, projects, name);
+    }
+    facts
+}
+
+/// What the task list keeps of the transcript facts of one task: the inputs that gave them and
+/// when its files were compared last, in milliseconds since the Unix epoch.
+struct KeptFacts {
+    stamp: TaskStamp,
+    runs: Vec<(String, String)>,
+    files: Vec<crate::core::flow::FileStamp>,
+    checked: u64,
+    /// The newest change time of the files of the task at that compare.
+    newest: u64,
+    facts: TranscriptFacts,
+}
+
+/// The kept transcript facts by project folder and task name (ticket
+/// the-host-stops-the-search-for-the-chat): each task read asked the transcripts of every task
+/// again, also of a task that ended long ago.
+static TASK_FACTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(PathBuf, String), KeptFacts>>> = std::sync::OnceLock::new();
+
+/// A task whose files changed this short time ago is live: its files are compared at each read.
+const LIVE_MS: u64 = 10 * 60 * 1000;
+
+/// The files of a task that is not live are compared at most this often (user decision 1).
+const QUIET_CHECK_MS: u64 = 60 * 1000;
+
+/// The transcript facts of a task for `read_tasks`, through the kept facts. A live task (a run can
+/// be going on, or one of its files changed in the last 10 minutes) compares its session file and
+/// the length and time of each transcript file at each read; another task does it at most once a
+/// minute. A change of the stamp compares at once; a change of the files computes the facts again.
+/// `now` is the time of the read in milliseconds since the Unix epoch.
+fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &TaskStamp, brief: &str, now: u64) -> TranscriptFacts {
+    let kept_facts = || TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = (project.root.clone(), name.to_string());
+    // The rule of `work_live`, and a plan run before its plan.
+    let running = (stamp.state == "planning" && stamp.plan.is_none()) || (matches!(stamp.state.as_str(), "approved" | "working") && stamp.report.is_none());
+    let kept = kept_facts();
+    if let Some(known) = kept.get(&key) {
+        let live = running || now.saturating_sub(known.newest) < LIVE_MS;
+        if !live && known.stamp == *stamp && now.abs_diff(known.checked) < QUIET_CHECK_MS {
+            return known.facts.clone();
+        }
+    }
+    drop(kept);
+    let runs = read_session_runs(&project.session_file(name));
+    let sessions: Vec<String> = runs.iter().map(|(_, id)| id.clone()).collect();
+    // The stamps come before the facts: a file that grows in between gives other stamps at the
+    // next compare, never old facts.
+    let files = crate::core::flow::transcript_stamps(projects, &sessions);
+    let times = files.iter().filter_map(|file| file.modified?.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_millis() as u64);
+    let newest = times.chain([stamp.state_time, stamp.plan, stamp.report].into_iter().flatten()).max().unwrap_or(0);
+    let mut kept = kept_facts();
+    if let Some(known) = kept.get_mut(&key).filter(|known| known.stamp == *stamp && known.runs == runs && known.files == files) {
+        (known.checked, known.newest) = (now, newest);
+        return known.facts.clone();
+    }
+    drop(kept);
+    let facts = transcript_facts(project, projects, name, &runs, brief);
+    kept_facts().insert(key, KeptFacts { stamp: stamp.clone(), runs, files, checked: now, newest, facts: facts.clone() });
+    facts
+}
+
 /// Tells the work run of a task to write its step lines: the section goes into the brief, which the
 /// work run reads first, and not into the plan, whose change time holds the choices of the card. A
 /// plan without numbered steps, a missing brief and a brief with the section change nothing. A failed
@@ -8201,7 +8314,9 @@ pub(crate) fn read_branch_file(path: &Path) -> Option<BranchInfo> {
 
 /// Reads a session file (ticket task-tokens): the session id of each line `plan <id>` or
 /// `work <id>`, in order, each id once. An id of other characters than letters, digits and hyphens
-/// is left out: it becomes a part of a path. Empty without the file.
+/// is left out: it becomes a part of a path. Empty without the file. The task list takes the runs
+/// with `read_session_runs` (ticket the-host-stops-the-search-for-the-chat); the tests keep this.
+#[cfg(test)]
 fn read_session_file(path: &Path) -> Vec<String> {
     read_session_runs(path).into_iter().map(|(_, id)| id).collect()
 }
@@ -9164,11 +9279,14 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         });
         tasks.len() - 1
     }
-    for (name, path, _) in files_with(&project.reports, "state") {
+    // The change time of each state file, for the transcript facts below.
+    let mut state_times: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for (name, path, entry) in files_with(&project.reports, "state") {
         let at = task_at(&mut tasks, &name);
         // A damaged state file reads as no state: the card shows no zero bytes.
         tasks[at].state = if damaged_task_file(&path) { String::new() } else { fs::read_to_string(&path).unwrap_or_default().trim().to_string() };
         tasks[at].run_models = read_run_models(project, &name);
+        state_times.insert(name, entry.modified);
     }
     let check_list = project.checks();
     // A plan that names a judge path waits for the click like a HOLD decision (ticket
@@ -9261,27 +9379,34 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     // The tokens of each task from the transcripts of its sessions (ticket task-tokens), and the
     // Bash commands of its runs (ticket task-evidence).
     let projects = claude_projects_dir();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
     // The tasks with sessions of which no transcript is on this computer (ticket second-computer):
     // their log keeps what the computer of the sessions wrote.
     let mut no_transcript: Vec<String> = Vec::new();
+    // The text of each brief: the step lines need it here, and the brief loop below takes it.
+    let mut brief_texts: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     for task in tasks.iter_mut() {
-        let sessions = read_session_file(&project.session_file(&task.name));
+        let brief = fs::read_to_string(project.briefs().join(format!("{}.md", task.name))).ok();
         let mut work_transcript = false;
-        if let Some(projects) = projects.as_ref().filter(|_| !sessions.is_empty()) {
-            task.tokens = crate::core::flow::token_usage(projects, &sessions);
-            let runs = read_session_runs(&project.session_file(&task.name));
-            task.run_tokens = crate::core::flow::run_token_usage(projects, &runs);
-            task.evidence = crate::core::flow::evidence_of(projects, &runs);
-            task.work_commands = task.evidence.iter().filter(|item| item.stage == "WORK").count();
-            let transcript = crate::core::flow::has_transcript(projects, &sessions);
-            task.elsewhere = runs.last().is_some_and(|(_, newest)| !crate::core::flow::has_transcript(projects, std::slice::from_ref(newest)));
-            // A work run with its own transcript: an old work run that resumed the plan session
-            // has its commands under the plan run, so it is not checked.
-            work_transcript = runs.iter().any(|(run, id)| run == "work" && crate::core::flow::has_transcript(projects, std::slice::from_ref(id)));
-            if !transcript {
+        if let Some(projects) = projects.as_ref() {
+            let text = brief.as_deref().unwrap_or_default();
+            let stamp = TaskStamp {
+                state: task.state.clone(),
+                state_time: state_times.get(&task.name).copied(),
+                plan: task.plan.as_ref().map(|entry| entry.modified),
+                report: task.report.as_ref().map(|entry| entry.modified),
+                brief_steps: has_heading(text, &STEP_LINES_HEADING[3..]),
+            };
+            let facts = task_transcripts(project, projects, &task.name, &stamp, text, now);
+            task.work_commands = facts.evidence.iter().filter(|item| item.stage == "WORK").count();
+            (task.tokens, task.run_tokens, task.evidence, task.elsewhere) = (facts.tokens, facts.run_tokens, facts.evidence, facts.elsewhere);
+            (task.work_steps, task.work_waits) = (facts.work_steps, facts.work_waits);
+            work_transcript = facts.work_transcript;
+            if facts.no_transcript {
                 no_transcript.push(task.name.clone());
             }
         }
+        brief_texts.insert(task.name.clone(), brief);
         // A done report needs a command of its work run, and a run of each check that the user
         // chose (ticket the-report-check-uses-the-commands-of). The report file stays; the task
         // list shows it as working. Without the transcript of the work run there is no check.
@@ -9312,13 +9437,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     for task in tasks.iter_mut() {
         let path = project.briefs().join(format!("{}.md", task.name));
         let Some(entry) = file_entry(&path) else { continue };
-        let text = fs::read_to_string(&path).unwrap_or_default();
-        if let Some(projects) = projects.as_ref() {
-            task.work_steps = task_work_steps(project, projects, &task.name, &text);
-            if !task.work_steps.is_empty() {
-                task.work_waits = task_work_waits(project, projects, &task.name);
-            }
-        }
+        let text = brief_texts.remove(&task.name).flatten().unwrap_or_else(|| fs::read_to_string(&path).unwrap_or_default());
         let about = parse_brief(&text);
         if !about.is_empty() {
             brief_titles.push((task.name.clone(), about.clone()));
@@ -23067,5 +23186,260 @@ process.exit(result.status === null ? 1 : result.status);
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
         assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:tests/gate.ps1")]).is_some());
         clean(&project);
+    }
+
+    /// An assistant line of a reply with its id, model and output tokens, for the transcript facts.
+    fn facts_reply(id: &str, model: &str, output: u64) -> String {
+        let usage = json!({"input_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": output});
+        json!({"type": "assistant", "timestamp": "2026-12-11T10:00:00.000Z", "message": {"id": id, "model": model, "content": [{"type": "text", "text": "x"}], "usage": usage}}).to_string()
+    }
+
+    /// The output tokens per model of transcript facts.
+    fn facts_output(facts: &TranscriptFacts) -> Vec<(String, u64)> {
+        facts.tokens.iter().map(|usage| (usage.model.clone(), usage.output)).collect()
+    }
+
+    /// Appends a line to a file.
+    fn append_line(path: &Path, line: &str) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
+    }
+
+    /// Sets the modification time of a file, in milliseconds since the Unix epoch.
+    fn set_file_millis(path: &Path, millis: u64) {
+        fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(millis)).unwrap();
+    }
+
+    fn now_millis() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
+    }
+
+    /// Ticket the-host-stops-the-search-for-the-chat: a task whose run can be going on compares its
+    /// files at each read: a new reply, a new agent file and a new session line show at once, and
+    /// the kept facts equal the facts without them.
+    #[test]
+    fn a_live_task_shows_each_change_at_the_next_read() {
+        let project = scratch("facts-live");
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let folder = projects.join("D--project");
+        let (plan, work) = ("88888888-0000-0000-0000-000000000001", "88888888-0000-0000-0000-000000000002");
+        let main = folder.join(format!("{plan}.jsonl"));
+        write_file(&main, &format!("{}\n", facts_reply("msg_1", "claude-opus-5-5", 5))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("plan {plan}\n")).unwrap();
+        let now = now_millis();
+        // A work run without a report: the rule of `work_live`.
+        let stamp = TaskStamp { state: "working".into(), state_time: Some(now), ..TaskStamp::default() };
+        let read = |at: u64| {
+            let facts = task_transcripts(&project, &projects, "t-1", &stamp, "", at);
+            assert_eq!(facts, transcript_facts(&project, &projects, "t-1", &read_session_runs(&project.session_file("t-1")), ""));
+            facts_output(&facts)
+        };
+        let (opus, haiku, sonnet) = ("claude-opus-5-5".to_string(), "claude-haiku-5-5".to_string(), "claude-sonnet-5-5".to_string());
+        assert_eq!(read(now), [(opus.clone(), 5)]);
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        assert_eq!(read(now + 1), [(opus.clone(), 11)]);
+        write_file(&folder.join(plan).join("subagents").join("agent-a.jsonl"), &format!("{}\n", facts_reply("msg_3", "claude-haiku-5-5", 7))).unwrap();
+        assert_eq!(read(now + 2), [(haiku.clone(), 7), (opus.clone(), 11)]);
+        write_file(&folder.join(format!("{work}.jsonl")), &format!("{}\n", facts_reply("msg_4", "claude-sonnet-5-5", 8))).unwrap();
+        append_line(&project.session_file("t-1"), &format!("work {work}"));
+        assert_eq!(read(now + 3), [(haiku, 7), (opus, 11), (sonnet, 8)]);
+        let facts = task_transcripts(&project, &projects, "t-1", &stamp, "", now + 4);
+        assert_eq!((facts.run_tokens.len(), facts.work_transcript, facts.no_transcript, facts.elsewhere), (2, true, false, false));
+        clean(&project);
+    }
+
+    /// Ticket the-host-stops-the-search-for-the-chat, user decision 1: a task that ended long ago
+    /// does not compare its files again within a minute, and shows a change after it. Then its files
+    /// changed in the last 10 minutes, so it compares them at each read.
+    #[test]
+    fn a_quiet_task_compares_its_files_once_a_minute() {
+        let project = scratch("facts-quiet");
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let work = "88888888-0000-0000-0000-000000000003";
+        let main = projects.join("D--project").join(format!("{work}.jsonl"));
+        write_file(&main, &format!("{}\n", facts_reply("msg_1", "claude-opus-5-5", 5))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("work {work}\n")).unwrap();
+        let now = now_millis();
+        let hours_ago = now - 2 * 3600 * 1000;
+        set_file_millis(&main, hours_ago);
+        // A work run that wrote its report two hours ago.
+        let stamp = TaskStamp { state: "working".into(), state_time: Some(hours_ago), plan: Some(hours_ago), report: Some(hours_ago), brief_steps: false };
+        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at));
+        let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
+        assert_eq!(read(now), opus(5));
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        assert_eq!(read(now + 30_000), opus(5));
+        assert_eq!(read(now + 59_000), opus(5));
+        assert_eq!(read(now + 61_000), opus(11));
+        append_line(&main, &facts_reply("msg_3", "claude-opus-5-5", 7));
+        assert_eq!(read(now + 62_000), opus(18));
+        clean(&project);
+    }
+
+    /// Ticket the-host-stops-the-search-for-the-chat: a quiet task whose report or state changed
+    /// compares its files at that read.
+    #[test]
+    fn a_task_whose_state_or_report_changed_compares_at_once() {
+        let project = scratch("facts-stamp");
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let work = "88888888-0000-0000-0000-000000000004";
+        let main = projects.join("D--project").join(format!("{work}.jsonl"));
+        write_file(&main, &format!("{}\n", facts_reply("msg_1", "claude-opus-5-5", 5))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("work {work}\n")).unwrap();
+        let now = now_millis();
+        let hours_ago = now - 2 * 3600 * 1000;
+        set_file_millis(&main, hours_ago);
+        let stamp = TaskStamp { state: "working".into(), state_time: Some(hours_ago), plan: Some(hours_ago), report: Some(hours_ago), brief_steps: false };
+        let read = |stamp: &TaskStamp, at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", stamp, "", at));
+        let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
+        assert_eq!(read(&stamp, now), opus(5));
+        // Each change keeps the file two hours old, with a new time: the task stays quiet.
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        set_file_millis(&main, hours_ago + 1_000);
+        assert_eq!(read(&stamp, now + 1_000), opus(5));
+        let reported = TaskStamp { report: Some(hours_ago + 1_000), ..stamp.clone() };
+        assert_eq!(read(&reported, now + 2_000), opus(11));
+        append_line(&main, &facts_reply("msg_3", "claude-opus-5-5", 7));
+        set_file_millis(&main, hours_ago + 2_000);
+        assert_eq!(read(&reported, now + 3_000), opus(11));
+        let stopped = TaskStamp { state: "stopped".into(), ..reported.clone() };
+        assert_eq!(read(&stopped, now + 4_000), opus(18));
+        clean(&project);
+    }
+
+    /// The inputs of the transcript facts of each task of a project, read as `read_tasks` reads
+    /// them: the name, the stamp and the text of the brief. Only reads.
+    #[cfg(windows)]
+    fn load_inputs(project: &Project) -> Vec<(String, TaskStamp, String)> {
+        let mut stamps: std::collections::BTreeMap<String, TaskStamp> = std::collections::BTreeMap::new();
+        for (name, path, entry) in files_with(&project.reports, "state") {
+            let stamp = stamps.entry(name).or_default();
+            stamp.state = fs::read_to_string(&path).unwrap_or_default().trim().to_string();
+            stamp.state_time = Some(entry.modified);
+        }
+        for (name, _, entry) in files_with(&project.plans(), "md") {
+            stamps.entry(name).or_default().plan = Some(entry.modified);
+        }
+        for (name, _, entry) in files_with(&project.reports, "md") {
+            stamps.entry(name).or_default().report = Some(entry.modified);
+        }
+        stamps
+            .into_iter()
+            .map(|(name, mut stamp)| {
+                let brief = fs::read_to_string(project.briefs().join(format!("{name}.md"))).unwrap_or_default();
+                stamp.brief_steps = has_heading(&brief, &STEP_LINES_HEADING[3..]);
+                (name, stamp, brief)
+            })
+            .collect()
+    }
+
+    /// The I/O operations of this process so far: the other operations (opens, queries, folder
+    /// lists) and the reads.
+    #[cfg(windows)]
+    fn io_operations() -> (u64, u64) {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+        let mut counters = IO_COUNTERS { ReadOperationCount: 0, WriteOperationCount: 0, OtherOperationCount: 0, ReadTransferCount: 0, WriteTransferCount: 0, OtherTransferCount: 0 };
+        // SAFETY: the handle of the own process needs no close, and the struct lives for the call.
+        unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counters) };
+        (counters.OtherOperationCount, counters.ReadOperationCount)
+    }
+
+    /// A short fingerprint of the facts of a task (FNV-1a of their debug text), to compare two runs
+    /// of the measuring test.
+    #[cfg(windows)]
+    fn facts_hash(facts: &TranscriptFacts) -> u64 {
+        format!("{facts:?}").bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// Ticket the-host-stops-the-search-for-the-chat: the load of the transcript reads of the task
+    /// list on the project folders of `DISPATCH_LOAD_PROJECTS` (separated by `;`), for
+    /// `DISPATCH_LOAD_SECONDS` seconds (45 without it). A pass reads the task files and the
+    /// transcript facts of each task of each project as `read_tasks` does, then waits 5 s like the
+    /// poll of the window. It prints the operations of each pass from `GetProcessIoCounters`. At its
+    /// end it computes the facts of every task again without the kept facts and prints the tasks
+    /// that differ; with `DISPATCH_LOAD_FACTS` it writes a fingerprint of the facts of each task
+    /// into that file. It only reads: it never calls `task_list` or `read_tasks`, which commit and
+    /// switch branches.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn load_of_the_task_reads() {
+        let folders: Vec<String> = std::env::var("DISPATCH_LOAD_PROJECTS").unwrap_or_default().split(';').map(str::trim).filter(|folder| !folder.is_empty()).map(str::to_string).collect();
+        if folders.is_empty() {
+            println!("DISPATCH_LOAD_PROJECTS names no project folder: nothing measured");
+            return;
+        }
+        let seconds: u64 = std::env::var("DISPATCH_LOAD_SECONDS").ok().and_then(|text| text.parse().ok()).unwrap_or(45);
+        let projects = claude_projects_dir().expect("no home folder");
+        let list: Vec<Project> = folders.iter().map(|folder| Project::find(folder).unwrap()).collect();
+        let millis = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        // The app refreshes the transcript index at most every 2 s; the other tests take zero.
+        crate::core::flow::INDEX_REFRESH_MS.store(2000, std::sync::atomic::Ordering::Relaxed);
+        // With DISPATCH_LOAD_AFTER_FIRST the seconds count from the end of the first pass, which
+        // fills the caches of an app that just started.
+        let after_first = std::env::var_os("DISPATCH_LOAD_AFTER_FIRST").is_some();
+        let mut started = std::time::Instant::now();
+        // The other operations of the task files and of the transcript facts, and the time of each pass.
+        let mut passes: Vec<(u64, u64, u128)> = Vec::new();
+        loop {
+            let (at, first) = (std::time::Instant::now(), io_operations());
+            let inputs: Vec<Vec<(String, TaskStamp, String)>> = list.iter().map(load_inputs).collect();
+            let listed = io_operations();
+            let now = millis();
+            for (project, items) in list.iter().zip(&inputs) {
+                for (name, stamp, brief) in items {
+                    task_transcripts(project, &projects, name, stamp, brief, now);
+                }
+            }
+            let end = io_operations();
+            let pass = (listed.0 - first.0, end.0 - listed.0, at.elapsed().as_millis());
+            let tasks: usize = inputs.iter().map(Vec::len).sum();
+            println!("pass {} ended at {} s: list_ops {} transcript_ops {} reads {} ms {} tasks {tasks}", passes.len() + 1, started.elapsed().as_secs(), pass.0, pass.1, end.1 - first.1, pass.2);
+            passes.push(pass);
+            if after_first && passes.len() == 1 {
+                started = std::time::Instant::now();
+                println!("first pass done");
+            }
+            if started.elapsed() >= std::time::Duration::from_secs(seconds) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        // The kept facts must equal the facts computed again without them.
+        let now = millis();
+        let (mut tasks, mut differing, mut lines) = (0, Vec::new(), Vec::new());
+        let mut ids = std::collections::HashSet::new();
+        for project in &list {
+            for (name, stamp, brief) in load_inputs(project) {
+                let runs = read_session_runs(&project.session_file(&name));
+                ids.extend(runs.iter().map(|(_, id)| id.clone()));
+                let kept = task_transcripts(project, &projects, &name, &stamp, &brief, now);
+                let fresh = transcript_facts(project, &projects, &name, &runs, &brief);
+                if kept != fresh {
+                    differing.push(format!("{}|{name}", project.root.display()));
+                }
+                lines.push(format!("{}|{name}\t{:016x}", project.root.display(), facts_hash(&fresh)));
+                tasks += 1;
+            }
+        }
+        let later = &passes[1.min(passes.len() - 1)..];
+        let mean = |pick: fn(&(u64, u64, u128)) -> u64| later.iter().map(pick).sum::<u64>() / later.len() as u64;
+        println!("tasks: {tasks}");
+        println!("session_ids: {}", ids.len());
+        println!("passes: {}", passes.len());
+        println!("ops_per_pass_first: {}", passes[0].0 + passes[0].1);
+        println!("ops_per_pass: {}", mean(|pass| pass.0 + pass.1));
+        println!("list_ops_per_pass: {}", mean(|pass| pass.0));
+        println!("transcript_ops_per_pass: {}", mean(|pass| pass.1));
+        println!("ms_per_pass: {}", mean(|pass| pass.2 as u64));
+        println!("differing_tasks: {}", differing.len());
+        for name in &differing {
+            println!("differing: {name}");
+        }
+        if let Some(path) = std::env::var_os("DISPATCH_LOAD_FACTS") {
+            lines.sort();
+            fs::write(path, lines.join("\n") + "\n").unwrap();
+        }
+        crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
