@@ -502,6 +502,28 @@ export function nextPlanTicket<T extends Pick<Ticket, "id" | "status" | "order" 
 }
 
 /**
+ * Why "Plan now" or a drop on Planning cannot start the plan of this ticket now, or null (ticket
+ * start-the-plan-of-a-scheduled-ticket-by). A Scheduled or Backlog ticket starts (user decision 3),
+ * also while the project is paused or 3 workers run (user decision 1). It waits for the tickets that
+ * `heldBy` names, and for another plan start of the project (`starting`).
+ */
+export function handPlanRefusal(
+  ticket: Pick<Ticket, "id" | "status"> & Partial<Pick<Ticket, "after">>,
+  tickets: readonly (Pick<Ticket, "id" | "status" | "title"> & { note?: string })[],
+  starting: boolean,
+): string | null {
+  if (ticket.status !== "new" && ticket.status !== "backlog") return "the ticket is not in Scheduled or Backlog";
+  const held = heldBy(ticket, tickets).map((id) => {
+    const before = tickets.find((one) => one.id === id);
+    const title = before?.title || id;
+    return before && endFailed({ status: before.status, note: before.note ?? "" }) ? `${title} (failed)` : title;
+  });
+  if (held.length > 0) return `it waits for ${held.join(", ")}`;
+  if (starting) return "another plan of this project starts now; try again in a moment";
+  return null;
+}
+
+/**
  * The message that triage gets for a ticket: the image paths first, then the line with the id and the
  * title, then the words, then one block `<label>: <text>` per filled optional field in the order of
  * `FIELDS`. A ticket with only the Goal gives the message of before.

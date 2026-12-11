@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -4688,10 +4688,11 @@ async function adoptTasks(key: string, record: ProjectTasks): Promise<void> {
  * second start. A failed start goes to triage on a later tick.
  */
 async function startTicketPlan(key: string, record: ProjectTasks): Promise<void> {
-  // A ticket that left New loses its error (ticket no-triage-a-project-switch-no-triage-in).
+  // A ticket that left New loses its error (ticket no-triage-a-project-switch-no-triage-in); a Backlog
+  // ticket keeps the error of its "Plan now" (ticket start-the-plan-of-a-scheduled-ticket-by).
   for (const one of [...planErrors.keys()]) {
     const [owner, id] = one.split("\n");
-    if (owner === key && !record.tickets.some((ticket) => ticket.id === id && ticket.status === "new")) planErrors.delete(one);
+    if (owner === key && !record.tickets.some((ticket) => ticket.id === id && (ticket.status === "new" || ticket.status === "backlog"))) planErrors.delete(one);
   }
   // A New ticket in the Edit ticket window waits until the window closes (user decision 1).
   const sent = (id: string) => ticketSent(key, id) || toTriage.has(`${key}\n${id}`) || planErrors.has(`${key}\n${id}`) || editingTicket === `${key}\n${id}`;
@@ -4732,6 +4733,60 @@ async function startTicketPlan(key: string, record: ProjectTasks): Promise<void>
   } finally {
     if (started) planStarts.set(key, Date.now());
     else planStarts.delete(key);
+  }
+}
+
+/**
+ * The hand start of one ticket (ticket start-the-plan-of-a-scheduled-ticket-by): "Plan now" on a
+ * Scheduled or Backlog card, or a drop on Planning. It starts also with Run queue off and while 3
+ * workers run; the other tickets stay where they are. A refused start shows its reason on the card
+ * (`planErrors`), and the card stays in its column.
+ */
+async function planTicketNow(key: string, id: string): Promise<void> {
+  const record = projectTasks.get(key);
+  const mark = `${key}\n${id}`;
+  const ticket = record?.tickets.find((one) => one.id === id);
+  if (!record || !ticket || savingTickets.has(mark)) return;
+  const refusal = handPlanRefusal(ticket, record.tickets, planStarting(key));
+  if (refusal !== null) {
+    planErrors.set(mark, refusal);
+    renderTickets();
+    return;
+  }
+  planErrors.delete(mark);
+  savingTickets.add(mark);
+  renderTickets();
+  const { cwd } = projectCwd(key);
+  planStarts.set(key, null);
+  let started = false;
+  try {
+    const claimed = await call<boolean>(record.host, "ticket_claim", { cwd, id, release: false }).catch((error) => {
+      console.warn("the claim of the ticket failed", error);
+      return null;
+    });
+    if (claimed === false) {
+      planErrors.set(mark, "another Dispatch window started this ticket");
+      return;
+    }
+    sentTickets.add(mark);
+    try {
+      await call<string>(record.host, "ticket_plan", { cwd, id, hand: true });
+      started = true;
+    } catch (error) {
+      if (claimed) await call(record.host, "ticket_claim", { cwd, id, release: true }).catch(() => {});
+      sentTickets.delete(mark);
+      console.warn("the plan of the ticket did not start", error);
+      planErrors.set(mark, String(error));
+      return;
+    }
+    tellTriage(key, `Ticket ${ticket.id}: ${ticket.title} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card.`);
+    // The ticket moves to In progress at the task read, from the state `planning`.
+    await readProjectTasks(record.host, record.cwd).catch((error) => console.warn("task list read failed", error));
+  } finally {
+    if (started) planStarts.set(key, Date.now());
+    else planStarts.delete(key);
+    savingTickets.delete(mark);
+    renderTickets();
   }
 }
 
@@ -12546,7 +12601,9 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   }
   if (draggable) {
     const grip = mapElement("span", "entry-grip", "⠿");
-    grip.title = "Drag the card to Backlog, Scheduled, Done or Canceled, or to another place in the queue of Scheduled";
+    // A Scheduled or Backlog card also drops on Planning: its plan starts now (ticket start-the-plan-of-a-scheduled-ticket-by).
+    const toPlanning = ticket.status === "new" || ticket.status === "backlog" ? ", to Planning to start its plan now" : "";
+    grip.title = `Drag the card to Backlog, Scheduled, Done or Canceled${toPlanning}, or to another place in the queue of Scheduled`;
     grip.setAttribute("aria-hidden", "true");
     top.append(grip);
     // The buttons and the rename box keep their pointer: a drag starts on the rest of the card.
@@ -12648,7 +12705,11 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   // New is the queue (ticket auto-todo): Dispatch sends its tickets in their order, unless the project is paused.
   // "No triage": Dispatch starts each ticket itself, and a failed start shows its error and Retry (point 4).
   const alone = record?.noTriage ?? false;
-  const planError = ticket.status === "new" ? planErrors.get(`${project}\n${ticket.id}`) : undefined;
+  const planError = ticket.status === "new" || ticket.status === "backlog" ? planErrors.get(`${project}\n${ticket.id}`) : undefined;
+  // "Plan now" starts the plan of this ticket alone, also with Run queue off (ticket start-the-plan-of-a-scheduled-ticket-by).
+  if ((ticket.status === "new" && !inFlight) || ticket.status === "backlog") {
+    tools.append(ticketButton("Plan now", "Start the plan of this ticket now, also when Run queue is off; the other tickets stay where they are", () => void planTicketNow(project, ticket.id), saving));
+  }
   if (ticket.status === "new" && !inFlight) {
     tools.append(
       ticketButton("▲", alone ? "Move up: Dispatch starts it earlier" : "Move up: triage gets it earlier", () => void moveTicket(project, ticket.id, "new", movedIds(queueIds, ticket.id, at - 1)), at <= 0),
@@ -12675,7 +12736,8 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   if (!ticket.parent && ticket.status !== "done" && ticket.status !== "canceled" && partsOf(ticket.id, tickets).length > 0) {
     tools.append(ticketButton("+ Part", "Add a part at the end of the chain: it waits in Backlog for its turn", () => openPartForm("part", ticket)));
   }
-  if (planError !== undefined) {
+  // Retry gives the ticket back to the queue; a Backlog card has "Plan now" only.
+  if (planError !== undefined && ticket.status === "new") {
     tools.prepend(
       ticketButton("Retry", "Start the plan of this ticket again", () => {
         planErrors.delete(`${project}\n${ticket.id}`);
@@ -12732,6 +12794,8 @@ ${ticket.id}`) && (ticket.status === "new" || ticket.status === "backlog")) {
  * so a plain click on the title or the tag works as before. The column under the pointer takes
  * the ticket when it is Backlog, New, Done or Canceled; in New, the queue, the card under the pointer gets a
  * line at its top. The drop saves the move and the order; a drop on Done has the end word `USER_DONE`.
+ * Planning takes a New or Backlog ticket: the drop starts its plan now (`planTicketNow`, ticket
+ * start-the-plan-of-a-scheduled-ticket-by) and saves no move.
  */
 function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string, ticket: Ticket): void {
   if (event.button !== 0) return;
@@ -12740,7 +12804,7 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
   ticketDragging = true;
   const from = { x: event.clientX, y: event.clientY };
   let started = false;
-  let target = null as { status: TicketStatus; ids: string[] } | null;
+  let target = null as { status: TicketStatus | "planning"; ids: string[] } | null;
   // A copy of the card follows the pointer (ticket moving-ticket-from-cancelled-to-done). It goes into the
   // modal Tickets window when the card is there: an element of the body lies below the top layer.
   let copy: HTMLElement | null = null;
@@ -12754,6 +12818,13 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
     target = null;
     const column = document.elementFromPoint(x, y)?.closest<HTMLElement>(".tickets-column");
     const status = column?.dataset.status as TicketStatus | undefined;
+    // Planning takes a New or Backlog ticket of the same project, with no line between cards: the drop starts its plan.
+    const toPlanning = column?.dataset.status === "planning" && (ticket.status === "new" || ticket.status === "backlog");
+    if (column && toPlanning && column.dataset.project === project) {
+      column.classList.add("drop-target");
+      target = { status: "planning", ids: [] };
+      return;
+    }
     // A board of another project (Focus mode shows several side by side) takes no drop.
     if (!column || !status || !DROP_COLUMNS.includes(status) || column.dataset.project !== project) return;
     column.classList.add("drop-target");
@@ -12820,7 +12891,9 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
     clear();
     const drop = target;
     const before = queueOrder(projectTickets(project)).map((one) => one.id);
-    if (drop && dropChanges(ticket, drop.status, drop.ids, before)) {
+    if (drop?.status === "planning") {
+      void planTicketNow(project, ticket.id);
+    } else if (drop && dropChanges(ticket, drop.status, drop.ids, before)) {
       void dropTicket(project, ticket, drop.status, drop.ids, drop.status === "done" ? USER_DONE : undefined);
     } else {
       renderTickets();

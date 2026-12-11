@@ -34,6 +34,7 @@ import {
   fitWindowPlace,
   goalHint,
   goesStraight,
+  handPlanRefusal,
   heldBy,
   keepTickets,
   LEVELS,
@@ -588,8 +589,9 @@ test("tickets start their plan: the dispatcher starts plans only behind the swit
   assert.match(body, /if \(record\.ticketsStartPlans\) await startTicketPlan\(key, record\);/);
   assert.match(body, /const queue = record\.ticketsStartPlans \? record\.tickets\.filter\(\(one\) => ticketRoute\(one\) === "triage" \|\| toTriage\.has\(`\$\{key\}\\n\$\{one\.id\}`\)\) : record\.tickets;/);
   assert.ok(body.indexOf("startTicketPlan(") < body.indexOf("pendingCards.some("), "the plan lane does not wait for a ticket of triage in flight");
-  // ticket_plan is called only in startTicketPlan, and only the dispatcher calls that.
-  assert.equal(MAIN.split('"ticket_plan"').length - 1, 1);
+  // ticket_plan is called in startTicketPlan, which only the dispatcher calls, and in planTicketNow,
+  // the hand start of "Plan now" and a drop on Planning (ticket start-the-plan-of-a-scheduled-ticket-by).
+  assert.equal(MAIN.split('"ticket_plan"').length - 1, 2);
   // The definition, the call of the triage lane and the call of the No triage lane (ticket no-triage-a-project-switch-no-triage-in).
   assert.equal(MAIN.split("startTicketPlan(").length - 1, 3);
   const lane = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
@@ -599,6 +601,38 @@ test("tickets start their plan: the dispatcher starts plans only behind the swit
   assert.match(lane, /toTriage\.add\(/);
   assert.match(lane, /tellTriage\(key, `Ticket \$\{ticket\.id\}: \$\{ticket\.title\} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card\.`\);/);
   assert.match(MAIN, /ticketsStartPlans: reply\.ticketsStartPlans \?\? false,/);
+});
+
+test("plan now: the refusal reasons, the button and the drop on Planning (ticket start-the-plan-of-a-scheduled-ticket-by)", () => {
+  const tickets = [
+    { id: "a", status: "in-progress" as const, title: "Open work" },
+    { id: "b", status: "done" as const, title: "Broken work", note: "failed" },
+    { id: "c", status: "done" as const, title: "Good work", note: "done" },
+  ];
+  // A free Scheduled or Backlog ticket starts, also after a done ticket.
+  assert.equal(handPlanRefusal({ id: "n", status: "new", after: ["c"] }, tickets, false), null);
+  assert.equal(handPlanRefusal({ id: "k", status: "backlog" }, tickets, false), null);
+  // Held by an open ticket and by a failed one.
+  assert.equal(handPlanRefusal({ id: "n", status: "new", after: ["a", "b"] }, tickets, false), "it waits for Open work, Broken work (failed)");
+  // Another column, and a plan start of the project in flight.
+  assert.equal(handPlanRefusal({ id: "x", status: "in-progress" }, tickets, false), "the ticket is not in Scheduled or Backlog");
+  assert.equal(handPlanRefusal({ id: "y", status: "canceled" }, tickets, false), "the ticket is not in Scheduled or Backlog");
+  assert.match(handPlanRefusal({ id: "n", status: "new" }, tickets, true) ?? "", /another plan of this project starts now/);
+
+  const hand = MAIN.slice(MAIN.indexOf("async function planTicketNow("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
+  assert.match(hand, /handPlanRefusal\(ticket, record\.tickets, planStarting\(key\)\)/);
+  assert.match(hand, /await call<string>\(record\.host, "ticket_plan", \{ cwd, id, hand: true \}\);/);
+  assert.match(hand, /planErrors\.set\(mark, refusal\);/);
+  assert.match(hand, /await readProjectTasks\(record\.host, record\.cwd\)/);
+  // The button on a Scheduled and a Backlog card.
+  assert.match(MAIN, /ticketButton\("Plan now", "Start the plan of this ticket now, also when Run queue is off; the other tickets stay where they are", \(\) => void planTicketNow\(project, ticket\.id\), saving\)/);
+  // The drag: Planning takes the card and starts its plan; it saves no move.
+  const drag = MAIN.slice(MAIN.indexOf("function startTicketDrag("));
+  const dragBody = drag.slice(0, drag.indexOf("\n}\n"));
+  assert.match(dragBody, /column\?\.dataset\.status === "planning" && \(ticket\.status === "new" \|\| ticket\.status === "backlog"\)/);
+  assert.match(dragBody, /if \(drop\?\.status === "planning"\) \{\n\s+void planTicketNow\(project, ticket\.id\);\n\s+\} else if \(drop && dropChanges\(/);
+  // DROP_COLUMNS stays without Planning.
+  assert.deepEqual([...DROP_COLUMNS], ["backlog", "new", "done", "canceled"]);
 });
 
 test("tickets start their plan: no Setup switch, the Help and the README", () => {

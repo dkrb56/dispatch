@@ -453,10 +453,11 @@ pub fn plan_confirm(cwd: String, arrows: Vec<PlanAfter>, queue: Vec<String>, add
     tickets::plan_confirm(cwd, arrows, queue, added)
 }
 
-/// Starts the plan run of a New ticket without triage (ticket simpler-process-tickets).
+/// Starts the plan run of a New ticket without triage (ticket simpler-process-tickets). `hand`:
+/// "Plan now" or a drop on Planning (ticket start-the-plan-of-a-scheduled-ticket-by).
 #[tauri::command(async)]
-pub fn ticket_plan(cwd: String, id: String) -> Result<String, String> {
-    pipeline::ticket_plan(cwd, id)
+pub fn ticket_plan(cwd: String, id: String, hand: Option<bool>) -> Result<String, String> {
+    pipeline::ticket_plan(cwd, id, hand.unwrap_or(false))
 }
 
 /// Writes the plan model of the level of a ticket before it goes to triage (ticket ticket-form-optional-fields-on-a-new).

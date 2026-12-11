@@ -9925,24 +9925,33 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, no_triage: bool,
 /// Starts the plan run of a New ticket without triage (ticket simpler-process-tickets): the switch
 /// "Tickets start their plan". Writes the brief from the ticket and runs the plan verb of the script.
 /// The ticket moves to In progress at the next task read, from the state `planning`.
-pub fn ticket_plan(cwd: String, id: String) -> Result<String, String> {
-    ticket_plan_with(&Project::find(&cwd)?, &id, &|project, args| run_script(project, args))
+/// `hand`: the user started it with "Plan now" or a drop on Planning (ticket
+/// start-the-plan-of-a-scheduled-ticket-by): it starts also in a paused project, and a ticket in
+/// Backlog starts too.
+pub fn ticket_plan(cwd: String, id: String, hand: bool) -> Result<String, String> {
+    ticket_plan_by(&Project::find(&cwd)?, &id, hand, &|project, args| run_script(project, args))
 }
 
 /// `ticket_plan` with the start of the script as an argument; a test gives a fake.
 fn ticket_plan_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<String, String> {
+    ticket_plan_by(project, id, false, start)
+}
+
+/// `ticket_plan_with` with the flag `hand`: a hand start skips the switch and the pause.
+fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<String, String> {
     check_ticket(id)?;
     let options = project.options();
     // "No triage" starts the plan of a ticket too (ticket no-triage-a-project-switch-no-triage-in).
-    if !options.tickets_start_plans && !options.no_triage {
+    if !hand && !options.tickets_start_plans && !options.no_triage {
         return Err("Tickets start their plan is off in this project".to_string());
     }
-    if options.paused {
+    if !hand && options.paused {
         return Err("the project is paused".to_string());
     }
     let tickets = crate::core::tickets::list(project);
     let ticket = crate::core::tickets::find(&tickets, id)?;
-    if ticket.status != crate::core::tickets::NEW {
+    let backlog = hand && ticket.status == crate::core::tickets::BACKLOG;
+    if ticket.status != crate::core::tickets::NEW && !backlog {
         return Err(format!("the ticket {id} is not in New"));
     }
     let brief = project.briefs().join(format!("{id}.md"));
@@ -16791,6 +16800,43 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(ticket_plan_with(&project, "no-such-ticket", &start).is_err());
         assert_eq!(started.get(), 0, "no call of the script");
         assert!(!project.briefs().join(format!("{}.md", other.id)).exists());
+        clean(&project);
+    }
+
+    #[test]
+    fn ticket_plan_by_hand_starts_in_a_paused_project_and_from_backlog() {
+        // Ticket start-the-plan-of-a-scheduled-ticket-by: "Plan now" and a drop on Planning.
+        let project = scratch("tickets-hand");
+        apply(&project, &[0]).unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        let started = std::cell::Cell::new(0);
+        let start = |_: &Project, args: &[&str]| -> Result<String, String> {
+            assert_eq!(args[0], "plan");
+            started.set(started.get() + 1);
+            Ok(String::new())
+        };
+        let queued = crate::core::tickets::ticket_add(cwd.clone(), "A queued task".to_string(), None, None, None).unwrap();
+        let waiting = crate::core::tickets::ticket_add(cwd.clone(), "A later task".to_string(), None, None, None).unwrap();
+        crate::core::tickets::ticket_move(cwd.clone(), waiting.id.clone(), "backlog".to_string(), Vec::new(), None).unwrap();
+        set_paused(cwd.clone(), true).unwrap();
+        // The queue still refuses a paused project and a Backlog ticket.
+        assert!(ticket_plan_with(&project, &queued.id, &start).unwrap_err().contains("paused"));
+        set_paused(cwd.clone(), false).unwrap();
+        assert!(ticket_plan_with(&project, &waiting.id, &start).unwrap_err().contains("not in New"));
+        set_paused(cwd.clone(), true).unwrap();
+        assert_eq!(started.get(), 0);
+        // The hand start runs in the paused project, for a New and for a Backlog ticket.
+        ticket_plan_by(&project, &queued.id, true, &start).unwrap();
+        ticket_plan_by(&project, &waiting.id, true, &start).unwrap();
+        assert_eq!(started.get(), 2);
+        assert!(project.briefs().join(format!("{}.md", queued.id)).exists());
+        assert!(project.briefs().join(format!("{}.md", waiting.id)).exists());
+        // The other checks stay: a second start finds the task.
+        assert!(ticket_plan_by(&project, &queued.id, true, &start).unwrap_err().contains("exists already"));
+        // An In progress ticket does not start by hand.
+        crate::core::tickets::open_in_progress(&project, "t-running", "A running task", "A running task").unwrap();
+        assert!(ticket_plan_by(&project, "t-running", true, &start).unwrap_err().contains("not in New"));
+        assert_eq!(started.get(), 2);
         clean(&project);
     }
 
