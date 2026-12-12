@@ -13,9 +13,6 @@
 // button and no timer starts that call yet. A move in and a move back mark the archive before the
 // first file operation and at each exit (`ArchiveMark`), so the next save of the task files walks it.
 
-// `move_back` and `month_tickets` have no caller outside the tests yet (later parts of the ticket).
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
@@ -23,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use crate::core::info::FileEntry;
 use crate::core::pipeline::{check_ticket, ArchiveMark, Project, TASK_FILE_KINDS};
 use crate::core::tickets::{self, Ticket};
 
@@ -271,6 +269,223 @@ pub(crate) fn month_tickets(path: &Path) -> Vec<Ticket> {
     tickets::fold(&fs::read_to_string(path).unwrap_or_default())
 }
 
+// ---- The reads of the window Archive (ticket the-archive-list-in-the-window) ----
+
+/// The most tickets in one reply of `archive_tickets`.
+pub(crate) const TICKET_LIMIT: usize = 200;
+/// The most proof files in one reply of `archive_task`.
+pub(crate) const PROOF_LIMIT: usize = 300;
+
+/// The rule "archived": the tickets of a month file without the ids that the live file names with
+/// an open line or a delete line (`live`, from `tickets::live_ids`). A month file keeps the lines of
+/// a ticket after the way back, and live wins. The fold gives a ticket whose lines stand twice once.
+fn archived_of(path: &Path, live: &HashSet<String>) -> Vec<Ticket> {
+    month_tickets(path).into_iter().filter(|ticket| !live.contains(&ticket.id)).collect()
+}
+
+/// A month name is four digits, `-`, two digits: it becomes a file name.
+fn is_month(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 7 && bytes.iter().enumerate().all(|(at, byte)| if at == 4 { *byte == b'-' } else { byte.is_ascii_digit() })
+}
+
+/// The month files with a month name, in name order, each with its month.
+fn months_of(project: &Project) -> Vec<(String, PathBuf)> {
+    month_files(project).into_iter().filter_map(|path| Some((path.file_stem()?.to_str().filter(|name| is_month(name))?.to_string(), path))).collect()
+}
+
+/// The archived tickets of all months, oldest month first.
+fn all_archived(project: &Project, live: &HashSet<String>) -> Vec<Ticket> {
+    months_of(project).iter().flat_map(|(_, path)| archived_of(path, live)).collect()
+}
+
+/// The names of the archived tasks that no ticket of `archived` names, sorted: the folders of
+/// `archive/tasks` and `archive/local`. A folder that holds nothing, or only `.replaced` (the way
+/// back leaves such a folder), is no task.
+fn loose_tasks(project: &Project, archived: &[Ticket]) -> Vec<String> {
+    let named: HashSet<&str> = archived.iter().map(Ticket::task_name).collect();
+    let mut tasks = BTreeSet::new();
+    for dir in [archive_dir(project).join("tasks"), local_root(project)] {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let holds = fs::read_dir(entry.path()).is_ok_and(|inner| inner.flatten().any(|inner| inner.file_name() != ".replaced"));
+            if holds && !named.contains(name.as_str()) {
+                tasks.insert(name);
+            }
+        }
+    }
+    tasks.into_iter().collect()
+}
+
+/// One month of the reply of `archive_months`.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveMonth {
+    /// The month as `2026-11`.
+    month: String,
+    /// The number of its archived tickets.
+    count: usize,
+}
+
+/// The reply of the `archive_months` command.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveMonths {
+    /// The months that hold an archived ticket, newest first.
+    months: Vec<ArchiveMonth>,
+    /// The names of the archived tasks without a ticket, sorted.
+    tasks: Vec<String>,
+}
+
+/// The months of the archive of the project of a folder, and its tasks without a ticket: the first
+/// read of the window Archive.
+pub fn months(cwd: String) -> Result<ArchiveMonths, String> {
+    Ok(months_in(&Project::find(&cwd)?))
+}
+
+fn months_in(project: &Project) -> ArchiveMonths {
+    let live = tickets::live_ids(project);
+    let mut months = Vec::new();
+    let mut archived = Vec::new();
+    for (month, path) in months_of(project) {
+        let of_month = archived_of(&path, &live);
+        if !of_month.is_empty() {
+            months.push(ArchiveMonth { month, count: of_month.len() });
+        }
+        archived.extend(of_month);
+    }
+    months.reverse();
+    ArchiveMonths { months, tasks: loose_tasks(project, &archived) }
+}
+
+/// The reply of the `archive_tickets` command.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveTickets {
+    /// The tickets, newest opening first: `TICKET_LIMIT` at most.
+    tickets: Vec<Ticket>,
+    /// How many more tickets the limit left out.
+    more: usize,
+}
+
+/// The archived tickets of one month, or with a search text those of all months that agree with it,
+/// newest opening first.
+pub fn month_list(cwd: String, month: String, search: String) -> Result<ArchiveTickets, String> {
+    tickets_in(&Project::find(&cwd)?, &month, &search, TICKET_LIMIT)
+}
+
+/// A ticket agrees with the search words (lower case): each word is in its title, its words, its id
+/// or its type. The same rule as `ticketMatches` of the page.
+fn agrees(ticket: &Ticket, words: &[String]) -> bool {
+    let text = format!("{}\n{}\n{}\n{}", ticket.title, ticket.summary, ticket.id, ticket.kind).to_lowercase();
+    words.iter().all(|word| text.contains(word.as_str()))
+}
+
+fn tickets_in(project: &Project, month: &str, search: &str, limit: usize) -> Result<ArchiveTickets, String> {
+    let words: Vec<String> = search.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let live = tickets::live_ids(project);
+    let mut found = if words.is_empty() {
+        if !is_month(month) {
+            return Err(format!("invalid month: {month}"));
+        }
+        archived_of(&months_dir(project).join(format!("{month}.jsonl")), &live)
+    } else {
+        all_archived(project, &live).into_iter().filter(|ticket| agrees(ticket, &words)).collect()
+    };
+    found.sort_by(|one, two| two.created.cmp(&one.created).then_with(|| one.id.cmp(&two.id)));
+    let more = found.len().saturating_sub(limit);
+    found.truncate(limit);
+    Ok(ArchiveTickets { tickets: found, more })
+}
+
+/// The reply of the `archive_task` command: one archived task for the details of the window.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveTask {
+    /// The name of the task.
+    task: String,
+    /// Its archived ticket; none for a task without a ticket.
+    ticket: Option<Ticket>,
+    /// The tickets of the family of the ticket, itself among them: its parent, the parts of its
+    /// parent and its own parts, from the live file and the month files. The page counts the part
+    /// line from them.
+    family: Vec<Ticket>,
+    /// The files of the task in the archive; none for a file that is not there.
+    brief: Option<FileEntry>,
+    plan: Option<FileEntry>,
+    report: Option<FileEntry>,
+    log: Option<FileEntry>,
+    /// The proof folder of the task in the archive: the page makes the short names from it.
+    proof_dir: String,
+    /// The files of the proof folder in path order, `PROOF_LIMIT` at most, without the browser data.
+    proof: Vec<FileEntry>,
+    /// How many more proof files the limit left out.
+    proof_more: usize,
+}
+
+/// One archived task of the project of a folder. `name` is the id of an archived ticket, the name of
+/// its task, or the name of an archived task without a ticket.
+pub fn task_view(cwd: String, name: String) -> Result<ArchiveTask, String> {
+    task_in(&Project::find(&cwd)?, &name, PROOF_LIMIT)
+}
+
+fn task_in(project: &Project, name: &str, limit: usize) -> Result<ArchiveTask, String> {
+    check_ticket(name)?;
+    let live_ids = tickets::live_ids(project);
+    let archived = all_archived(project, &live_ids);
+    let ticket = archived.iter().find(|ticket| ticket.id == name).or_else(|| archived.iter().find(|ticket| ticket.task_name() == name)).cloned();
+    let task = ticket.as_ref().map_or(name, Ticket::task_name).to_string();
+    check_ticket(&task)?;
+    let base = task_dir(project, &task);
+    if ticket.is_none() && !base.exists() && !local_dir(project, &task).exists() {
+        return Err(format!("no archived ticket and no archived task of {name}"));
+    }
+    let family = match &ticket {
+        Some(own) => {
+            let kin = |other: &Ticket| other.id == own.id || other.id == own.parent || other.parent == own.id || (!own.parent.is_empty() && other.parent == own.parent);
+            tickets::read(project).into_iter().chain(archived).filter(kin).collect()
+        }
+        None => Vec::new(),
+    };
+    // The archive path of a live path: the same path below `.dispatch`, below the folder of the task.
+    // The separators stay those of the system: the page cuts the short names with them.
+    let place = |live: PathBuf| live.strip_prefix(&project.reports).map_or_else(|_| base.clone(), |rel| base.join(rel));
+    let entry = |live: PathBuf| crate::core::info::file_entry(&place(live));
+    let proof_dir = place(project.reports.join("proof").join(&task));
+    let mut files = Vec::new();
+    proof_files(&proof_dir, &mut files);
+    files.sort();
+    let proof_more = files.len().saturating_sub(limit);
+    files.truncate(limit);
+    Ok(ArchiveTask {
+        ticket,
+        family,
+        brief: entry(project.briefs().join(format!("{task}.md"))),
+        plan: entry(project.plans().join(format!("{task}.md"))),
+        report: entry(project.reports.join(format!("{task}.md"))),
+        log: entry(project.log_file(&task)),
+        proof_dir: proof_dir.to_string_lossy().into_owned(),
+        proof: files.iter().filter_map(|path| crate::core::info::file_entry(path)).collect(),
+        proof_more,
+        task,
+    })
+}
+
+/// The files below a proof folder. A folder `EBWebView` is the data of a browser of a test copy,
+/// with thousands of files: the walk leaves it out.
+fn proof_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            if entry.file_name() != "EBWebView" {
+                proof_files(&entry.path(), out);
+            }
+        } else if kind.is_file() {
+            out.push(entry.path());
+        }
+    }
+}
+
 /// The archived ticket with the id `name`, else the one whose task has the name `name`, with its
 /// month file.
 fn archived_ticket(project: &Project, name: &str) -> Option<(Ticket, PathBuf)> {
@@ -278,6 +493,15 @@ fn archived_ticket(project: &Project, name: &str) -> Option<(Ticket, PathBuf)> {
     let by_id = all.iter().position(|(ticket, _)| ticket.id == name);
     let at = by_id.or_else(|| all.iter().position(|(ticket, _)| ticket.task_name() == name))?;
     all.into_iter().nth(at)
+}
+
+/// The unit `name` of a move back, as `move_back` takes it: the name of its task, and the id of its
+/// ticket in the month files, if any.
+pub(crate) fn back_unit(project: &Project, name: &str) -> (String, Option<String>) {
+    match archived_ticket(project, name) {
+        Some((ticket, _)) => (ticket.task_name().to_string(), Some(ticket.id)),
+        None => (name.to_string(), None),
+    }
 }
 
 /// Moves one unit back: the files of the task to their old paths, then the lines of the ticket into
@@ -1066,6 +1290,208 @@ mod tests {
             keep_setup_time(&project, ["t-1"].into_iter()).unwrap();
             assert_eq!(setup_note_of(&fs::read_to_string(&note).unwrap()), Some(created));
         }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    // The reads of the window Archive (ticket the-archive-list-in-the-window).
+
+    /// The open line of a ticket with its title, its words and its type, and its close line as done.
+    fn closed(id: &str, opened: &str, title: &str, words: &str, kind: &str, extra: &str) -> Vec<String> {
+        vec![
+            format!(r#"{{"op":"open","id":"{id}","ts":"{opened}","title":"{title}","type":"{kind}","summary":"{words}","tags":[],"status":"new"{extra}}}"#),
+            close_line(id, &format!("{}T23:00:00.000Z", &opened[..10]), "done"),
+        ]
+    }
+
+    fn write_month(project: &Project, month: &str, lines: &[String]) {
+        write_file(&months_dir(project).join(format!("{month}.jsonl")), &format!("{}\n", lines.join("\n"))).unwrap();
+    }
+
+    fn ids(list: &[Ticket]) -> Vec<&str> {
+        list.iter().map(|ticket| ticket.id.as_str()).collect()
+    }
+
+    /// An archive of two months: November holds `n-1` (its lines twice) and `n-2`; October holds
+    /// `o-1`, `o-back` (live again) and `o-gone` (a delete line in the live file). September holds
+    /// only a ticket that is live again. The live file has one more ticket.
+    fn window_set_up(name: &str) -> (Project, PathBuf) {
+        let (project, base) = scratch(name);
+        let n1 = closed("n-1", "2026-11-03T10:00:00.000Z", "Lamp of the hall", "the green switch", "feature", "");
+        let n2 = closed("n-2", "2026-11-09T10:00:00.000Z", "Door of the shed", "a red lock", "refactor", "");
+        let o1 = closed("o-1", "2026-10-05T10:00:00.000Z", "Lamp of the yard", "the blue cable", "fix", "");
+        let back = closed("o-back", "2026-10-07T10:00:00.000Z", "Lamp that came back", "live again", "feature", "");
+        let gone = closed("o-gone", "2026-10-08T10:00:00.000Z", "Lamp that was deleted", "deleted", "feature", "");
+        let september = closed("s-back", "2026-09-01T10:00:00.000Z", "Lamp of September", "live again", "feature", "");
+        write_month(&project, "2026-11", &[n1.clone(), n2, n1].concat());
+        write_month(&project, "2026-10", &[o1, back.clone(), gone].concat());
+        write_month(&project, "2026-09", &september);
+        let live = [back, september, vec![open_line("t-live", "2026-12-01T10:00:00.000Z", "new"), r#"{"op":"delete","ref":"o-gone","ts":"2026-12-02T10:00:00.000Z"}"#.to_string()]].concat();
+        write_file(&project.tickets_file(), &format!("{}\n", live.join("\n"))).unwrap();
+        (project, base)
+    }
+
+    /// Two month files give two months, newest first, with their counts. A ticket whose lines stand
+    /// twice counts once; a ticket that is live again and a ticket with a delete line in the live
+    /// file are in no month; a month without an archived ticket and a file with another name are
+    /// not in the list.
+    #[test]
+    fn archive_the_months_come_newest_first_with_their_counts() {
+        let (project, base) = window_set_up("months");
+        write_file(&months_dir(&project).join("notes.jsonl"), &format!("{}\n", closed("x-1", "2026-08-01T10:00:00.000Z", "Stray", "", "fix", "").join("\n"))).unwrap();
+        let reply = months_in(&project);
+        let month = |month: &str, count: usize| ArchiveMonth { month: month.to_string(), count };
+        assert_eq!(reply, ArchiveMonths { months: vec![month("2026-11", 2), month("2026-10", 1)], tasks: vec![] });
+        assert_eq!(serde_json::to_value(&reply).unwrap(), serde_json::json!({ "months": [{ "month": "2026-11", "count": 2 }, { "month": "2026-10", "count": 1 }], "tasks": [] }));
+        // An empty project has no month.
+        let (empty, empty_base) = scratch("months-empty");
+        assert_eq!(months_in(&empty), ArchiveMonths { months: vec![], tasks: vec![] });
+        let _ = fs::remove_dir_all(base);
+        let _ = fs::remove_dir_all(empty_base);
+    }
+
+    /// The tickets of one month: each ticket once, with the fields of its last line, newest opening
+    /// first. A month name that is not four digits, `-`, two digits is refused.
+    #[test]
+    fn archive_the_tickets_of_a_month_come_once_newest_first() {
+        let (project, base) = window_set_up("month");
+        let month = months_dir(&project).join("2026-11.jsonl");
+        let mut text = fs::read_to_string(&month).unwrap();
+        text.push_str("{\"op\":\"update\",\"ref\":\"n-1\",\"ts\":\"2026-11-20T10:00:00.000Z\",\"title\":\"Lamp with a new name\"}\n");
+        write_file(&month, &text).unwrap();
+        let november = tickets_in(&project, "2026-11", "", TICKET_LIMIT).unwrap();
+        assert_eq!((ids(&november.tickets), november.more), (vec!["n-2", "n-1"], 0));
+        assert_eq!((november.tickets[1].title.as_str(), november.tickets[1].status.as_str(), november.tickets[1].kind.as_str()), ("Lamp with a new name", tickets::DONE, "feature"));
+        assert_eq!(month_of(november.tickets[1].created), "2026-11");
+        // October has one archived ticket: the two others are live or deleted.
+        assert_eq!(ids(&tickets_in(&project, "2026-10", "", TICKET_LIMIT).unwrap().tickets), ["o-1"]);
+        // A month without a file is empty; a search of blanks is no search.
+        assert_eq!(tickets_in(&project, "2025-01", "  ", TICKET_LIMIT).unwrap(), ArchiveTickets { tickets: vec![], more: 0 });
+        for bad in ["", "2026-1", "2026-111", "abcd-ef", "2026_11", "../2026-11", "2026-11.jsonl", "٢٠٢٦-11"] {
+            assert_eq!(tickets_in(&project, bad, "", TICKET_LIMIT), Err(format!("invalid month: {bad}")), "{bad}");
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A task folder of the archive that no archived ticket names is a task without a ticket, below
+    /// `archive/tasks` or `archive/local`. A folder that holds only `.replaced`, an empty folder and
+    /// the folder of the task of an archived ticket are not.
+    #[test]
+    fn archive_the_tasks_without_a_ticket_are_listed() {
+        let (project, base) = window_set_up("loose");
+        write_month(&project, "2026-08", &closed("a-1", "2026-08-02T10:00:00.000Z", "Other name", "", "fix", r#","task":"named-task""#));
+        write_file(&task_dir(&project, "loose").join("loose.md"), "report\n").unwrap();
+        write_file(&local_dir(&project, "loose-local").join("checks").join("loose-local").join("1.log"), "check\n").unwrap();
+        write_file(&local_root(&project).join(".gitignore"), "*\n").unwrap();
+        write_file(&task_dir(&project, "n-1").join("n-1.md"), "report\n").unwrap();
+        write_file(&task_dir(&project, "named-task").join("named-task.md"), "report\n").unwrap();
+        write_file(&task_dir(&project, "only-replaced").join(".replaced").join("20261101-100000000").join("x.md"), "aside\n").unwrap();
+        fs::create_dir_all(task_dir(&project, "empty")).unwrap();
+        // The ticket of this folder is live again: no archived ticket names it.
+        write_file(&task_dir(&project, "o-back").join("o-back.md"), "report\n").unwrap();
+        assert_eq!(months_in(&project).tasks, ["loose", "loose-local", "o-back"]);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The search: a word of the title, of the words, of the id or of the type finds a ticket of
+    /// each month, without case. Two words must both match. More than 200 matches give 200 and the
+    /// count of the rest. A ticket that is live again is not found.
+    #[test]
+    fn archive_the_search_finds_a_ticket_of_each_month() {
+        let (project, base) = window_set_up("search");
+        let search = |text: &str| tickets_in(&project, "", text, TICKET_LIMIT).unwrap();
+        // The title, newest opening first; the month name plays no part.
+        assert_eq!(ids(&search("LAMP").tickets), ["n-1", "o-1"]);
+        assert_eq!(ids(&tickets_in(&project, "2026-11", "lamp", TICKET_LIMIT).unwrap().tickets), ["n-1", "o-1"]);
+        // The words, the id and the type.
+        assert_eq!(ids(&search("cable").tickets), ["o-1"]);
+        assert_eq!(ids(&search("N-2").tickets), ["n-2"]);
+        assert_eq!(ids(&search("refactor").tickets), ["n-2"]);
+        assert_eq!(ids(&search("fix").tickets), ["o-1"]);
+        // Both words must match, in any field.
+        assert_eq!(ids(&search("  lamp   green ").tickets), ["n-1"]);
+        assert_eq!(ids(&search("lamp red").tickets), Vec::<&str>::new());
+        assert_eq!(ids(&search("came back").tickets), Vec::<&str>::new());
+        // 205 matches: the 200 newest and the count of the rest.
+        let bulk: Vec<String> = (1..=205).flat_map(|at| closed(&format!("b-{at:03}"), &format!("2026-07-{:02}T10:{:02}:00.000Z", 1 + at / 60, at % 60), "Bulk ticket", "", "content", "")).collect();
+        write_month(&project, "2026-07", &bulk);
+        let many = search("bulk");
+        assert_eq!((many.tickets.len(), many.more), (200, 5));
+        assert_eq!((many.tickets[0].id.as_str(), many.tickets[199].id.as_str()), ("b-205", "b-006"));
+        assert_eq!(serde_json::to_value(&many).unwrap()["more"], 5);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The files of one task: the entries of the brief, the plan, the report and the log have their
+    /// archive paths. The proof files come in path order, without the files below a folder
+    /// `EBWebView`; more than 300 give 300 and the count of the rest. The family of a part holds
+    /// its parent and the other parts, live or archived.
+    #[test]
+    fn archive_the_files_of_a_task_have_their_archive_paths() {
+        let (project, base) = window_set_up("files");
+        let part = |parent: &str, at: u32| format!(r#","parent":"{parent}","part":{at}"#);
+        let family = [
+            closed("p", "2026-06-01T10:00:00.000Z", "Parent", "", "feature", ""),
+            closed("p-1", "2026-06-02T10:00:00.000Z", "Part one", "", "feature", &part("p", 1)),
+            closed("p-other", "2026-06-03T10:00:00.000Z", "Part of another", "", "feature", &part("q", 1)),
+            closed("tk", "2026-06-04T10:00:00.000Z", "Other task name", "", "feature", r#","task":"named""#),
+        ]
+        .concat();
+        write_month(&project, "2026-06", &family);
+        let mut live = fs::read_to_string(project.tickets_file()).unwrap();
+        live.push_str(&format!("{}\n", closed("p-2", "2026-06-05T10:00:00.000Z", "Part two", "", "feature", &part("p", 2)).join("\n")));
+        write_file(&project.tickets_file(), &live).unwrap();
+        let dir = task_dir(&project, "p-1");
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        for rel in ["briefs/p-1.md", "plans/p-1.md", "p-1.md", "logs/p-1.md", "p-1.state", "proof/p-1/shot.png", "proof/p-1/a/run.mjs", "proof/p-1/EBWebView/Default/data.bin", "proof/p-1/profile/EBWebView/x.txt", "proof/p-1-other/no.txt"] {
+            write_file(&dir.join(rel), "x\n").unwrap();
+        }
+        let view = serde_json::to_value(task_in(&project, "p-1", PROOF_LIMIT).unwrap()).unwrap();
+        assert_eq!((view["task"].as_str(), view["ticket"]["id"].as_str(), view["ticket"]["title"].as_str()), (Some("p-1"), Some("p-1"), Some("Part one")));
+        for (key, file, kind) in [("brief", dir.join("briefs").join("p-1.md"), "markdown"), ("plan", dir.join("plans").join("p-1.md"), "markdown"), ("report", dir.join("p-1.md"), "markdown"), ("log", dir.join("logs").join("p-1.md"), "markdown")] {
+            assert_eq!((view[key]["path"].as_str(), view[key]["kind"].as_str()), (Some(text(&file).as_str()), Some(kind)), "{key}");
+        }
+        let proof_dir = dir.join("proof").join("p-1");
+        assert_eq!(view["proofDir"].as_str(), Some(text(&proof_dir).as_str()));
+        let proof: Vec<&str> = view["proof"].as_array().unwrap().iter().map(|entry| entry["path"].as_str().unwrap()).collect();
+        assert_eq!(proof, [text(&proof_dir.join("a").join("run.mjs")), text(&proof_dir.join("shot.png"))]);
+        assert_eq!((view["proof"][1]["kind"].as_str(), view["proofMore"].as_u64()), (Some("image"), Some(0)));
+        // The family: the parent and both parts, the live part too; no ticket of another parent.
+        let mut kin: Vec<&str> = view["family"].as_array().unwrap().iter().map(|ticket| ticket["id"].as_str().unwrap()).collect();
+        kin.sort();
+        assert_eq!(kin, ["p", "p-1", "p-2"]);
+        // The parent has its parts as its family.
+        let parent = serde_json::to_value(task_in(&project, "p", PROOF_LIMIT).unwrap()).unwrap();
+        assert_eq!(parent["family"].as_array().unwrap().len(), 3);
+        assert!(parent["brief"].is_null() && parent["report"].is_null() && parent["proof"].as_array().unwrap().is_empty());
+
+        // 305 proof files: 300 in path order and the count of the rest.
+        for at in 0..303 {
+            write_file(&proof_dir.join(format!("f-{at:03}.txt")), "x\n").unwrap();
+        }
+        let many = serde_json::to_value(task_in(&project, "p-1", PROOF_LIMIT).unwrap()).unwrap();
+        let paths: Vec<&str> = many["proof"].as_array().unwrap().iter().map(|entry| entry["path"].as_str().unwrap()).collect();
+        assert_eq!((paths.len(), many["proofMore"].as_u64()), (300, Some(5)));
+        assert_eq!((paths[0], paths[1], paths[299]), (text(&proof_dir.join("a").join("run.mjs")).as_str(), text(&proof_dir.join("f-000.txt")).as_str(), text(&proof_dir.join("f-298.txt")).as_str()));
+        assert!(!paths.iter().any(|path| path.contains("EBWebView")));
+
+        // A ticket whose task has another name: the files below the folder of the task, by the id
+        // of the ticket or the name of the task.
+        write_file(&task_dir(&project, "named").join("plans").join("named.md"), "plan\n").unwrap();
+        for name in ["tk", "named"] {
+            let named = serde_json::to_value(task_in(&project, name, PROOF_LIMIT).unwrap()).unwrap();
+            assert_eq!((named["task"].as_str(), named["ticket"]["id"].as_str()), (Some("named"), Some("tk")), "{name}");
+            assert_eq!(named["plan"]["path"].as_str(), Some(text(&task_dir(&project, "named").join("plans").join("named.md")).as_str()));
+        }
+        // A task without a ticket: its files, no ticket and no family.
+        write_file(&task_dir(&project, "loose").join("loose.md"), "report\n").unwrap();
+        let loose = serde_json::to_value(task_in(&project, "loose", PROOF_LIMIT).unwrap()).unwrap();
+        assert!(loose["ticket"].is_null() && loose["family"].as_array().unwrap().is_empty());
+        assert_eq!(loose["report"]["path"].as_str(), Some(text(&task_dir(&project, "loose").join("loose.md")).as_str()));
+        // A ticket that is live again, a name without an archive and a bad name are refused.
+        for name in ["o-back", "t-live", "nobody"] {
+            assert_eq!(task_in(&project, name, PROOF_LIMIT).err(), Some(format!("no archived ticket and no archived task of {name}")));
+        }
+        assert!(task_in(&project, "../p-1", PROOF_LIMIT).is_err());
         let _ = fs::remove_dir_all(base);
     }
 }

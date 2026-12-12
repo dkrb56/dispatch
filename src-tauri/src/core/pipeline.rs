@@ -9430,6 +9430,9 @@ pub struct TaskList {
     /// The `HEAD` file of the git folder is empty or zero-filled (`head_damaged`, ticket
     /// damaged-task-files-no-commit-and-a): the card of a failed task names it.
     head_damaged: bool,
+    /// The folder `.dispatch/archive` is there (ticket the-archive-list-in-the-window): the page
+    /// shows the button Archive only then. A host of an older version sends no such field.
+    archive: bool,
 }
 
 /// What the list of a folder says about one file (ticket the-task-list-reads-only-the-task-files):
@@ -9554,6 +9557,15 @@ impl TaskLook {
 
     fn is_file(&self, path: &Path) -> bool {
         self.seen(path).is_some()
+    }
+
+    /// Whether a folder is there: from the list of its parent, with no look at the disk. The disk is
+    /// asked only when the parent is not listed.
+    fn is_dir(&self, path: &Path) -> bool {
+        match path.parent().and_then(|parent| self.folders.get(&look_key(parent))) {
+            Some(parent) => parent.dirs.contains(&look_key(path)),
+            None => path.is_dir(),
+        }
     }
 
     /// The entry of a file, as `file_entry` gives it.
@@ -9796,6 +9808,58 @@ fn archive_old_at(project: &Project, now: u64, age: u64) -> Result<ArchiveOld, S
         let _ = TaskLook::new(project);
     }
     Ok(reply)
+}
+
+/// The reply of the `archive_back` command.
+#[derive(Serialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveBack {
+    /// The files and folders that moved back (a folder that moved in one step counts once).
+    paths: usize,
+    /// The ticket lines that entered the live file.
+    lines: usize,
+    /// The live files with other bytes that went aside into `.replaced` of the archive folder.
+    replaced: usize,
+}
+
+/// Brings one archived task of the project of a folder back to the board, with its ticket (ticket
+/// the-archive-list-in-the-window; `docs/archive.md`): the button Bring back of the window Archive.
+/// `name` is the id of an archived ticket or the name of an archived task without a ticket.
+pub fn archive_back(cwd: String, name: String) -> Result<ArchiveBack, String> {
+    let project = Project::find(&cwd)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+    archive_back_at(&project, &name, now)
+}
+
+/// `archive_back` with the time now, in milliseconds. It holds the lock of the task reads from the
+/// move to the new look, so no task read sees a half move. The task then counts as changed at `now`
+/// (user decision 4), else the next `archive_old` would take it again: a ticket gets one update line
+/// with only the time; a task without a ticket gets the time as the modified time of its state
+/// file, else of its report, else of its plan.
+fn archive_back_at(project: &Project, name: &str, now: u64) -> Result<ArchiveBack, String> {
+    use crate::core::archive;
+    check_ticket(name)?;
+    // `check_ticket` lets a name of dots pass, and such a name is a folder above the tasks.
+    if name.chars().all(|c| c == '.') {
+        return Err(format!("invalid ticket id: {name}"));
+    }
+    let lock = read_lock(&project.root);
+    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (task, ticket) = archive::back_unit(project, name);
+    let moved = archive::move_back(project, name)?;
+    let live = ticket.filter(|id| crate::core::tickets::read(project).iter().any(|ticket| ticket.id == *id));
+    let marked = match live {
+        Some(id) => crate::core::tickets::touch(project, &id, now),
+        None => {
+            let paths = [project.reports.join(format!("{task}.state")), project.reports.join(format!("{task}.md")), project.plans().join(format!("{task}.md"))];
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(now);
+            paths.iter().find(|path| path.is_file()).map_or(Ok(()), |path| fs::OpenOptions::new().write(true).open(path).and_then(|file| file.set_modified(time)).map_err(|e| format!("{}: {e}", path.display())))
+        }
+    };
+    // One new look lists the files that came back (`TaskLook::new`), also when the mark failed.
+    let _ = TaskLook::new(project);
+    marked.map_err(|error| format!("the task is back on the board, but Dispatch could not mark it as changed today: {error}"))?;
+    Ok(ArchiveBack { paths: moved.paths, lines: moved.lines, replaced: moved.replaced })
 }
 
 /// The task waits (ticket dispatch-finds-the-tasks-that-are-old): its report (after the report
@@ -10498,6 +10562,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             gate,
             actions,
             head_damaged: head_damaged(project),
+            archive: look.is_dir(&crate::core::archive::archive_dir(project)),
         },
         moved,
     ))
@@ -17088,6 +17153,147 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let last = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
         assert_eq!((last.moved, last.failed), (vec!["t-fail".to_string(), "t-held".to_string()], vec![]));
         assert!(archive_live_ids(&project).is_empty());
+        clean(&project);
+    }
+
+    /// Ticket the-archive-list-in-the-window: Bring back of a ticket puts its files at their old
+    /// paths and the ticket into the live file in its old column, Done or Canceled. The last change
+    /// of the ticket is the time of the call (user decision 4), the next task read gives the task
+    /// with its report, and a call of `archive_old` directly after it moves nothing.
+    #[test]
+    fn archive_back_puts_a_ticket_on_the_board_as_changed_now() {
+        use crate::core::tickets::{CANCELED, DONE};
+        let project = scratch("archive-back-ticket");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let old = now - 30 * ARCHIVE_DAY;
+        let tickets = [archive_ticket("t-done", old, ARCHIVE_DONE, ""), archive_ticket("t-stop", old, ARCHIVE_STOPPED, ""), archive_ticket("t-live", old, None, "")].concat();
+        write_file(&project.tickets_file(), &tickets).unwrap();
+        archive_task(&project, "t-done", "working", Some(("done", "nothing")));
+        archive_task(&project, "t-stop", "stopped", None);
+        archive_task(&project, "t-live", "working", None);
+        // The brief has the title of the ticket: another title would give the ticket a new line.
+        write_file(&project.briefs().join("t-done.md"), "# t-done: Ticket t-done\n").unwrap();
+        assert!(!task_list(cwd.clone()).unwrap().archive);
+        archive_age(&project, old, &["t-done", "t-stop", "t-live"]);
+        let before = archive_tree(&project, false);
+        let moved = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((moved.moved, moved.failed), (vec!["t-done".to_string(), "t-stop".to_string()], vec![]));
+        assert_eq!(archive_live_ids(&project), ["t-live"]);
+        assert!(archive_tree(&project, false).len() < before.len());
+
+        // The time of the call is later than each line of the file.
+        let at = now + 5_000;
+        let back = archive_back_at(&project, "t-done", at).unwrap();
+        assert_eq!((back.lines, back.replaced), (2, 0));
+        assert!(back.paths > 0);
+        let stopped = archive_back_at(&project, "t-stop", at).unwrap();
+        assert_eq!((stopped.lines, stopped.replaced), (2, 0));
+        // Each file is at its old path, byte for byte, and nothing else is there.
+        let after = archive_tree(&project, false);
+        assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+        for (rel, bytes) in &before {
+            assert!(after[rel] == *bytes, "{rel} changed");
+        }
+        assert_eq!(archive_holds(&project).0, Vec::<String>::new());
+        // The tickets are live in their old columns, changed at the time of the call.
+        let live = crate::core::tickets::read(&project);
+        let ticket = |id: &str| live.iter().find(|ticket| ticket.id == id).unwrap_or_else(|| panic!("{id} is not live"));
+        assert_eq!((ticket("t-done").status.as_str(), ticket("t-done").note.as_str(), ticket("t-done").created, ticket("t-done").updated), (DONE, "done", old - 1000, at));
+        assert_eq!((ticket("t-stop").status.as_str(), ticket("t-stop").note.as_str(), ticket("t-stop").updated), (CANCELED, "stopped", at));
+        // The live file has the two old lines of the ticket and one update line with only the time.
+        let text = fs::read_to_string(project.tickets_file()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("\"t-done\"")).collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let last: Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(last, json!({ "op": "update", "ref": "t-done", "ts": crate::core::tickets::iso(at) }));
+        // The next task read gives the task with its report, and the folder of the archive.
+        let list = task_list(cwd.clone()).unwrap();
+        assert!(list.archive);
+        assert_eq!(serde_json::to_value(&list).unwrap()["archive"], true);
+        let task = list.tasks.iter().find(|task| task.name == "t-done").expect("the task is not in the list");
+        assert!(task.report.is_some() && task.plan.is_some());
+        // The old-task move directly after it moves nothing, also with the time of the call.
+        for time in [now, at] {
+            let again = archive_old_at(&project, time, ARCHIVE_AGE).unwrap();
+            assert_eq!((again.moved, again.failed), (Vec::<String>::new(), vec![]));
+        }
+        assert_eq!(archive_live_ids(&project), ["t-live", "t-done", "t-stop"]);
+        // A second Bring back finds nothing in the archive: the month file keeps the lines, live wins.
+        let second = archive_back_at(&project, "t-done", at + 1000).unwrap();
+        assert_eq!(second, ArchiveBack::default());
+        clean(&project);
+    }
+
+    /// Ticket the-archive-list-in-the-window: Bring back of a task without a ticket puts its files
+    /// at their old paths, and a call of `archive_old` directly after it moves nothing. A name of
+    /// dots and a name without an archive are refused, and nothing moves.
+    #[test]
+    fn archive_back_keeps_a_task_without_a_ticket_on_the_board() {
+        let project = scratch("archive-back-loose");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let old = now - 30 * ARCHIVE_DAY;
+        archive_task(&project, "loose", "working", Some(("done", "nothing")));
+        // A task with no state file: the report takes the mark.
+        write_file(&project.plans().join("bare.md"), "# bare: a plan\n").unwrap();
+        write_file(&project.reports.join("bare.md"), "state: done\nneeds: nothing\nfiles: none\nplan: p\n\nDid the work.\n").unwrap();
+        task_list(cwd.clone()).unwrap();
+        archive_age(&project, old, &["loose", "bare"]);
+        let before = archive_tree(&project, false);
+        let mut moved = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        moved.moved.sort();
+        assert_eq!((moved.moved, moved.failed), (vec!["bare".to_string(), "loose".to_string()], vec![]));
+        let whole = archive_tree(&project, true);
+        for bad in ["..", ".", "nobody", "a/b", ""] {
+            assert!(archive_back_at(&project, bad, now).is_err(), "{bad}");
+        }
+        assert!(archive_tree(&project, true) == whole, "a refused call changed a file");
+
+        for name in ["loose", "bare"] {
+            let back = archive_back_at(&project, name, now).unwrap();
+            assert_eq!((back.lines, back.replaced), (0, 0));
+            assert!(back.paths > 0);
+        }
+        let after = archive_tree(&project, false);
+        assert_eq!(after.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>());
+        for (rel, bytes) in &before {
+            assert!(after[rel] == *bytes, "{rel} changed");
+        }
+        assert_eq!(archive_holds(&project).0, Vec::<String>::new());
+        // The state file, or the report of a task without one, has the time of the call.
+        let modified = |path: PathBuf| fs::metadata(path).unwrap().modified().ok().and_then(epoch_millis);
+        assert_eq!(modified(project.reports.join("loose.state")), Some(now));
+        assert_eq!(modified(project.reports.join("loose.md")), Some(old));
+        assert_eq!(modified(project.reports.join("bare.md")), Some(now));
+        assert_eq!(crate::core::archive::newest_change(&project, "loose"), now);
+        let again = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((again.moved, again.failed), (Vec::<String>::new(), vec![]));
+        assert!(task_list(cwd).unwrap().tasks.iter().any(|task| task.name == "loose" && task.report.is_some()));
+        clean(&project);
+    }
+
+    /// Ticket the-archive-list-in-the-window: the field `archive` of the task list is true with the
+    /// folder `.dispatch/archive` and false without it, with the look and with each question on the
+    /// disk.
+    #[test]
+    fn archive_field_of_the_task_list_follows_the_folder() {
+        let project = scratch("archive-field");
+        let cwd = project.root.to_string_lossy().into_owned();
+        archive_task(&project, "t-1", "working", None);
+        let archive = project.reports.join("archive");
+        for off in [false, true] {
+            set_kept_off(off);
+            assert!(!task_list(cwd.clone()).unwrap().archive, "kept off {off}: no folder");
+            // A file with that name is no archive.
+            write_file(&archive, "a file\n").unwrap();
+            assert!(!task_list(cwd.clone()).unwrap().archive, "kept off {off}: a file");
+            fs::remove_file(&archive).unwrap();
+            fs::create_dir_all(archive.join("tickets")).unwrap();
+            assert!(task_list(cwd.clone()).unwrap().archive, "kept off {off}: the folder");
+            fs::remove_dir_all(&archive).unwrap();
+        }
+        set_kept_off(false);
         clean(&project);
     }
 

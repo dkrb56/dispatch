@@ -2715,6 +2715,7 @@ button.task-head:hover {
 }
 
 /* The corner that resizes the tickets window; main.ts keeps the size in localStorage. */
+#archive-resize,
 #tickets-resize,
 #git-state-resize {
   position: absolute;
@@ -3333,6 +3334,260 @@ button.ticket-level {
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* The window Archive (ticket the-archive-list-in-the-window): the frame of the tickets window. The
+   months with their tickets stand on the left, the details of one ticket on the right. */
+#archive {
+  width: 94vw;
+  height: 86vh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 50%);
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+  position: relative;
+}
+
+#archive[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#archive::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+
+#archive header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 8px 8px 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+#archive h2 {
+  margin: 0;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+
+#archive-count,
+.archive-month-count {
+  padding: 0 7px;
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text-2);
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 400;
+}
+
+#archive-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: calc(11px * var(--text-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#archive-search {
+  width: 240px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+#archive-close {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: calc(18px * var(--text-scale));
+  cursor: pointer;
+}
+
+#archive-close:hover {
+  background: var(--card);
+}
+
+#archive-error {
+  flex: none;
+  margin: 0;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+#archive-panes {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+#archive-list {
+  display: flex;
+  flex: 0 0 38%;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+  max-width: 520px;
+  overflow: auto;
+  padding: 8px;
+  border-right: 1px solid var(--hairline);
+}
+
+#archive-details {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  overflow: auto;
+  padding: 14px 22px 18px;
+}
+
+.archive-group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* The head of a month: a click opens or closes its tickets. */
+.archive-month {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.archive-month::before {
+  flex: none;
+  width: 1em;
+  color: var(--muted);
+  content: "\25b8";
+}
+
+.archive-month[aria-expanded="true"]::before {
+  content: "\25be";
+}
+
+.archive-month-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.archive-ticket {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px 6px 26px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.archive-month:hover,
+.archive-ticket:hover,
+.archive-ticket.selected {
+  background: var(--card);
+}
+
+.archive-ticket.selected {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.archive-ticket-title,
+.archive-ticket-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archive-ticket-meta,
+.archive-note {
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+
+/* A line of the list or of the details that is no ticket: loading, nothing found, the rest. */
+.archive-note {
+  margin: 0;
+  padding: 6px 8px 6px 26px;
+}
+
+#archive-details > .archive-note {
+  padding-left: 0;
+}
+
+.archive-note.error {
+  color: var(--danger);
+}
+
+.archive-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.archive-back {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.archive-back:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.archive-proof .thumbs {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+.archive-proof .card .preview {
+  height: 100px;
+}
+
+.archive-proof-files {
+  display: flex;
+  flex-direction: column;
 }
 
 /* The Tickets part of an Overview card: the counts and "+ Ticket" side by side. */

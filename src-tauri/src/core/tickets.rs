@@ -688,6 +688,13 @@ pub(crate) fn lines_of(project: &Project, id: &str) -> Vec<String> {
     locked_text(project).lines().filter(|line| line_ticket(line).is_some_and(|(_, of)| of == id)).map(|line| line.trim_start_matches('\u{feff}').to_string()).collect()
 }
 
+/// The ids that the live file names with an open line or a delete line: live wins, so the window
+/// Archive leaves these tickets out, also when a month file holds their lines (ticket
+/// the-archive-list-in-the-window).
+pub(crate) fn live_ids(project: &Project) -> HashSet<String> {
+    locked_text(project).lines().filter_map(line_ticket).filter(|(op, _)| op == "open" || op == "delete").map(|(_, id)| id).collect()
+}
+
 /// Takes the lines of the tickets `ids` out of the live file (ticket finished-tasks-move-to-an-archive).
 /// Under the exclusive lock, `keep` gets the lines first (without line breaks, in their order) and
 /// writes them elsewhere; only then the file loses them, in place, with every other line byte for
@@ -770,6 +777,13 @@ fn event(op: &str, id: &str, at: u64, fields: Map<String, Value>) -> Value {
     line.insert("ts".into(), json!(iso(at)));
     line.extend(fields);
     Value::Object(line)
+}
+
+/// Adds one update line with only the time `at` for the ticket `id`: the fold takes the time as the
+/// last change, so the ticket counts as changed then and stands first in its column. Bring back of
+/// the window Archive calls it (ticket the-archive-list-in-the-window, decision 4).
+pub(crate) fn touch(project: &Project, id: &str, at: u64) -> Result<(), String> {
+    append(project, &[event("update", id, at, Map::new())])
 }
 
 /// The line that moves a ticket into a column: `status` for New and In progress, `close` for

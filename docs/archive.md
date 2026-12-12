@@ -6,7 +6,7 @@ Written 2026-12-12 for ticket finished-tasks-move-to-an-archive.
 
 Each finished task stayed in the live task folder `.dispatch/` for ever, and Dispatch read the whole ticket file at each read. Now a finished old task can move with its files and its ticket lines into `.dispatch/archive/`, and back. Nothing is deleted: the move only changes the place of the files.
 
-The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. The call `archive_old` (ticket dispatch-finds-the-tasks-that-are-old) chooses the old finished tasks of a project and moves each one. No button and no timer starts that call yet. The other parts of the ticket add the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
+The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. The call `archive_old` (ticket dispatch-finds-the-tasks-that-are-old) chooses the old finished tasks of a project and moves each one. No button and no timer starts that call yet. The window Archive of the ticket board (ticket the-archive-list-in-the-window) reads the archive and brings a task back; the section "The window" has its calls. The other parts of the ticket add the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
 
 ## The layout
 
@@ -61,6 +61,26 @@ The reply of the call:
 A second call moves nothing. After the moves the call takes the kept transcript facts and the kept task files of each moved task out of the memory.
 
 The setup time of a project is the oldest creation time of the task folder and of the live state files. A state file that moves would make it later. So the call writes the oldest creation time of the state files that it moves into `work/archive-setup.txt` before the moves, as one number of milliseconds, and keeps an older number of that file. The task list reads the file with the state files. The folder `work` stays on this computer.
+
+## The window
+
+The ticket board has the button Archive (ticket the-archive-list-in-the-window): in the head of the Tickets window and in the head of the board in Focus, after the search box. The button shows only when the reply of `task_list` has the field `archive` as true. The host sets it when the folder `.dispatch/archive` is there. An older host sends no such field, so its window shows no button and calls nothing of the archive.
+
+The window lists the months that hold an archived ticket, newest first, each closed with its count, and at the end the group "Tasks without a ticket". The page asks the host for the tickets of a month only when the user opens that month. The list is on the left, the details of one ticket are on the right. The rules of the page are in `src/archive.ts`, the functions of the host in `archive.rs` and `pipeline.rs`.
+
+The rule "archived": a ticket is archived when the fold of its month file has it and the live file has no open line and no delete line of its id. So live wins: a ticket that came back is in no list, also when its month file keeps its lines. Each ticket is in the list once, under the month of its opening (the month of its file), also when the file holds its lines twice.
+
+A task without a ticket is a folder of `archive/tasks` or `archive/local` whose name is the task name of no archived ticket. A folder that holds only `.replaced` is not in the list.
+
+The four calls, each with the project folder `cwd`:
+- `archive_months`: the reply has `months` (each with `month` as `2026-11` and `count`, newest first, without a month of count 0) and `tasks` (the names of the tasks without a ticket, sorted).
+- `archive_tickets` with `month` and `search`: with an empty `search` it gives the archived tickets of the one month; `month` must be four digits, `-`, two digits. With words in `search` it gives the archived tickets of all months that agree: lower case, each word in the title, the words, the id or the type, as the search of the board. The reply has `tickets` (newest opening first, 200 at most) and `more` (the count of the rest). The page sends both fields as text each time.
+- `archive_task` with `name` (a ticket id or a task name): the reply has `task`, `ticket` (none for a task without a ticket), `family` (the ticket, its parent and the parts, from the live file and the month files, for the part line), the entries `brief`, `plan`, `report` and `log` at their archive paths, `proofDir`, `proof` (the files of the proof folder in path order, 300 at most, without each folder `EBWebView`) and `proofMore` (the count of the rest). The viewer reads each entry with the usual file read.
+- `archive_back` with `name`: it holds the lock of the task reads, does the way back, and writes the mark of the change. The reply has the counts `paths`, `lines` and `replaced` of the way back.
+
+The mark of Bring back: the task counts as changed at the time of the call, so the choice of the old tasks leaves it for 14 days, and its card stands first in its column. For a ticket the mark is one update line with only the time in the live file. For a task without a ticket it is the modified time of one of its files: the state file, else the report, else the plan. When the move worked and the mark failed, the call gives an error that says so; the task is on the board.
+
+After Bring back the page reads the tasks of the project again, draws the board, and reads the months again.
 
 ## The tickets file and its lock
 

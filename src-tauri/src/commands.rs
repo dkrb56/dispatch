@@ -10,6 +10,7 @@ use tauri::{AppHandle, State};
 
 use crate::core::tickets::{self, PlanAdded, PlanAfter, Ticket, TicketFields};
 use crate::core::actions::{self, Action, ActionList, ActionResume, ActionRun};
+use crate::core::archive;
 use crate::core::builds::{self, BuildFolders, CleanResult};
 use crate::core::chats::{self, Chat, ChatView, Worker};
 use crate::core::context::{self, ContextUsage};
@@ -297,6 +298,26 @@ pub fn task_opened(cwd: String, id: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn archive_old(cwd: String) -> Result<pipeline::ArchiveOld, String> {
     pipeline::archive_old(cwd)
+}
+
+#[tauri::command(async)]
+pub fn archive_months(cwd: String) -> Result<archive::ArchiveMonths, String> {
+    archive::months(cwd)
+}
+
+#[tauri::command(async)]
+pub fn archive_tickets(cwd: String, month: String, search: String) -> Result<archive::ArchiveTickets, String> {
+    archive::month_list(cwd, month, search)
+}
+
+#[tauri::command(async)]
+pub fn archive_task(cwd: String, name: String) -> Result<archive::ArchiveTask, String> {
+    archive::task_view(cwd, name)
+}
+
+#[tauri::command(async)]
+pub fn archive_back(cwd: String, name: String) -> Result<pipeline::ArchiveBack, String> {
+    pipeline::archive_back(cwd, name)
 }
 
 #[tauri::command(async)]

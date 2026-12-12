@@ -147,6 +147,7 @@ import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurec
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
 import { getVersion } from "@tauri-apps/api/app";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
+import { type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
 import { durationText, runTime } from "./duration";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
@@ -2640,6 +2641,8 @@ interface TaskListReply {
   repairs?: string[];
   /** The `HEAD` file of the git folder is empty or zero-filled (ticket damaged-task-files-no-commit-and-a). Absent from an older host. */
   headDamaged?: boolean;
+  /** The project has the folder `.dispatch/archive` (ticket the-archive-list-in-the-window). Absent from an older host, which does not know the calls of the archive. */
+  archive?: boolean;
 }
 
 /** The repair notes of a task list reply go into one line of the triage chat of the project (ticket board-in-progress, user decision 4). */
@@ -2694,6 +2697,8 @@ interface ProjectTasks {
   actions: ActionList;
   /** The `HEAD` file of the git folder is empty or zero-filled: the card of a failed task names it (ticket damaged-task-files-no-commit-and-a). */
   headDamaged: boolean;
+  /** The board of the project shows the button Archive (`archiveButton`, ticket the-archive-list-in-the-window). */
+  archive: boolean;
 }
 
 /** The record of a project of a host from a reply of `task_list`. */
@@ -2724,6 +2729,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     gate: reply.gate ?? "",
     actions: reply.actions ?? EMPTY_ACTIONS,
     headDamaged: reply.headDamaged ?? false,
+    archive: archiveButton(reply),
   };
 }
 
@@ -10151,6 +10157,8 @@ const ticketsAutoEl = document.querySelector<HTMLElement>("#tickets-auto")!;
 // The Night button of the strip of the Tickets window (ticket nightmode-button-should-be-moved-in-this); initTickets puts it in.
 const ticketsNightEl = nightSwitchButton(() => ticketsRef);
 const ticketsSearchEl = document.querySelector<HTMLInputElement>("#tickets-search")!;
+/** The button Archive in the head of the board (ticket the-archive-list-in-the-window); `renderTickets` shows or hides it. */
+const ticketsArchiveEl = document.querySelector<HTMLButtonElement>("#tickets-archive")!;
 
 /** The project of the open board, or null. */
 let ticketsRef: ProjectRef | null = null;
@@ -10335,6 +10343,9 @@ function initTickets(): void {
     if (ticketsRef) openAddTicket(ticketsRef);
   });
   ticketsSearchEl.addEventListener("input", renderTickets);
+  ticketsArchiveEl.addEventListener("click", () => {
+    if (ticketsRef) openArchive(ticketsRef);
+  });
   ticketsNightEl.dataset.project = "";
   ticketsAutoEl.insertBefore(ticketsNightEl, ticketsAutoEl.querySelector(".auto-switch-detail"));
   document.querySelector("#tickets-auto .auto-switch-start")!.addEventListener("click", () => {
@@ -10975,6 +10986,438 @@ function initTicketDetails(): void {
   ticketDetailsDialog.addEventListener("close", () => {
     ticketDetails = null;
     freeTicketDetailsUrls();
+  });
+}
+
+// ---- The window Archive (ticket the-archive-list-in-the-window) -----------------------------------
+// The old tickets of one project. A finished task moves with its ticket and its files into
+// `.dispatch/archive` and leaves the board (docs/archive.md); this window is the place to read it.
+// The months stand on the left, newest first and closed, and the details of one ticket on the right
+// (user decision 2). The page asks the host for the tickets of a month only when the user opens
+// it, and the host does the search over all months. `src/archive.ts` has the rules.
+
+const archiveDialog = document.querySelector<HTMLDialogElement>("#archive")!;
+const archiveTitleEl = document.querySelector<HTMLElement>("#archive-title")!;
+const archiveCountEl = document.querySelector<HTMLElement>("#archive-count")!;
+const archivePathEl = document.querySelector<HTMLElement>("#archive-path")!;
+const archiveSearchEl = document.querySelector<HTMLInputElement>("#archive-search")!;
+const archiveErrorEl = document.querySelector<HTMLElement>("#archive-error")!;
+const archiveListEl = document.querySelector<HTMLElement>("#archive-list")!;
+const archiveDetailsEl = document.querySelector<HTMLElement>("#archive-details")!;
+
+/** The tickets of a month or of a search: read, being read, or the error of the read. */
+type ArchiveLoad = ArchiveTickets | { error: string } | "loading";
+
+/** The open window Archive. */
+interface ArchiveState {
+  ref: ProjectRef;
+  /** The months, newest first, and the tasks without a ticket; null until the first reply. */
+  months: ArchiveMonths | null;
+  /** The open groups: months and `TASKS_GROUP`. Each is closed at the start. */
+  open: Set<string>;
+  /** The tickets of the months that the page asked the host for. */
+  loaded: Map<string, ArchiveLoad>;
+  /** The round of `loaded`: a new read of the archive starts a round, and a reply of an older round is dropped. */
+  round: number;
+  /** The search text that the host got; empty: the months show. */
+  search: string;
+  found: ArchiveLoad | null;
+  /** The row of the details: the id of a ticket, or the name of a task without a ticket. */
+  shown: { name: string; ticket: boolean } | null;
+  view: ArchiveTask | { error: string } | "loading" | null;
+  /** Bring back runs: the button waits. */
+  bringing: boolean;
+  error: string;
+}
+
+let archiveWindow: ArchiveState | null = null;
+/** The turns of the three kinds of reads: a reply of an older read does not fill the window. */
+const archiveMonthsTurns = requestTurns();
+const archiveSearchTurns = requestTurns();
+const archiveTaskTurns = requestTurns();
+let archiveSearchTimer = 0;
+/** The images of the words of the shown ticket, and the thumbnails of its proof; a new draw frees them. */
+let archiveUrls: string[] = [];
+let archiveGallery: HTMLElement | null = null;
+
+/** Opens the window Archive of a project and reads its months. */
+function openArchive(ref: ProjectRef): void {
+  archiveWindow = { ref, months: null, open: new Set(), loaded: new Map(), round: 0, search: "", found: null, shown: null, view: null, bringing: false, error: "" };
+  window.clearTimeout(archiveSearchTimer);
+  archiveSearchEl.value = "";
+  applySavedSize(archiveDialog, ARCHIVE_SIZE_KEY);
+  if (!archiveDialog.open) archiveDialog.showModal();
+  renderArchive();
+  void readArchiveMonths();
+}
+
+/** Reads the months of the archive and the tasks without a ticket: at the opening and after Bring back. */
+async function readArchiveMonths(): Promise<void> {
+  const state = archiveWindow;
+  if (!state) return;
+  const turn = archiveMonthsTurns.next();
+  try {
+    const reply = await call<ArchiveMonths>(state.ref.host, "archive_months", { cwd: state.ref.root });
+    if (archiveWindow !== state || !archiveMonthsTurns.current(turn)) return;
+    state.months = { months: monthOrder(reply.months), tasks: reply.tasks };
+  } catch (error) {
+    if (archiveWindow !== state || !archiveMonthsTurns.current(turn)) return;
+    state.months = state.months ?? { months: [], tasks: [] };
+    state.error = `Dispatch could not read the archive: ${String(error)}`;
+  }
+  renderArchive();
+}
+
+/** Asks the host for the tickets of each open month that is not loaded. */
+function askArchiveMonths(): void {
+  const state = archiveWindow;
+  if (!state?.months) return;
+  const round = state.round;
+  for (const month of monthsToAsk(state.months.months, state.open, new Set(state.loaded.keys()))) {
+    state.loaded.set(month, "loading");
+    const fill = (load: ArchiveLoad): void => {
+      if (archiveWindow !== state || state.round !== round) return;
+      state.loaded.set(month, load);
+      renderArchiveList();
+    };
+    call<ArchiveTickets>(state.ref.host, "archive_tickets", { cwd: state.ref.root, month, search: "" })
+      .then(fill)
+      .catch((error) => fill({ error: String(error) }));
+  }
+}
+
+/** A click on the head of a month or of the group of the tasks: opens or closes it. */
+function toggleArchiveGroup(group: string): void {
+  const state = archiveWindow;
+  if (!state) return;
+  if (state.open.delete(group)) {
+    // A month whose read failed is read again at its next opening.
+    const load = state.loaded.get(group);
+    if (load && load !== "loading" && "error" in load) state.loaded.delete(group);
+  } else state.open.add(group);
+  renderArchiveList();
+}
+
+/** The search box changed: an empty box shows the months again; a text goes to the host after a short wait. */
+function archiveSearchTyped(): void {
+  const state = archiveWindow;
+  if (!state) return;
+  window.clearTimeout(archiveSearchTimer);
+  const text = archiveSearchEl.value.trim();
+  if (text === "") {
+    // A reply that is on its way is dropped; the loaded months stay.
+    archiveSearchTurns.next();
+    state.search = "";
+    state.found = null;
+    renderArchiveList();
+    return;
+  }
+  archiveSearchTimer = window.setTimeout(() => void searchArchive(text), SEARCH_WAIT_MS);
+}
+
+/** Asks the host for the archived tickets of all months that agree with the text. */
+async function searchArchive(text: string): Promise<void> {
+  const state = archiveWindow;
+  if (!state) return;
+  const turn = archiveSearchTurns.next();
+  state.search = text;
+  // The result of the text before stays until the new one comes.
+  state.found = state.found ?? "loading";
+  renderArchiveList();
+  let found: ArchiveLoad;
+  try {
+    found = await call<ArchiveTickets>(state.ref.host, "archive_tickets", { cwd: state.ref.root, month: "", search: text });
+  } catch (error) {
+    found = { error: String(error) };
+  }
+  if (archiveWindow !== state || !archiveSearchTurns.current(turn)) return;
+  state.found = found;
+  renderArchiveList();
+}
+
+/** Draws the head, the list and the details of the window. */
+function renderArchive(): void {
+  renderArchiveHead();
+  renderArchiveList();
+  renderArchiveDetails();
+}
+
+function renderArchiveHead(): void {
+  const state = archiveWindow;
+  if (!state) return;
+  archiveTitleEl.textContent = `Archive · ${projectName(state.ref)}`;
+  archiveCountEl.textContent = state.months ? archiveCount(state.months) : "Reading…";
+  const sep = state.ref.root.includes("\\") ? "\\" : "/";
+  archivePathEl.textContent = `${state.ref.root.replace(/[\\/]+$/, "")}${sep}.dispatch${sep}archive`;
+  archiveErrorEl.textContent = state.error;
+  archiveErrorEl.hidden = state.error === "";
+}
+
+/** A line of the list or of the details that is no ticket. */
+function archiveNote(text: string, error = false): HTMLElement {
+  return mapElement("p", error ? "archive-note error" : "archive-note", text);
+}
+
+/** The row of an archived ticket. A row of a search result names the month of the ticket. */
+function archiveTicketRow(state: ArchiveState, ticket: Ticket, withMonth: boolean): HTMLElement {
+  const row = mapElement("button", "archive-ticket");
+  row.type = "button";
+  row.dataset.id = ticket.id;
+  row.title = ticket.title;
+  if (state.shown?.ticket && state.shown.name === ticket.id) row.classList.add("selected");
+  const column = COLUMNS.find((one) => one.status === ticket.status)?.name ?? ticket.status;
+  const facts = [ticket.id, endWord(ticket) ? `${column} · ${endWord(ticket)}` : column];
+  if (withMonth) facts.push(monthName(monthOf(ticket.created)));
+  row.append(mapElement("span", "archive-ticket-title", ticket.title), mapElement("span", "archive-ticket-meta", facts.join(" · ")));
+  row.addEventListener("click", () => void showArchiveTask(ticket.id, true));
+  return row;
+}
+
+/** The rows of a read: its tickets, a line while it runs, its error, and a line for the tickets that the limit left out. */
+function archiveLoadRows(state: ArchiveState, load: ArchiveLoad | undefined | null, withMonth: boolean, none: string): HTMLElement[] {
+  if (!load || load === "loading") return [archiveNote(withMonth ? "Searching…" : "Reading…")];
+  if ("error" in load) return [archiveNote(`Dispatch could not read the tickets: ${load.error}`, true)];
+  const rows = load.tickets.map((ticket) => archiveTicketRow(state, ticket, withMonth));
+  if (rows.length === 0) rows.push(archiveNote(none));
+  if (load.more > 0) rows.push(archiveNote(`${load.more} more ${load.more === 1 ? "ticket" : "tickets"}. Type words in the search box to find one.`));
+  return rows;
+}
+
+/** One group of the list: its head with the name and the count, and its rows when it is open. */
+function archiveGroup(state: ArchiveState, key: string, name: string, count: number, rows: () => HTMLElement[]): HTMLElement {
+  const group = mapElement("div", "archive-group");
+  const open = state.open.has(key);
+  const head = mapElement("button", "archive-month");
+  head.type = "button";
+  head.dataset.month = key;
+  head.setAttribute("aria-expanded", String(open));
+  head.append(mapElement("span", "archive-month-name", name), mapElement("span", "archive-month-count", String(count)));
+  head.addEventListener("click", () => toggleArchiveGroup(key));
+  group.append(head);
+  if (open) group.append(...rows());
+  return group;
+}
+
+/** Draws the list: the result of a search, else the months and the group of the tasks without a ticket. */
+function renderArchiveList(): void {
+  const state = archiveWindow;
+  if (!state) return;
+  const nodes: HTMLElement[] = [];
+  if (!state.months) nodes.push(archiveNote("Reading the archive…"));
+  else if (state.search !== "") nodes.push(...archiveLoadRows(state, state.found, true, "No archived ticket has these words."));
+  else {
+    askArchiveMonths();
+    for (const { month, count } of state.months.months) {
+      nodes.push(archiveGroup(state, month, monthName(month), count, () => archiveLoadRows(state, state.loaded.get(month), false, "No tickets.")));
+    }
+    const tasks = state.months.tasks;
+    if (tasks.length > 0) {
+      nodes.push(
+        archiveGroup(state, TASKS_GROUP, TASKS_GROUP_NAME, tasks.length, () =>
+          tasks.map((task) => {
+            const row = mapElement("button", "archive-ticket");
+            row.type = "button";
+            row.dataset.task = task;
+            if (state.shown && !state.shown.ticket && state.shown.name === task) row.classList.add("selected");
+            row.append(mapElement("span", "archive-ticket-title", task));
+            row.addEventListener("click", () => void showArchiveTask(task, false));
+            return row;
+          }),
+        ),
+      );
+    }
+    if (nodes.length === 0) nodes.push(archiveNote("The archive is empty."));
+  }
+  archiveListEl.replaceChildren(...nodes);
+}
+
+/** A click on a row: reads the archived task from the host and shows its details. */
+async function showArchiveTask(name: string, ticket: boolean): Promise<void> {
+  const state = archiveWindow;
+  if (!state || state.bringing) return;
+  const turn = archiveTaskTurns.next();
+  state.shown = { name, ticket };
+  state.view = "loading";
+  renderArchiveList();
+  renderArchiveDetails();
+  let view: ArchiveTask | { error: string };
+  try {
+    view = await call<ArchiveTask>(state.ref.host, "archive_task", { cwd: state.ref.root, name });
+  } catch (error) {
+    view = { error: String(error) };
+  }
+  if (archiveWindow !== state || !archiveTaskTurns.current(turn)) return;
+  state.view = view;
+  renderArchiveDetails();
+}
+
+/** Frees the images and the thumbnails of the details. */
+function freeArchiveDetails(): void {
+  for (const url of archiveUrls) URL.revokeObjectURL(url);
+  archiveUrls = [];
+  if (archiveGallery) showGallery(archiveGallery, [], () => undefined);
+  archiveGallery = null;
+}
+
+/**
+ * Draws the details of the shown row, as the Ticket details window shows a live ticket: the title,
+ * the id, the type, the level, the end word, the dates, the part line, the Goal, the images and the
+ * boxes; then Bring back, the files of the task, and the files of its proof folder (user decision 3:
+ * the pictures as small previews, the other files as a list of names). Each file opens in the viewer.
+ */
+function renderArchiveDetails(): void {
+  const state = archiveWindow;
+  if (!state) return;
+  freeArchiveDetails();
+  const view = state.view;
+  if (!state.shown || view === null) return archiveDetailsEl.replaceChildren(archiveNote("Click a ticket to see its details and its files."));
+  if (view === "loading") return archiveDetailsEl.replaceChildren(archiveNote("Reading…"));
+  if ("error" in view) return archiveDetailsEl.replaceChildren(archiveNote(`Dispatch could not read ${state.shown.name}: ${view.error}`, true));
+  const key = refKey(state.ref);
+  const host = state.ref.host;
+  const ticket = view.ticket;
+  const body: HTMLElement[] = [mapElement("h3", "ticket-details-name", ticket?.title ?? view.task)];
+  const field = (label: string, text: string): HTMLElement => {
+    const one = mapElement("div", "ticket-details-field");
+    one.append(mapElement("div", "ticket-details-label", label), mapElement("div", "ticket-details-text", text));
+    return one;
+  };
+  if (ticket) {
+    const column = COLUMNS.find((one) => one.status === ticket.status)?.name ?? ticket.status;
+    const meta = mapElement("div", "ticket-details-meta");
+    const end = mapElement("span", endFailed(ticket) ? "failed" : "", endWord(ticket) ? `${column} · ${endWord(ticket)}` : column);
+    meta.append(mapElement("span", "", ticket.id), mapElement("span", "", typeName(ticket.type)), mapElement("span", "", levelLabel(levelOf(ticket), setupLevels.get(key))), end);
+    body.push(meta, mapElement("div", "ticket-details-meta", `Created ${chatTime(ticket.created)} · Last change ${chatTime(ticket.updated)}`));
+    const place = partPlace(ticket, view.family);
+    if (place) {
+      const parentTicket = view.family.find((one) => one.id === ticket.parent);
+      body.push(mapElement("div", "ticket-details-meta", `Part ${place.at} of ${place.of} · ${parentTicket?.title ?? ticket.parent}`));
+    }
+  } else body.push(mapElement("div", "ticket-details-meta", "A task without a ticket"));
+  // Bring back, under the head: the user finds it without a scroll.
+  const actions = mapElement("div", "archive-actions");
+  const back = mapElement("button", "archive-back", "Bring back");
+  back.type = "button";
+  back.title = ticket ? "Move this ticket with its files back to the board, into its old column. It then counts as changed today." : "Move the files of this task back to the task folder. The task then counts as changed today.";
+  back.addEventListener("click", () => void bringArchiveBack());
+  actions.append(back);
+  body.push(actions);
+  if (ticket) {
+    const { paths, words } = splitImages(ticket.summary);
+    if (words) body.push(field("Goal", words));
+    if (paths.length > 0) {
+      const images = mapElement("div", "chat-images ticket-details-images");
+      for (const path of paths) {
+        const chip = mapElement("span", "chat-image");
+        chip.title = path;
+        const picture = new Image();
+        picture.alt = path;
+        chip.append(picture);
+        images.append(chip);
+        void imageFileUrl(host, path)
+          .then((url) => {
+            if (archiveWindow !== state || state.view !== view) return URL.revokeObjectURL(url);
+            archiveUrls.push(url);
+            picture.src = url;
+          })
+          .catch((error) => console.warn("the image of the archived ticket did not load", error));
+      }
+      body.push(images);
+    }
+    for (const one of FIELDS) {
+      const text = ticket.fields?.[one.key] ?? "";
+      if (text !== "") body.push(field(one.label, text));
+    }
+  }
+  // The files of the task in the archive: Brief, Plan, Report, Log.
+  const files = [["Brief", view.brief], ["Plan", view.plan], ["Report", view.report], ["Log", view.log]] as const;
+  const rows = files.filter(([, file]) => file).map(([label, file]) => fileRow(label, { ...file!, host }, null, null));
+  const list = mapElement("div", "ticket-details-files");
+  list.append(mapElement("div", "ticket-details-label", "Task files"), ...(rows.length > 0 ? rows : [mapElement("div", "ticket-details-text", "No task files.")]));
+  body.push(list);
+  // The files of the proof folder.
+  const { pictures, others } = splitProof(onHost(host, view.proof), view.proofDir);
+  if (pictures.length + others.length > 0) {
+    const proof = mapElement("div", "ticket-details-field archive-proof");
+    proof.append(mapElement("div", "ticket-details-label", "Proof files"));
+    if (pictures.length > 0) {
+      const gallery = mapElement("div", "thumbs");
+      archiveGallery = gallery;
+      showGallery(gallery, pictures.map((one) => one.file), (entry, shown) => void openViewer(entry, shown));
+      pictures.forEach((one, at) => {
+        const card = gallery.children[at] as HTMLElement | undefined;
+        if (card) card.title = one.name;
+      });
+      proof.append(gallery);
+    }
+    if (others.length > 0) {
+      const names = mapElement("div", "archive-proof-files");
+      names.append(...others.map((one) => fileRow(one.name, one.file, null, null)));
+      proof.append(names);
+    }
+    if (view.proofMore > 0) proof.append(archiveNote(`${view.proofMore} more ${view.proofMore === 1 ? "file is" : "files are"} in the proof folder ${view.proofDir}`));
+    body.push(proof);
+  }
+  archiveDetailsEl.replaceChildren(...body);
+  archiveDetailsEl.scrollTop = 0;
+}
+
+/**
+ * Bring back: the host moves the shown ticket with its files back to the board, into Done or
+ * Canceled, and marks it as changed today (user decision 4). Then the page reads the tasks of the
+ * project again, draws the board, and reads the months again. After an error it reads them too: a
+ * part of the move can be done.
+ */
+async function bringArchiveBack(): Promise<void> {
+  const state = archiveWindow;
+  if (!state?.shown || state.bringing) return;
+  const { host, root } = state.ref;
+  const name = state.shown.name;
+  const button = archiveDetailsEl.querySelector<HTMLButtonElement>(".archive-back");
+  state.bringing = true;
+  state.error = "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Bringing back…";
+  }
+  renderArchiveHead();
+  let failed = "";
+  try {
+    await call<unknown>(host, "archive_back", { cwd: root, name });
+  } catch (error) {
+    failed = `Dispatch could not bring ${name} back: ${String(error)}`;
+  }
+  await readProjectTasks(host, root).catch((error) => console.warn("task list read failed", error));
+  renderChats();
+  if (archiveWindow !== state) return;
+  state.bringing = false;
+  state.error = failed;
+  // The list is read again: the loaded months and the details are of the archive before the move.
+  state.round += 1;
+  state.loaded.clear();
+  archiveTaskTurns.next();
+  state.shown = null;
+  state.view = null;
+  state.found = null;
+  renderArchive();
+  if (state.search !== "") void searchArchive(state.search);
+  void readArchiveMonths();
+}
+
+/** Connects the window Archive: the search box, the resize corner, and the close by ×, Esc and a click beside it. */
+function initArchive(): void {
+  connectResizeCorner("#archive-resize", archiveDialog, ARCHIVE_SIZE_KEY);
+  document.querySelector("#archive-close")!.addEventListener("click", () => archiveDialog.close());
+  archiveSearchEl.addEventListener("input", archiveSearchTyped);
+  archiveDialog.addEventListener("click", (event) => {
+    if (event.target === archiveDialog) archiveDialog.close();
+  });
+  archiveDialog.addEventListener("close", () => {
+    window.clearTimeout(archiveSearchTimer);
+    freeArchiveDetails();
+    archiveWindow = null;
+    archiveListEl.replaceChildren();
+    archiveDetailsEl.replaceChildren();
   });
 }
 
@@ -12083,6 +12526,8 @@ function renderTickets(): void {
   ticketsTitleEl.textContent = `Tickets · ${projectName(ticketsRef)}`;
   ticketsCountEl.textContent = record ? `${tickets.length} ${tickets.length === 1 ? "ticket" : "tickets"}` : "Reading…";
   ticketsPathEl.textContent = ticketsFilePath(ticketsRef.root);
+  // The button Archive: only in a project with an archive, on a host that knows it.
+  ticketsArchiveEl.hidden = record?.archive !== true;
   ticketsErrorEl.textContent = ticketError;
   ticketsErrorEl.hidden = ticketError === "";
   // The strip above the board: showPauseButtons draws it (ticket i-need-more-prominent-button-for).
@@ -14955,6 +15400,8 @@ interface FocusColumn {
   boardCountEl: HTMLElement;
   /** The search box of the board (ticket add-search-to-ticket-board); its text narrows the five columns. */
   boardSearchEl: HTMLInputElement;
+  /** The button Archive of the board (ticket the-archive-list-in-the-window); hidden in a project without an archive. */
+  boardArchiveEl: HTMLButtonElement;
   boardColumnsEl: HTMLElement;
   /** The Commands terminals of the project, below the chat. Hidden without one. */
   commandsEl: HTMLElement;
@@ -15656,7 +16103,14 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   boardSearchEl.type = "search";
   boardSearchEl.placeholder = "Search tickets";
   boardSearchEl.setAttribute("aria-label", `Search the tickets of ${projectName(ref)}`);
+  // The button Archive after the search box (ticket the-archive-list-in-the-window); `renderFocusBoard` shows or hides it.
+  const boardArchiveEl = mapElement("button", "focus-board-archive", "Archive");
+  boardArchiveEl.type = "button";
+  boardArchiveEl.title = "Open the archive: the old tickets of this project by month, with a search";
+  boardArchiveEl.hidden = true;
+  boardArchiveEl.addEventListener("click", () => openArchive(ref));
   boardHead.append(boardNoteEl, boardCountEl, boardSearchEl);
+  boardHead.append(boardArchiveEl);
   // The large auto-start switch above the board (ticket i-need-more-prominent-button-for).
   const autoEl = mapElement("span", "auto-switch focus-queue-switches");
   autoEl.dataset.project = key;
@@ -15737,7 +16191,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   dragTerm(termHandle, key, termEl, workEl);
   dragColumns(colHandle, key, el);
   const tab = focusSizes()[key]?.tab;
-  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termListEl, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
+  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termListEl, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
   // A click anywhere on a strip brings the column back; a button or a drag edge keeps its own action.
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
@@ -15992,6 +16446,7 @@ function renderFocusBoard(column: FocusColumn, takeFocus: boolean): void {
   column.boardCountEl.textContent = !record ? "Reading…" : search.trim() ? `${shown} of ${count} tickets` : `${count} ${count === 1 ? "ticket" : "tickets"}`;
   // A spinner before "Reading…" until the project is read (ticket when-projects-are-loading-i-see-triage).
   if (!record) column.boardCountEl.prepend(mapElement("span", "load-spinner"));
+  column.boardArchiveEl.hidden = record?.archive !== true;
   const scrolls = new Map<string, number>();
   for (const one of column.boardColumnsEl.querySelectorAll<HTMLElement>(".tickets-column")) {
     scrolls.set(one.dataset.status ?? "", one.querySelector(".tickets-list")?.scrollTop ?? 0);
@@ -21118,6 +21573,7 @@ async function start(): Promise<void> {
   initTickets();
   initAddTicket();
   initTicketDetails();
+  initArchive();
   initTokens();
   initActions();
   if (usesHosts()) {

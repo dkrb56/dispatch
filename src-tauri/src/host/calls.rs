@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use dispatch_lib::core::{actions, builds, chats, context, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, rules, rules_check, status, store, tickets, tokens, Core};
+use dispatch_lib::core::{actions, archive, builds, chats, context, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, rules, rules_check, status, store, tickets, tokens, Core};
 
 use crate::clients::{Clients, Spawn, PROJECT_TERMINAL};
 
@@ -215,6 +215,10 @@ pub fn run(
         "task_evidence" => json(pipeline::task_evidence(a.req("cwd")?, a.req("id")?)?),
         "task_opened" => json(pipeline::task_opened(a.req("cwd")?, a.req("id")?)?),
         "archive_old" => json(pipeline::archive_old(a.req("cwd")?)?),
+        "archive_months" => json(archive::months(a.req("cwd")?)?),
+        "archive_tickets" => json(archive::month_list(a.req("cwd")?, a.req("month")?, a.req("search")?)?),
+        "archive_task" => json(archive::task_view(a.req("cwd")?, a.req("name")?)?),
+        "archive_back" => json(pipeline::archive_back(a.req("cwd")?, a.req("name")?)?),
         "ticket_add" => json(tickets::ticket_add_in(
             a.req("cwd")?,
             a.req("text")?,
