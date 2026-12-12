@@ -4,7 +4,7 @@ Written 2026-12-12 for ticket finished-tasks-move-to-an-archive.
 
 ## The problem and the result
 
-Each finished task stayed in the live task folder `.dispatch/` for ever, and Dispatch read the whole ticket file at each read. Now a finished old task can move with its files and its ticket lines into `.dispatch/archive/`, and back. Nothing is deleted: the move only changes the place of the files.
+Each finished task stayed in the live task folder `.dispatch/` for ever, and Dispatch read the whole ticket file at each read. Now a finished old task can move with its files and its ticket lines into `.dispatch/archive/`, and back. Nothing is deleted, with one exception: the move only changes the place of the files. The exception is the browser data of the test copies in the proofs of the archive (section "The browser data of the test copies").
 
 The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. The call `archive_old` (ticket dispatch-finds-the-tasks-that-are-old) chooses the old finished tasks of a project and moves each one. No button and no timer starts that call yet. The window Archive of the ticket board (ticket the-archive-list-in-the-window) reads the archive and brings a task back; the section "The window" has its calls. The other parts of the ticket add the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
 
@@ -56,8 +56,9 @@ The reply of the call:
 - `moved`: the ids of the tickets and the names of the tasks without a ticket that moved, in the order of the moves.
 - `paths` and `lines`: the count of the files and folders, and of the ticket lines, that moved.
 - `stayed`: the count of what stayed, by the first reason that holds: `open` (the ticket is not closed or the task is not finished), `waits`, `young`, `linked` (one of the link rules). A task without a ticket counts in the same way, and as `linked` when a live ticket has its name as id.
-- `failed`: the name and the error of each move that failed. Such a unit is in no count of `stayed`. Its ticket stays live, the link rules hold the tickets that depend on it, and the other units move. A failed move of the action runs has the name `actions`.
+- `failed`: the name and the error of each move that failed. Such a unit is in no count of `stayed`. Its ticket stays live, the link rules hold the tickets that depend on it, and the other units move. A failed move of the action runs has the name `actions`. A file of the browser data that failed to go has the name `waste`.
 - `runs`: the count of the run files of the actions that moved into `archive/actions/`.
+- `wasteFiles` and `wasteBytes`: the count and the bytes of the files of the browser data that the call deleted.
 
 A second call moves nothing. After the moves the call takes the kept transcript facts and the kept task files of each moved task out of the memory.
 
@@ -73,6 +74,19 @@ After the tasks, still under the lock, the call `archive_old` moves the old run 
 Each other run file moves. A file that does not parse as a run, a `.tmp` file and the folder `actions/web` stay. No run file is written, so the panel shows the same rows after the move. The move marks the archive as changed (`ArchiveMark`).
 
 Delete action removes the live and the archived run files of the action and the web copies of each, and marks the archive as changed when an archived file went.
+
+## The browser data of the test copies
+
+A test copy of an app leaves the data of its browser in its proof folder: thousands of files in a folder `EBWebView`, often twice (`proof/<t>/scripts/<x>/profile/AppData/Local/<identifier>/EBWebView` and `proof/<t>/scripts/<x>-backup/data1/EBWebView`). The user agreed that this data may go (ticket browser-data-of-test-copies-leaves-the).
+
+After the action runs, still under the lock, the call `archive_old` runs `drop_waste` of `archive.rs`:
+- It walks each folder `archive/tasks/<task>/`, also its `.replaced` copies. It never walks `archive/local`, `archive/tickets` or `archive/actions`.
+- It deletes each folder with the exact name `EBWebView` that has a path part `proof` above it. Each other file stays: scripts, pictures, results and the backup copies of the settings (only the `EBWebView` folder inside them goes).
+- It deletes file by file and then the emptied folders. It never enters a symlink or a junction: it removes the link itself and counts its own length.
+- A file that fails to go (open, read-only) stays, the walk goes on, and the reply names the error as `waste`. The counts hold only what went.
+- It marks the archive as changed (`ArchiveMark`) at the first delete only, so a call with nothing to delete does not make the next save walk the archive.
+
+The live proof folders stay as they are. A join of another computer can bring such files back; the next call deletes them again. The history of the branch `dispatch/tasks` keeps the old files.
 
 ## The window
 

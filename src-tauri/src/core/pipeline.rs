@@ -9799,6 +9799,10 @@ pub struct ArchiveOld {
     /// The old run files of the actions that moved into `archive/actions` (ticket
     /// old-runs-of-the-actions-move-to-the).
     runs: usize,
+    /// The count and the bytes of the files of the browser data of the test copies that left the
+    /// proofs of the archive (ticket browser-data-of-test-copies-leaves-the).
+    waste_files: usize,
+    waste_bytes: u64,
 }
 
 /// Moves each finished task of the project of a folder that is old enough into the archive, with
@@ -9857,6 +9861,14 @@ fn archive_old_at(project: &Project, now: u64, age: u64) -> Result<ArchiveOld, S
     match crate::core::actions::archive_runs(project, now, age) {
         Ok(runs) => reply.runs = runs,
         Err(error) => reply.failed.push(ArchiveFailure { name: "actions".to_string(), error }),
+    }
+    // The browser data of the test copies leaves the proofs of the archive, of the tasks of this
+    // call and of the older ones (ticket browser-data-of-test-copies-leaves-the).
+    let waste = archive::drop_waste(project);
+    reply.waste_files = waste.files;
+    reply.waste_bytes = waste.bytes;
+    if let Some(error) = waste.error {
+        reply.failed.push(ArchiveFailure { name: "waste".to_string(), error });
     }
     if !gone.is_empty() {
         // The kept transcript facts of the moved tasks go; one new look drops the kept results of
@@ -17521,6 +17533,93 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let second = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
         assert_eq!(second.runs, 0);
         assert!(archived.join("x-00.json").is_file() && project.actions_dir().join("x-11.json").is_file());
+        clean(&project);
+    }
+
+    /// Ticket browser-data-of-test-copies-leaves-the: `archive_old` deletes the browser data of the
+    /// test copies in the proofs of the archive, of the task that it moves and of a task that was
+    /// already there, and gives their count and bytes. Each other file stays, also the live proof of
+    /// a young task; a second call gives 0 and 0.
+    #[test]
+    fn archive_old_drops_the_browser_data() {
+        let project = scratch("archive-old-waste");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let r = project.reports.clone();
+        let now = now_millis();
+        let old = now - 15 * ARCHIVE_DAY;
+        for name in ["old-one", "young-one"] {
+            archive_task(&project, name, "working", Some(("done", "nothing")));
+        }
+        // The waste: (path below `.dispatch`, bytes).
+        let waste = [
+            ("proof/old-one/scripts/x/profile/AppData/Local/id/EBWebView/Default/a.bin", "browser data a
+"),
+            ("proof/old-one/scripts/x-backup/data1/EBWebView/b.bin", "browser data b, longer
+"),
+            ("archive/tasks/earlier/proof/earlier/scripts/z/EBWebView/Default/z.bin", "browser data z
+"),
+        ];
+        let kept = [
+            "proof/old-one/scripts/x-backup/settings.json",
+            "proof/old-one/run.mjs",
+            "proof/old-one/shot.png",
+            "proof/old-one/result.txt",
+            "archive/tasks/earlier/proof/earlier/run.mjs",
+            "proof/young-one/scripts/x/profile/AppData/Local/id/EBWebView/Default/live.bin",
+        ];
+        for (rel, text) in waste {
+            write_file(&r.join(rel), text).unwrap();
+        }
+        for rel in kept {
+            write_file(&r.join(rel), &format!("{rel}
+")).unwrap();
+        }
+        task_list(cwd).unwrap();
+        // `archive_age` opens each path for writing, which fails on the proof folder on Windows:
+        // this open also takes a folder.
+        for rel in archive_rels(&project, &["old-one"]) {
+            #[cfg(windows)]
+            let file = {
+                use std::os::windows::fs::OpenOptionsExt;
+                // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, which opens a folder.
+                fs::OpenOptions::new().access_mode(0x0100).custom_flags(0x0200_0000).open(r.join(&rel)).unwrap()
+            };
+            #[cfg(not(windows))]
+            let file = fs::File::open(r.join(&rel)).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(old)).unwrap();
+        }
+        let before = archive_tree(&project, true);
+        let bytes: u64 = waste.iter().map(|(_, text)| text.len() as u64).sum();
+
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(reply.moved, ["old-one"]);
+        assert_eq!((reply.waste_files, reply.waste_bytes, reply.failed.len()), (waste.len(), bytes, 0));
+        // The moved proof is the old proof minus its waste; the older archive task and the live
+        // proof are the same minus the waste of the older task.
+        let after = archive_tree(&project, true);
+        let waste_rels: Vec<&str> = waste.iter().map(|(rel, _)| *rel).collect();
+        let mut expected: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
+        for (rel, bytes) in &before {
+            if waste_rels.contains(&rel.as_str()) || !(rel.starts_with("proof/") || rel.starts_with("archive/tasks/")) {
+                continue;
+            }
+            let rel = if rel.starts_with("proof/old-one/") { format!("archive/tasks/old-one/{rel}") } else { rel.clone() };
+            expected.insert(rel, bytes.clone());
+        }
+        let proofs: std::collections::BTreeMap<String, Vec<u8>> = after.iter().filter(|(rel, _)| rel.starts_with("proof/") || rel.contains("/proof/")).map(|(rel, bytes)| (rel.clone(), bytes.clone())).collect();
+        let expected_proofs: std::collections::BTreeMap<String, Vec<u8>> = expected.into_iter().filter(|(rel, _)| rel.starts_with("proof/") || rel.contains("/proof/")).collect();
+        assert_eq!(proofs, expected_proofs);
+        // Nothing else of the archive or of the live folders is gone: each file of before is still
+        // there, moved or not, unless it is waste.
+        for rel in before.keys().filter(|rel| !waste_rels.contains(&rel.as_str())) {
+            let moved = format!("archive/tasks/old-one/{rel}");
+            let local = format!("archive/local/old-one/{rel}");
+            assert!(after.contains_key(rel) || after.contains_key(&moved) || after.contains_key(&local), "{rel} is gone");
+        }
+        assert!(r.join("proof/young-one/scripts/x/profile/AppData/Local/id/EBWebView").is_dir());
+        let second = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((second.waste_files, second.waste_bytes, second.failed.len()), (0, 0, 0));
+        assert_eq!(archive_tree(&project, true), after);
         clean(&project);
     }
 

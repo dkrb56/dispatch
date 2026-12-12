@@ -13,6 +13,8 @@
 // dispatch-finds-the-tasks-that-are-old) starts a move in for each unit that `choose` gives; no
 // button and no timer starts that call yet. A move in and a move back mark the archive before the
 // first file operation and at each exit (`ArchiveMark`), so the next save of the task files walks it.
+// The one delete: `drop_waste` removes each folder `EBWebView` below a proof in `archive/tasks/`,
+// the browser data of a test copy (ticket browser-data-of-test-copies-leaves-the).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -306,6 +308,90 @@ pub(crate) fn move_runs(project: &Project, names: &[String]) -> Result<usize, St
     Ok(moved.paths)
 }
 
+/// The files that `drop_waste` deleted: their count and their bytes, and the error text of the
+/// files that failed to go.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Waste {
+    pub(crate) files: usize,
+    pub(crate) bytes: u64,
+    pub(crate) error: Option<String>,
+}
+
+/// Deletes the agreed waste of the archive (ticket browser-data-of-test-copies-leaves-the): each
+/// folder with the exact name `EBWebView` with a path part `proof` above it, inside
+/// `archive/tasks/<task>/`, the data of a browser of a test copy. Every other file stays, also the
+/// backup copies of the settings. The walk never enters a symlink or a junction: it removes such a
+/// link as a link. A file that fails to go stays, the walk goes on, and the error names it; the
+/// counts still hold what went. It marks the archive only at the first delete.
+pub(crate) fn drop_waste(project: &Project) -> Waste {
+    struct Walk<'a> {
+        project: &'a Project,
+        mark: Option<ArchiveMark<'a>>,
+        waste: Waste,
+        errors: Vec<String>,
+    }
+    impl<'a> Walk<'a> {
+        fn mark(&mut self) {
+            if self.mark.is_none() {
+                self.mark = Some(ArchiveMark::new(self.project));
+            }
+        }
+        /// Looks for waste folders below `dir`; `in_proof` is true below a path part `proof`.
+        fn find(&mut self, dir: &Path, in_proof: bool) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let Ok(kind) = entry.file_type() else { continue };
+                if !kind.is_dir() || kind.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name();
+                if in_proof && name == "EBWebView" {
+                    self.drop_dir(&entry.path());
+                } else {
+                    self.find(&entry.path(), in_proof || name == "proof");
+                }
+            }
+        }
+        /// Deletes each file below `dir` and then the emptied folders, bottom-up.
+        fn drop_dir(&mut self, dir: &Path) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else { continue };
+                if kind.is_dir() {
+                    self.drop_dir(&path);
+                    continue;
+                }
+                // A file, a symlink or a junction: its own length, never the target.
+                let bytes = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
+                self.mark();
+                // A link to a folder is removed with `remove_dir` on Windows.
+                match fs::remove_file(&path).or_else(|error| fs::remove_dir(&path).map_err(|_| error)) {
+                    Ok(()) => {
+                        self.waste.files += 1;
+                        self.waste.bytes += bytes;
+                    }
+                    Err(error) => self.errors.push(format!("{}: {error}", path.display())),
+                }
+            }
+            // A folder that still holds a failed file stays.
+            if fs::remove_dir(dir).is_ok() {
+                self.mark();
+            }
+        }
+    }
+    let mut walk = Walk { project, mark: None, waste: Waste::default(), errors: Vec::new() };
+    for entry in fs::read_dir(archive_dir(project).join("tasks")).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() && !kind.is_symlink() {
+            walk.find(&entry.path(), false);
+        }
+    }
+    let Walk { mut waste, errors, .. } = walk;
+    if !errors.is_empty() {
+        waste.error = Some(format!("{} files of the browser data stayed: {}", errors.len(), errors.join("; ")));
+    }
+    waste
+}
+
 /// The month files of the archive, in name order.
 fn month_files(project: &Project) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(months_dir(project)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|ext| ext == "jsonl")).collect();
@@ -521,7 +607,9 @@ fn task_in(project: &Project, name: &str, limit: usize) -> Result<ArchiveTask, S
 }
 
 /// The files below a proof folder. A folder `EBWebView` is the data of a browser of a test copy,
-/// with thousands of files: the walk leaves it out.
+/// with thousands of files: the walk leaves it out. `archive_old` deletes these folders in the
+/// archive (`drop_waste`); the walk keeps its skip for a folder that a join of another computer
+/// brought back before the next call.
 fn proof_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else { continue };
@@ -1833,6 +1921,60 @@ mod tests {
         let again = tree(&project);
         assert_eq!(settle(&project, &units, true), Settled::default());
         assert_eq!(tree(&project), again);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket browser-data-of-test-copies-leaves-the: `drop_waste` deletes each folder `EBWebView`
+    /// below a proof in `archive/tasks/`, also in `.replaced`, and nothing else; the counts are the
+    /// count and the bytes of the deleted files; a second call gives 0 and 0.
+    #[test]
+    fn archive_waste_drops_only_the_browser_data() {
+        let (project, base) = scratch("waste");
+        let r = &project.reports;
+        let t = task_dir(&project, "t-1");
+        let waste = [
+            "proof/t-1/scripts/x/profile/AppData/Local/id/EBWebView/Default/a.bin",
+            "proof/t-1/scripts/x/profile/AppData/Local/id/EBWebView/Local State",
+            "proof/t-1/scripts/x-backup/data1/EBWebView/b.bin",
+            ".replaced/1/proof/t-1/scripts/y/EBWebView/c.bin",
+        ];
+        for (index, rel) in waste.iter().enumerate() {
+            write_file(&t.join(rel), &"w".repeat(10 + index)).unwrap();
+        }
+        let kept = [
+            "proof/t-1/run.mjs",
+            "proof/t-1/shot.png",
+            "proof/t-1/result.txt",
+            "proof/t-1/scripts/x-backup/settings.json",
+            "proof/t-1/scripts/x/profile/AppData/Local/id/other.txt",
+            // A folder `EBWebView` with no `proof` above it stays.
+            "plans/EBWebView/keep.md",
+        ];
+        for rel in kept {
+            write_file(&t.join(rel), "keep
+").unwrap();
+        }
+        // A live proof and the local part of the archive stay.
+        write_file(&r.join("proof").join("t-2").join("EBWebView").join("live.bin"), "live
+").unwrap();
+        write_file(&local_root(&project).join("t-1").join("proof").join("t-1").join("EBWebView").join("l.bin"), "local
+").unwrap();
+        let before = tree(&project);
+        let gone: Vec<String> = waste.iter().map(|rel| rel_of(&project, &t.join(rel))).collect();
+        let bytes: u64 = gone.iter().map(|rel| before[rel].len() as u64).sum();
+
+        let first = drop_waste(&project);
+        assert_eq!(first, Waste { files: waste.len(), bytes, error: None });
+        let mut expected = before.clone();
+        for rel in &gone {
+            expected.remove(rel);
+        }
+        assert_eq!(tree(&project), expected);
+        assert!(!t.join("proof/t-1/scripts/x-backup/data1/EBWebView").exists());
+        assert!(!t.join("proof/t-1/scripts/x/profile/AppData/Local/id/EBWebView").exists());
+        assert!(t.join("proof/t-1/scripts/x-backup/data1").is_dir());
+        assert_eq!(drop_waste(&project), Waste::default());
+        assert_eq!(tree(&project), expected);
         let _ = fs::remove_dir_all(base);
     }
 }
