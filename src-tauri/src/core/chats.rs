@@ -845,6 +845,27 @@ impl ReportStates {
 
 static REPORT_STATES: std::sync::OnceLock<Mutex<ReportStates>> = std::sync::OnceLock::new();
 
+/// The size of the kept facts of the ended workers (ticket measure-the-memory-of-the-host-and-name).
+fn ended_workers_size(ended: &EndedWorkers) -> crate::core::KeptSize {
+    use crate::core::size::{map, maybe_text, text};
+    let bytes = map(&ended.0) + ended.0.iter().map(|(id, facts)| text(id) + text(&facts.entry) + facts.end.as_ref().map_or(0, |(end, cause)| text(end) + maybe_text(cause))).sum::<usize>();
+    crate::core::KeptSize { name: "ended_workers", entries: ended.0.len(), bytes, note: "drops the ids that left the list".to_string() }
+}
+
+/// The size of the kept `state` lines of the reports.
+fn report_states_size(reports: &ReportStates) -> crate::core::KeptSize {
+    use crate::core::size::{map, maybe_text, path};
+    let bytes = map(&reports.0) + reports.0.iter().map(|(file, (_, state))| path(file) + maybe_text(state)).sum::<usize>();
+    crate::core::KeptSize { name: "report_states", entries: reports.0.len(), bytes, note: String::new() }
+}
+
+/// The sizes of the kept lists of this module, one lock at a time.
+pub(crate) fn kept_sizes() -> Vec<crate::core::KeptSize> {
+    let ended = ended_workers_size(&ENDED_WORKERS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let reports = report_states_size(&REPORT_STATES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    vec![ended, reports]
+}
+
 /// The id of a background session: letters, digits and `-`, as `claude agents` gives it.
 fn check_session_id(id: &str) -> Result<(), String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -1385,6 +1406,24 @@ mod worker_tests {
         ended.keep_only(["other"].into_iter().collect());
         assert!(ended.0.is_empty());
         std::fs::remove_dir_all(&claude).unwrap();
+    }
+
+    /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled
+    /// list gives its entries and bytes.
+    #[test]
+    fn kept_size_of_the_ended_workers_and_the_report_states() {
+        let empty = super::ended_workers_size(&EndedWorkers::default());
+        assert_eq!((empty.entries, empty.bytes), (0, 0));
+        let mut ended = EndedWorkers::default();
+        ended.0.insert("e1".to_string(), super::EndedFacts { entry: "entry".to_string(), timeline: None, end: Some(("2026-12-11T10:00:00Z".to_string(), None)), agents: 0 });
+        let size = super::ended_workers_size(&ended);
+        assert_eq!((size.name, size.entries), ("ended_workers", 1));
+        assert!(size.bytes > 0);
+        let mut reports = ReportStates::default();
+        reports.0.insert(std::path::PathBuf::from("r.md"), ((std::time::SystemTime::UNIX_EPOCH, 1), Some("done".to_string())));
+        let size = super::report_states_size(&reports);
+        assert_eq!((size.name, size.entries), ("report_states", 1));
+        assert!(size.bytes > 0);
     }
 
     #[test]

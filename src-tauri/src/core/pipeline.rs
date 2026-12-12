@@ -6697,6 +6697,35 @@ struct KeptFacts {
 /// again, also of a task that ended long ago.
 static TASK_FACTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(PathBuf, String), KeptFacts>>> = std::sync::OnceLock::new();
 
+/// The bytes of kept transcript facts on the heap (ticket measure-the-memory-of-the-host-and-name).
+fn facts_bytes(facts: &TranscriptFacts) -> usize {
+    use crate::core::size::{list, maybe_text, text};
+    let tokens: usize = facts.tokens.iter().map(|usage| text(&usage.model)).sum();
+    let runs: usize = facts.run_tokens.iter().map(|run| text(&run.run) + text(&run.session) + list(&run.models) + run.models.iter().map(|usage| text(&usage.model)).sum::<usize>() + maybe_text(&run.ended)).sum();
+    let evidence: usize = facts
+        .evidence
+        .iter()
+        .map(|item| text(&item.id) + maybe_text(&item.time) + text(&item.stage) + text(&item.command) + text(&item.exit) + list(&item.output_tail) + item.output_tail.iter().map(text).sum::<usize>())
+        .sum();
+    let steps: usize = facts.work_steps.iter().map(|step| text(&step.text) + maybe_text(&step.started_at)).sum();
+    let waits: usize = facts.work_waits.iter().map(|wait| text(&wait.from) + text(&wait.to)).sum();
+    list(&facts.tokens) + tokens + list(&facts.run_tokens) + runs + list(&facts.evidence) + evidence + list(&facts.work_steps) + steps + list(&facts.work_waits) + waits
+}
+
+/// The size of the kept transcript facts: one entry per task.
+fn task_facts_size(kept: &std::collections::HashMap<(PathBuf, String), KeptFacts>) -> crate::core::KeptSize {
+    use crate::core::size::{list, map, path, text};
+    let mut bytes = map(kept);
+    for ((root, name), known) in kept {
+        bytes += path(root) + text(name) + text(&known.stamp.state);
+        bytes += list(&known.runs) + known.runs.iter().map(|(run, session)| text(run) + text(session)).sum::<usize>();
+        bytes += list(&known.files) + known.files.iter().map(|file| path(&file.path)).sum::<usize>();
+        bytes += facts_bytes(&known.facts);
+    }
+    let evidence: usize = kept.values().map(|known| known.facts.evidence.len()).sum();
+    crate::core::KeptSize { name: "task_facts", entries: kept.len(), bytes, note: format!("{evidence} evidence commands; never drops an entry") }
+}
+
 /// A task whose files changed this short time ago is live: its files are compared at each read.
 const LIVE_MS: u64 = 10 * 60 * 1000;
 
@@ -6818,6 +6847,30 @@ static KEPT_FILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMa
 
 fn kept_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, KeptFiles>> {
     KEPT_FILES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The size of the kept task files (ticket measure-the-memory-of-the-host-and-name). The parsed
+/// parts are `dyn Any`: only their own room counts, not what they hold on the heap.
+fn kept_files_size(kept: &std::collections::HashMap<PathBuf, KeptFiles>) -> crate::core::KeptSize {
+    use crate::core::size::{list, map, path, text};
+    let (mut entries, mut parts) = (0, 0);
+    let mut bytes = map(kept);
+    for (root, files) in kept {
+        bytes += path(root) + map(files);
+        for (key, file) in files {
+            entries += 1;
+            parts += file.parts.len();
+            bytes += text(key) + file.text.as_ref().map_or(0, |text| text.len()) + list(&file.parts) + file.parts.iter().map(|part| std::mem::size_of_val(&**part)).sum::<usize>();
+        }
+    }
+    crate::core::KeptSize { name: "kept_files", entries, bytes, note: format!("{} projects, {parts} parsed parts (shallow)", kept.len()) }
+}
+
+/// The sizes of the kept lists of this module, one lock at a time.
+pub(crate) fn kept_sizes() -> Vec<crate::core::KeptSize> {
+    let facts = task_facts_size(&TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let files = kept_files_size(&kept_files());
+    vec![facts, files]
 }
 
 /// The number of the next look at the task folders: a result kept in the same look always holds.
@@ -24935,5 +24988,29 @@ The second words.
         }
         crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);
         set_other_half_every(std::time::Duration::ZERO);
+    }
+
+    /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled
+    /// list gives its entries and bytes.
+    #[test]
+    fn kept_size_of_the_task_facts_and_the_task_files() {
+        let empty = task_facts_size(&std::collections::HashMap::new());
+        assert_eq!((empty.entries, empty.bytes), (0, 0));
+        let facts = TranscriptFacts { evidence: vec![crate::core::flow::Evidence { id: "toolu_1".into(), command: "cargo test".into(), output_tail: vec!["ok".into()], ..Default::default() }], ..Default::default() };
+        let files = vec![crate::core::flow::FileStamp { path: PathBuf::from("a.jsonl"), len: 1, modified: None }];
+        let known = KeptFacts { stamp: TaskStamp::default(), runs: vec![("plan".into(), "s1".into())], files, checked: 0, newest: 0, facts, finished: false };
+        let mut kept = std::collections::HashMap::new();
+        kept.insert((PathBuf::from("project"), "task".to_string()), known);
+        let size = task_facts_size(&kept);
+        assert_eq!((size.name, size.entries), ("task_facts", 1));
+        assert!(size.bytes > 0);
+        assert!(size.note.starts_with("1 evidence"), "{}", size.note);
+
+        let file = KeptFile { modified: None, size: 4, read_at: 0, look: 0, text: Some("text".into()), parts: vec![std::sync::Arc::new(7u64)] };
+        let mut kept = std::collections::HashMap::new();
+        kept.insert(PathBuf::from("project"), KeptFiles::from([("a.md".to_string(), file)]));
+        let size = kept_files_size(&kept);
+        assert_eq!((size.name, size.entries, size.note.as_str()), ("kept_files", 1, "1 projects, 1 parsed parts (shallow)"));
+        assert!(size.bytes > 0);
     }
 }

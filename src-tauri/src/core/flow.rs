@@ -663,6 +663,50 @@ struct TranscriptIndex {
 /// Dispatch (ticket the-host-stops-the-search-for-the-chat).
 static TRANSCRIPT_INDEX: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, TranscriptIndex>>> = std::sync::OnceLock::new();
 
+/// The bytes of a parsed transcript on the heap (ticket measure-the-memory-of-the-host-and-name).
+fn transcript_bytes(transcript: &Transcript) -> usize {
+    use crate::core::size::{list, maybe_text, text};
+    let replies: usize = transcript.replies.iter().map(|reply| text(&reply.id) + maybe_text(&reply.model) + maybe_text(&reply.time)).sum();
+    let uses: usize = transcript.uses.iter().map(|used| text(&used.id) + text(&used.command) + maybe_text(&used.time) + maybe_text(&used.message)).sum();
+    let results: usize = transcript.results.iter().map(|(id, result)| text(id) + text(&result.exit) + list(&result.tail) + result.tail.iter().map(text).sum::<usize>()).sum();
+    let steps: usize = transcript.steps.iter().map(|step| text(&step.text) + text(&step.time)).sum();
+    let waits: usize = transcript.waits.iter().map(|(from, to)| text(from) + text(to)).sum();
+    list(&transcript.replies) + replies + list(&transcript.uses) + uses + list(&transcript.results) + results + list(&transcript.steps) + steps + maybe_text(&transcript.last_time) + list(&transcript.waits) + waits
+}
+
+/// The size of the kept reads of the transcripts.
+fn transcripts_size(cache: &HashMap<PathBuf, ReadTranscript>) -> crate::core::KeptSize {
+    let bytes = crate::core::size::map(cache) + cache.iter().map(|(path, read)| crate::core::size::path(path) + transcript_bytes(&read.transcript)).sum::<usize>();
+    let replies: usize = cache.values().map(|read| read.transcript.replies.len()).sum();
+    let uses: usize = cache.values().map(|read| read.transcript.uses.len()).sum();
+    crate::core::KeptSize { name: "transcripts", entries: cache.len(), bytes, note: format!("{replies} replies, {uses} bash uses; never drops an entry") }
+}
+
+/// The size of the transcript index: one entry per indexed chat folder.
+fn transcript_index_size(index: &HashMap<PathBuf, TranscriptIndex>) -> crate::core::KeptSize {
+    use crate::core::size::{map, path, set, text, tree};
+    let mut entries = 0;
+    let (mut sessions, mut folders) = (0, 0);
+    let mut bytes = map(index);
+    for (root, kept) in index {
+        bytes += path(root) + tree(&kept.folders);
+        for (folder, indexed) in &kept.folders {
+            entries += 1;
+            sessions += indexed.sessions.len();
+            folders += indexed.folders.len();
+            bytes += path(folder) + set(&indexed.sessions) + set(&indexed.folders) + indexed.sessions.iter().chain(&indexed.folders).map(text).sum::<usize>();
+        }
+    }
+    crate::core::KeptSize { name: "transcript_index", entries, bytes, note: format!("{sessions} session ids, {folders} agent folder names") }
+}
+
+/// The sizes of the kept lists of this module, one lock at a time.
+pub(crate) fn kept_sizes() -> Vec<crate::core::KeptSize> {
+    let transcripts = transcripts_size(&TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let index = transcript_index_size(&TRANSCRIPT_INDEX.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    vec![transcripts, index]
+}
+
 /// The shortest time between two refreshes of an index: 2 s.
 #[cfg(not(test))]
 fn index_refresh() -> std::time::Duration {
@@ -1647,5 +1691,29 @@ mod tests {
         set_time(&a, now);
         assert_eq!(find_transcripts(&projects, session), [a, b]);
         fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled
+    /// list gives its entries and bytes.
+    #[test]
+    fn kept_size_of_the_transcripts_and_the_index() {
+        let mut transcript = Transcript::default();
+        read_transcript_line(ASSISTANT, &mut transcript);
+        read_transcript_line(RESULT, &mut transcript);
+        let empty = transcripts_size(&HashMap::new());
+        assert_eq!((empty.entries, empty.bytes), (0, 0));
+        let mut cache = HashMap::new();
+        cache.insert(PathBuf::from("a.jsonl"), ReadTranscript { next: 1, modified: None, transcript });
+        let size = transcripts_size(&cache);
+        assert_eq!((size.name, size.entries), ("transcripts", 1));
+        assert!(size.bytes > 0);
+        assert!(size.note.starts_with("1 replies"), "{}", size.note);
+
+        let folder = IndexedFolder { modified: None, listed: std::time::SystemTime::now(), sessions: ["s1".to_string()].into(), folders: ["s1".to_string()].into() };
+        let mut index = HashMap::new();
+        index.insert(PathBuf::from("projects"), TranscriptIndex { refreshed: None, folders: [(PathBuf::from("projects/x"), folder)].into() });
+        let size = transcript_index_size(&index);
+        assert_eq!((size.name, size.entries, size.note.as_str()), ("transcript_index", 1, "1 session ids, 1 agent folder names"));
+        assert!(size.bytes > 0);
     }
 }

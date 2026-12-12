@@ -115,3 +115,63 @@ impl Core {
         self.version.clone()
     }
 }
+
+/// The size of one list that the program keeps in memory (ticket
+/// measure-the-memory-of-the-host-and-name): its name, its entries and an estimate of its bytes.
+/// `note` says what the estimate leaves out or what else the list counts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptSize {
+    pub name: &'static str,
+    pub entries: usize,
+    pub bytes: usize,
+    pub note: String,
+}
+
+/// The sizes of the kept lists of the core, one lock at a time. The memory record of the host
+/// asks for them once a minute while its switch is on.
+pub fn kept_sizes() -> Vec<KeptSize> {
+    let mut sizes = flow::kept_sizes();
+    sizes.extend(pipeline::kept_sizes());
+    sizes.extend(chats::kept_sizes());
+    sizes.extend(gitfiles::kept_sizes());
+    sizes
+}
+
+/// The estimate helpers of `KeptSize`: the reserved room of a value on the heap, not what the
+/// allocator adds to it.
+pub mod size {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::mem::size_of;
+    use std::path::PathBuf;
+
+    pub fn text(value: &String) -> usize {
+        value.capacity()
+    }
+
+    pub fn path(value: &PathBuf) -> usize {
+        value.capacity()
+    }
+
+    pub fn maybe_text(value: &Option<String>) -> usize {
+        value.as_ref().map_or(0, String::capacity)
+    }
+
+    /// The room of the elements of a list, without what they hold on the heap.
+    pub fn list<T>(value: &Vec<T>) -> usize {
+        value.capacity() * size_of::<T>()
+    }
+
+    /// The room of the slots of a hash map, with the one control byte of each slot.
+    pub fn map<K, V, S>(value: &HashMap<K, V, S>) -> usize {
+        value.capacity() * (size_of::<(K, V)>() + 1)
+    }
+
+    pub fn set<K, S>(value: &HashSet<K, S>) -> usize {
+        value.capacity() * (size_of::<K>() + 1)
+    }
+
+    /// A B-tree holds its entries in nodes of 11 slots; the estimate takes them half full.
+    pub fn tree<K, V>(value: &BTreeMap<K, V>) -> usize {
+        value.len() * 2 * size_of::<(K, V)>()
+    }
+}

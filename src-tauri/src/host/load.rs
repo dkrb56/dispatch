@@ -167,6 +167,21 @@ static LIVE: Mutex<Live> = Mutex::new(Live { record: None, generation: 0, next_l
 static NEXT_LOOK: AtomicU64 = AtomicU64::new(0);
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
+/// The size of the running record for the memory record (ticket
+/// measure-the-memory-of-the-host-and-name): its rows, its call counts and the names in flight.
+pub fn kept_size() -> dispatch_lib::core::KeptSize {
+    use dispatch_lib::core::size::{list, text};
+    use std::mem::size_of;
+    let live = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(record) = live.record.as_ref() else {
+        return dispatch_lib::core::KeptSize { name: "call_load", entries: 0, bytes: 0, note: "off".to_string() };
+    };
+    let rows: usize = record.rows.keys().map(|key| text(key) + 2 * size_of::<(String, Row)>()).sum();
+    let calls: usize = record.calls.keys().map(|key| text(key) + 2 * size_of::<(String, u64)>()).sum();
+    let bytes = rows + calls + list(&record.in_flight) + record.in_flight.iter().map(text).sum::<usize>();
+    dispatch_lib::core::KeptSize { name: "call_load", entries: record.rows.len() + record.calls.len(), bytes, note: format!("{} rows, {} commands", record.rows.len(), record.calls.len()) }
+}
+
 fn now_ms() -> u64 {
     CLOCK.get_or_init(Instant::now).elapsed().as_millis() as u64
 }

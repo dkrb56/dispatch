@@ -330,11 +330,33 @@ fn parse_index(bytes: &[u8], hash_len: usize) -> Option<Vec<IndexEntry>> {
     (at == end).then_some(entries)
 }
 
+/// The kept entries of the index of each worktree, by git folder (`index_entries`).
+static ENTRIES: Cache<Option<std::sync::Arc<Vec<IndexEntry>>>> = OnceLock::new();
+
+/// The size of the kept index entries (ticket measure-the-memory-of-the-host-and-name): one entry
+/// per worktree.
+fn index_entries_size(kept: &HashMap<(PathBuf, String), (Stamp, Option<std::sync::Arc<Vec<IndexEntry>>>)>) -> crate::core::KeptSize {
+    use crate::core::size::{list, map, path, text};
+    let files: usize = kept.values().map(|(_, entries)| entries.as_ref().map_or(0, |entries| entries.len())).sum();
+    let bytes = map(kept)
+        + kept
+            .iter()
+            .map(|((folder, name), (_, entries))| path(folder) + text(name) + entries.as_ref().map_or(0, |entries| list(entries) + entries.iter().map(|entry| text(&entry.path)).sum::<usize>()))
+            .sum::<usize>();
+    crate::core::KeptSize { name: "git_index", entries: kept.len(), bytes, note: format!("{files} index entries") }
+}
+
+/// The sizes of the kept lists of this module.
+pub(crate) fn kept_sizes() -> Vec<crate::core::KeptSize> {
+    let map = ENTRIES.get_or_init(Default::default);
+    let size = index_entries_size(&map.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    vec![size]
+}
+
 /// The entries of the index of a worktree, read from the file and kept while the index stamp is the
 /// same; none when the reader does not take the file (the callers then ask git). An empty list
 /// without an index file: nothing is tracked and nothing is unmerged before the first `git add`.
 fn index_entries(repo: &Repo) -> Option<std::sync::Arc<Vec<IndexEntry>>> {
-    static ENTRIES: Cache<Option<std::sync::Arc<Vec<IndexEntry>>>> = OnceLock::new();
     let stamp = repo.index_stamp();
     if stamp.is_none() {
         return Some(std::sync::Arc::new(Vec::new()));
@@ -907,5 +929,19 @@ mod tests {
         let output = program.command().arg("--version").output().unwrap();
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).starts_with("git version"));
+    }
+
+    /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled
+    /// list gives its entries and bytes.
+    #[test]
+    fn kept_size_of_the_git_index() {
+        let empty = index_entries_size(&HashMap::new());
+        assert_eq!((empty.entries, empty.bytes), (0, 0));
+        let entries = std::sync::Arc::new(vec![IndexEntry { path: "src/a.rs".to_string(), stage: 0 }, IndexEntry { path: "src/b.rs".to_string(), stage: 0 }]);
+        let mut kept = HashMap::new();
+        kept.insert((PathBuf::from(".git"), String::new()), (Some((SystemTime::UNIX_EPOCH, 1)), Some(entries)));
+        let size = index_entries_size(&kept);
+        assert_eq!((size.name, size.entries, size.note.as_str()), ("git_index", 1, "2 index entries"));
+        assert!(size.bytes > 0);
     }
 }

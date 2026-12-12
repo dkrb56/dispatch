@@ -7,6 +7,7 @@
 mod calls;
 mod clients;
 mod load;
+mod memory;
 mod phone;
 mod protocol;
 mod server;
@@ -23,6 +24,11 @@ use dispatch_lib::core::{endlog, hostrun, pty, Core, EventSink};
 
 use clients::Clients;
 use server::Host;
+
+/// The allocator of the host counts its heap bytes for the memory record (ticket
+/// measure-the-memory-of-the-host-and-name, user decision 1).
+#[global_allocator]
+static ALLOCATOR: memory::Counting = memory::Counting;
 
 const DEFAULT_PORT: u16 = 7470;
 /// The identifier of the app (its config file): the host uses the data folder of the app, so the
@@ -157,6 +163,8 @@ fn main() {
     let sink: Arc<dyn EventSink> = clients.clone();
     let home = dirs::home_dir().ok_or_else(|| "the home folder of the user is not known".to_string());
     let core = Arc::new(Core::new(Ok(data_dir.clone()), home, version.clone(), sink));
+    // The memory record (ticket measure-the-memory-of-the-host-and-name): off, one look a minute.
+    memory::start(data_dir.clone());
 
     let at_stop = core.clone();
     let dir_at_stop = data_dir.clone();
