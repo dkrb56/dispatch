@@ -24,6 +24,7 @@ pub mod power;
 pub mod pty;
 pub mod rules;
 pub mod rules_check;
+pub mod shared;
 pub mod status;
 pub mod store;
 pub mod testfind;

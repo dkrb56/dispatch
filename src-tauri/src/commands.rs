@@ -19,6 +19,7 @@ use crate::core::info::{self, DirList, FileEntry, GitState, PaneInfo};
 use crate::core::pipeline::{self, Choice, Options, Plan, PlanLevel, ProjectRoot, TaskCommitPreview, TaskList, WorkerFlags};
 use crate::core::rules::{self, Rules};
 use crate::core::rules_check::{self, RulesCheck};
+use crate::core::shared::Shared;
 use crate::core::status::{self, StatusInfo, UsageInfo};
 use crate::core::tokens::{self, TokenReport, UsageHistory};
 use crate::core::update::{self, Update};
@@ -181,8 +182,8 @@ pub fn worker_end(id: String) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
-pub fn pipeline_plan(cwd: String) -> Result<Plan, String> {
-    pipeline::pipeline_plan(cwd)
+pub fn pipeline_plan(cwd: String) -> Result<Shared<Plan>, String> {
+    pipeline::pipeline_plan_shared(cwd)
 }
 
 #[tauri::command(async)]
@@ -281,8 +282,8 @@ pub fn find_checks(cwd: String, text: String) -> Result<Plan, String> {
 }
 
 #[tauri::command(async)]
-pub fn task_list(cwd: String) -> Result<TaskList, String> {
-    pipeline::task_list(cwd)
+pub fn task_list(cwd: String) -> Result<Shared<TaskList>, String> {
+    pipeline::task_list_shared(cwd)
 }
 
 #[tauri::command(async)]

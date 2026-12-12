@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::core::gitfiles;
+use crate::core::shared;
 use crate::core::info::{file_entry, git, FileEntry, NoWindow};
 use crate::core::testfind::find_tests;
 use crate::core::{err, pty::session_flags};
@@ -10283,6 +10284,18 @@ pub fn task_list(cwd: String) -> Result<TaskList, String> {
     read_tasks_twice(&project)
 }
 
+/// The groups of the task reads of `task_list_shared` that wait, per project root.
+static TASK_READS: shared::Reads<TaskList> = shared::Reads::new();
+
+/// `task_list` for the command of a window or the phone (ticket the-host-starts-no-read-of-its-own-for-a):
+/// the requests for a project that wait while a read of it runs share the next read, and each gets
+/// its reply. That read begins after the last of them arrived, so no reply is older than its request.
+pub fn task_list_shared(cwd: String) -> Result<shared::Shared<TaskList>, String> {
+    let project = Project::find(&cwd)?;
+    let lock = read_lock(&project.root);
+    TASK_READS.share(&project.root, &lock, || read_tasks_twice(&project))
+}
+
 /// The task read of `task_list` and of `archive_old`. The caller holds `read_lock`, which is not
 /// re-entrant.
 fn read_tasks_twice(project: &Project) -> Result<TaskList, String> {
@@ -11517,6 +11530,27 @@ pub fn task_replan(cwd: String, id: String) -> Result<String, String> {
 /// Gives the steps of the setup for the project of a folder. It changes nothing.
 pub fn pipeline_plan(cwd: String) -> Result<Plan, String> {
     plan(&Project::find(&cwd)?)
+}
+
+/// The groups of the setup reads of `pipeline_plan_shared` that wait, per project root.
+static PLAN_READS: shared::Reads<Plan> = shared::Reads::new();
+
+/// `pipeline_plan` for the command of a window or the phone (ticket
+/// the-host-starts-no-read-of-its-own-for-a): one setup read of a project at a time, and the
+/// requests that wait while it runs share the next one, as `task_list_shared` does.
+pub fn pipeline_plan_shared(cwd: String) -> Result<shared::Shared<Plan>, String> {
+    let project = Project::find(&cwd)?;
+    let lock = plan_lock(&project.root);
+    PLAN_READS.share(&project.root, &lock, || plan(&project))
+}
+
+/// The lock of the setup reads of `pipeline_plan_shared` of a project folder: a second read waits
+/// until the first one has ended.
+pub(crate) fn plan_lock(root: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    type Locks = std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>;
+    static LOCKS: std::sync::OnceLock<Locks> = std::sync::OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.entry(root.to_path_buf()).or_default().clone()
 }
 
 /// Does the steps that are not done. `rules` gives the positions in `RULES` of the checked
@@ -15241,6 +15275,67 @@ Blockers: none
         // A project without the field "paused" is not paused (ticket pause-tasks).
         assert!(!list.paused);
         assert!(check_ticket("t-1").is_ok() && check_ticket("../t-1").is_err() && check_ticket("").is_err());
+        clean(&project);
+    }
+
+    /// Waits until `count` requests for `root` wait in `reads`; fails after 10 s.
+    fn until_waiting<T>(reads: &shared::Reads<T>, root: &Path, count: usize) {
+        let start = std::time::Instant::now();
+        while reads.waiting(root) != count {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{} requests wait, not {count}", reads.waiting(root));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn task_list_shared_gives_the_requests_that_wait_one_read() {
+        let project = scratch("shared-tasks");
+        apply(&project, &[]).unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        // A read of the project runs: the test holds its lock.
+        let lock = read_lock(&project.root);
+        let running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for _ in 0..4 {
+            let (sender, cwd) = (sender.clone(), cwd.clone());
+            std::thread::spawn(move || {
+                let _ = sender.send(task_list_shared(cwd));
+            });
+        }
+        until_waiting(&TASK_READS, &project.root, 4);
+        // A plan written while the four requests wait is in the read that they share.
+        write_file(&project.plans().join("t-1.md"), "# Plan t-1: the plan title\n").unwrap();
+        drop(running);
+        let replies: Vec<shared::Shared<TaskList>> =
+            (0..4).map(|_| receiver.recv_timeout(std::time::Duration::from_secs(10)).expect("a request got no reply in 10 s").unwrap()).collect();
+        assert!(replies.iter().all(|reply| std::ptr::eq::<TaskList>(&**reply, &*replies[0])), "one read for the four requests");
+        let t1 = replies[0].tasks.iter().find(|task| task.name == "t-1").expect("the reply shows the plan written before the read");
+        assert!(t1.plan.is_some());
+        assert_eq!(TASK_READS.waiting(&project.root), 0);
+        clean(&project);
+    }
+
+    #[test]
+    fn pipeline_plan_shared_gives_the_requests_that_wait_one_read() {
+        let project = scratch("shared-plan");
+        let cwd = project.root.to_string_lossy().into_owned();
+        // A setup read of the project runs: the test holds its lock.
+        let lock = plan_lock(&project.root);
+        let running = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for _ in 0..3 {
+            let (sender, cwd) = (sender.clone(), cwd.clone());
+            std::thread::spawn(move || {
+                let _ = sender.send(pipeline_plan_shared(cwd));
+            });
+        }
+        until_waiting(&PLAN_READS, &project.root, 3);
+        drop(running);
+        let replies: Vec<shared::Shared<Plan>> =
+            (0..3).map(|_| receiver.recv_timeout(std::time::Duration::from_secs(10)).expect("a request got no reply in 10 s").unwrap()).collect();
+        assert!(replies.iter().all(|reply| std::ptr::eq::<Plan>(&**reply, &*replies[0])), "one read for the three requests");
+        assert!(!replies[0].steps.is_empty());
+        assert_eq!(PLAN_READS.waiting(&project.root), 0);
         clean(&project);
     }
 
