@@ -3251,7 +3251,7 @@ async function refreshTasks(poll = false): Promise<void> {
   const readAt = Date.now();
   if (cwd) {
     try {
-      reply = await call<TaskListReply>(host, "task_list", { cwd });
+      reply = await call<TaskListReply>(host, "task_list", { cwd, from: poll ? "poll-tasks" : "refresh-tasks" });
       taskReadTimes.set(projectKey(host, cwd), readAt);
       tellRepairs(host, cwd, reply);
     } catch {
@@ -4334,10 +4334,10 @@ function loadPending(): void {
   }
 }
 
-/** Reads the task list of one project again, with its tickets. */
-async function readProjectTasks(host: HostId, cwd: string): Promise<void> {
+/** Reads the task list of one project again, with its tickets. `from`: the name of the caller for the call load record of the host. */
+async function readProjectTasks(host: HostId, cwd: string, from: string): Promise<void> {
   const readAt = Date.now();
-  const reply = await call<TaskListReply>(host, "task_list", { cwd });
+  const reply = await call<TaskListReply>(host, "task_list", { cwd, from });
   tellRepairs(host, cwd, reply);
   storeProjectTasks(projectKey(host, cwd), tasksRecord(host, cwd, reply), readAt);
   taskReadTimes.set(projectKey(host, cwd), readAt);
@@ -4353,7 +4353,7 @@ function taskCardOpened(key: string, name: string): void {
   if (!record) return;
   const { host, cwd } = record;
   call<null>(host, "task_opened", { cwd, id: name })
-    .then(() => readProjectTasks(host, cwd))
+    .then(() => readProjectTasks(host, cwd, "task-card-opened"))
     .then(() => renderChats())
     .catch(() => undefined);
 }
@@ -4366,7 +4366,7 @@ function taskCardOpened(key: string, name: string): void {
 async function addTicket(host: HostId, project: string, message: string): Promise<string | null> {
   if (project === "" || goesStraight(message)) return null;
   const ticket = await call<Ticket>(host, "ticket_add", { cwd: project, text: message });
-  await readProjectTasks(host, project).catch((error) => console.warn("task list read failed", error));
+  await readProjectTasks(host, project, "add-ticket").catch((error) => console.warn("task list read failed", error));
   renderChats();
   const key = projectKey(host, project);
   return addedText(ticket, projectPaused(key), projectNoTriage(key) || ((projectTasks.get(key)?.ticketsStartPlans ?? false) && ticketRoute(ticket) === "plan"));
@@ -4405,7 +4405,7 @@ async function ticketAction(project: string, command: string, args: Record<strin
     if ((command === "ticket_move" || command === "ticket_delete") && Array.isArray(reply)) {
       setBoardTickets(project, reply as Ticket[]);
       ticketsChangedAt.set(project, Date.now());
-      readProjectTasks(host, cwd).catch((error) => console.warn("task list read failed", error));
+      readProjectTasks(host, cwd, "ticket-action").catch((error) => console.warn("task list read failed", error));
       return true;
     }
     // An add, an edit or a new part answers with its one ticket (ticket sometimes-it-takes-really-long-to-save):
@@ -4415,10 +4415,10 @@ async function ticketAction(project: string, command: string, args: Record<strin
       if (command === "ticket_add") ticketAddedId = (reply as Ticket).id;
       setBoardTickets(project, withTicket(projectTickets(project), reply as Ticket));
       ticketsChangedAt.set(project, Date.now());
-      readProjectTasks(host, cwd).catch((error) => console.warn("task list read failed", error));
+      readProjectTasks(host, cwd, "ticket-action").catch((error) => console.warn("task list read failed", error));
       return true;
     }
-    await readProjectTasks(host, cwd);
+    await readProjectTasks(host, cwd, "ticket-action");
     return true;
   } catch (error) {
     ticketError = String(error);
@@ -4466,7 +4466,7 @@ async function setPaused(ref: ProjectRef, on: boolean): Promise<void> {
       pauseSaves.set(key, (pauseSaves.get(key) ?? 1) - 1);
       if (pauseQueue.get(key) === done) pauseQueue.delete(key);
     }
-    await readProjectTasks(ref.host, ref.root);
+    await readProjectTasks(ref.host, ref.root, "set-paused");
     tellTriage(key, pauseLine(on));
   } catch (error) {
     ticketError = `The project could not be ${on ? "paused" : "resumed"}: ${error}`;
@@ -4706,7 +4706,7 @@ async function adoptTasks(key: string, record: ProjectTasks): Promise<void> {
     adoptTried.add(`${key}\n${name}`);
     await call<Ticket>(record.host, "ticket_adopt", { cwd: record.cwd, id: name }).catch((error) => console.warn("no ticket for the running task", name, error));
   }
-  await readProjectTasks(record.host, record.cwd).catch((error) => console.warn("task list read failed", error));
+  await readProjectTasks(record.host, record.cwd, "adopt-tasks").catch((error) => console.warn("task list read failed", error));
   renderTickets();
 }
 
@@ -4810,7 +4810,7 @@ async function planTicketNow(key: string, id: string): Promise<void> {
     }
     tellTriage(key, `Ticket ${ticket.id}: ${ticket.title} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card.`);
     // The ticket moves to In progress at the task read, from the state `planning`.
-    await readProjectTasks(record.host, record.cwd).catch((error) => console.warn("task list read failed", error));
+    await readProjectTasks(record.host, record.cwd, "plan-ticket-now").catch((error) => console.warn("task list read failed", error));
   } finally {
     if (started) planStarts.set(key, Date.now());
     else planStarts.delete(key);
@@ -5230,7 +5230,7 @@ async function readThenDrive(host: HostId, turn: symbol): Promise<void> {
     await refreshWorkers();
     if ((workerReadTimes.get(host) ?? 0) < from) return;
     const projects = [...projectTasks].filter(([, project]) => project.host === host);
-    await Promise.all(projects.map(([key, project]) => readProjectTasks(host, project.cwd).catch(() => void projectTasks.delete(key))));
+    await Promise.all(projects.map(([key, project]) => readProjectTasks(host, project.cwd, "read-then-drive").catch(() => void projectTasks.delete(key))));
     if (leaseCatchUps.get(host) !== turn) return;
     skippedReads.delete(host);
     gainDriver(host);
@@ -10277,7 +10277,7 @@ function openTickets(ref: ProjectRef): void {
   renderTickets();
   // A project that no view reads gets its list now; the task poll reads it while the board shows.
   if (!projectTasks.has(refKey(ref))) {
-    readProjectTasks(ref.host, ref.root)
+    readProjectTasks(ref.host, ref.root, "open-tickets")
       .then(renderTickets)
       .catch((error) => {
         ticketError = `The tickets of this project could not be read: ${error}`;
@@ -11434,7 +11434,7 @@ async function bringArchiveBack(): Promise<void> {
   } catch (error) {
     failed = `Dispatch could not bring ${name} back: ${String(error)}`;
   }
-  await readProjectTasks(host, root).catch((error) => console.warn("task list read failed", error));
+  await readProjectTasks(host, root, "bring-archive-back").catch((error) => console.warn("task list read failed", error));
   renderChats();
   if (archiveWindow !== state) return;
   state.bringing = false;
@@ -11542,7 +11542,7 @@ async function actionCall(project: string, command: string, args: Record<string,
   try {
     const result = await call<ActionRun | ActionList>(host, command, { cwd, ...args });
     if (command === "action_run" && "id" in result) watchedRuns.add(`${project}\n${result.id}`);
-    await readProjectTasks(host, cwd);
+    await readProjectTasks(host, cwd, "action-call");
     return true;
   } catch (error) {
     actionsError = String(error);
@@ -11570,7 +11570,7 @@ async function resumeCall(key: string, startKey: string, runId: string, anyway: 
     const answer = await call<ActionResume>(host, "action_resume", { cwd, run: runId, anyway });
     if (answer.run) watchedRuns.add(`${key}\n${answer.run.id}`);
     if (!answer.run && answer.changes.length > 0) resumeAsks.set(startKey, { run: runId, changes: answer.changes });
-    await readProjectTasks(host, cwd);
+    await readProjectTasks(host, cwd, "resume-call");
   } catch (error) {
     actionsError = String(error);
     console.error("action_resume failed", error);
@@ -11603,7 +11603,7 @@ function advanceActions(): void {
       call<ActionRun>(project.host, "action_step", { cwd: project.cwd, run: run.id })
         .then(() => {
           refusedRuns.delete(runKey);
-          return readProjectTasks(project.host, project.cwd);
+          return readProjectTasks(project.host, project.cwd, "advance-actions");
         })
         .catch((error) => {
           refusedRuns.set(runKey, signature);
@@ -11642,7 +11642,7 @@ function openActions(ref: ProjectRef): void {
   renderActions();
   // A project that no view reads gets its list now; the task poll reads it while the panel shows.
   if (!projectTasks.has(refKey(ref))) {
-    readProjectTasks(ref.host, ref.root)
+    readProjectTasks(ref.host, ref.root, "open-actions")
       .then(() => {
         actionsShown = "";
         renderActions();
@@ -17154,7 +17154,7 @@ async function refreshFocusTasks(onlyWhenChanged = false): Promise<void> {
       const key = projectKey(host, root);
       if (onlyWhenChanged && !readIsDue(host, `focus:${key}`)) return;
       try {
-        const reply = await call<TaskListReply>(host, "task_list", { cwd: root });
+        const reply = await call<TaskListReply>(host, "task_list", { cwd: root, from: onlyWhenChanged ? "poll-focus" : "refresh-focus" });
         tellRepairs(host, root, reply);
         storeProjectTasks(key, tasksRecord(host, root, reply), readAt);
         taskReadTimes.set(key, readAt);
@@ -19605,7 +19605,7 @@ async function planConfirm(): Promise<void> {
     // As a move of the board: the reply shows at once, the full task read runs without a wait.
     setBoardTickets(key, reply as Ticket[]);
     ticketsChangedAt.set(key, Date.now());
-    readProjectTasks(ref.host, ref.root).catch((error) => console.warn("task list read failed", error));
+    readProjectTasks(ref.host, ref.root, "plan-confirm").catch((error) => console.warn("task list read failed", error));
     planDrafts.delete(key);
     planDrawFrom = null;
     planPlacing = null;

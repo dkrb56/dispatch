@@ -505,7 +505,9 @@ async function run(
   // The positions of the checked working rules. Apply adds these.
   const rules = [...stepsEl.querySelectorAll<HTMLInputElement>(".setup-rules input:checked")].map((box) => Number(box.dataset.rule));
   try {
-    show(await call<Plan>(folderHost, command, { cwd: folder, options, rules, text, levels }));
+    // The caller name of a setup read for the call load record of the host (ticket each-project-is-read-once-in-a-round-not).
+    const from = command === "pipeline_plan" ? "setup-window" : undefined;
+    show(await call<Plan>(folderHost, command, { cwd: folder, options, rules, text, levels, from }));
   } catch (error) {
     messageEl.textContent = String(error);
   }
@@ -702,13 +704,13 @@ export function showSetup(host: HostId, target: string): void {
 
 /** Whether a project has a step of the setup that is not done. It changes no file. */
 export async function setupNeeded(host: HostId, root: string): Promise<boolean> {
-  const plan = await call<Plan>(host, "pipeline_plan", { cwd: root, rules: [] });
+  const plan = await call<Plan>(host, "pipeline_plan", { cwd: root, rules: [], from: "setup-needed" });
   return plan.steps.some((step) => !step.done);
 }
 
 /** The steps of the setup of a project with their state, for the mark of its Setup button (ticket setup-attention). It changes no file. */
 export async function setupTodo(host: HostId, root: string): Promise<{ steps: { title: string; done: boolean }[]; planLevels?: PlanLevel[] }> {
-  const plan = await call<Plan>(host, "pipeline_plan", { cwd: root, rules: [] });
+  const plan = await call<Plan>(host, "pipeline_plan", { cwd: root, rules: [], from: "setup-todo" });
   // An older host sends no plan levels.
   return { steps: plan.steps.map((step) => ({ title: step.title, done: step.done })), planLevels: plan.planLevels };
 }

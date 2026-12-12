@@ -300,7 +300,9 @@ fn start_call(
         }
         // The call load record (ticket find-and-remove-the-load-bursts-of-the-2): the start now, the end
         // when the guard drops after the call. Off, it costs one atomic read.
-        let _load = load::call(&host.data_dir, &command);
+        // A task read and a setup read also bring their project, the window and their caller (ticket
+        // each-project-is-read-once-in-a-round-not).
+        let _load = load::call(&host.data_dir, &command, || load::detail(&command, &window, &args));
         match calls::run(&host.core, &host.clients, &window, &command, &args, body.as_deref()) {
             Ok(Reply::Json(value)) => Out::Text(protocol::reply_value(id, value)),
             Ok(Reply::Bytes(bytes)) => Out::Binary(protocol::binary(id, &bytes)),

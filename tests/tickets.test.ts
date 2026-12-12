@@ -284,7 +284,7 @@ test("a saved ticket stands on the board before the task read", () => {
   const action = MAIN.slice(MAIN.indexOf("async function ticketAction("), MAIN.indexOf("async function setPaused("));
   assert.match(action, /withTicket\(/, "an add, an edit or a part goes onto the board from the reply");
   assert.match(action, /"ticket_add" \|\| command === "ticket_edit" \|\| command === "ticket_add_part"/);
-  assert.equal(action.match(/readProjectTasks\(host, cwd\)\.catch\(/g)?.length, 2, "the move and the one-ticket save read the tasks without a wait");
+  assert.equal(action.match(/readProjectTasks\(host, cwd, "ticket-action"\)\.catch\(/g)?.length, 2, "the move and the one-ticket save read the tasks without a wait");
 });
 
 test("the drag of a ticket shows a copy under the pointer and a saving card a spinner", () => {
@@ -623,7 +623,7 @@ test("plan now: the refusal reasons, the button and the drop on Planning (ticket
   assert.match(hand, /handPlanRefusal\(ticket, record\.tickets, planStarting\(key\)\)/);
   assert.match(hand, /await call<string>\(record\.host, "ticket_plan", \{ cwd, id, hand: true \}\);/);
   assert.match(hand, /planErrors\.set\(mark, refusal\);/);
-  assert.match(hand, /await readProjectTasks\(record\.host, record\.cwd\)/);
+  assert.match(hand, /await readProjectTasks\(record\.host, record\.cwd, "plan-ticket-now"\)/);
   // The button on a Scheduled and a Backlog card.
   assert.match(MAIN, /ticketButton\("Plan now", "Start the plan of this ticket now, also when Run queue is off; the other tickets stay where they are", \(\) => void planTicketNow\(project, ticket\.id\), saving\)/);
   // The drag: Planning takes the card and starts its plan; it saves no move.
