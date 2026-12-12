@@ -1001,11 +1001,24 @@ struct ReadTranscript {
     next: u64,
     modified: Option<std::time::SystemTime>,
     transcript: Arc<Transcript>,
+    /// The time of the last ask in milliseconds since the Unix epoch (ticket
+    /// chat-files-leave-the-memory-of-the-host).
+    asked: u64,
 }
 
 /// The reads of each transcript by path. The task list asks every 5 s; a transcript that did not
 /// change is not read again, and one that grew is read from where the last read ended.
 static TRANSCRIPTS: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, ReadTranscript>>> = std::sync::OnceLock::new();
+
+/// An entry of `TRANSCRIPTS` that no reader asked for in this time leaves (ticket
+/// chat-files-leave-the-memory-of-the-host, user decision 3 of the-host-keeps-less-in-memory).
+const TRANSCRIPT_KEEP_MS: u64 = 15 * 60 * 1000;
+
+/// The sweep of `TRANSCRIPTS` looks at the list at most this often.
+const TRANSCRIPT_SWEEP_MS: u64 = 60 * 1000;
+
+/// The time of the last sweep of `TRANSCRIPTS`, in milliseconds since the Unix epoch.
+static TRANSCRIPT_SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// What a transcript gives, through the cache: the kept file itself, and no copy of it. A file that
 /// is now shorter is read from the start, and so is a kept file with replies only when the reader
@@ -1019,7 +1032,8 @@ fn transcript_of(path: &Path, need: Need) -> Arc<Transcript> {
     // A kept file that holds all stays so, also for the token window.
     let all = need == Need::All || kept.as_ref().is_some_and(|kept| kept.transcript.all);
     let known = kept.filter(|known| known.next <= len && known.transcript.all == all);
-    let mut read = known.unwrap_or_else(|| ReadTranscript { next: 0, modified: None, transcript: Arc::new(Transcript { all, ..Transcript::default() }) });
+    let mut read = known.unwrap_or_else(|| ReadTranscript { next: 0, modified: None, transcript: Arc::new(Transcript { all, ..Transcript::default() }), asked: 0 });
+    read.asked = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
     if read.modified != modified || read.next == 0 {
         if let Ok(mut file) = fs::File::open(path) {
             let mut bytes = Vec::new();
@@ -1036,6 +1050,43 @@ fn transcript_of(path: &Path, need: Need) -> Arc<Transcript> {
     let transcript = read.transcript.clone();
     cache.insert(path.to_path_buf(), read);
     transcript
+}
+
+/// Drops each entry whose last ask is `TRANSCRIPT_KEEP_MS` or more before `now` (milliseconds since
+/// the Unix epoch). A later ask reads the file again from the start, once.
+fn sweep_transcripts(cache: &mut HashMap<PathBuf, ReadTranscript>, now: u64) {
+    cache.retain(|_, read| now.saturating_sub(read.asked) < TRANSCRIPT_KEEP_MS);
+}
+
+/// True at most once each `TRANSCRIPT_SWEEP_MS`: it then sets `swept` to `now`.
+fn sweep_due(swept: &std::sync::atomic::AtomicU64, now: u64) -> bool {
+    use std::sync::atomic::Ordering;
+    let last = swept.load(Ordering::Relaxed);
+    now.abs_diff(last) >= TRANSCRIPT_SWEEP_MS && swept.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+}
+
+/// The time rule of the parsed chat files for the task read (ticket
+/// chat-files-leave-the-memory-of-the-host): it needs no file operation and looks at the list at
+/// most once a minute.
+pub(crate) fn sweep_kept_transcripts(now: u64) {
+    if sweep_due(&TRANSCRIPT_SWEPT, now) {
+        sweep_transcripts(&mut TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()), now);
+    }
+}
+
+/// The compute rule (ticket chat-files-leave-the-memory-of-the-host): the chat files of a quiet task
+/// leave the list after the compute of its facts.
+pub(crate) fn forget_transcripts<'a>(paths: impl IntoIterator<Item = &'a Path>) {
+    let mut cache = TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    for path in paths {
+        cache.remove(path);
+    }
+}
+
+/// Whether the list of parsed chat files holds this path (tests of other modules).
+#[cfg(test)]
+pub(crate) fn transcript_kept(path: &Path) -> bool {
+    TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(path)
 }
 
 /// What the transcript index knows of one folder of `projects` (ticket
@@ -1078,7 +1129,7 @@ fn transcripts_size(cache: &HashMap<PathBuf, ReadTranscript>) -> crate::core::Ke
     let bytes = crate::core::size::map(cache) + cache.iter().map(|(path, read)| crate::core::size::path(path) + transcript_bytes(&read.transcript)).sum::<usize>();
     let replies: usize = cache.values().map(|read| read.transcript.replies.len()).sum();
     let uses: usize = cache.values().map(|read| read.transcript.uses.len()).sum();
-    crate::core::KeptSize { name: "transcripts", entries: cache.len(), bytes, note: format!("{replies} replies, {uses} bash uses; never drops an entry") }
+    crate::core::KeptSize { name: "transcripts", entries: cache.len(), bytes, note: format!("{replies} replies, {uses} bash uses; an entry leaves 15 minutes after its last ask, the files of a quiet task after the compute of its facts") }
 }
 
 /// The size of the transcript index: one entry per indexed chat folder.
@@ -2116,11 +2167,12 @@ mod tests {
         let empty = transcripts_size(&HashMap::new());
         assert_eq!((empty.entries, empty.bytes), (0, 0));
         let mut cache = HashMap::new();
-        cache.insert(PathBuf::from("a.jsonl"), ReadTranscript { next: 1, modified: None, transcript: Arc::new(transcript) });
+        cache.insert(PathBuf::from("a.jsonl"), ReadTranscript { next: 1, modified: None, transcript: Arc::new(transcript), asked: 0 });
         let size = transcripts_size(&cache);
         assert_eq!((size.name, size.entries), ("transcripts", 1));
         assert!(size.bytes > 0);
         assert!(size.note.starts_with("1 replies"), "{}", size.note);
+        assert!(size.note.contains("15 minutes after its last ask"), "{}", size.note);
 
         let folder = IndexedFolder { modified: None, listed: std::time::SystemTime::now(), sessions: ["s1".to_string()].into(), folders: ["s1".to_string()].into() };
         let mut index = HashMap::new();
@@ -2167,6 +2219,62 @@ mod tests {
         assert_eq!((again.replies.len(), again.uses.len()), (3, 3));
         assert_eq!((again.replies.capacity(), again.uses.capacity(), again.models.capacity()), (3, 3, 1), "no spare room");
         fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Sets the time of the last ask of one kept path. The tests share the list: a test makes only
+    /// its own entries old.
+    fn set_asked(path: &Path, asked: u64) {
+        TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(path).expect("a kept path").asked = asked;
+    }
+
+    /// Ticket chat-files-leave-the-memory-of-the-host: an entry that no reader asked for in 15
+    /// minutes leaves; one asked 14 minutes ago stays. The next ask reads the file again from the
+    /// start, once, and gives the same replies and Bash uses.
+    #[test]
+    fn an_unused_chat_file_leaves_after_15_minutes() {
+        let projects = scratch_projects("leave");
+        let old = projects.join("D--project").join("99999999-0000-0000-0000-000000000011.jsonl");
+        let recent = projects.join("D--project").join("99999999-0000-0000-0000-000000000012.jsonl");
+        let lines = [bash_line("msg_1", &[("toolu_1", "git status")], 100, false), bash_line("msg_2", &[("toolu_2", "git diff")], 200, false)];
+        for path in [&old, &recent] {
+            fs::write(path, lines.join("\n") + "\n").unwrap();
+        }
+        let first = transcript_of(&old, Need::All);
+        let kept_recent = transcript_of(&recent, Need::All);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        set_asked(&old, now - TRANSCRIPT_KEEP_MS - 1_000);
+        set_asked(&recent, now - 14 * 60 * 1000);
+        // The sweep with no gate: the entries of other tests were asked just now and stay.
+        sweep_transcripts(&mut TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()), now);
+        assert!(!transcript_kept(&old), "an entry of 15 minutes and 1 second stayed");
+        assert!(transcript_kept(&recent), "an entry of 14 minutes left");
+        assert!(Arc::ptr_eq(&kept_recent, &transcript_of(&recent, Need::All)));
+
+        // The next ask reads it again: a new file with the same values; a second ask shares it.
+        let values = |transcript: &Transcript| {
+            let replies: Vec<_> = transcript.replies.iter().map(|reply| (reply.id, reply.cache_read)).collect();
+            let uses: Vec<_> = transcript.uses.iter().map(|used| (used.id.clone(), used.command.clone())).collect();
+            (replies, uses)
+        };
+        let again = transcript_of(&old, Need::All);
+        assert!(!Arc::ptr_eq(&first, &again), "the entry did not leave");
+        assert_eq!(values(&again), values(&first));
+        assert_eq!(again.replies.len(), 2);
+        assert!(Arc::ptr_eq(&again, &transcript_of(&old, Need::All)), "a second ask read the file again");
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Ticket chat-files-leave-the-memory-of-the-host: the sweep looks at the list at most once a
+    /// minute. The test uses a gate of its own: the static gate is shared by all tests.
+    #[test]
+    fn the_sweep_looks_at_most_once_a_minute() {
+        let swept = std::sync::atomic::AtomicU64::new(0);
+        let start = 1_000_000_000;
+        assert!(sweep_due(&swept, start), "the first sweep waits");
+        assert!(!sweep_due(&swept, start), "a second sweep at the same time");
+        assert!(!sweep_due(&swept, start + TRANSCRIPT_SWEEP_MS - 1), "a sweep before the minute");
+        assert!(sweep_due(&swept, start + TRANSCRIPT_SWEEP_MS), "no sweep after the minute");
+        assert!(!sweep_due(&swept, start + TRANSCRIPT_SWEEP_MS + 1_000));
     }
 
     /// Ticket the-parsed-chat-file-is-small-and-nobody: a reply is a row of numbers. The file holds

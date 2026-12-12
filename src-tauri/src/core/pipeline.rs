@@ -6896,6 +6896,11 @@ fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &Task
     let (mut facts, commands) = transcript_facts(project, projects, name, &runs, brief);
     facts.mark = next_facts_mark();
     let commands = Commands::new(commands);
+    // The chat files of a quiet task leave the list of parsed files after the compute (ticket
+    // chat-files-leave-the-memory-of-the-host).
+    if !live {
+        crate::core::flow::forget_transcripts(files.iter().map(|file| file.path.as_path()));
+    }
     kept_facts().insert(key, KeptFacts { stamp: stamp.clone(), runs, files, checked: now, newest, facts: facts.clone(), commands: live.then(|| commands.clone()), finished: false });
     (facts, Some(commands))
 }
@@ -10670,6 +10675,9 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     part_mark!("transcripts");
     let projects = claude_projects_dir();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+    // The parsed chat files that no reader asked for in 15 minutes leave (ticket
+    // chat-files-leave-the-memory-of-the-host).
+    crate::core::flow::sweep_kept_transcripts(now);
     // The tasks with sessions of which no transcript is on this computer (ticket second-computer):
     // their log keeps what the computer of the sessions wrote.
     let mut no_transcript: Vec<String> = Vec::new();
@@ -27240,6 +27248,33 @@ process.exit(result.status === null ? 1 : result.status);
         assert_eq!(read(&log), text, "the log of the second read differs");
         assert_eq!(kept_commands(&project.root, "t-1"), None, "the commands of the log went into the kept facts");
         set_chat_folder(None);
+        clean(&project);
+    }
+
+    /// Ticket chat-files-leave-the-memory-of-the-host: the chat files of a quiet task leave the list
+    /// of parsed files after the compute of its facts; a running task keeps them. After a new reply
+    /// the next compute reads the file again and gives the facts of a fresh read.
+    #[test]
+    fn the_chat_files_of_a_quiet_task_leave_after_the_compute() {
+        let (project, projects, main, stamp, now) = finished_chat("leave-quiet");
+        let (facts, _) = task_transcripts(&project, &projects, "t-1", &stamp, "", now);
+        assert_eq!(facts_output(&facts), vec![("claude-opus-5-5".to_string(), 5)]);
+        assert!(!crate::core::flow::transcript_kept(&main), "a quiet task kept its chat file");
+
+        // A running task (no report yet) keeps its chat file.
+        let running = TaskStamp { report: None, ..stamp.clone() };
+        task_transcripts(&project, &projects, "t-1", &running, "", now + 1_000);
+        assert!(crate::core::flow::transcript_kept(&main), "a running task lost its chat file");
+
+        // A new reply, and the task is quiet again: the compute reads the file again, then it leaves.
+        finished_chat_reply(&main, "msg_2", 7);
+        let (mut after, _) = task_transcripts(&project, &projects, "t-1", &stamp, "", now + 2_000);
+        assert!(!crate::core::flow::transcript_kept(&main), "the file stayed after the second compute");
+        let runs = read_session_runs(&project.session_file("t-1"));
+        let (mut fresh, _) = transcript_facts(&project, &projects, "t-1", &runs, "");
+        (after.mark, fresh.mark) = (0, 0);
+        assert_eq!(after, fresh, "the facts after the leave differ from a fresh read");
+        assert_eq!(facts_output(&after), vec![("claude-opus-5-5".to_string(), 12)]);
         clean(&project);
     }
 
