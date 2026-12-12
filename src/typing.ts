@@ -97,20 +97,33 @@ export function typingState(typed: Typed, screen: readonly string[], now: number
 export const DRAW_PAUSE_KEY_MS = 1000;
 /** A redraw waits at most this long, also when the user goes on typing. */
 export const DRAW_PAUSE_MAX_MS = 20_000;
+/** A scroll of a ticket list within this time holds a redraw too (ticket tickets-scrolling-issue-i-dont-know-why). */
+export const DRAW_PAUSE_SCROLL_MS = 600;
 /** With no change, the screens are drawn again after this time: waiting times and signs move on (user decision 2). */
 export const DRAW_STALE_MS = 30_000;
 
-/** What the rule looks at: a text box has the keyboard, the time of the last key (0: none), the time the wait began. */
+/**
+ * What the rule looks at: a text box has the keyboard, the time of the last key (0: none), the time the wait began,
+ * and the time of the last scroll of a ticket list by the user (0 or absent: none).
+ */
 export interface DrawState {
   typing: boolean;
   lastKey: number;
   since: number;
+  lastScroll?: number;
 }
 
 /** Whether a redraw waits now, and how long until the next try (0 when it draws). */
 export function drawPause(state: DrawState, now: number): { pause: boolean; wait: number } {
-  const sinceKey = now - state.lastKey;
   const waited = now - state.since;
-  if (!state.typing || state.lastKey <= 0 || sinceKey >= DRAW_PAUSE_KEY_MS || waited >= DRAW_PAUSE_MAX_MS) return { pause: false, wait: 0 };
-  return { pause: true, wait: Math.min(DRAW_PAUSE_KEY_MS - sinceKey, DRAW_PAUSE_MAX_MS - waited) };
+  if (waited >= DRAW_PAUSE_MAX_MS) return { pause: false, wait: 0 };
+  // The rest of each hold that is on: a key in a text box, a scroll of a ticket list.
+  const sinceKey = now - state.lastKey;
+  const keyRest = state.typing && state.lastKey > 0 && sinceKey < DRAW_PAUSE_KEY_MS ? DRAW_PAUSE_KEY_MS - sinceKey : 0;
+  const lastScroll = state.lastScroll ?? 0;
+  const sinceScroll = now - lastScroll;
+  const scrollRest = lastScroll > 0 && sinceScroll < DRAW_PAUSE_SCROLL_MS ? DRAW_PAUSE_SCROLL_MS - sinceScroll : 0;
+  const rest = Math.max(keyRest, scrollRest);
+  if (rest <= 0) return { pause: false, wait: 0 };
+  return { pause: true, wait: Math.min(rest, DRAW_PAUSE_MAX_MS - waited) };
 }

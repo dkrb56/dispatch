@@ -14354,6 +14354,8 @@ function showInTerminalPanel(pane: Pane, key: string): void {
 
 /** The time of the last key of the user (ticket dispatch-lags); a mouse press does not count. */
 let lastKeyAt = 0;
+/** The time of the last scroll of a ticket list by the user (ticket tickets-scrolling-issue-i-dont-know-why). */
+let lastScrollAt = 0;
 /** The time of the last full draw of the screens. */
 let lastDrawAt = 0;
 /** A redraw of a poll waits since this time; 0: none waits. */
@@ -14376,7 +14378,7 @@ function requestDraw(): void {
   if (drawTimer !== null) return;
   const now = Date.now();
   const since = drawDueSince || now;
-  const { pause, wait } = drawPause({ typing: textBoxActive(), lastKey: lastKeyAt, since }, now);
+  const { pause, wait } = drawPause({ typing: textBoxActive(), lastKey: lastKeyAt, since, lastScroll: lastScrollAt }, now);
   if (!pause) {
     renderChats();
     return;
@@ -21678,6 +21680,23 @@ async function start(): Promise<void> {
     );
   }
   for (const type of ["pointerup", "pointercancel"]) document.addEventListener(type, () => (pointerDown = false), true);
+  // A scroll of a ticket list holds the redraws of the polls (ticket tickets-scrolling-issue-i-dont-know-why):
+  // a redraw builds the board new in the middle of the scroll. The wheel, or the scrollbar while a button is
+  // down; the scroll place that a redraw puts back has no button down and does not count.
+  document.addEventListener(
+    "wheel",
+    (event) => {
+      if (event.target instanceof Element && event.target.closest(".tickets-list")) lastScrollAt = Date.now();
+    },
+    { capture: true, passive: true },
+  );
+  document.addEventListener(
+    "scroll",
+    (event) => {
+      if (pointerDown && event.target instanceof Element && event.target.classList.contains("tickets-list")) lastScrollAt = Date.now();
+    },
+    true,
+  );
   void pollTriage();
   void pollChatViews();
   // The Listen button of Options says one sample line in the chosen voice; its click allows the sound.

@@ -2,7 +2,7 @@
 // (src/typing.ts, ticket typing-sent-by-line). Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DRAW_PAUSE_KEY_MS, DRAW_PAUSE_MAX_MS, drawPause, screenShows, typedAfter, TYPING_RECENT_MS, typingState } from "../src/typing.ts";
+import { DRAW_PAUSE_KEY_MS, DRAW_PAUSE_MAX_MS, DRAW_PAUSE_SCROLL_MS, drawPause, screenShows, typedAfter, TYPING_RECENT_MS, typingState } from "../src/typing.ts";
 
 /** The half sentence of the user on 2026-11-14 that went out with a line of Dispatch. */
 const HALF = "yes short list of fails. also for starminer i want some o";
@@ -93,4 +93,36 @@ test("the longest pause ends also while the user goes on typing", () => {
   assert.equal(drawPause({ typing: true, lastKey: now - 10, since: now - DRAW_PAUSE_MAX_MS }, now).pause, false);
   // Close to the end, the next try comes at the end of the longest pause.
   assert.deepEqual(drawPause({ typing: true, lastKey: now - 10, since: now - DRAW_PAUSE_MAX_MS + 50 }, now), { pause: true, wait: 50 });
+});
+
+// A scroll of a ticket list holds a redraw (ticket tickets-scrolling-issue-i-dont-know-why).
+test("a recent scroll of a ticket list holds a redraw until the scroll is old", () => {
+  const now = 100_000;
+  assert.deepEqual(drawPause({ typing: false, lastKey: 0, since: now, lastScroll: now - 200 }, now), { pause: true, wait: DRAW_PAUSE_SCROLL_MS - 200 });
+});
+
+test("an old scroll draws at once", () => {
+  const now = 100_000;
+  assert.deepEqual(drawPause({ typing: false, lastKey: 0, since: now, lastScroll: now - DRAW_PAUSE_SCROLL_MS }, now), { pause: false, wait: 0 });
+  assert.equal(drawPause({ typing: false, lastKey: 0, since: now, lastScroll: 0 }, now).pause, false, "no scroll yet");
+});
+
+test("the scroll hold needs no text box", () => {
+  const now = 100_000;
+  assert.equal(drawPause({ typing: false, lastKey: now - 10, since: now, lastScroll: now - 10 }, now).pause, true);
+  assert.equal(drawPause({ typing: true, lastKey: 0, since: now, lastScroll: now - 10 }, now).pause, true);
+});
+
+test("the longest pause ends also while the user goes on scrolling", () => {
+  const now = 100_000;
+  assert.equal(drawPause({ typing: false, lastKey: 0, since: now - DRAW_PAUSE_MAX_MS, lastScroll: now - 10 }, now).pause, false);
+  assert.deepEqual(drawPause({ typing: false, lastKey: 0, since: now - DRAW_PAUSE_MAX_MS + 50, lastScroll: now - 10 }, now), { pause: true, wait: 50 });
+});
+
+test("with a key and a scroll, the redraw waits for the later end", () => {
+  const now = 100_000;
+  // The key hold ends later.
+  assert.deepEqual(drawPause({ typing: true, lastKey: now - 100, since: now, lastScroll: now - 100 }, now), { pause: true, wait: DRAW_PAUSE_KEY_MS - 100 });
+  // The scroll hold ends later.
+  assert.deepEqual(drawPause({ typing: true, lastKey: now - 900, since: now, lastScroll: now - 100 }, now), { pause: true, wait: DRAW_PAUSE_SCROLL_MS - 100 });
 });
