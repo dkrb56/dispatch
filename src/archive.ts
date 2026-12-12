@@ -123,3 +123,101 @@ export function requestTurns(): { next: () => number; current: (turn: number) =>
   let newest = 0;
   return { next: () => ++newest, current: (turn) => turn === newest };
 }
+
+// The daily run of the archive (ticket the-archive-runs-by-itself-with-the; `docs/archive.md`,
+// section "The daily run").
+
+/** The age of the archive in days at the start, and the highest age that the host keeps. */
+export const ARCHIVE_AGE_DEFAULT = 14;
+export const ARCHIVE_AGE_MAX = 365;
+
+/** The window asks the host for the daily move of a project at most this often. */
+export const DAILY_CALL_EVERY_MS = 60_000;
+
+/** The last daily run of the archive of a project, as the plan of Setup pipeline gives it. */
+export interface ArchiveRun {
+  /** When the run started, in milliseconds since the Unix epoch. */
+  at: number;
+  /** The run came to its end; without it Dispatch closed during the run, or the run goes on. */
+  ended: boolean;
+  /** The count of the tickets and of the tasks without a ticket that moved. */
+  moved: number;
+  /** The count of the run files of the actions that moved. */
+  runs: number;
+  /** The bytes of the browser data of the test copies that the run deleted. */
+  wasteBytes: number;
+  /** The count of the moves that failed. */
+  failed: number;
+  /** The error of the run, or of its first failed move; else empty. */
+  error: string;
+}
+
+/** The reply of `archive_daily`: `off` (the age is 0), `not due` or `ran` with the reply of the move. */
+export interface ArchiveDaily {
+  state: string;
+  run: { moved: string[] } | null;
+}
+
+/** The facts of `dailyCallNow` for one project. */
+export interface DailyCallFacts {
+  /** The task list of the project says that the move is due. An older host sends no such field. */
+  due: boolean;
+  /** A merge of the project runs. */
+  merging: boolean;
+  /** A start of a work run of the project is in flight. */
+  starting: boolean;
+  /** The full run of every check of the project is in flight. */
+  fullRun: boolean;
+  /** A daily call of the project is in flight. */
+  inFlight: boolean;
+  /** The time of the last daily call of the project in milliseconds; 0 before the first. */
+  lastCall: number;
+  now: number;
+}
+
+/**
+ * The window may call `archive_daily` for a project now: the move is due, no merge and no start of
+ * a run goes on (user decision 2: a running worker does not hold it), no full run and no other
+ * daily call is in flight, and the last call is a minute old. The host decides "due" again.
+ */
+export function dailyCallNow(facts: DailyCallFacts): boolean {
+  if (!facts.due || facts.merging || facts.starting || facts.fullRun || facts.inFlight) return false;
+  return facts.now - facts.lastCall >= DAILY_CALL_EVERY_MS;
+}
+
+/** A daily call took a ticket or a task off the board: the page reads the tasks again. */
+export function dailyMoved(reply: ArchiveDaily | null | undefined): boolean {
+  return reply?.state === "ran" && (reply.run?.moved.length ?? 0) > 0;
+}
+
+/** The age that the box of Setup pipeline saves: a whole number from 0 to 365; `fallback` for a text that is no number. */
+export function archiveAge(text: string, fallback: number): number {
+  const days = Math.floor(Number(text));
+  if (text.trim() === "" || !Number.isFinite(days)) return fallback;
+  return Math.min(ARCHIVE_AGE_MAX, Math.max(0, days));
+}
+
+/** A size in bytes in plain words: `0.5 MB`, `1.2 GB`. */
+function sizeText(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
+}
+
+/**
+ * The line about the last move under the box of the age in Setup pipeline (user decision 3): when
+ * it ran, what it moved, and a failure. `days` is the saved age; 0 means that the archive is off.
+ */
+export function lastRunLine(run: ArchiveRun | null | undefined, days: number, when: (millis: number) => string = (millis) => new Date(millis).toLocaleString()): string {
+  const off = days === 0 ? "The archive is off for this project: nothing moves. " : "";
+  if (!run) return `${off}No move ran yet.`;
+  if (!run.ended) return `${off}Last move: ${when(run.at)} · it did not come to its end`;
+  const parts: string[] = [];
+  if (run.moved > 0) parts.push(`${run.moved} ${run.moved === 1 ? "task" : "tasks"} moved`);
+  if (run.runs > 0) parts.push(`${run.runs} old ${run.runs === 1 ? "run" : "runs"} of the actions moved`);
+  if (run.wasteBytes > 0) parts.push(`${sizeText(run.wasteBytes)} of browser data deleted`);
+  if (run.failed > 0) parts.push(`${run.failed} ${run.failed === 1 ? "move" : "moves"} failed (${run.error})`);
+  else if (run.error !== "") parts.push(`failed: ${run.error}`);
+  if (parts.length === 0) parts.push("nothing was old enough");
+  return `${off}Last move: ${when(run.at)} · ${parts.join(" · ")}`;
+}

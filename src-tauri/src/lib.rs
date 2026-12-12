@@ -86,6 +86,7 @@ pub fn run() {
             commands::task_evidence,
             commands::task_opened,
             commands::archive_old,
+            commands::archive_daily,
             commands::archive_months,
             commands::archive_tickets,
             commands::archive_task,

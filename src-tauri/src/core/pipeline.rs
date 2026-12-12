@@ -220,13 +220,18 @@ pub struct Options {
     /// and resume use it. `WORK_CONTEXT_MIN` to `WORK_CONTEXT_MAX`; 250000 at the start, and a settings
     /// file without the field has 250000 (the default of the struct).
     work_context_limit: u32,
+    /// A finished task moves into the archive this many days after its last change (ticket
+    /// the-archive-runs-by-itself-with-the; `docs/archive.md`, section "The daily run"). 0 to
+    /// `ARCHIVE_AGE_MAX_DAYS`, and 0 turns the move off for the project; 14 at the start, and a
+    /// settings file without the field has 14 (the default of the struct).
+    archive_age_days: u16,
 }
 
 // A settings file of an older version has a field for answers in the triage chat. Serde drops a
 // field it does not know, so such a file reads without an error.
 impl Default for Options {
     fn default() -> Self {
-        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, work_context_limit: WORK_CONTEXT_DEFAULT }
+        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
     }
 }
 
@@ -509,6 +514,9 @@ pub struct Plan {
     /// The model and the effort of the plan run of each ticket level, Simple, Medium and Hard
     /// (ticket when-task-is-automatically-put-into): the saved or the built-in values.
     plan_levels: Vec<PlanLevel>,
+    /// The last daily run of the archive (ticket the-archive-runs-by-itself-with-the), for the line
+    /// under the box of the age; none before the first run.
+    archive_run: Option<ArchiveRun>,
 }
 
 /// The paths of one project.
@@ -1120,6 +1128,18 @@ impl Project {
             options.no_triage = true;
         }
         options
+    }
+
+    /// The age at which a finished task moves into the archive, from the settings, in milliseconds;
+    /// 0 when the move is off for the project (ticket the-archive-runs-by-itself-with-the).
+    fn archive_age(&self) -> u64 {
+        archive_age_ms(&self.options())
+    }
+
+    /// The stamp of the last daily run of the archive, `work/archive-run.json` (`ArchiveRun`). Its
+    /// modified time is the start of that run. The folder `work` stays on this computer.
+    fn archive_stamp(&self) -> PathBuf {
+        self.work_dir().join("archive-run.json")
     }
 
     /// The text of the file with the triage role, with `\n` at each line end.
@@ -5647,7 +5667,7 @@ fn plan(project: &Project) -> Result<Plan, String> {
     let work_setup = fs::read_to_string(project.work_setup_file()).unwrap_or_default().replace("\r\n", "\n");
     let checks = if checks_saved { fs::read_to_string(project.checks_file()).unwrap_or_default().replace("\r\n", "\n") } else { found_checks };
     let checks_all = fs::read_to_string(project.checks_all_file()).unwrap_or_default().replace("\r\n", "\n");
-    Ok(Plan { root: show(project.root.clone()), git: project.in_git, options, steps, measure_commands, merge_gate, work_setup, checks, checks_all, full_checks: read_full_run(project), plan_levels: plan_levels(project) })
+    Ok(Plan { root: show(project.root.clone()), git: project.in_git, options, steps, measure_commands, merge_gate, work_setup, checks, checks_all, full_checks: read_full_run(project), plan_levels: plan_levels(project), archive_run: read_archive_run(project) })
 }
 
 /// The plan choice of each ticket level, Simple, Medium and Hard.
@@ -9486,6 +9506,11 @@ pub struct TaskList {
     /// The folder `.dispatch/archive` is there (ticket the-archive-list-in-the-window): the page
     /// shows the button Archive only then. A host of an older version sends no such field.
     archive: bool,
+    /// The daily move into the archive is due (`archive_due`, ticket
+    /// the-archive-runs-by-itself-with-the): the driver loop of the window then calls
+    /// `archive_daily`. Only for a project with a ticket or a task, so the call makes no folder in a
+    /// project without Dispatch. A host of an older version sends no such field.
+    archive_due: bool,
 }
 
 /// What the list of a folder says about one file (ticket the-task-list-reads-only-the-task-files):
@@ -9806,12 +9831,143 @@ pub struct ArchiveOld {
 }
 
 /// Moves each finished task of the project of a folder that is old enough into the archive, with
-/// its ticket (ticket dispatch-finds-the-tasks-that-are-old; `docs/archive.md`). No button and no
-/// timer calls it yet.
+/// its ticket (ticket dispatch-finds-the-tasks-that-are-old; `docs/archive.md`). The age comes from
+/// the settings of the project, and the call refuses a project whose age is 0. No button calls it:
+/// the daily start is `archive_daily`, which also writes the stamp of the run.
 pub fn archive_old(cwd: String) -> Result<ArchiveOld, String> {
     let project = Project::find(&cwd)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
-    archive_old_at(&project, now, crate::core::archive::OLD_AGE_MS)
+    match project.archive_age() {
+        0 => Err(ARCHIVE_OFF.to_string()),
+        age => archive_old_at(&project, now, age),
+    }
+}
+
+/// One day in milliseconds: the unit of the age of the archive, and the time between two daily runs.
+const ARCHIVE_DAY_MS: u64 = 24 * 3600 * 1000;
+/// The age of the archive in days (ticket the-archive-runs-by-itself-with-the): the value of a
+/// project at the start, and the highest value that the settings keep.
+const ARCHIVE_AGE_DEFAULT_DAYS: u16 = (crate::core::archive::OLD_AGE_MS / ARCHIVE_DAY_MS) as u16;
+const ARCHIVE_AGE_MAX_DAYS: u16 = 365;
+/// The error of `archive_old` in a project whose age is 0.
+const ARCHIVE_OFF: &str = "the archive is off for this project: the age in Setup pipeline is 0";
+
+/// The age of the archive of a project in milliseconds, from its settings; 0 is off.
+fn archive_age_ms(options: &Options) -> u64 {
+    u64::from(options.archive_age_days.min(ARCHIVE_AGE_MAX_DAYS)) * ARCHIVE_DAY_MS
+}
+
+/// The daily move into the archive is due (ticket the-archive-runs-by-itself-with-the): the age is
+/// above 0, and the last run is missing or started 24 hours ago or earlier. `last` is the modified
+/// time of the stamp `work/archive-run.json`. The task list and `archive_daily` use this one rule.
+fn archive_due(age: u64, last: Option<u64>, now: u64) -> bool {
+    age > 0 && last.is_none_or(|last| now.saturating_sub(last) >= ARCHIVE_DAY_MS)
+}
+
+/// The last daily run of the archive of a project, as the stamp `work/archive-run.json` holds it.
+/// Setup pipeline shows it in one line.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ArchiveRun {
+    /// When the run started, in milliseconds since the Unix epoch.
+    at: u64,
+    /// The run came to its end. Without it the counts are 0: the run goes on, or Dispatch closed
+    /// during the run.
+    ended: bool,
+    /// The count of the tickets and of the tasks without a ticket that moved.
+    moved: usize,
+    /// The count of the run files of the actions that moved.
+    runs: usize,
+    /// The bytes of the browser data that the run deleted.
+    waste_bytes: u64,
+    /// The count of the moves that failed.
+    failed: usize,
+    /// The error of the whole run, or the name and the error of the first failed move; else empty.
+    error: String,
+}
+
+/// Writes the stamp of a daily run and gives the file the start of the run as its modified time,
+/// also at the second write: the due rule reads only that time.
+fn write_archive_stamp(project: &Project, run: &ArchiveRun) -> Result<(), String> {
+    let path = project.archive_stamp();
+    let text = serde_json::to_string(run).map_err(err)?;
+    write_file(&path, &format!("{text}\n"))?;
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(run.at);
+    fs::OpenOptions::new().write(true).open(&path).and_then(|file| file.set_modified(time)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The last daily run of the archive of a project, from its stamp. None before the first run.
+fn read_archive_run(project: &Project) -> Option<ArchiveRun> {
+    let text = fs::read_to_string(project.archive_stamp()).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// The reply of the `archive_daily` command.
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveDaily {
+    /// `off` (the age of the project is 0), `not due` (the last run is younger than 24 hours, or
+    /// the project has no task folder) or `ran`.
+    state: &'static str,
+    /// The reply of the move after `ran`.
+    run: Option<ArchiveOld>,
+}
+
+/// Starts the move into the archive of the project of a folder when it is due: once in 24 hours
+/// (ticket the-archive-runs-by-itself-with-the; `docs/archive.md`, section "The daily run"). The
+/// driver loop of the window calls it for a project whose task list says `archive_due`.
+pub fn archive_daily(cwd: String) -> Result<ArchiveDaily, String> {
+    let project = Project::find(&cwd)?;
+    archive_daily_at(&project, now_millis())
+}
+
+/// `archive_daily` with the clock as an argument; a test moves it. It writes the stamp before the
+/// moves: the app and the host are two processes and share no lock, so the stamp keeps the second
+/// one from the same run. After the moves it writes the result into the stamp. It never calls
+/// `task_list`: `archive_old_at` holds the lock of the task reads.
+fn archive_daily_at(project: &Project, now: u64) -> Result<ArchiveDaily, String> {
+    let age = project.archive_age();
+    if age == 0 {
+        return Ok(ArchiveDaily { state: "off", run: None });
+    }
+    {
+        // One look at the stamp at a time in this process: two calls of the same moment start one run.
+        static LOOK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _look = LOOK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let last = fs::metadata(project.archive_stamp()).and_then(|meta| meta.modified()).ok().and_then(epoch_millis);
+        // A folder without the task folder is no project of Dispatch: the call makes no folder there.
+        if !project.reports.is_dir() || !archive_due(age, last, now) {
+            return Ok(ArchiveDaily { state: "not due", run: None });
+        }
+        write_archive_stamp(project, &ArchiveRun { at: now, ..ArchiveRun::default() })?;
+    }
+    let result = archive_old_at(project, now, age);
+    let run = match &result {
+        Ok(reply) => ArchiveRun {
+            at: now,
+            ended: true,
+            moved: reply.moved.len(),
+            runs: reply.runs,
+            waste_bytes: reply.waste_bytes,
+            failed: reply.failed.len(),
+            error: reply.failed.first().map(|failure| format!("{}: {}", failure.name, failure.error)).unwrap_or_default(),
+        },
+        Err(error) => ArchiveRun { at: now, ended: true, error: error.clone(), ..ArchiveRun::default() },
+    };
+    if let Err(error) = write_archive_stamp(project, &run) {
+        eprintln!("the result of the archive run of {} is not in its stamp: {error}", project.root.display());
+    }
+    eprintln!(
+        "archive run of {} (age {} days): {} moved, {} action runs, {} bytes of browser data deleted, {} failed{}",
+        project.root.display(),
+        age / ARCHIVE_DAY_MS,
+        run.moved,
+        run.runs,
+        run.waste_bytes,
+        run.failed,
+        if run.error.is_empty() { String::new() } else { format!(": {}", run.error) }
+    );
+    result.map(|reply| ArchiveDaily { state: "ran", run: Some(reply) })
 }
 
 /// `archive_old` with the time now and the age, in milliseconds. It holds the lock of the task
@@ -10610,6 +10766,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     }
     part_mark!("setup");
     let setup = setup_time(&project, &look);
+    // The time of the stamp comes from the list of `work` of the look: no file operation.
+    let archive_due = (!tickets.is_empty() || !tasks.is_empty()) && archive_due(archive_age_ms(&options), look.modified(&project.archive_stamp()), look.at);
     Ok((
         TaskList {
             tasks,
@@ -10637,6 +10795,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             actions,
             head_damaged: head_damaged(project),
             archive: look.is_dir(&crate::core::archive::archive_dir(project)),
+            archive_due,
         },
         moved,
     ))
@@ -13109,8 +13268,14 @@ pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
 pub fn set_project_options(cwd: String, options: Options) -> Result<Plan, String> {
     let project = Project::find(&cwd)?;
     // The page sends the number of work folders as the user typed it (ticket up-to-4-work-folders-more-than-one-task).
-    // The context limit of a work run too (ticket context-limit-for-work-runs).
-    let options = Options { work_folder_count: options.work_folder_count.clamp(1, MAX_WORK_FOLDERS), work_context_limit: options.work_context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX), ..options };
+    // The context limit of a work run too (ticket context-limit-for-work-runs), and the age of the
+    // archive (ticket the-archive-runs-by-itself-with-the): 0 is off, else 1 to 365 days.
+    let options = Options {
+        work_folder_count: options.work_folder_count.clamp(1, MAX_WORK_FOLDERS),
+        work_context_limit: options.work_context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX),
+        archive_age_days: options.archive_age_days.min(ARCHIVE_AGE_MAX_DAYS),
+        ..options
+    };
     let text = serde_json::to_string_pretty(&options).map_err(err)?;
     write_file(&project.options_file(), &format!("{text}\n"))?;
     plan(&project)
@@ -17761,6 +17926,217 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             fs::remove_dir_all(&archive).unwrap();
         }
         set_kept_off(false);
+        clean(&project);
+    }
+
+    // The tests of the daily run of the archive (ticket the-archive-runs-by-itself-with-the).
+
+    /// The modified time of the stamp of the daily run in milliseconds; none without the file.
+    fn archive_stamp_time(project: &Project) -> Option<u64> {
+        fs::metadata(project.archive_stamp()).and_then(|meta| meta.modified()).ok().and_then(epoch_millis)
+    }
+
+    /// Writes a settings file that holds only the age of the archive.
+    fn archive_age_days(project: &Project, days: u16) {
+        write_file(&project.options_file(), &format!("{{\"archiveAgeDays\":{days}}}\n")).unwrap();
+    }
+
+    /// Ticket the-archive-runs-by-itself-with-the: the daily call moves an old finished task at its
+    /// first call and writes the stamp into the folder `work`, with the start of the run as its
+    /// time. A call one hour later, and one a millisecond before the 24 hours, move nothing and say
+    /// "not due"; the call after 24 hours moves the task that became old. The task list says "due"
+    /// before the first run and not after it.
+    #[test]
+    fn archive_daily_moves_once_a_day() {
+        let project = scratch("archive-daily");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let (old, later) = (now - 15 * ARCHIVE_DAY, now - ARCHIVE_AGE + ARCHIVE_DAY / 2);
+        write_file(&project.tickets_file(), &[archive_ticket("t-old", old, ARCHIVE_DONE, ""), archive_ticket("t-later", later, ARCHIVE_DONE, ""), archive_ticket("t-open", old, None, "")].concat()).unwrap();
+        archive_task(&project, "t-old", "working", Some(("done", "nothing")));
+        archive_task(&project, "t-later", "working", Some(("done", "nothing")));
+        archive_task(&project, "t-open", "working", None);
+        task_list(cwd.clone()).unwrap();
+        archive_age(&project, old, &["t-old", "t-open"]);
+        archive_age(&project, later, &["t-later"]);
+        assert_eq!(archive_stamp_time(&project), None);
+        let list = task_list(cwd.clone()).unwrap();
+        assert!(list.archive_due, "no stamp: the move is due");
+        assert_eq!(serde_json::to_value(&list).unwrap()["archiveDue"], serde_json::json!(true));
+
+        let first = archive_daily_at(&project, now).unwrap();
+        assert_eq!(first.state, "ran");
+        let run = first.run.unwrap();
+        assert_eq!((run.moved, run.failed), (vec!["t-old".to_string()], vec![]));
+        assert_eq!(archive_live_ids(&project), ["t-later", "t-open"]);
+        assert_eq!(project.archive_stamp(), project.reports.join("work").join("archive-run.json"));
+        assert_eq!(archive_stamp_time(&project), Some(now));
+        assert_eq!(read_archive_run(&project), Some(ArchiveRun { at: now, ended: true, moved: 1, ..ArchiveRun::default() }));
+        assert!(!task_list(cwd.clone()).unwrap().archive_due, "the stamp is new: the move is not due");
+
+        let whole = archive_tree(&project, true);
+        for at in [now + 3600 * 1000, now + ARCHIVE_DAY - 1] {
+            assert_eq!(archive_daily_at(&project, at).unwrap(), ArchiveDaily { state: "not due", run: None });
+        }
+        assert!(archive_tree(&project, true) == whole, "a call that was not due changed a file");
+        assert_eq!(archive_stamp_time(&project), Some(now));
+
+        let third = archive_daily_at(&project, now + ARCHIVE_DAY).unwrap();
+        assert_eq!(third.state, "ran");
+        assert_eq!(third.run.unwrap().moved, ["t-later"]);
+        assert_eq!(archive_live_ids(&project), ["t-open"]);
+        assert_eq!(archive_stamp_time(&project), Some(now + ARCHIVE_DAY));
+        assert_eq!(archive_holds(&project).0, ["t-later", "t-old"]);
+        clean(&project);
+    }
+
+    /// Ticket the-archive-runs-by-itself-with-the: the age of the settings decides. With 7 days a
+    /// task of 10 days moves; with 14 days, and with a settings file without the field, it stays as
+    /// young. The saved number stays inside 0 to 365, and a number that a hand wrote above it counts
+    /// as 365.
+    #[test]
+    fn archive_daily_takes_the_age_of_the_settings() {
+        for (days, moves) in [(Some(7), true), (Some(14), false), (None, false)] {
+            let project = scratch("archive-daily-age");
+            let cwd = project.root.to_string_lossy().into_owned();
+            match days {
+                Some(days) => archive_age_days(&project, days),
+                None => write_file(&project.options_file(), "{\"paused\":false}\n").unwrap(),
+            }
+            assert_eq!(project.options().archive_age_days, days.unwrap_or(14));
+            let now = now_millis();
+            let ten = now - 10 * ARCHIVE_DAY;
+            write_file(&project.tickets_file(), &archive_ticket("t-ten", ten, ARCHIVE_DONE, "")).unwrap();
+            archive_task(&project, "t-ten", "working", Some(("done", "nothing")));
+            task_list(cwd).unwrap();
+            archive_age(&project, ten, &["t-ten"]);
+            let reply = archive_daily_at(&project, now).unwrap();
+            assert_eq!(reply.state, "ran", "{days:?}");
+            let run = reply.run.unwrap();
+            assert_eq!((run.moved.len(), run.stayed.young, run.failed.len()), (usize::from(moves), usize::from(!moves), 0), "{days:?}");
+            assert_eq!(archive_live_ids(&project).len(), usize::from(!moves), "{days:?}");
+            clean(&project);
+        }
+        let project = scratch("archive-daily-limits");
+        let cwd = project.root.to_string_lossy().into_owned();
+        fs::create_dir_all(&project.reports).unwrap();
+        for (typed, saved) in [(9999, 365), (366, 365), (365, 365), (30, 30), (1, 1), (0, 0)] {
+            let shown = set_project_options(cwd.clone(), Options { archive_age_days: typed, ..project.options() }).unwrap();
+            assert_eq!(project.options().archive_age_days, saved, "typed {typed}");
+            assert_eq!(serde_json::to_value(&shown).unwrap()["options"]["archiveAgeDays"], serde_json::json!(saved));
+            assert_eq!(project.archive_age(), u64::from(saved) * ARCHIVE_DAY);
+        }
+        assert_eq!(Options::default().archive_age_days, 14);
+        assert_eq!(u64::from(Options::default().archive_age_days) * ARCHIVE_DAY, ARCHIVE_AGE);
+        archive_age_days(&project, 5000);
+        assert_eq!(project.archive_age(), 365 * ARCHIVE_DAY);
+        clean(&project);
+    }
+
+    /// Ticket the-archive-runs-by-itself-with-the, user decision 1: with the age 0 the archive is
+    /// off for the project. The task list does not say "due", the daily call says "off" and writes
+    /// no file, and `archive_old` gives an error. With an age again, the same task moves.
+    #[test]
+    fn archive_daily_is_off_with_the_age_0() {
+        let project = scratch("archive-daily-off");
+        let cwd = project.root.to_string_lossy().into_owned();
+        archive_age_days(&project, 0);
+        let now = now_millis();
+        let old = now - 400 * ARCHIVE_DAY;
+        write_file(&project.tickets_file(), &archive_ticket("t-old", old, ARCHIVE_DONE, "")).unwrap();
+        archive_task(&project, "t-old", "working", Some(("done", "nothing")));
+        task_list(cwd.clone()).unwrap();
+        archive_age(&project, old, &["t-old"]);
+        let whole = archive_tree(&project, true);
+        assert!(!task_list(cwd.clone()).unwrap().archive_due, "the age is 0");
+        assert_eq!(archive_daily_at(&project, now).unwrap(), ArchiveDaily { state: "off", run: None });
+        assert_eq!(archive_old(cwd.clone()), Err(ARCHIVE_OFF.to_string()));
+        assert!(archive_tree(&project, true) == whole, "a call changed a file while the archive is off");
+        assert_eq!(archive_stamp_time(&project), None);
+
+        archive_age_days(&project, 14);
+        assert!(task_list(cwd).unwrap().archive_due);
+        assert_eq!(archive_daily_at(&project, now).unwrap().run.unwrap().moved, ["t-old"]);
+        clean(&project);
+    }
+
+    /// Ticket the-archive-runs-by-itself-with-the: the task list says "due" only for a project with
+    /// a ticket or a task, with no stamp or with a stamp of 24 hours or older, with the look and
+    /// with each question on the disk. In a folder without a task folder the daily call makes none.
+    #[test]
+    fn archive_due_of_the_task_list_follows_the_stamp() {
+        let day = ARCHIVE_DAY;
+        assert!(archive_due(day, None, 5));
+        assert!(!archive_due(0, None, 5) && !archive_due(0, Some(0), 10 * day));
+        assert!(!archive_due(day, Some(1000), 1000 + day - 1));
+        assert!(archive_due(day, Some(1000), 1000 + day));
+        // A stamp of the future (the clock went back) is not due.
+        assert!(!archive_due(day, Some(2000), 1000));
+
+        let empty = scratch("archive-due-empty");
+        assert_eq!(archive_daily_at(&empty, now_millis()).unwrap(), ArchiveDaily { state: "not due", run: None });
+        assert!(!empty.reports.exists(), "the daily call made the task folder");
+        assert!(!task_list(empty.root.to_string_lossy().into_owned()).unwrap().archive_due, "a project without a ticket and a task");
+        clean(&empty);
+
+        // A ticket alone, and a task alone.
+        let ticket = scratch("archive-due-ticket");
+        write_file(&ticket.tickets_file(), &archive_ticket("t-1", now_millis(), None, "")).unwrap();
+        assert!(task_list(ticket.root.to_string_lossy().into_owned()).unwrap().archive_due);
+        clean(&ticket);
+        let project = scratch("archive-due");
+        let cwd = project.root.to_string_lossy().into_owned();
+        archive_task(&project, "t-1", "working", None);
+        let stamp = project.archive_stamp();
+        for off in [false, true] {
+            set_kept_off(off);
+            assert!(task_list(cwd.clone()).unwrap().archive_due, "kept off {off}: no stamp");
+            write_file(&stamp, "{}\n").unwrap();
+            let now = now_millis();
+            for (at, due) in [(now, false), (now - day + 60_000, false), (now - day - 1000, true), (now - 30 * day, true)] {
+                set_file_millis(&stamp, at);
+                assert_eq!(task_list(cwd.clone()).unwrap().archive_due, due, "kept off {off}: the stamp is {} s old", (now - at) / 1000);
+            }
+            fs::remove_file(&stamp).unwrap();
+        }
+        set_kept_off(false);
+        clean(&project);
+    }
+
+    /// Ticket the-archive-runs-by-itself-with-the, user decision 3: the plan of Setup pipeline gives
+    /// the last run of the archive from the stamp: none before the first run, then its time and its
+    /// counts (the moved units, the action runs, the bytes of the browser data, the failed moves and
+    /// the first error).
+    #[test]
+    fn archive_daily_keeps_the_last_run_for_setup() {
+        let project = scratch("archive-daily-setup");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let old = now - 30 * ARCHIVE_DAY;
+        write_file(&project.tickets_file(), &[archive_ticket("t-fail", old, ARCHIVE_DONE, ""), archive_ticket("t-ok", old, ARCHIVE_DONE, "")].concat()).unwrap();
+        for name in ["t-fail", "t-ok"] {
+            archive_task(&project, name, "working", Some(("done", "nothing")));
+        }
+        for index in 0..12u64 {
+            let run = format!("{{\"id\":\"x-{index:02}\",\"action\":\"x\",\"started\":{},\"ended\":{},\"state\":\"done\"}}\n", old + index * 1000, old + index * 1000 + 500);
+            write_file(&project.actions_dir().join(format!("x-{index:02}.json")), &run).unwrap();
+        }
+        // Browser data in the proof of a task that an older run moved: 5 bytes.
+        write_file(&crate::core::archive::task_dir(&project, "t-before").join("proof").join("t-before").join("EBWebView").join("data"), "12345").unwrap();
+        task_list(cwd).unwrap();
+        archive_age(&project, old, &["t-fail", "t-ok"]);
+        // A file in the place of the archive folder of one task: its move fails.
+        write_file(&crate::core::archive::task_dir(&project, "t-fail"), "in the way\n").unwrap();
+        assert!(plan(&project).unwrap().archive_run.is_none(), "a run before the first call");
+
+        assert_eq!(archive_daily_at(&project, now).unwrap().state, "ran");
+        let shown = plan(&project).unwrap();
+        let run = shown.archive_run.clone().unwrap();
+        assert_eq!((run.at, run.ended, run.moved, run.runs, run.waste_bytes, run.failed), (now, true, 1, 2, 5, 1));
+        assert!(run.error.starts_with("t-fail: "), "{}", run.error);
+        let json = serde_json::to_value(&shown).unwrap();
+        assert_eq!(json["archiveRun"]["wasteBytes"], serde_json::json!(5));
+        assert_eq!(json["archiveRun"]["at"], serde_json::json!(now));
         clean(&project);
     }
 
@@ -26779,6 +27155,118 @@ The second words.
         }
         crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);
         set_other_half_every(std::time::Duration::ZERO);
+    }
+
+    /// Ticket the-archive-runs-by-itself-with-the: the first run of the archive on the copy of a
+    /// project that `first-run.ps1` made, named in `DISPATCH_FIRST_RUN_PROJECT`. It fails for a
+    /// folder without the marker file of the script, so it never moves a file of a real project.
+    /// `DISPATCH_FIRST_RUN_STEP` names the step:
+    /// - `settle`: one task read. A first read writes logs, ticket lines and the commit on
+    ///   `dispatch/tasks`; the script takes its picture "before" after it.
+    /// - `run`: the daily call as the window makes it, with the clock of now. It prints the reply
+    ///   and the stamp, then each unit that is closed and old and still live, counted from a new
+    ///   task read and not from the choice, then the count of a second move and the state of a
+    ///   second daily call.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn first_run_of_the_archive() {
+        use crate::core::tickets::{CANCELED, DONE};
+        let Ok(folder) = std::env::var("DISPATCH_FIRST_RUN_PROJECT") else {
+            println!("DISPATCH_FIRST_RUN_PROJECT names no copy: nothing done");
+            return;
+        };
+        let project = Project::find(&folder).unwrap();
+        for root in [Path::new(&folder), project.root.as_path()] {
+            assert!(root.join(LOAD_COPY_MARKER).is_file(), "{} has no file {LOAD_COPY_MARKER}: the test moves only a copy of first-run.ps1", root.display());
+        }
+        let step = std::env::var("DISPATCH_FIRST_RUN_STEP").unwrap_or_default();
+        match step.as_str() {
+            "settle" => {
+                let list = task_list(folder.clone()).unwrap();
+                println!("settled_tasks: {}", list.tasks.len());
+                println!("settled_tickets: {}", list.tickets.len());
+                println!("settled_due: {}", list.archive_due);
+            }
+            "run" => {
+                let age = project.archive_age();
+                let at = std::time::Instant::now();
+                let daily = archive_daily(folder.clone()).unwrap();
+                let millis = at.elapsed().as_millis();
+                println!("age_days: {}", age / ARCHIVE_DAY_MS);
+                println!("daily_first_call: {}", daily.state);
+                let run = daily.run.expect("the daily call ran no move");
+                println!("moved: {}", run.moved.len());
+                println!("paths: {}", run.paths);
+                println!("lines: {}", run.lines);
+                println!("stayed: open {} waits {} young {} linked {}", run.stayed.open, run.stayed.waits, run.stayed.young, run.stayed.linked);
+                println!("runs: {}", run.runs);
+                println!("wasteFiles: {}", run.waste_files);
+                println!("wasteBytes: {}", run.waste_bytes);
+                println!("run_ms: {millis}");
+                println!("failed: {}", run.failed.len());
+                for failure in &run.failed {
+                    println!("failed_move: {}: {}", failure.name, failure.error);
+                }
+                for name in &run.moved {
+                    println!("moved_unit: {name}");
+                }
+                let stamp = read_archive_run(&project).expect("no stamp after the run");
+                println!("stamp: {}", serde_json::to_string(&stamp).unwrap());
+                // The closed old units that are still live, from a new read and the times of the
+                // files, with the reason that this test sees. The count must equal `waits` plus
+                // `linked` of the reply.
+                let now = stamp.at;
+                let list = task_list(folder.clone()).unwrap();
+                println!("tasks_after: {}", list.tasks.len());
+                println!("tickets_after: {}", list.tickets.len());
+                let old = |newest: u64| now.saturating_sub(newest) >= age;
+                let mut left: Vec<String> = Vec::new();
+                let mut named: std::collections::HashSet<&str> = std::collections::HashSet::new();
+                for ticket in &list.tickets {
+                    named.insert(ticket.task_name());
+                    let closed = ticket.status == DONE || ticket.status == CANCELED;
+                    if !closed || !old(ticket.updated.max(crate::core::archive::newest_change(&project, ticket.task_name()))) {
+                        continue;
+                    }
+                    let task = list.tasks.iter().find(|task| task.name == ticket.task_name());
+                    let reason = if task.is_some_and(|task| !task_finished(task, true)) {
+                        "a run of its task can go on"
+                    } else if task.is_some_and(task_waits) {
+                        "waits"
+                    } else {
+                        "linked"
+                    };
+                    left.push(format!("ticket {} ({reason})", ticket.id));
+                }
+                for task in list.tasks.iter().filter(|task| !named.contains(task.name.as_str())) {
+                    if !task_finished(task, false) || !old(crate::core::archive::newest_change(&project, &task.name)) {
+                        continue;
+                    }
+                    let reason = if task_waits(task) {
+                        "waits"
+                    } else if list.tickets.iter().any(|ticket| ticket.id == task.name) {
+                        "linked"
+                    } else {
+                        "no reason found"
+                    };
+                    left.push(format!("task {} ({reason})", task.name));
+                }
+                println!("old_closed_left: {}", left.len());
+                for line in &left {
+                    println!("old_closed_left_unit: {line}");
+                }
+                println!("waits_plus_linked: {}", run.stayed.waits + run.stayed.linked);
+                let second = archive_old(folder.clone()).unwrap();
+                println!("second_run_moved: {}", second.moved.len());
+                println!("second_run_paths: {}", second.paths);
+                println!("second_run_runs: {}", second.runs);
+                println!("second_run_waste_files: {}", second.waste_files);
+                println!("second_run_failed: {}", second.failed.len());
+                println!("daily_second_call: {}", archive_daily(folder).unwrap().state);
+            }
+            other => panic!("DISPATCH_FIRST_RUN_STEP is {other:?}: name settle or run"),
+        }
     }
 
     /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled

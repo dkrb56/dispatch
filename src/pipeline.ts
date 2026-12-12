@@ -1,3 +1,4 @@
+import { ARCHIVE_AGE_DEFAULT, type ArchiveRun, archiveAge, lastRunLine } from "./archive";
 import { call, type HostId } from "./backend";
 import { type BuildFolders, cleanable, type CleanResult, cleanText, rowCells, workSizeText } from "./builds";
 import { type FullRunInfo, fullRunLines, timeMinutes, timeText } from "./checks";
@@ -65,6 +66,8 @@ interface Options {
   workFolderCount?: number;
   /** The context size in tokens at which a work run compacts, 100000 to 1000000 (ticket context-limit-for-work-runs). Absent from an older host: 250000. */
   workContextLimit?: number;
+  /** A finished task moves to the archive this many days after its last change, 0 to 365; 0 turns the archive off (ticket the-archive-runs-by-itself-with-the). Absent from an older host: 14. */
+  archiveAgeDays?: number;
 }
 
 /** The reply of the `pipeline_plan`, `pipeline_apply` and `set_project_options` commands. */
@@ -89,6 +92,8 @@ interface Plan {
   fullChecks?: FullRunInfo | null;
   /** The model and the effort of the plan run of each ticket level (ticket when-task-is-automatically-put-into). Absent from an older host. */
   planLevels?: PlanLevel[];
+  /** The last daily run of the archive (ticket the-archive-runs-by-itself-with-the); null before the first. Absent from an older host. */
+  archiveRun?: ArchiveRun | null;
 }
 
 /** The model and the effort of the plan run of one ticket level; empty for the plan choice of the Workers bar. */
@@ -133,6 +138,9 @@ const setupEl = document.querySelector<HTMLTextAreaElement>("#setup-work-setup")
 const workCountEl = document.querySelector<HTMLInputElement>("#setup-work-count")!;
 /** The context limit of a work run in tokens (ticket context-limit-for-work-runs). */
 const contextLimitEl = document.querySelector<HTMLInputElement>("#setup-context-limit")!;
+/** The age of the archive in days, and the line about the last move under it (ticket the-archive-runs-by-itself-with-the). */
+const archiveAgeEl = document.querySelector<HTMLInputElement>("#setup-archive-age")!;
+const archiveLastEl = document.querySelector<HTMLElement>("#setup-archive-last")!;
 /** The model and the effort selectors of the plan run of each ticket level (ticket when-task-is-automatically-put-into). */
 const levelEls = ["simple", "medium", "hard"].map((level) => {
   const model = selector(MODELS, "model");
@@ -399,6 +407,8 @@ function currentOptions(): Options {
   options.workFolderCount = Number.isFinite(count) && count > 0 ? Math.min(4, count) : (shownOptions?.workFolderCount ?? 1);
   const limit = Math.floor(Number(contextLimitEl.value));
   options.workContextLimit = Number.isFinite(limit) && limit > 0 ? Math.min(1000000, Math.max(100000, limit)) : (shownOptions?.workContextLimit ?? 250000);
+  // An older host sends no age: the page then sends none, and the box stays closed.
+  if (shownOptions?.archiveAgeDays !== undefined) options.archiveAgeDays = archiveAge(archiveAgeEl.value, shownOptions.archiveAgeDays);
   return options;
 }
 
@@ -434,6 +444,14 @@ function show(plan: Plan): void {
   }
   if (document.activeElement !== contextLimitEl) contextLimitEl.value = String(plan.options.workContextLimit ?? 250000);
   contextLimitEl.disabled = false;
+  // The age of the archive; a host of an older version knows no archive: the box stays closed.
+  const archiveDays = plan.options.archiveAgeDays;
+  if (document.activeElement !== archiveAgeEl) archiveAgeEl.value = String(archiveDays ?? ARCHIVE_AGE_DEFAULT);
+  archiveAgeEl.disabled = archiveDays === undefined;
+  const archiveLine = document.createElement("div");
+  archiveLine.className = "full-head";
+  archiveLine.textContent = archiveDays === undefined ? "This host is an older Dispatch: it has no archive." : lastRunLine(plan.archiveRun, archiveDays);
+  archiveLastEl.replaceChildren(archiveLine);
   for (const el of levelEls) {
     const saved = plan.planLevels?.find((level) => level.level === el.level);
     showChoice(el.model, saved?.model ?? "");
@@ -537,6 +555,10 @@ export function initPipeline(
   contextLimitEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
   });
+  // The age of the archive saves the same way (ticket the-archive-runs-by-itself-with-the).
+  archiveAgeEl.addEventListener("change", () => {
+    if (folder) void run("set_project_options", currentOptions());
+  });
   // The plan model and effort of each ticket level save at each change (ticket when-task-is-automatically-put-into).
   for (const select of levelEls.flatMap((el) => [el.model, el.effort])) {
     select.addEventListener("change", () => {
@@ -638,6 +660,9 @@ function open(host: HostId, target: string | null): void {
   workCountEl.disabled = true;
   contextLimitEl.value = "";
   contextLimitEl.disabled = true;
+  archiveAgeEl.value = "";
+  archiveAgeEl.disabled = true;
+  archiveLastEl.replaceChildren();
   for (const el of levelEls) el.model.disabled = el.effort.disabled = true;
   workSizeEl.textContent = "";
   workSizeEl.hidden = true;

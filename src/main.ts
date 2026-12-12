@@ -147,7 +147,7 @@ import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurec
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
 import { getVersion } from "@tauri-apps/api/app";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
-import { type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
+import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
 import { durationText, runTime } from "./duration";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
@@ -2643,6 +2643,8 @@ interface TaskListReply {
   headDamaged?: boolean;
   /** The project has the folder `.dispatch/archive` (ticket the-archive-list-in-the-window). Absent from an older host, which does not know the calls of the archive. */
   archive?: boolean;
+  /** The daily move into the archive is due (ticket the-archive-runs-by-itself-with-the): the driver window calls `archive_daily`. Absent from an older host, which does not know the call. */
+  archiveDue?: boolean;
 }
 
 /** The repair notes of a task list reply go into one line of the triage chat of the project (ticket board-in-progress, user decision 4). */
@@ -2699,6 +2701,8 @@ interface ProjectTasks {
   headDamaged: boolean;
   /** The board of the project shows the button Archive (`archiveButton`, ticket the-archive-list-in-the-window). */
   archive: boolean;
+  /** The daily move into the archive is due: the driver window calls `archive_daily` (`startArchiveRun`, ticket the-archive-runs-by-itself-with-the). */
+  archiveDue: boolean;
 }
 
 /** The record of a project of a host from a reply of `task_list`. */
@@ -2730,6 +2734,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     actions: reply.actions ?? EMPTY_ACTIONS,
     headDamaged: reply.headDamaged ?? false,
     archive: archiveButton(reply),
+    archiveDue: reply.archiveDue ?? false,
   };
 }
 
@@ -3311,6 +3316,9 @@ function approvePlans(): void {
     // no work run starts there (ticket scheduled-full-run-of-all-checks, user decision 2). With several
     // work folders it still waits until no work run runs (ticket the-page-lets-more-than-one-work-run, user decision 2).
     startFullRun(project, projectBusy(busy) || busy.runs.length > 0);
+    // The daily move into the archive waits only for a merge and for a start of a run (ticket
+    // the-archive-runs-by-itself-with-the, user decision 2): a worker that runs does not hold it.
+    startArchiveRun(project, busy.merging !== null, busy.leased !== null);
     if (fullRuns.has(projectKey(project.host, project.cwd))) continue;
     // Night mode merges a finished task when the merge check passes (ticket task-branches-blocked-work,
     // user decision 3), so a task that needs its work goes on at night. One try per report. The merge
@@ -9339,6 +9347,45 @@ function startFullRun(project: ProjectTasks, busy: boolean): void {
       fullRuns.delete(key);
     }
     if (!ran) return;
+    tasksShown = "";
+    try {
+      await refreshTasks();
+    } catch (error) {
+      console.error("task list refresh failed", error);
+    }
+    renderChats();
+  })();
+}
+
+/** The projects whose daily call of the archive is in flight, by project key (ticket the-archive-runs-by-itself-with-the). */
+const archiveRuns = new Set<string>();
+/** The time of the last call of `archive_daily` per project key, in milliseconds: at most one call a minute. */
+const archiveCalls = new Map<string, number>();
+
+/**
+ * Asks the host to move the old finished tasks of a project into the archive when its task list
+ * says that the move is due (ticket the-archive-runs-by-itself-with-the): the rule is
+ * `dailyCallNow`. The host decides "due" again from its stamp and runs the move once in 24 hours;
+ * the list refreshes after a run that took a ticket or a task off the board.
+ */
+function startArchiveRun(project: ProjectTasks, merging: boolean, starting: boolean): void {
+  const key = projectKey(project.host, project.cwd);
+  const now = Date.now();
+  const facts = { due: project.archiveDue, merging, starting, fullRun: fullRuns.has(key), inFlight: archiveRuns.has(key), lastCall: archiveCalls.get(key) ?? 0, now };
+  if (!dailyCallNow(facts)) return;
+  archiveCalls.set(key, now);
+  archiveRuns.add(key);
+  void (async () => {
+    let moved = false;
+    try {
+      const reply = await call<ArchiveDaily>(project.host, "archive_daily", { cwd: project.cwd });
+      moved = dailyMoved(reply);
+    } catch (error) {
+      console.error("the daily move into the archive failed", error);
+    } finally {
+      archiveRuns.delete(key);
+    }
+    if (!moved) return;
     tasksShown = "";
     try {
       await refreshTasks();

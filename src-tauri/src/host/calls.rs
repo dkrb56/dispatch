@@ -215,6 +215,7 @@ pub fn run(
         "task_evidence" => json(pipeline::task_evidence(a.req("cwd")?, a.req("id")?)?),
         "task_opened" => json(pipeline::task_opened(a.req("cwd")?, a.req("id")?)?),
         "archive_old" => json(pipeline::archive_old(a.req("cwd")?)?),
+        "archive_daily" => json(pipeline::archive_daily(a.req("cwd")?)?),
         "archive_months" => json(archive::months(a.req("cwd")?)?),
         "archive_tickets" => json(archive::month_list(a.req("cwd")?, a.req("month")?, a.req("search")?)?),
         "archive_task" => json(archive::task_view(a.req("cwd")?, a.req("name")?)?),

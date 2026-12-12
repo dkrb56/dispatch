@@ -902,8 +902,10 @@ pub(crate) fn taken_names(project: &Project) -> HashSet<String> {
 }
 
 /// A finished task moves into the archive this long after its last change: 14 days (decision 1 of
-/// the plan of ticket finished-tasks-move-to-an-archive). Part 8 of that ticket takes the number
-/// from `options.json`.
+/// the plan of ticket finished-tasks-move-to-an-archive). It is the age of a project at the start:
+/// the setting `archiveAgeDays` of `options.json` replaces it (ticket
+/// the-archive-runs-by-itself-with-the), and `archive_old` and `archive_daily` of `pipeline.rs`
+/// take the age from there.
 pub(crate) const OLD_AGE_MS: u64 = 14 * 24 * 3600 * 1000;
 
 /// What the choice of the old tasks knows of one task (ticket dispatch-finds-the-tasks-that-are-old).

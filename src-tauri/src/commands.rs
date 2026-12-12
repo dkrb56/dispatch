@@ -301,6 +301,11 @@ pub fn archive_old(cwd: String) -> Result<pipeline::ArchiveOld, String> {
 }
 
 #[tauri::command(async)]
+pub fn archive_daily(cwd: String) -> Result<pipeline::ArchiveDaily, String> {
+    pipeline::archive_daily(cwd)
+}
+
+#[tauri::command(async)]
 pub fn archive_months(cwd: String) -> Result<archive::ArchiveMonths, String> {
     archive::months(cwd)
 }

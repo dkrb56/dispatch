@@ -6,7 +6,7 @@ Written 2026-12-12 for ticket finished-tasks-move-to-an-archive.
 
 Each finished task stayed in the live task folder `.dispatch/` for ever, and Dispatch read the whole ticket file at each read. Now a finished old task can move with its files and its ticket lines into `.dispatch/archive/`, and back. Nothing is deleted, with one exception: the move only changes the place of the files. The exception is the browser data of the test copies in the proofs of the archive (section "The browser data of the test copies").
 
-The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. The call `archive_old` (ticket dispatch-finds-the-tasks-that-are-old) chooses the old finished tasks of a project and moves each one. No button and no timer starts that call yet. The window Archive of the ticket board (ticket the-archive-list-in-the-window) reads the archive and brings a task back; the section "The window" has its calls. The other parts of the ticket add the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
+The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. The call `archive_old` (ticket dispatch-finds-the-tasks-that-are-old) chooses the old finished tasks of a project and moves each one. The call `archive_daily` starts it once a day for each open project (ticket the-archive-runs-by-itself-with-the, section "The daily run"); no button starts it. The window Archive of the ticket board (ticket the-archive-list-in-the-window) reads the archive and brings a task back; the section "The window" has its calls. The other parts of the ticket add the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
 
 ## The layout
 
@@ -33,7 +33,7 @@ A task folder is always below `archive/tasks/`, never directly in `archive/`: a 
 
 ## The choice of the old tasks
 
-The call `archive_old` takes a project folder. It holds the lock of the task reads, reads the tasks once as the task list does, chooses the units that can move, and moves each one with the move in. The choice is the function `choose` of `archive.rs`; the call and its reply are in `pipeline.rs`.
+The call `archive_old` takes a project folder and the age of its settings (section "The daily run"); with the age 0 it gives an error text. It holds the lock of the task reads, reads the tasks once as the task list does, chooses the units that can move, and moves each one with the move in. The choice is the function `choose` of `archive.rs`; the call and its reply are in `pipeline.rs`.
 
 A unit is a closed ticket with the files of its task, or a finished task that no ticket of the live file names. A closed ticket that never had a task is a unit too.
 
@@ -41,7 +41,7 @@ A unit moves only when all of these are true:
 - No run: the rule `task_finished` says finished.
 - No wait: the task asks no question, waits for no merge of other tasks, has no branch that waits for Merge, and has no open checks. A stopped task with a branch that was never merged waits too.
 - A closed ticket: the ticket of the task, when it has one, is in Done or Canceled.
-- The age: the newest of the last ticket line and the task files is 14 days old or older. The time of a task file is the modified time of each path of the section "The files of a task", the path itself: the call does not look into a folder.
+- The age: the newest of the last ticket line and the task files is as old as the age of the project or older. The age is the setting `archiveAgeDays`, 14 days at the start. The time of a task file is the modified time of each path of the section "The files of a task", the path itself: the call does not look into a folder.
 
 The links between tickets come on top. The call repeats them until nothing changes:
 - A parent and its parts move together or not at all.
@@ -69,7 +69,7 @@ The setup time of a project is the oldest creation time of the task folder and o
 After the tasks, still under the lock, the call `archive_old` moves the old run files of the actions (`archive_runs` of `actions.rs`, `move_runs` of `archive.rs`). It groups the run files of `.dispatch/actions/` by their field `action` and sorts each group as the Actions panel does: newest `started` first, then the id. A run stays when one of these holds:
 - it is among the 10 newest of its group (the rows of the panel);
 - its state is `running` or `held`;
-- its newest time (`ended`, else `started`) is younger than the age (14 days).
+- its newest time (`ended`, else `started`) is younger than the age of the project (14 days at the start).
 
 Each other run file moves. A file that does not parse as a run, a `.tmp` file and the folder `actions/web` stay. No run file is written, so the panel shows the same rows after the move. The move marks the archive as changed (`ArchiveMark`).
 
@@ -88,6 +88,21 @@ After the action runs, still under the lock, the call `archive_old` runs `drop_w
 
 The live proof folders stay as they are. A join of another computer can bring such files back; the next call deletes them again. The history of the branch `dispatch/tasks` keeps the old files.
 
+## The daily run
+
+Ticket the-archive-runs-by-itself-with-the. Dispatch starts the move by itself, once a day for each open project. Dispatch must be open: no service runs the move. A project that was closed for days gets its move at the first poll after it opens.
+
+- The age: `archiveAgeDays` in `.dispatch/options.json`, a whole number of days from 0 to 365. A settings file without the field has 14. The age 0 turns the archive off for the project: `archive_daily` replies `off`, `archive_old` gives an error text, and the task list never says "due". The save (`set_project_options`) keeps the number inside its limits. `OLD_AGE_MS` of `archive.rs` is only the age at the start.
+- The stamp: `.dispatch/work/archive-run.json`, on this computer only (the folder `work` is out of the branch `dispatch/tasks`). Its modified time is the start of the last run. Its text is the record of the last run: `at` (the start in milliseconds), `ended`, `moved`, `runs`, `wasteBytes`, `failed` and `error` (the error of the run, else the first failed move as `<name>: <error>`).
+- The due rule (`archive_due` of `pipeline.rs`): the age is above 0, and the stamp is missing or its time is 24 hours old or older. A stamp with a time of the future is not due.
+- The call `archive_daily` with `cwd` replies `{ state, run }`. The state is `off`, `not due` or `ran`; `run` is the reply of `archive_old` after a run. A folder without the task folder gets `not due`, and the call makes no folder. When the run is due, the call writes the stamp first, then runs the move of `archive_old`, then writes the result into the stamp and sets the time of the file back to the start. The app and the host are two processes and share no lock: the stamp of the start lets the second caller see "not due". A lock inside the process covers the look at the stamp. The call writes one log line: `archive run of <root> (age N days): ...`. A run that fails keeps its stamp: the next try comes a day later, and Setup pipeline shows the error.
+- The task list: the field `archiveDue` of the reply of `task_list` follows the due rule. It is true only for a project with a ticket or a task. The time of the stamp comes from the list of `work` that the read makes anyway, so the field costs no file operation. A host of an older version sends no field.
+- The window (`startArchiveRun` of `main.ts`, the rule `dailyCallNow` of `src/archive.ts`): only the window that drives the host of the project calls, in the loop `approvePlans`, at each poll. It calls `archive_daily` when `archiveDue` is true, no merge runs, no start of a work run is in flight, no full run of the checks and no other daily call of the project is in flight, and the last call is 60 seconds old or older. A worker that runs does not hold the call (user decision 2): the move takes only old finished tasks. A paused project gets the call too. After a run that moved a unit, the page reads the tasks again.
+- Setup pipeline, tab Files in git: the number box "Move a finished task to the archive after" (`#setup-archive-age`) saves at its change, with the other settings. The line under it (`#setup-archive-last`, the text of `lastRunLine`) says when the last move ran, what it moved, and a failure. It comes from the field `archiveRun` of the plan of Setup pipeline, which is the record of the stamp. A host of an older version sends no age: the box stays closed.
+- An older page that saves a switch sends no age, and the host then writes 14 (the default of the struct `Options`). The same holds for the other number settings.
+
+The proof of the first run is in `.dispatch/proof/the-archive-runs-by-itself-with-the/`. `first-run.ps1` copies the task folders of real projects, runs the daily call on each copy (ignored test `first_run_of_the_archive`, only on a folder with the file `.dispatch-load-copy`), compares each file before and after by its old path and its SHA-256, and measures the repeated task read before and after (`load_of_the_task_list`). `daily.mjs` shows in a test copy that the move starts with no click. `window.mjs` opens each archived task of the Dispatch copy in the window Archive.
+
 ## The window
 
 The ticket board has the button Archive (ticket the-archive-list-in-the-window): in the head of the Tickets window and in the head of the board in Focus, after the search box. The button shows only when the reply of `task_list` has the field `archive` as true. The host sets it when the folder `.dispatch/archive` is there. An older host sends no such field, so its window shows no button and calls nothing of the archive.
@@ -104,7 +119,7 @@ The four calls, each with the project folder `cwd`:
 - `archive_task` with `name` (a ticket id or a task name): the reply has `task`, `ticket` (none for a task without a ticket), `family` (the ticket, its parent and the parts, from the live file and the month files, for the part line), the entries `brief`, `plan`, `report` and `log` at their archive paths, `proofDir`, `proof` (the files of the proof folder in path order, 300 at most, without each folder `EBWebView`) and `proofMore` (the count of the rest). The viewer reads each entry with the usual file read.
 - `archive_back` with `name`: it holds the lock of the task reads, does the way back, and writes the mark of the change. The reply has the counts `paths`, `lines` and `replaced` of the way back.
 
-The mark of Bring back: the task counts as changed at the time of the call, so the choice of the old tasks leaves it for 14 days, and its card stands first in its column. For a ticket the mark is one update line with only the time in the live file. For a task without a ticket it is the modified time of one of its files: the state file, else the report, else the plan. When the move worked and the mark failed, the call gives an error that says so; the task is on the board.
+The mark of Bring back: the task counts as changed at the time of the call, so the choice of the old tasks leaves it for the age of the project, and its card stands first in its column. For a ticket the mark is one update line with only the time in the live file. For a task without a ticket it is the modified time of one of its files: the state file, else the report, else the plan. When the move worked and the mark failed, the call gives an error that says so; the task is on the board.
 
 After Bring back the page reads the tasks of the project again, draws the board, and reads the months again.
 
