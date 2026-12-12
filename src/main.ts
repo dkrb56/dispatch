@@ -148,6 +148,7 @@ import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./ag
 import { getVersion } from "@tauri-apps/api/app";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
+import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { durationText, runTime } from "./duration";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
@@ -3240,20 +3241,27 @@ function addUnverifiedChip(row: HTMLElement, text: string, title: string): void 
   else when?.prepend(made);
 }
 
-/** Reads the tasks of the project of the focused terminal. `poll`: the read can wait (`readIsDue`). */
-async function refreshTasks(poll = false): Promise<void> {
+/**
+ * Reads the tasks of the project of the focused terminal. `poll`: the read can wait (`readIsDue`).
+ * `round`: the reads of this poll round; the views take the same read of the project (ticket the-window-sends-one-task-read-for-each).
+ */
+async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Promise<void> {
   const focused = focusedPane();
   const cwd = focused?.cwd ?? null;
   const host = focused?.host ?? firstBackend();
   if (poll && cwd && !readIsDue(host, `tasks:${projectKey(host, cwd)}`)) return;
   let reply: TaskListReply = { tasks: [], dirty: [], autoApprove: false, setup: null, tickets: [] };
   // The time the read began: a read that began during a start shows the state before it (ticket one-work-run-race).
-  const readAt = Date.now();
+  // A read of the round that the views sent first keeps the start time of that read.
+  let readAt = Date.now();
   if (cwd) {
     try {
-      reply = await call<TaskListReply>(host, "task_list", { cwd, from: poll ? "poll-tasks" : "refresh-tasks" });
+      const read = roundRead(round, projectKey(host, cwd), () => call<TaskListReply>(host, "task_list", { cwd, from: poll ? "poll-tasks" : "refresh-tasks" }));
+      readAt = read.readAt;
+      reply = await read.reply;
       taskReadTimes.set(projectKey(host, cwd), readAt);
-      tellRepairs(host, cwd, reply);
+      // Only the caller that sent tells the repairs, so triage hears them once.
+      if (!read.joined) tellRepairs(host, cwd, reply);
     } catch {
       // A folder that is no project has no tasks.
     }
@@ -4263,8 +4271,9 @@ function initRemoveProject(): void {
 async function pollTasks(): Promise<void> {
   const readAt = Date.now();
   try {
-    await refreshTasks(true);
-    await refreshFocusTasks(true);
+    // One task read per project in a round: the side panel and the views ask at once and share it (ticket the-window-sends-one-task-read-for-each).
+    const round = newRound<TaskListReply>();
+    await Promise.all([refreshTasks(true, round), refreshFocusTasks(true, round)]);
   } catch (error) {
     console.error("task list refresh failed", error);
   }
@@ -17101,8 +17110,9 @@ const focusReplies = new Map<string, string>();
 /**
  * Reads the tasks of every project of focus mode. With `onlyWhenChanged` (the poll), the screens are
  * drawn when a reply changed, a read failed, or the last draw is `DRAW_STALE_MS` old; else always.
+ * `round`: the reads of this poll round; the side panel takes the same read of a project (ticket the-window-sends-one-task-read-for-each).
  */
-async function refreshFocusTasks(onlyWhenChanged = false): Promise<void> {
+async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<TaskListReply>): Promise<void> {
   // Focus mode shows its projects; night mode takes the defaults of every project with a workspace.
   const roots = new Map<string, ProjectRef>();
   if (focusOn || mapOn) for (const root of mapProjects()) roots.set(refKey(root), root);
@@ -17149,13 +17159,15 @@ async function refreshFocusTasks(onlyWhenChanged = false): Promise<void> {
     groupsRead,
     descriptionsRead,
     ...[...roots.values()].map(async ({ host, root }) => {
-      // The time the read began (ticket one-work-run-race).
-      const readAt = Date.now();
       const key = projectKey(host, root);
       if (onlyWhenChanged && !readIsDue(host, `focus:${key}`)) return;
       try {
-        const reply = await call<TaskListReply>(host, "task_list", { cwd: root, from: onlyWhenChanged ? "poll-focus" : "refresh-focus" });
-        tellRepairs(host, root, reply);
+        // The time the read began (ticket one-work-run-race); a read of the round that the side panel sent keeps its start time.
+        const read = roundRead(round, key, () => call<TaskListReply>(host, "task_list", { cwd: root, from: onlyWhenChanged ? "poll-focus" : "refresh-focus" }));
+        const readAt = read.readAt;
+        const reply = await read.reply;
+        // Only the caller that sent tells the repairs, so triage hears them once.
+        if (!read.joined) tellRepairs(host, root, reply);
         storeProjectTasks(key, tasksRecord(host, root, reply), readAt);
         taskReadTimes.set(key, readAt);
         const text = JSON.stringify(reply);

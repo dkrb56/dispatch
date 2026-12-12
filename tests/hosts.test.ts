@@ -212,7 +212,7 @@ test("only a minimized, unused window that does not drive reads less often", () 
 
 test("the polls can wait, and a window with skipped reads reads before it drives", () => {
   const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  for (const call of ["await refreshWorkers(true);", "await refreshChats(true);", "await refreshTasks(true);", "await refreshFocusTasks(true);"]) assert.ok(main.includes(call), call);
+  for (const call of ["await refreshWorkers(true);", "await refreshChats(true);", "await Promise.all([refreshTasks(true, round), refreshFocusTasks(true, round)]);"]) assert.ok(main.includes(call), call);
   for (const read of ['readIsDue(host, "workers")', 'readIsDue(host, "chats")', "readIsDue(host, `tasks:", "readIsDue(host, `focus:", "readIsDue(pane.host, `chat:", "readIsDue(pane.host, `side:"]) assert.ok(main.includes(read), read);
   assert.ok(main.includes("visible: !windowMinimized"), "a minimized window is asked through Tauri");
   const setDriver = main.slice(main.indexOf("function setDriver("), main.indexOf("/** Reports to a host;"));
