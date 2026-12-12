@@ -2644,7 +2644,7 @@ function Approve-Check {
 function Resume-Target([string]$Run) {
   if ((Get-State) -eq 'stopped') { Refuse "the task $Id was stopped; start a new task" }
   $worker = Find-Worker (Listed-Workers) $Id $Run
-  if ($null -eq $worker) { Refuse "no worker named $Id on this computer. A run that started on another computer cannot be resumed here: start the task again, or answer on the computer where it ran" }
+  if ($null -eq $worker) { Refuse "no worker named $Id on this computer. A run that started on another computer cannot be resumed here: start the task again, or answer on the computer where it ran. A task that came back from the archive has no worker in the list any more: start a new task to go on with its work" }
   $state = Worker-State $worker
   if ($state -eq 'working' -or $state -eq 'blocked') {
     Refuse "the worker $Id still runs ($state); a resume now would start a copy. A permission prompt is answered in the agent view: claude attach $($worker.id)"
@@ -5213,7 +5213,7 @@ switch ($Verb) {
     # Only a stopped task is resumed; the newest worker of the ticket is the one that stop stopped.
     if ((Get-State) -ne 'stopped') { Refuse "the task $Id is not stopped; only a stopped task is resumed" }
     $worker = Find-Worker (Get-Workers) $Id
-    if ($null -eq $worker) { Refuse "no worker named $Id on this computer. A run that started on another computer cannot be resumed here: start the task again, or resume it on the computer where it ran" }
+    if ($null -eq $worker) { Refuse "no worker named $Id on this computer. A run that started on another computer cannot be resumed here: start the task again, or resume it on the computer where it ran. A task that came back from the archive has no worker in the list any more: start a new task to go on with its work" }
     $state = Worker-State $worker
     if ($state -eq 'working' -or $state -eq 'blocked') {
       Refuse "the worker $Id still runs ($state); a resume now would start a copy. A permission prompt is answered in the agent view: claude attach $($worker.id)"
@@ -9884,6 +9884,12 @@ pub struct ArchiveRun {
     failed: usize,
     /// The error of the whole run, or the name and the error of the first failed move; else empty.
     error: String,
+    /// The count of the ended workers of archived tasks that left the list of Claude Code after
+    /// the move (ticket the-workers-of-an-archived-task-leave). An older stamp has none: 0.
+    workers: usize,
+    /// The count of those workers that stayed in the list: Claude Code refused the removal, or
+    /// the project has worktrees of Claude Code.
+    workers_kept: usize,
 }
 
 /// Writes the stamp of a daily run and gives the file the start of the run as its modified time,
@@ -9918,7 +9924,141 @@ pub struct ArchiveDaily {
 /// driver loop of the window calls it for a project whose task list says `archive_due`.
 pub fn archive_daily(cwd: String) -> Result<ArchiveDaily, String> {
     let project = Project::find(&cwd)?;
-    archive_daily_at(&project, now_millis())
+    let reply = archive_daily_at(&project, now_millis())?;
+    // A test build never calls the real `claude`.
+    #[cfg(not(test))]
+    if reply.state == "ran" {
+        start_workers_leave(project);
+    }
+    Ok(reply)
+}
+
+/// The ended workers of archived tasks leave the list of Claude Code after a daily move (ticket
+/// the-workers-of-an-archived-task-leave), in a thread: the first run removes many entries, one
+/// `claude rm` after the other, and must not hold the call of the window. One such thread works at
+/// a time in the process. At its end the thread writes its counts into the stamp and one log line.
+#[cfg(not(test))]
+fn start_workers_leave(project: Project) {
+    std::thread::spawn(move || {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let list = || {
+            let output = crate::core::info::claude_command().args(["agents", "--json", "--all"]).stdin(Stdio::null()).no_window().output().map_err(err)?;
+            if !output.status.success() {
+                return Err(format!("claude agents ended with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let remove = |id: &str| match crate::core::info::claude_command().args(["rm", id]).stdin(Stdio::null()).no_window().output() {
+            Ok(output) => (output.status.code(), format!("{}\n{}", String::from_utf8_lossy(&output.stdout).trim(), String::from_utf8_lossy(&output.stderr).trim())),
+            Err(error) => (None, error.to_string()),
+        };
+        let root = project.root.clone();
+        let work = project.work_dir();
+        let done = workers_leave(&project, &root, &work, now_millis(), project.archive_age(), list, remove);
+        if let Some(mut run) = read_archive_run(&project) {
+            run.workers = done.left;
+            run.workers_kept = done.kept.len();
+            if let Err(error) = write_archive_stamp(&project, &run) {
+                eprintln!("the workers of the archive run of {} are not in its stamp: {error}", root.display());
+            }
+        }
+        eprintln!(
+            "workers of archived tasks of {}: {} left the list of Claude Code, {} kept, {} failed{}",
+            root.display(),
+            done.left,
+            done.kept.len(),
+            done.failed,
+            if done.error.is_empty() { String::new() } else { format!(": {}", done.error) }
+        );
+    });
+}
+
+/// What `workers_leave` did (ticket the-workers-of-an-archived-task-leave).
+#[derive(Debug, Default, PartialEq)]
+struct WorkersLeft {
+    /// The chosen ids that are gone from the list after the removals.
+    left: usize,
+    /// The chosen ids that stay, each with its reason: what Claude Code printed when it refused,
+    /// or that the project has worktrees of Claude Code.
+    kept: Vec<(String, String)>,
+    /// The removals that failed, and the removed ids that are still in the list.
+    failed: usize,
+    /// The error that stopped the call, else the first failure; else empty.
+    error: String,
+}
+
+/// Removes the ended workers of archived tasks of a project from the list of Claude Code (ticket
+/// the-workers-of-an-archived-task-leave; `docs/archive.md`, section "The workers of an archived
+/// task"). `root` and `work` are the folders that the `cwd` of an entry names (`old_workers` of
+/// `archive.rs`). `list` gives the text of `claude agents --json --all`; `remove` runs `claude rm
+/// <id>` and gives its exit code and the printed text: a test gives closures and never runs the
+/// real `claude`. A project with a folder in `<root>/.claude/worktrees` loses no entry: `claude rm`
+/// deletes a worktree that Claude Code made. One removal after the other; the fifth failure in a
+/// row stops the call. At the end it lists again and counts as left only an id that is gone.
+fn workers_leave(
+    project: &Project,
+    root: &Path,
+    work: &Path,
+    now: u64,
+    age: u64,
+    mut list: impl FnMut() -> Result<String, String>,
+    mut remove: impl FnMut(&str) -> (Option<i32>, String),
+) -> WorkersLeft {
+    let mut done = WorkersLeft::default();
+    let parse = |text: String| serde_json::from_str::<Vec<Value>>(text.trim_start_matches('\u{feff}')).map_err(|e| format!("the list of claude agents: {e}"));
+    let sessions = match list().and_then(parse) {
+        Ok(sessions) => sessions,
+        Err(error) => {
+            done.error = error;
+            return done;
+        }
+    };
+    let chosen = crate::core::archive::old_workers(&sessions, project, root, work, now, age);
+    if chosen.is_empty() {
+        return done;
+    }
+    if fs::read_dir(root.join(".claude").join("worktrees")).is_ok_and(|mut entries| entries.next().is_some()) {
+        done.kept = chosen.into_iter().map(|id| (id, "the project has worktrees of Claude Code".to_string())).collect();
+        return done;
+    }
+    let mut removed: Vec<String> = Vec::new();
+    let mut in_a_row = 0;
+    for id in chosen {
+        let (code, printed) = remove(&id);
+        let printed = printed.trim().to_string();
+        if printed.lines().any(|line| line.trim_start().starts_with("kept")) {
+            done.kept.push((id, printed));
+            in_a_row = 0;
+        } else if code == Some(0) {
+            removed.push(id);
+            in_a_row = 0;
+        } else {
+            done.failed += 1;
+            in_a_row += 1;
+            if done.error.is_empty() {
+                done.error = format!("claude rm {id}: {printed}");
+            }
+            if in_a_row == 5 {
+                done.error = format!("stopped after 5 failed removals in a row; the last: claude rm {id}: {printed}");
+                break;
+            }
+        }
+    }
+    match list().and_then(parse) {
+        Ok(after) => {
+            let ids: std::collections::HashSet<&str> = after.iter().filter_map(|session| session.get("id").and_then(Value::as_str)).collect();
+            for id in &removed {
+                if ids.contains(id.as_str()) {
+                    done.failed += 1;
+                } else {
+                    done.left += 1;
+                }
+            }
+        }
+        Err(error) => done.error = format!("the list after the removals: {error}"),
+    }
+    done
 }
 
 /// `archive_daily` with the clock as an argument; a test moves it. It writes the stamp before the
@@ -9951,6 +10091,7 @@ fn archive_daily_at(project: &Project, now: u64) -> Result<ArchiveDaily, String>
             waste_bytes: reply.waste_bytes,
             failed: reply.failed.len(),
             error: reply.failed.first().map(|failure| format!("{}: {}", failure.name, failure.error)).unwrap_or_default(),
+            ..ArchiveRun::default()
         },
         Err(error) => ArchiveRun { at: now, ended: true, error: error.clone(), ..ArchiveRun::default() },
     };
@@ -18137,6 +18278,220 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let json = serde_json::to_value(&shown).unwrap();
         assert_eq!(json["archiveRun"]["wasteBytes"], serde_json::json!(5));
         assert_eq!(json["archiveRun"]["at"], serde_json::json!(now));
+        clean(&project);
+    }
+
+    /// One entry of `claude agents --json --all` for the tests of ticket the-workers-of-an-archived-task-leave.
+    fn old_worker_entry(id: &str, name: &str, cwd: &Path, state: &str, started: u64) -> Value {
+        serde_json::json!({ "id": id, "name": name, "cwd": cwd.to_string_lossy(), "kind": "background", "state": state, "startedAt": started, "sessionId": format!("sess-{id}") })
+    }
+
+    /// A project with the archived tasks `old-1`, `old-2` (its archived session file names
+    /// `sess-bare`), `back-1` (archived and live again), `open-1` (archived, with an open ticket),
+    /// `repl-1` (only a file in `.replaced`), and the live task `t-1`.
+    fn old_workers_project(project: &Project) {
+        use crate::core::archive::task_dir;
+        write_file(&task_dir(project, "old-1").join("old-1.md"), "state: done\n").unwrap();
+        write_file(&task_dir(project, "old-2").join("old-2.md"), "state: done\n").unwrap();
+        write_file(&task_dir(project, "old-2").join("old-2.session"), "plan sess-plan\nwork sess-bare\n").unwrap();
+        write_file(&task_dir(project, "back-1").join("back-1.md"), "state: done\n").unwrap();
+        write_file(&project.reports.join("back-1.md"), "state: done\n").unwrap();
+        write_file(&task_dir(project, "open-1").join("open-1.md"), "state: done\n").unwrap();
+        add_ticket(project, "open-1");
+        write_file(&task_dir(project, "repl-1").join(".replaced").join("20261201T000000Z").join("repl-1.md"), "state: done\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+    }
+
+    const OLD_WORKERS_NOW: u64 = 100 * ARCHIVE_DAY;
+
+    /// The list of the tests: the chosen entries `a` to `e`, then the entries that stay.
+    fn old_workers_list(project: &Project) -> Vec<Value> {
+        let root = project.root.as_path();
+        let work = project.work_dir();
+        let age = 14 * ARCHIVE_DAY;
+        let old = 1000;
+        let entry = |id: &str, name: &str, cwd: &Path, state: &str| old_worker_entry(id, name, cwd, state, old);
+        let mut bare = entry("d", "old-2", root, "done");
+        bare["sessionId"] = serde_json::json!("sess-bare");
+        // The folder of work folder 2 as Windows may give it: other case, `\\?\` and `\`.
+        let two = format!("\\\\?\\{}", work.join("2").display()).to_uppercase();
+        let mut list = vec![
+            entry("a", "old-1 [plan]", root, "done"),
+            entry("b", "old-1 [work]", root, "stopped"),
+            serde_json::json!({ "id": "c", "name": "old-1 [work]", "cwd": two, "kind": "background", "state": "failed", "startedAt": old, "sessionId": "sess-c" }),
+            bare,
+            // As old as the age, to the millisecond.
+            old_worker_entry("e", "old-1 [work]", root, "done", OLD_WORKERS_NOW - age),
+            // They stay.
+            entry("live", "t-1 [work]", root, "done"),
+            entry("back", "back-1 [work]", root, "done"),
+            entry("open", "open-1 [work]", root, "done"),
+            entry("replaced", "repl-1 [work]", root, "done"),
+            entry("other", "old-1 [work]", &root.parent().unwrap().join("other"), "done"),
+            entry("below", "old-1 [work]", &root.join("src"), "done"),
+            entry("deeper", "old-1 [work]", &work.join("2").join("sub"), "done"),
+            entry("named", "old-1 [work]", &work.join("abc"), "done"),
+            entry("working", "old-1 [work]", root, "working"),
+            entry("blocked", "old-1 [work]", root, "blocked"),
+            entry("bare-other", "old-2", root, "done"),
+            entry("bad id!", "old-1 [work]", root, "done"),
+            old_worker_entry("young", "old-1 [work]", root, "done", OLD_WORKERS_NOW - age + 1),
+        ];
+        let mut no_cwd = entry("no-cwd", "old-1 [work]", root, "done");
+        no_cwd.as_object_mut().unwrap().remove("cwd");
+        let mut interactive = entry("interactive", "old-1 [work]", root, "done");
+        interactive["kind"] = serde_json::json!("interactive");
+        let mut process = entry("process", "old-1 [work]", root, "done");
+        process["pid"] = serde_json::json!(4242);
+        list.extend([no_cwd, interactive, process]);
+        list
+    }
+
+    /// Ticket the-workers-of-an-archived-task-leave: the choice takes only the ended old workers of
+    /// archived tasks that are not live, in the project folder or in a numbered work folder.
+    #[test]
+    fn old_workers_takes_only_the_ended_workers_of_archived_tasks() {
+        let project = scratch("old-workers-choice");
+        old_workers_project(&project);
+        let list = old_workers_list(&project);
+        let chosen = crate::core::archive::old_workers(&list, &project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY);
+        assert_eq!(chosen, ["a", "b", "c", "d", "e"]);
+        // The age 30 days leaves the entry of 14 days.
+        let chosen = crate::core::archive::old_workers(&list, &project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 30 * ARCHIVE_DAY);
+        assert_eq!(chosen, ["a", "b", "c", "d"]);
+        // Another root to compare with (the source of a copy): the entries of this root stay.
+        let chosen = crate::core::archive::old_workers(&list, &project, &project.root.join("x"), &project.work_dir().join("x"), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY);
+        assert!(chosen.is_empty(), "{chosen:?}");
+        clean(&project);
+    }
+
+    /// The list of a test as a shared file, with closures that list it and remove an id from it.
+    fn old_workers_closures(list: &std::cell::RefCell<Vec<Value>>) -> (impl FnMut() -> Result<String, String> + '_, impl FnMut(&str) -> (Option<i32>, String) + '_) {
+        let show = move || Ok(Value::Array(list.borrow().clone()).to_string());
+        let remove = move |id: &str| {
+            list.borrow_mut().retain(|entry| entry["id"] != id);
+            (Some(0), format!("removed {id}"))
+        };
+        (show, remove)
+    }
+
+    #[test]
+    fn old_workers_leave_the_list_and_the_others_stay() {
+        let project = scratch("old-workers-leave");
+        old_workers_project(&project);
+        let list = std::cell::RefCell::new(old_workers_list(&project));
+        let before: Vec<String> = list.borrow().iter().map(|entry| entry["id"].as_str().unwrap().to_string()).collect();
+        let (show, remove) = old_workers_closures(&list);
+        let done = workers_leave(&project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY, show, remove);
+        assert_eq!(done, WorkersLeft { left: 5, ..WorkersLeft::default() });
+        let after: Vec<String> = list.borrow().iter().map(|entry| entry["id"].as_str().unwrap().to_string()).collect();
+        assert_eq!(after, before[5..]);
+        // A second run chooses nothing and removes nothing.
+        let calls = std::cell::Cell::new(0);
+        let show = || Ok(Value::Array(list.borrow().clone()).to_string());
+        let done = workers_leave(&project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY, show, |_: &str| {
+            calls.set(calls.get() + 1);
+            (Some(0), String::new())
+        });
+        assert_eq!((done, calls.get()), (WorkersLeft::default(), 0));
+        clean(&project);
+    }
+
+    /// A refusal of Claude Code counts as kept with what it printed; a failed removal counts as
+    /// failed and the next one runs; five failures in a row stop the call.
+    #[test]
+    fn old_workers_kept_and_failed_removals() {
+        let project = scratch("old-workers-failures");
+        old_workers_project(&project);
+        let list = std::cell::RefCell::new(old_workers_list(&project));
+        let show = || Ok(Value::Array(list.borrow().clone()).to_string());
+        let remove = |id: &str| match id {
+            "a" => (Some(1), format!("kept {id}: its worktree has unpushed commits")),
+            "b" => (Some(1), "cannot reach the background service".to_string()),
+            // An exit code 0, but the id stays in the list.
+            "c" => (Some(0), format!("removed {id}")),
+            _ => {
+                list.borrow_mut().retain(|entry| entry["id"] != id);
+                (Some(0), format!("removed {id}"))
+            }
+        };
+        let done = workers_leave(&project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY, show, remove);
+        assert_eq!((done.left, done.failed), (2, 2));
+        assert_eq!(done.kept, [("a".to_string(), "kept a: its worktree has unpushed commits".to_string())]);
+        assert_eq!(done.error, "claude rm b: cannot reach the background service");
+
+        // Seven chosen entries that all fail: the fifth failure stops the call.
+        let many: Vec<Value> = (0..7).map(|n| old_worker_entry(&format!("f{n}"), "old-1 [work]", &project.root, "done", 1000)).collect();
+        let calls = std::cell::Cell::new(0);
+        let done = workers_leave(&project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY, || Ok(Value::Array(many.clone()).to_string()), |_: &str| {
+            calls.set(calls.get() + 1);
+            (Some(1), "error".to_string())
+        });
+        assert_eq!((calls.get(), done.failed, done.left), (5, 5, 0));
+        assert!(done.error.starts_with("stopped after 5 failed removals in a row"), "{}", done.error);
+        // A list that Claude Code does not give: nothing is removed.
+        let done = workers_leave(&project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY, || Err("no claude".to_string()), |_: &str| unreachable!());
+        assert_eq!(done.error, "no claude");
+        clean(&project);
+    }
+
+    /// `claude rm` deletes a worktree that Claude Code made: a project with such a worktree loses no entry.
+    #[test]
+    fn old_workers_stay_in_a_project_with_worktrees_of_claude_code() {
+        let project = scratch("old-workers-worktrees");
+        old_workers_project(&project);
+        fs::create_dir_all(project.root.join(".claude").join("worktrees").join("wt-1")).unwrap();
+        let list = old_workers_list(&project);
+        let done = workers_leave(&project, &project.root, &project.work_dir(), OLD_WORKERS_NOW, 14 * ARCHIVE_DAY, || Ok(Value::Array(list.clone()).to_string()), |_: &str| unreachable!());
+        assert_eq!((done.left, done.failed, done.kept.len()), (0, 0, 5));
+        assert!(done.kept.iter().all(|(_, reason)| reason == "the project has worktrees of Claude Code"), "{:?}", done.kept);
+        clean(&project);
+    }
+
+    /// The stamp keeps the counts of the workers; a stamp of an older version parses with 0.
+    #[test]
+    fn old_workers_counts_in_the_stamp() {
+        let run = ArchiveRun { at: 5, ended: true, workers: 3, workers_kept: 1, ..ArchiveRun::default() };
+        let json = serde_json::to_value(&run).unwrap();
+        assert_eq!((json["workers"].clone(), json["workersKept"].clone()), (serde_json::json!(3), serde_json::json!(1)));
+        assert_eq!(serde_json::from_value::<ArchiveRun>(json).unwrap(), run);
+        let old: ArchiveRun = serde_json::from_str("{\"at\":5,\"ended\":true,\"moved\":1,\"runs\":0,\"wasteBytes\":0,\"failed\":0,\"error\":\"\"}").unwrap();
+        assert_eq!((old.moved, old.workers, old.workers_kept), (1, 0, 0));
+    }
+
+    /// After the removal a reply on a live task resumes its session as before; a reply on a task
+    /// that came back from the archive says that its worker left the list.
+    #[test]
+    fn old_workers_leave_and_a_reply_on_a_live_task_still_resumes() {
+        let project = scratch("old-workers-reply");
+        apply(&project, &[]).unwrap();
+        let fake = fake_claude(project.root.parent().unwrap());
+        old_workers_project(&project);
+        let now = now_millis();
+        let entries = vec![
+            old_worker_entry("old-plan", "old-1 [plan]", &project.root, "done", 1000),
+            old_worker_entry("old-work", "old-1 [work]", &project.root, "done", 1000),
+            old_worker_entry("live", "t-1 [work]", &project.root, "done", 1000),
+        ];
+        let agents = fake.join("agents.json");
+        write_file(&agents, &Value::Array(entries).to_string()).unwrap();
+        let show = || fs::read_to_string(&agents).map_err(err);
+        let remove = |id: &str| {
+            let mut list: Vec<Value> = serde_json::from_str(&fs::read_to_string(&agents).unwrap()).unwrap();
+            list.retain(|entry| entry["id"] != id);
+            write_file(&agents, &Value::Array(list).to_string()).unwrap();
+            (Some(0), format!("removed {id}"))
+        };
+        let done = workers_leave(&project, &project.root, &project.work_dir(), now, 14 * ARCHIVE_DAY, show, remove);
+        assert_eq!(done, WorkersLeft { left: 2, ..WorkersLeft::default() });
+        let (code, out) = run_script(&project, &fake, "done", &["reply", "t-1", "go on"]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(&last_call(&fake)[1..6], ["--resume", "sess-live", "--bg", "--name", "t-1 [work]"]);
+        // old-1 comes back to the board: its worker is gone.
+        write_file(&project.reports.join("old-1.state"), "working\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["reply", "old-1", "go on"]);
+        assert_eq!(code, 2, "{out}");
+        assert!(out.contains("no worker named old-1 on this computer") && out.contains("A task that came back from the archive has no worker in the list any more: start a new task to go on with its work"), "{out}");
         clean(&project);
     }
 
@@ -27267,6 +27622,83 @@ The second words.
             }
             other => panic!("DISPATCH_FIRST_RUN_STEP is {other:?}: name settle or run"),
         }
+    }
+
+    /// Ticket the-workers-of-an-archived-task-leave: the first removal of the old workers on the
+    /// copy of a project that `first-run.ps1` of that ticket made, named in
+    /// `DISPATCH_FIRST_RUN_PROJECT`, with the copy of the Claude Code folder in `CLAUDE_CONFIG_DIR`.
+    /// It fails before any command for a project without the marker file of the copy and for a
+    /// Claude Code folder without the file `.dispatch-claude-copy`: it never removes an entry of the
+    /// real list. The entries name the source folder of the copy (the text of the marker file), so
+    /// the call compares with that folder and its work folders. It prints the counts, each kept
+    /// entry with its reason, the open tickets of the copy and the milliseconds.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn old_workers_first_run() {
+        use crate::core::tickets::{CANCELED, DONE};
+        let Ok(folder) = std::env::var("DISPATCH_FIRST_RUN_PROJECT") else {
+            println!("DISPATCH_FIRST_RUN_PROJECT names no copy: nothing done");
+            return;
+        };
+        let project = Project::find(&folder).unwrap();
+        for root in [Path::new(&folder), project.root.as_path()] {
+            assert!(root.join(LOAD_COPY_MARKER).is_file(), "{} has no file {LOAD_COPY_MARKER}: the test works only on a copy of first-run.ps1", root.display());
+        }
+        let config = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
+        assert!(
+            !config.is_empty() && Path::new(&config).join(".dispatch-claude-copy").is_file(),
+            "CLAUDE_CONFIG_DIR ({config}) names no folder with the file .dispatch-claude-copy: the test removes entries only of a copy"
+        );
+        let source = fs::read_to_string(project.root.join(LOAD_COPY_MARKER)).unwrap();
+        let source = PathBuf::from(source.trim_start_matches('\u{feff}').trim());
+        assert!(source.is_absolute(), "the marker file names no folder: {}", source.display());
+        let work = source.join(TASKS_DIR).join("work");
+        for ticket in crate::core::tickets::read(&project) {
+            if ticket.status != DONE && ticket.status != CANCELED {
+                println!("open_ticket: {}", ticket.id);
+                if ticket.task_name() != ticket.id {
+                    println!("open_ticket: {}", ticket.task_name());
+                }
+            }
+        }
+        let age = project.archive_age();
+        let times = std::cell::RefCell::new(Vec::<u128>::new());
+        let list = || {
+            let output = crate::core::info::claude_command().args(["agents", "--json", "--all"]).stdin(Stdio::null()).no_window().output().map_err(err)?;
+            if !output.status.success() {
+                return Err(format!("claude agents ended with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
+            }
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let remove = |id: &str| {
+            let at = std::time::Instant::now();
+            let reply = match crate::core::info::claude_command().args(["rm", id]).stdin(Stdio::null()).no_window().output() {
+                Ok(output) => (output.status.code(), format!("{}\n{}", String::from_utf8_lossy(&output.stdout).trim(), String::from_utf8_lossy(&output.stderr).trim())),
+                Err(error) => (None, error.to_string()),
+            };
+            times.borrow_mut().push(at.elapsed().as_millis());
+            reply
+        };
+        let at = std::time::Instant::now();
+        let done = workers_leave(&project, &source, &work, now_millis(), age, list, remove);
+        let millis = at.elapsed().as_millis();
+        println!("source: {}", source.display());
+        println!("age_days: {}", age / ARCHIVE_DAY_MS);
+        println!("left: {}", done.left);
+        println!("kept: {}", done.kept.len());
+        println!("failed: {}", done.failed);
+        println!("error: {}", done.error.replace('\n', " "));
+        for (id, reason) in &done.kept {
+            println!("kept_entry: {id}: {}", reason.replace('\n', " "));
+        }
+        let mut times = times.into_inner();
+        times.sort_unstable();
+        match times.len() {
+            0 => println!("rm_ms_each: no removal"),
+            count => println!("rm_ms_each: median {} lowest {} highest {} count {count}", times[count / 2], times[0], times[count - 1]),
+        }
+        println!("leave_ms: {millis}");
     }
 
     /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled

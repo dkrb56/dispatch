@@ -208,6 +208,11 @@ test("the line of the last move says when it ran, what it moved and what failed"
   assert.equal(lastRunLine({ ...run, wasteBytes: 2_400_000 }, 14, when), "Last move: T5 · 2.4 MB of browser data deleted");
   assert.equal(lastRunLine({ ...run, moved: 2, failed: 1, error: "t-9: Access is denied" }, 14, when), "Last move: T5 · 2 tasks moved · 1 move failed (t-9: Access is denied)");
   assert.equal(lastRunLine({ ...run, error: "no tickets file" }, 14, when), "Last move: T5 · failed: no tickets file");
+  // The old workers of archived tasks that left the list of Claude Code; a stamp without the field says nothing of them.
+  assert.equal(lastRunLine({ ...run, moved: 3, workers: 1700 }, 14, when), "Last move: T5 · 3 tasks moved · 1700 old workers left the list of Claude Code");
+  assert.equal(lastRunLine({ ...run, workers: 1 }, 14, when), "Last move: T5 · 1 old worker left the list of Claude Code");
+  assert.equal(lastRunLine({ ...run, moved: 3 }, 14, when), "Last move: T5 · 3 tasks moved");
+  assert.equal(lastRunLine({ ...run, workers: 0 }, 14, when), "Last move: T5 · nothing was old enough");
   // A run that did not end, and a project whose archive is off.
   assert.equal(lastRunLine({ ...run, ended: false }, 14, when), "Last move: T5 · it did not come to its end");
   assert.equal(lastRunLine(null, 0, when), "The archive is off for this project: nothing moves. No move ran yet.");

@@ -150,6 +150,8 @@ export interface ArchiveRun {
   failed: number;
   /** The error of the run, or of its first failed move; else empty. */
   error: string;
+  /** The ended workers of archived tasks that left the list of Claude Code after the move; an older stamp has none. */
+  workers?: number;
 }
 
 /** The reply of `archive_daily`: `off` (the age is 0), `not due` or `ran` with the reply of the move. */
@@ -216,6 +218,7 @@ export function lastRunLine(run: ArchiveRun | null | undefined, days: number, wh
   if (run.moved > 0) parts.push(`${run.moved} ${run.moved === 1 ? "task" : "tasks"} moved`);
   if (run.runs > 0) parts.push(`${run.runs} old ${run.runs === 1 ? "run" : "runs"} of the actions moved`);
   if (run.wasteBytes > 0) parts.push(`${sizeText(run.wasteBytes)} of browser data deleted`);
+  if ((run.workers ?? 0) > 0) parts.push(`${run.workers} old ${run.workers === 1 ? "worker" : "workers"} left the list of Claude Code`);
   if (run.failed > 0) parts.push(`${run.failed} ${run.failed === 1 ? "move" : "moves"} failed (${run.error})`);
   else if (run.error !== "") parts.push(`failed: ${run.error}`);
   if (parts.length === 0) parts.push("nothing was old enough");

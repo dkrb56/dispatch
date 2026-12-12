@@ -934,6 +934,83 @@ pub(crate) fn newest_change(project: &Project, task: &str) -> u64 {
     task_paths(project, task).iter().map(|path| millis(&path.rel).unwrap_or(u64::MAX)).max().unwrap_or(0)
 }
 
+/// The ended workers of archived tasks in the list of Claude Code (ticket
+/// the-workers-of-an-archived-task-leave; `docs/archive.md`, section "The workers of an archived
+/// task"): the ids that `workers_leave` of `pipeline.rs` removes with `claude rm`. `sessions` is
+/// the parsed list of `claude agents --json --all`. `root` and `work` are the project folder and
+/// its folder of the work folders as the `cwd` of the entries names them: a copy of a project
+/// gives the folders of its source. No command and no clock of its own. An entry is chosen when:
+/// - it is a background session with a valid id and a `cwd`;
+/// - its `cwd` is `root`, or a folder with a name of digits directly in `work` (compared as in
+///   `running_worker_in`: no case, `/` for `\`, no prefix `//?/`);
+/// - its name is `<t> [plan]` or `<t> [work]`, or the bare `<t>` whose session id stands in the
+///   archived session file `archive/tasks/<t>/<t>.session`;
+/// - `<t>` is archived (its archive folder holds a file outside `.replaced`) and not live: no path
+///   of `task_paths`, and no open ticket with `<t>` as its id or its task name;
+/// - it ended (`done`, `failed` or `stopped`) and has no process (`pid`);
+/// - it started `age` milliseconds before `now` or earlier.
+pub(crate) fn old_workers(sessions: &[serde_json::Value], project: &Project, root: &Path, work: &Path, now: u64, age: u64) -> Vec<String> {
+    use crate::core::chats::check_session_id;
+    let folder = |path: &str| {
+        let path = path.replace('\\', "/").to_lowercase();
+        let path = path.strip_prefix("//?/").unwrap_or(&path);
+        path.trim_end_matches('/').to_string()
+    };
+    let root = folder(&root.to_string_lossy());
+    let work = folder(&work.to_string_lossy());
+    let mut open: HashSet<String> = HashSet::new();
+    for ticket in tickets::read(project) {
+        if ticket.status != tickets::DONE && ticket.status != tickets::CANCELED {
+            open.insert(ticket.task_name().to_string());
+            open.insert(ticket.id);
+        }
+    }
+    // The answer of each task, asked once.
+    let mut gone: HashMap<String, bool> = HashMap::new();
+    let mut chosen = Vec::new();
+    for session in sessions {
+        let text = |key: &str| session.get(key).and_then(serde_json::Value::as_str);
+        let (Some(id), Some(cwd), Some(name)) = (text("id"), text("cwd"), text("name")) else { continue };
+        if text("kind") != Some("background") || check_session_id(id).is_err() {
+            continue;
+        }
+        let cwd = folder(cwd);
+        let in_work = cwd.strip_prefix(&work).and_then(|rest| rest.strip_prefix('/')).is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+        if cwd != root && !in_work {
+            continue;
+        }
+        if !matches!(text("state"), Some("done" | "failed" | "stopped")) || session.get("pid").is_some_and(|pid| !pid.is_null()) {
+            continue;
+        }
+        let Some(started) = session.get("startedAt").and_then(serde_json::Value::as_u64) else { continue };
+        if now.saturating_sub(started) < age {
+            continue;
+        }
+        let (task, bare) = match name.strip_suffix(" [plan]").or_else(|| name.strip_suffix(" [work]")) {
+            Some(task) => (task, false),
+            None => (name, true),
+        };
+        if check_ticket(task).is_err() {
+            continue;
+        }
+        let archived = *gone.entry(task.to_string()).or_insert_with(|| {
+            (holds_files(&task_dir(project, task), true) || holds_files(&local_dir(project, task), true)) && task_paths(project, task).is_empty() && !open.contains(task)
+        });
+        if !archived {
+            continue;
+        }
+        if bare {
+            let Some(session_id) = text("sessionId") else { continue };
+            let file = fs::read_to_string(task_dir(project, task).join(format!("{task}.session"))).unwrap_or_default();
+            if !file.split_whitespace().any(|word| word == session_id) {
+                continue;
+            }
+        }
+        chosen.push(id.to_string());
+    }
+    chosen
+}
+
 /// One unit of a move in: `name` is what `move_in` gets, the id of a ticket or the name of a task
 /// without a ticket; `task` is the name of its task.
 #[derive(Clone, Debug, PartialEq)]
