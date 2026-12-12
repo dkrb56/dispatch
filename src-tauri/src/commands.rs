@@ -295,6 +295,11 @@ pub fn task_opened(cwd: String, id: String) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
+pub fn archive_old(cwd: String) -> Result<pipeline::ArchiveOld, String> {
+    pipeline::archive_old(cwd)
+}
+
+#[tauri::command(async)]
 pub fn ticket_add(
     cwd: String,
     text: String,

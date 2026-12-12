@@ -648,7 +648,6 @@ fn write_in_place(file: &mut fs::File, bytes: &[u8]) -> std::io::Result<()> {
 /// Rewrites the tickets file under the exclusive lock: `change` gets the old text and gives the
 /// new text, or none for no change. The bak file holds the whole old text while the rewrite runs.
 /// `change` must not read the tickets file: the lock refuses or waits for each other handle.
-#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
 fn rewrite<T>(project: &Project, change: impl FnOnce(&str) -> Result<Option<(String, T)>, String>) -> Result<Option<T>, String> {
     let path = project.tickets_file();
     if !path.is_file() {
@@ -685,7 +684,6 @@ fn line_ticket(line: &str) -> Option<(String, String)> {
 }
 
 /// The lines of the tickets file that name the ticket `id`, in their order, without line breaks.
-#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
 pub(crate) fn lines_of(project: &Project, id: &str) -> Vec<String> {
     locked_text(project).lines().filter(|line| line_ticket(line).is_some_and(|(_, of)| of == id)).map(|line| line.trim_start_matches('\u{feff}').to_string()).collect()
 }
@@ -694,7 +692,6 @@ pub(crate) fn lines_of(project: &Project, id: &str) -> Vec<String> {
 /// Under the exclusive lock, `keep` gets the lines first (without line breaks, in their order) and
 /// writes them elsewhere; only then the file loses them, in place, with every other line byte for
 /// byte. An error of `keep` leaves the file as it is. Gives the lines that went.
-#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
 pub(crate) fn take_lines(project: &Project, ids: &[String], keep: impl FnOnce(&[String]) -> Result<(), String>) -> Result<Vec<String>, String> {
     let taken = rewrite(project, |old| {
         let (mut stay, mut taken) = (String::new(), Vec::new());

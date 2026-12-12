@@ -6723,7 +6723,7 @@ fn task_facts_size(kept: &std::collections::HashMap<(PathBuf, String), KeptFacts
         bytes += facts_bytes(&known.facts);
     }
     let evidence: usize = kept.values().map(|known| known.facts.evidence.len()).sum();
-    crate::core::KeptSize { name: "task_facts", entries: kept.len(), bytes, note: format!("{evidence} evidence commands; never drops an entry") }
+    crate::core::KeptSize { name: "task_facts", entries: kept.len(), bytes, note: format!("{evidence} evidence commands; drops the entry of a task that archive_old moved") }
 }
 
 /// A task whose files changed this short time ago is live: its files are compared at each read.
@@ -9674,10 +9674,13 @@ pub(crate) fn files_with(dir: &Path, extension: &str) -> Vec<(String, PathBuf, F
 /// planned entries made first keeps the creation times of the moved state files.
 /// The creation times of the state files come from the look of the task read (ticket
 /// the-task-list-reads-only-the-task-files); no value is kept across reads.
+/// The state files that moved into the archive count through the note `work/archive-setup.txt`
+/// (`archive::keep_setup_time`, ticket dispatch-finds-the-tasks-that-are-old).
 fn setup_time(project: &Project, look: &TaskLook) -> Option<u64> {
     let folder = fs::metadata(&project.reports).and_then(|meta| meta.created()).ok().and_then(epoch_millis)?;
     let states = look.files_with(&project.reports, "state").into_iter().filter_map(|(_, path, _)| look.seen(&path)?.created.and_then(epoch_millis));
-    states.chain([folder]).min()
+    let archived = look.text(&crate::core::archive::setup_note(project)).and_then(|text| crate::core::archive::setup_note_of(&text));
+    states.chain([folder]).chain(archived).min()
 }
 
 /// The Bash commands of the runs of one task, for the commands row of its card when the user opens
@@ -9706,6 +9709,133 @@ pub fn task_opened(cwd: String, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// One move of `archive_old` that failed: the id of the ticket or the name of the task, and the error.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct ArchiveFailure {
+    name: String,
+    error: String,
+}
+
+/// The reply of the `archive_old` command.
+#[derive(Serialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveOld {
+    /// The units that moved, in the order of the moves: the id of a ticket, or the name of a task
+    /// without a ticket.
+    moved: Vec<String>,
+    /// The files and folders that moved (a folder that moved in one step counts once).
+    paths: usize,
+    /// The ticket lines that left the live file.
+    lines: usize,
+    /// How many units stayed, by the reason.
+    stayed: crate::core::archive::Stayed,
+    /// The moves that failed. Such a unit stays live, and the next call tries it again.
+    failed: Vec<ArchiveFailure>,
+}
+
+/// Moves each finished task of the project of a folder that is old enough into the archive, with
+/// its ticket (ticket dispatch-finds-the-tasks-that-are-old; `docs/archive.md`). No button and no
+/// timer calls it yet.
+pub fn archive_old(cwd: String) -> Result<ArchiveOld, String> {
+    let project = Project::find(&cwd)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+    archive_old_at(&project, now, crate::core::archive::OLD_AGE_MS)
+}
+
+/// `archive_old` with the time now and the age, in milliseconds. It holds the lock of the task
+/// reads from the read to the last move, so no task read sees a half move.
+fn archive_old_at(project: &Project, now: u64, age: u64) -> Result<ArchiveOld, String> {
+    use crate::core::archive;
+    let lock = read_lock(&project.root);
+    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let list = read_tasks_twice(project)?;
+    let mut tickets = list.tickets;
+    let mut tasks = archive_facts(project, &list.tasks, &tickets, now, age);
+    let mut reply = ArchiveOld::default();
+    let mut gone: Vec<String> = Vec::new();
+    // The units whose move failed: the choice runs again without them, so that their family and
+    // the tickets that they come after stay too.
+    let mut kept: std::collections::HashSet<String> = std::collections::HashSet::new();
+    loop {
+        let choice = archive::choose(&tickets, &tasks, now, age, &kept);
+        reply.stayed = choice.stayed;
+        // The setup time of the project must not change when its oldest state files leave.
+        archive::keep_setup_time(project, choice.units.iter().map(|unit| unit.task.as_str()))?;
+        let mut failed = false;
+        for unit in choice.units {
+            match archive::move_in(project, &unit.name) {
+                Ok(moved) => {
+                    reply.paths += moved.paths;
+                    reply.lines += moved.lines;
+                    tickets.retain(|ticket| !(unit.ticket && ticket.id == unit.name));
+                    tasks.retain(|task| task.name != unit.task);
+                    gone.push(unit.task);
+                    reply.moved.push(unit.name);
+                }
+                Err(error) => {
+                    reply.failed.push(ArchiveFailure { name: unit.name.clone(), error });
+                    kept.insert(unit.name);
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if !failed {
+            break;
+        }
+    }
+    if !gone.is_empty() {
+        // The kept transcript facts of the moved tasks go; one new look drops the kept results of
+        // the files that left the listed folders (`TaskLook::new`).
+        if let Some(facts) = TASK_FACTS.get() {
+            let mut facts = facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for task in gone {
+                facts.remove(&(project.root.clone(), task));
+            }
+        }
+        let _ = TaskLook::new(project);
+    }
+    Ok(reply)
+}
+
+/// The task waits (ticket dispatch-finds-the-tasks-that-are-old): its report (after the report
+/// check) asks for a decision, a permission or the merge of other tasks, unless the task was
+/// stopped; its branch waits for Merge, also after a stop; or its checks are open. `task_finished`
+/// lets such a task pass when its ticket is closed.
+fn task_waits(task: &TaskInfo) -> bool {
+    let asks = task.state != "stopped" && task.header.as_ref().is_some_and(|header| matches!(header.needs.as_str(), "decision" | "permission" | "merge") || matches!(header.state.as_str(), "needs-decision" | "waiting"));
+    let unmerged = task.branch.as_ref().is_some_and(|branch| branch.exists && branch.merge.is_empty());
+    asks || unmerged || task.checks_open
+}
+
+/// The facts of the tasks of a task read for the choice of the old tasks (`archive::choose`). The
+/// files are asked only of a task that the other tests let pass: it is finished, it waits for
+/// nothing, and no ticket of it has a last line younger than `age`. A closed ticket whose task is
+/// not in the list can still have files (a brief alone makes no task): their times count too.
+fn archive_facts(project: &Project, tasks: &[TaskInfo], tickets: &[crate::core::tickets::Ticket], now: u64, age: u64) -> Vec<crate::core::archive::TaskAge> {
+    use crate::core::archive::{newest_change, TaskAge};
+    use crate::core::tickets::{CANCELED, DONE};
+    let closed: std::collections::HashSet<&str> = tickets.iter().filter(|ticket| ticket.status == DONE || ticket.status == CANCELED).map(|ticket| ticket.task_name()).collect();
+    let young: std::collections::HashSet<&str> = tickets.iter().filter(|ticket| now.saturating_sub(ticket.updated) < age).map(|ticket| ticket.task_name()).collect();
+    let mut facts: Vec<TaskAge> = tasks
+        .iter()
+        .map(|task| {
+            let finished = task_finished(task, closed.contains(task.name.as_str()));
+            let waits = task_waits(task);
+            let newest = if finished && !waits && !young.contains(task.name.as_str()) { newest_change(project, &task.name) } else { u64::MAX };
+            TaskAge { name: task.name.clone(), finished, waits, newest }
+        })
+        .collect();
+    let listed: std::collections::HashSet<&str> = tasks.iter().map(|task| task.name.as_str()).collect();
+    for name in closed.iter().filter(|name| !listed.contains(*name) && !young.contains(*name)) {
+        match newest_change(project, name) {
+            0 => {}
+            newest => facts.push(TaskAge { name: name.to_string(), finished: true, waits: false, newest }),
+        }
+    }
+    facts
+}
+
 /// The tasks of the project of a folder: every ticket with a state file, a plan or a report.
 /// The briefs and the options files are not tasks.
 pub fn task_list(cwd: String) -> Result<TaskList, String> {
@@ -9715,17 +9845,23 @@ pub fn task_list(cwd: String) -> Result<TaskList, String> {
     // ran while the other one took a report from a branch gave the old copy and met its git lock.
     let lock = read_lock(&project.root);
     let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    read_tasks_twice(&project)
+}
+
+/// The task read of `task_list` and of `archive_old`. The caller holds `read_lock`, which is not
+/// re-entrant.
+fn read_tasks_twice(project: &Project) -> Result<TaskList, String> {
     // The files are read before the branch step. When that step switched the checkout back or took
     // a newer report from a task branch, the files of this read are old: the same read reads them
     // again, so no window shows an old question for one poll (ticket stale-report-loop). Two reads
     // at most.
-    let (list, moved) = read_tasks(&project)?;
+    let (list, moved) = read_tasks(project)?;
     if !moved {
         return Ok(list);
     }
     // The second read finds nothing to repair: the notes of the first read stay.
     let repairs = list.repairs;
-    read_tasks(&project).map(|(mut list, _)| {
+    read_tasks(project).map(|(mut list, _)| {
         list.repairs.splice(0..0, repairs);
         list
     })
@@ -16358,6 +16494,391 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(project.reports.join("archive").join("local").join("t-1").join("checks").join("t-1").join("1.log").is_file());
         assert!(!tree.contains(".dispatch/archive/local/"), "a local file is on the branch: {tree}");
         assert!(!tree.lines().any(|line| line == ".dispatch/t-1.md" || line == ".dispatch/plans/t-1.md"), "{tree}");
+        clean(&project);
+    }
+
+    // The tests of `archive_old` (ticket dispatch-finds-the-tasks-that-are-old).
+    const ARCHIVE_DAY: u64 = 24 * 3600 * 1000;
+    const ARCHIVE_AGE: u64 = crate::core::archive::OLD_AGE_MS;
+    /// The ends of a ticket of these tests, as the resolution and the note of its close line: done
+    /// after its task, done by the user, canceled after a stop, canceled by the user.
+    const ARCHIVE_DONE: Option<(&str, &str)> = Some(("done", ""));
+    const ARCHIVE_BY_HAND: Option<(&str, &str)> = Some(("done", "done by hand"));
+    const ARCHIVE_STOPPED: Option<(&str, &str)> = Some(("canceled", "stopped"));
+    const ARCHIVE_CANCELED: Option<(&str, &str)> = Some(("canceled", ""));
+
+    /// The lines of a ticket: opened In progress one second before `at`, and closed at `at` with an
+    /// end. `extra` adds fields to the open line.
+    fn archive_ticket(id: &str, at: u64, end: Option<(&str, &str)>, extra: &str) -> String {
+        let mut text = format!("{{\"op\":\"open\",\"id\":\"{id}\",\"ts\":{},\"title\":\"Ticket {id}\",\"type\":\"feature\",\"summary\":\"\",\"tags\":[],\"status\":\"in_progress\"{extra}}}\n", at - 1000);
+        if let Some((resolution, note)) = end {
+            text.push_str(&format!("{{\"op\":\"close\",\"ref\":\"{id}\",\"ts\":{at},\"resolution\":\"{resolution}\",\"note\":\"{note}\"}}\n"));
+        }
+        text
+    }
+
+    /// The files of a task: its state file, its plan and, with a header, its report.
+    fn archive_task(project: &Project, name: &str, state: &str, header: Option<(&str, &str)>) {
+        write_file(&project.reports.join(format!("{name}.state")), &format!("{state}\n")).unwrap();
+        write_file(&project.plans().join(format!("{name}.md")), &format!("# {name}: a plan\n")).unwrap();
+        if let Some((state, needs)) = header {
+            write_file(&project.reports.join(format!("{name}.md")), &format!("state: {state}\nneeds: {needs}\nfiles: none\nplan: p\n\nDid the work.\n")).unwrap();
+        }
+    }
+
+    /// The live paths of the tasks below `.dispatch`, with `/`.
+    fn archive_rels(project: &Project, tasks: &[&str]) -> Vec<String> {
+        tasks.iter().flat_map(|task| crate::core::archive::task_paths(project, task)).map(|path| path.rel).collect()
+    }
+
+    /// Gives each live file of the tasks the modified time `at`.
+    fn archive_age(project: &Project, at: u64, tasks: &[&str]) {
+        for rel in archive_rels(project, tasks) {
+            set_file_millis(&project.reports.join(rel), at);
+        }
+    }
+
+    /// The files below `.dispatch` with their bytes, by their path with `/`. Without `all`, the
+    /// archive, the tickets file and the setup note are left out: only those can change in a call.
+    fn archive_tree(project: &Project, all: bool) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    out.insert(path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk(&project.reports, &project.reports, &mut out);
+        if !all {
+            out.retain(|rel, _| !rel.starts_with("archive/") && rel != "tickets.jsonl" && rel != "work/archive-setup.txt");
+        }
+        out
+    }
+
+    /// The names of the task folders below `archive/tasks`, and the ids of the tickets of the month
+    /// files, both sorted.
+    fn archive_holds(project: &Project) -> (Vec<String>, Vec<String>) {
+        let archive = project.reports.join("archive");
+        let names = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+        let mut tasks: Vec<String> = names(archive.join("tasks")).iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let mut tickets: Vec<String> = names(archive.join("tickets")).iter().flat_map(|path| crate::core::archive::month_tickets(path)).map(|ticket| ticket.id).collect();
+        tasks.sort();
+        tickets.sort();
+        (tasks, tickets)
+    }
+
+    /// The ids of the live tickets, in the order of the file.
+    fn archive_live_ids(project: &Project) -> Vec<String> {
+        crate::core::tickets::read(project).into_iter().map(|ticket| ticket.id).collect()
+    }
+
+    /// Ticket dispatch-finds-the-tasks-that-are-old: in a project with open tasks, tasks that wait
+    /// and young finished tasks, one call moves only the old finished ones, with a closed ticket
+    /// without a task (user decision 1) and a task without a ticket. Each file, each ticket line and
+    /// each card of the others stays as it was, a ticket of a topic group with an open ticket moves
+    /// and the groups file stays (user decision 2), and a second call moves nothing.
+    #[test]
+    fn archive_old_moves_only_the_old_finished_tasks() {
+        use crate::core::archive::Stayed;
+        let project = git_scratch("archive-old-mixed");
+        let root = project.root.clone();
+        let cwd = root.to_string_lossy().into_owned();
+        write_file(&root.join("README.md"), "the project\n").unwrap();
+        run_git(&root, &["add", "README.md"]).unwrap();
+        run_git(&root, &["commit", "-q", "-m", "the project"]).unwrap();
+        // With task branches on, the ticket of a done task with a branch stays In progress.
+        set_branches(&project, true);
+        let now = now_millis();
+        let (old, young, minute) = (now - 15 * ARCHIVE_DAY, now - 13 * ARCHIVE_DAY, now - ARCHIVE_AGE + 60_000);
+        let tickets = [
+            archive_ticket("t-open", old, None, ""),
+            archive_ticket("t-old-1", old, ARCHIVE_DONE, ""),
+            archive_ticket("t-ask", old, None, ""),
+            archive_ticket("t-wait", old, None, ""),
+            archive_ticket("t-merge", old, None, ""),
+            archive_ticket("t-old-2", old, ARCHIVE_DONE, ""),
+            archive_ticket("t-merge-closed", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("t-stopped", old, ARCHIVE_STOPPED, ""),
+            archive_ticket("t-closed-ask", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("t-young", young, ARCHIVE_DONE, ""),
+            archive_ticket("t-minute", minute, ARCHIVE_DONE, ""),
+            archive_ticket("t-young-file", old, ARCHIVE_DONE, ""),
+            archive_ticket("t-young-line", young, ARCHIVE_DONE, ""),
+            archive_ticket("t-old-3", old, ARCHIVE_STOPPED, ""),
+            archive_ticket("t-bare", old, ARCHIVE_CANCELED, ""),
+        ]
+        .concat();
+        write_file(&project.tickets_file(), &tickets).unwrap();
+        // An open task, a question, a wait for the merge of other tasks.
+        archive_task(&project, "t-open", "working", None);
+        archive_task(&project, "t-ask", "working", Some(("needs-decision", "decision")));
+        archive_task(&project, "t-wait", "working", Some(("waiting", "merge")));
+        // A question of a task whose ticket the user closed.
+        archive_task(&project, "t-closed-ask", "working", Some(("needs-decision", "decision")));
+        // Done tasks: two whose branch waits for Merge, the young ones, the old ones, one without a ticket.
+        for name in ["t-merge", "t-merge-closed", "t-young", "t-minute", "t-young-file", "t-young-line", "t-old-1", "t-old-2", "loose-old"] {
+            archive_task(&project, name, "working", Some(("done", "nothing")));
+        }
+        // Stopped tasks: one whose branch was never merged, one without a branch.
+        archive_task(&project, "t-stopped", "stopped", None);
+        archive_task(&project, "t-old-3", "stopped", None);
+        // The three branches hold a commit that the base lacks.
+        let base = current_branch(&project).unwrap();
+        run_git(&root, &["branch", "task/t-merge"]).unwrap();
+        branch_commit(&project, "task/t-merge", &[("work.txt", "the work\n")]);
+        for name in ["t-merge", "t-merge-closed", "t-stopped"] {
+            if name != "t-merge" {
+                run_git(&root, &["branch", &format!("task/{name}"), "task/t-merge"]).unwrap();
+            }
+            write_file(&project.branch_file(name), &format!("branch: task/{name}\nbase: {base}\n")).unwrap();
+        }
+        // A topic group with an old ticket and an open one.
+        let groups = "{\"groups\":[{\"id\":\"g-1\",\"title\":\"Topic\",\"color\":0,\"collapsed\":true,\"tickets\":[\"t-old-1\",\"t-open\"],\"auto\":true}]}\n";
+        write_file(&project.reports.join("plan-groups.json"), groups).unwrap();
+
+        // The first read writes the logs and moves no ticket; then the files get their ages.
+        let first = task_list(cwd.clone()).unwrap();
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), tickets, "the task read moved a ticket");
+        for name in ["t-merge", "t-merge-closed", "t-stopped"] {
+            let branch = first.tasks.iter().find(|task| task.name == name).and_then(|task| task.branch.as_ref());
+            assert!(branch.is_some_and(|branch| branch.exists && branch.merge.is_empty()), "{name}: {branch:?}");
+        }
+        archive_age(&project, old, &["t-open", "t-ask", "t-wait", "t-closed-ask", "t-merge", "t-merge-closed", "t-stopped", "t-young-line", "t-old-1", "t-old-2", "t-old-3", "loose-old"]);
+        archive_age(&project, young, &["t-young", "t-young-file"]);
+        archive_age(&project, minute, &["t-minute"]);
+        let moved_tasks = ["t-old-1", "t-old-2", "t-old-3", "loose-old"];
+        let moved_tickets = ["t-old-1", "t-old-2", "t-old-3", "t-bare"];
+        let moved_rels = archive_rels(&project, &moved_tasks);
+        let before_list = task_list(cwd.clone()).unwrap();
+        let before = archive_tree(&project, false);
+
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(reply.moved, ["t-old-1", "t-old-2", "t-old-3", "t-bare", "loose-old"]);
+        assert_eq!(reply.failed, []);
+        assert_eq!((reply.paths, reply.lines), (moved_rels.len(), 8));
+        let stayed = Stayed { open: 4, waits: 3, young: 4, linked: 0 };
+        assert_eq!(reply.stayed, stayed);
+        // Only the old finished ones are below the archive.
+        let (tasks, ids) = archive_holds(&project);
+        assert_eq!(tasks, ["loose-old", "t-old-1", "t-old-2", "t-old-3"]);
+        assert_eq!(ids, ["t-bare", "t-old-1", "t-old-2", "t-old-3"]);
+        for rel in &moved_rels {
+            let task = moved_tasks.iter().find(|task| rel.contains(&format!("{task}."))).unwrap();
+            assert!(crate::core::archive::task_dir(&project, task).join(rel).is_file(), "{rel} is not in the archive");
+        }
+        // Each file of the others is where it was, byte for byte; the groups file too.
+        let after = archive_tree(&project, false);
+        let expected: std::collections::BTreeMap<String, Vec<u8>> = before.into_iter().filter(|(rel, _)| !moved_rels.contains(rel)).collect();
+        assert_eq!(after.keys().collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>());
+        for (rel, bytes) in &expected {
+            assert!(after[rel] == *bytes, "{rel} changed");
+        }
+        assert_eq!(fs::read_to_string(project.reports.join("plan-groups.json")).unwrap(), groups);
+        // Each ticket line of the others too.
+        let live_lines: String = tickets.lines().filter(|line| !moved_tickets.iter().any(|id| line.contains(&format!("\"{id}\"")))).map(|line| format!("{line}\n")).collect();
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), live_lines);
+        // The cards and the tickets of the live tasks are the same, field for field.
+        let after_list = task_list(cwd.clone()).unwrap();
+        let cards = |list: &TaskList| list.tasks.iter().filter(|task| !moved_tasks.contains(&task.name.as_str())).map(|task| serde_json::to_string(task).unwrap()).collect::<Vec<_>>();
+        assert_eq!(after_list.tasks.len() + moved_tasks.len(), before_list.tasks.len());
+        assert_eq!(cards(&after_list), cards(&before_list));
+        let live_tickets: Vec<crate::core::tickets::Ticket> = before_list.tickets.iter().filter(|ticket| !moved_tickets.contains(&ticket.id.as_str())).cloned().collect();
+        assert_eq!(after_list.tickets, live_tickets);
+        assert_eq!(after_list.setup, before_list.setup);
+
+        // A second call moves nothing.
+        let whole = archive_tree(&project, true);
+        let second = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(second, ArchiveOld { stayed, ..ArchiveOld::default() });
+        assert!(archive_tree(&project, true) == whole, "the second call changed a file");
+        clean(&project);
+    }
+
+    /// Ticket dispatch-finds-the-tasks-that-are-old: a parent and its two parts move in one call, the
+    /// parts first; with one part young or open none of the three moves. A ticket stays while an
+    /// open or a young ticket comes after it, and two old tickets with an arrow move in one call.
+    #[test]
+    fn archive_old_keeps_a_family_and_the_arrows_whole() {
+        use crate::core::archive::Stayed;
+        let project = scratch("archive-old-links");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let (old, young) = (now - 15 * ARCHIVE_DAY, now - 13 * ARCHIVE_DAY);
+        let part = |parent: &str, at: u32| format!(",\"parent\":\"{parent}\",\"part\":{at}");
+        let after = |id: &str| format!(",\"after\":[\"{id}\"]");
+        let tickets = [
+            archive_ticket("p", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("p-1", old, ARCHIVE_BY_HAND, &part("p", 1)),
+            archive_ticket("p-2", old, ARCHIVE_BY_HAND, &part("p", 2)),
+            archive_ticket("q", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("q-1", old, ARCHIVE_BY_HAND, &part("q", 1)),
+            archive_ticket("q-2", young, ARCHIVE_BY_HAND, &part("q", 2)),
+            archive_ticket("r", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("r-1", old, ARCHIVE_BY_HAND, &part("r", 1)),
+            archive_ticket("r-2", old, None, &part("r", 2)),
+            archive_ticket("a-held", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("a-open", old, None, &after("a-held")),
+            archive_ticket("c-held", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("c-young", young, ARCHIVE_BY_HAND, &after("c-held")),
+            archive_ticket("f", old, ARCHIVE_BY_HAND, ""),
+            archive_ticket("e", old, ARCHIVE_BY_HAND, &after("f")),
+        ]
+        .concat();
+        write_file(&project.tickets_file(), &tickets).unwrap();
+        // Some of them have a task with files.
+        let with_task = ["p", "p-1", "q-1", "r-1", "a-held", "e"];
+        for name in with_task {
+            archive_task(&project, name, "working", Some(("done", "nothing")));
+        }
+        task_list(cwd).unwrap();
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), tickets, "the task read moved a ticket");
+        archive_age(&project, old, &with_task);
+
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(reply.moved, ["p-1", "p-2", "p", "e", "f"]);
+        assert_eq!(reply.failed, []);
+        assert_eq!(reply.stayed, Stayed { open: 2, waits: 0, young: 2, linked: 6 });
+        let (tasks, ids) = archive_holds(&project);
+        assert_eq!(tasks, ["e", "p", "p-1"]);
+        assert_eq!(ids, ["e", "f", "p", "p-1", "p-2"]);
+        // The families of `q` and `r` and the tickets with an arrow from a live ticket stay, with
+        // their files and their arrows.
+        let live = crate::core::tickets::read(&project);
+        assert_eq!(live.iter().map(|ticket| ticket.id.as_str()).collect::<Vec<_>>(), ["q", "q-1", "q-2", "r", "r-1", "r-2", "a-held", "a-open", "c-held", "c-young"]);
+        let after_of = |id: &str| live.iter().find(|ticket| ticket.id == id).unwrap().after.clone();
+        assert_eq!((after_of("a-open"), after_of("c-young")), (vec!["a-held".to_string()], vec!["c-held".to_string()]));
+        for name in ["q-1", "r-1", "a-held"] {
+            assert!(project.reports.join(format!("{name}.state")).is_file(), "{name}");
+        }
+        clean(&project);
+    }
+
+    /// Ticket dispatch-finds-the-tasks-that-are-old: after the call the kept transcript facts and
+    /// the kept task files hold no entry of a moved task; the entries of a live task stay.
+    #[test]
+    fn archive_old_drops_the_kept_facts_of_a_moved_task() {
+        let project = scratch("archive-old-memory");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let now = now_millis();
+        let old = now - 15 * ARCHIVE_DAY;
+        write_file(&project.tickets_file(), &[archive_ticket("t-old", old, ARCHIVE_DONE, ""), archive_ticket("t-live", old, None, "")].concat()).unwrap();
+        archive_task(&project, "t-old", "working", Some(("done", "nothing")));
+        archive_task(&project, "t-live", "working", None);
+        // The kept transcript facts of both tasks, from a scratch folder of chat files: the real
+        // folder of the chats can be missing.
+        for (name, session) in [("t-old", "88888888-0000-0000-0000-000000000020"), ("t-live", "88888888-0000-0000-0000-000000000021")] {
+            write_file(&projects.join("D--project").join(format!("{session}.jsonl")), &format!("{}\n", facts_reply("msg_1", "claude-opus-5-5", 5))).unwrap();
+            write_file(&project.session_file(name), &format!("work {session}\n")).unwrap();
+            task_transcripts(&project, &projects, name, &TaskStamp::default(), "", now);
+        }
+        task_list(cwd).unwrap();
+        archive_age(&project, old, &["t-old", "t-live"]);
+        let keys = |task: &str| archive_rels(&project, &[task]).iter().map(|rel| look_key(&project.reports.join(rel))).collect::<Vec<_>>();
+        let (old_keys, live_keys) = (keys("t-old"), keys("t-live"));
+        let has_facts = |task: &str| TASK_FACTS.get().is_some_and(|kept| kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&(project.root.clone(), task.to_string())));
+        let kept_count = |keys: &[String]| kept_files().get(&project.root).map_or(0, |files| keys.iter().filter(|key| files.contains_key(*key)).count());
+        assert!(has_facts("t-old") && has_facts("t-live"));
+        assert!(kept_count(&old_keys) > 0 && kept_count(&live_keys) > 0, "{} {}", kept_count(&old_keys), kept_count(&live_keys));
+        let live_before = kept_count(&live_keys);
+
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((reply.moved, reply.failed), (vec!["t-old".to_string()], vec![]));
+        assert!(!has_facts("t-old"), "the kept transcript facts of the moved task stay");
+        assert!(has_facts("t-live"));
+        assert_eq!(kept_count(&old_keys), 0, "the kept task files of the moved task stay");
+        assert_eq!(kept_count(&live_keys), live_before);
+        clean(&project);
+    }
+
+    /// Ticket dispatch-finds-the-tasks-that-are-old: in a project whose oldest state file is older
+    /// than its task folder, the task list gives the same setup time before and after the call.
+    #[test]
+    fn archive_old_keeps_the_setup_time_of_the_project() {
+        let project = scratch("archive-old-setup");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let old = now - 15 * ARCHIVE_DAY;
+        // The state file is made before the task folder; a rename keeps its creation time.
+        let early = project.root.join("early.state");
+        write_file(&early, "working\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::create_dir_all(&project.reports).unwrap();
+        let state = project.reports.join("t-old.state");
+        fs::rename(&early, &state).unwrap();
+        write_file(&project.plans().join("t-old.md"), "# t-old: a plan\n").unwrap();
+        write_file(&project.reports.join("t-old.md"), "state: done\nneeds: nothing\nfiles: none\nplan: p\n\nDid the work.\n").unwrap();
+        archive_task(&project, "t-live", "working", None);
+        write_file(&project.tickets_file(), &[archive_ticket("t-old", old, ARCHIVE_DONE, ""), archive_ticket("t-live", old, None, "")].concat()).unwrap();
+        let created = |path: &Path| fs::metadata(path).and_then(|meta| meta.created()).ok().and_then(epoch_millis);
+        let times = created(&state).zip(created(&project.reports));
+        let before = task_list(cwd.clone()).unwrap().setup;
+        // Where the file system gives no creation time, the list has no setup time at all.
+        if let Some((state, folder)) = times {
+            assert!(state < folder, "the state file is not older than the task folder: {state} {folder}");
+            assert_eq!(before, Some(state));
+        }
+        archive_age(&project, old, &["t-old"]);
+
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(reply.moved, ["t-old"]);
+        assert!(!state.exists());
+        assert_eq!(task_list(cwd).unwrap().setup, before);
+        if let Some((state, _)) = times {
+            let note = fs::read_to_string(crate::core::archive::setup_note(&project)).unwrap();
+            assert_eq!(crate::core::archive::setup_note_of(&note), Some(state));
+        }
+        clean(&project);
+    }
+
+    /// Ticket dispatch-finds-the-tasks-that-are-old: with a file in the place of the archive folder
+    /// of one task, the reply names that task with its error; its ticket and a ticket that it comes
+    /// after stay live, and the other old tasks move. Without the file the next call moves both.
+    #[test]
+    fn archive_old_names_a_failed_move_and_moves_the_rest() {
+        use crate::core::archive::Stayed;
+        let project = scratch("archive-old-failed");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let now = now_millis();
+        let old = now - 15 * ARCHIVE_DAY;
+        let tickets = [archive_ticket("t-held", old, ARCHIVE_BY_HAND, ""), archive_ticket("t-fail", old, ARCHIVE_DONE, ",\"after\":[\"t-held\"]"), archive_ticket("t-ok", old, ARCHIVE_DONE, "")].concat();
+        write_file(&project.tickets_file(), &tickets).unwrap();
+        let with_task = ["t-fail", "t-ok", "loose-ok"];
+        for name in with_task {
+            archive_task(&project, name, "working", Some(("done", "nothing")));
+        }
+        task_list(cwd).unwrap();
+        archive_age(&project, old, &with_task);
+        let fail_rels = archive_rels(&project, &["t-fail"]);
+        let blocker = crate::core::archive::task_dir(&project, "t-fail");
+        write_file(&blocker, "in the way\n").unwrap();
+
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(reply.moved, ["t-ok", "loose-ok"]);
+        assert_eq!(reply.failed.iter().map(|failure| failure.name.as_str()).collect::<Vec<_>>(), ["t-fail"]);
+        assert!(!reply.failed[0].error.is_empty());
+        println!("the error of the failed move: {}", reply.failed[0].error);
+        assert_eq!(reply.stayed, Stayed { linked: 1, ..Stayed::default() });
+        // The failed ticket and the ticket that it comes after are live, with the arrow and the files.
+        let live = crate::core::tickets::read(&project);
+        assert_eq!(live.iter().map(|ticket| ticket.id.as_str()).collect::<Vec<_>>(), ["t-held", "t-fail"]);
+        assert_eq!(live[1].after, ["t-held"]);
+        for rel in &fail_rels {
+            assert!(project.reports.join(rel).is_file(), "{rel} left the live folder");
+        }
+        assert!(blocker.is_file());
+
+        // The same call fails the same way; without the file it moves the two.
+        let again = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((again.moved.len(), again.failed.len(), again.stayed.linked), (0, 1, 1));
+        fs::remove_file(&blocker).unwrap();
+        let last = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((last.moved, last.failed), (vec!["t-fail".to_string(), "t-held".to_string()], vec![]));
+        assert!(archive_live_ids(&project).is_empty());
         clean(&project);
     }
 

@@ -214,6 +214,7 @@ pub fn run(
         "task_list" => json(pipeline::task_list(a.req("cwd")?)?),
         "task_evidence" => json(pipeline::task_evidence(a.req("cwd")?, a.req("id")?)?),
         "task_opened" => json(pipeline::task_opened(a.req("cwd")?, a.req("id")?)?),
+        "archive_old" => json(pipeline::archive_old(a.req("cwd")?)?),
         "ticket_add" => json(tickets::ticket_add_in(
             a.req("cwd")?,
             a.req("text")?,

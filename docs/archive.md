@@ -6,7 +6,7 @@ Written 2026-12-12 for ticket finished-tasks-move-to-an-archive.
 
 Each finished task stayed in the live task folder `.dispatch/` for ever, and Dispatch read the whole ticket file at each read. Now a finished old task can move with its files and its ticket lines into `.dispatch/archive/`, and back. Nothing is deleted: the move only changes the place of the files.
 
-The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. No button and no timer starts a move yet. The parts of the ticket add the choice of the tasks, the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
+The first piece (this ticket) builds the move and the way back in `src-tauri/src/core/archive.rs`. The call `archive_old` (ticket dispatch-finds-the-tasks-that-are-old) chooses the old finished tasks of a project and moves each one. No button and no timer starts that call yet. The other parts of the ticket add the save, the window, the two computers, the action runs, the worker rule, the waste, and the daily start.
 
 ## The layout
 
@@ -29,6 +29,37 @@ A task folder is always below `archive/tasks/`, never directly in `archive/`: a 
 - The ids of archived tickets and the names of archived tasks stay taken. No new ticket gets one.
 - Two computers: a move on one computer arrives on the other as the same move (part 4).
 - A worker finds a file of an old task at `.dispatch/archive/tasks/<task>/` plus the old path (part 6).
+
+## The choice of the old tasks
+
+The call `archive_old` takes a project folder. It holds the lock of the task reads, reads the tasks once as the task list does, chooses the units that can move, and moves each one with the move in. The choice is the function `choose` of `archive.rs`; the call and its reply are in `pipeline.rs`.
+
+A unit is a closed ticket with the files of its task, or a finished task that no ticket of the live file names. A closed ticket that never had a task is a unit too.
+
+A unit moves only when all of these are true:
+- No run: the rule `task_finished` says finished.
+- No wait: the task asks no question, waits for no merge of other tasks, has no branch that waits for Merge, and has no open checks. A stopped task with a branch that was never merged waits too.
+- A closed ticket: the ticket of the task, when it has one, is in Done or Canceled.
+- The age: the newest of the last ticket line and the task files is 14 days old or older. The time of a task file is the modified time of each path of the section "The files of a task", the path itself: the call does not look into a folder.
+
+The links between tickets come on top. The call repeats them until nothing changes:
+- A parent and its parts move together or not at all.
+- A ticket stays while a ticket of the live file that does not move in the same call comes after it. So no live ticket loses an arrow.
+- Tickets that name the same task move together or not at all: the files of that task belong to each of them.
+
+A topic group of the Plan view holds no ticket back. An archived ticket leaves the count of its group, and the call writes nothing into `plan-groups.json`.
+
+The order of the moves: a ticket before each ticket that it comes after (so a stop half way leaves no live ticket with an arrow to an archived one), the parts before their parent, and the tasks without a ticket last. A task without a ticket stays when a live ticket has the name of the task as its id.
+
+The reply of the call:
+- `moved`: the ids of the tickets and the names of the tasks without a ticket that moved, in the order of the moves.
+- `paths` and `lines`: the count of the files and folders, and of the ticket lines, that moved.
+- `stayed`: the count of what stayed, by the first reason that holds: `open` (the ticket is not closed or the task is not finished), `waits`, `young`, `linked` (one of the link rules). A task without a ticket counts in the same way, and as `linked` when a live ticket has its name as id.
+- `failed`: the name and the error of each move that failed. Such a unit is in no count of `stayed`. Its ticket stays live, the link rules hold the tickets that depend on it, and the other units move.
+
+A second call moves nothing. After the moves the call takes the kept transcript facts and the kept task files of each moved task out of the memory.
+
+The setup time of a project is the oldest creation time of the task folder and of the live state files. A state file that moves would make it later. So the call writes the oldest creation time of the state files that it moves into `work/archive-setup.txt` before the moves, as one number of milliseconds, and keeps an older number of that file. The task list reads the file with the state files. The folder `work` stays on this computer.
 
 ## The tickets file and its lock
 

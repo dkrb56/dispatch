@@ -8,12 +8,14 @@
 // A move never overwrites and never drops a file: a file at the target with other bytes goes aside
 // into `.replaced/<time>/` of the archive folder of the task first. A move in writes the month file
 // first, then moves the files, then takes the lines out of the live file, so a stop half way leaves
-// the ticket live and the same move runs again. No call of the app or of the host starts a move yet.
+// the ticket live and the same move runs again. The call `archive_old` of `pipeline.rs` (ticket
+// dispatch-finds-the-tasks-that-are-old) starts a move in for each unit that `choose` gives; no
+// button and no timer starts that call yet.
 
-// No call of the app or of the host starts a move yet (part 1 of the ticket adds it).
+// `move_back` and `month_tickets` have no caller outside the tests yet (later parts of the ticket).
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -356,6 +358,231 @@ pub(crate) fn taken_names(project: &Project) -> HashSet<String> {
     names
 }
 
+/// A finished task moves into the archive this long after its last change: 14 days (decision 1 of
+/// the plan of ticket finished-tasks-move-to-an-archive). Part 8 of that ticket takes the number
+/// from `options.json`.
+pub(crate) const OLD_AGE_MS: u64 = 14 * 24 * 3600 * 1000;
+
+/// What the choice of the old tasks knows of one task (ticket dispatch-finds-the-tasks-that-are-old).
+/// `archive_old` of `pipeline.rs` builds it from the task read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TaskAge {
+    pub(crate) name: String,
+    /// The rule `task_finished` of the task read: no run can be going on, and the task ended.
+    pub(crate) finished: bool,
+    /// The task waits: for an answer, a permission, the merge of other tasks, the Merge click or
+    /// its checks.
+    pub(crate) waits: bool,
+    /// The newest change time of its live files (`newest_change`), in milliseconds since the Unix
+    /// epoch. `u64::MAX` for a task that stays for another reason: nobody asks its files.
+    pub(crate) newest: u64,
+}
+
+/// The newest change time of the live paths of a task (`task_paths`), in milliseconds since the Unix
+/// epoch: the time of each path itself, with no walk into a folder. 0 without a path; a path whose
+/// time cannot be read counts as changed now.
+pub(crate) fn newest_change(project: &Project, task: &str) -> u64 {
+    let millis = |rel: &str| {
+        let modified = project.reports.join(rel).symlink_metadata().and_then(|meta| meta.modified()).ok()?;
+        modified.duration_since(std::time::UNIX_EPOCH).ok().map(|time| time.as_millis() as u64)
+    };
+    task_paths(project, task).iter().map(|path| millis(&path.rel).unwrap_or(u64::MAX)).max().unwrap_or(0)
+}
+
+/// One unit of a move in: `name` is what `move_in` gets, the id of a ticket or the name of a task
+/// without a ticket; `task` is the name of its task.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Unit {
+    pub(crate) name: String,
+    pub(crate) task: String,
+    /// The unit is a ticket of the live file.
+    pub(crate) ticket: bool,
+}
+
+/// How many units stay, by the first reason that keeps each: a ticket with its task counts once.
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stayed {
+    /// The ticket is not in Done or Canceled, or a run of the task can be going on.
+    pub(crate) open: usize,
+    /// The task waits for an answer, a permission, a merge or its checks.
+    pub(crate) waits: usize,
+    /// The last change is younger than the age.
+    pub(crate) young: usize,
+    /// The unit could move, but a ticket that stays holds it: a member of its family, a ticket
+    /// that comes after it, or a ticket with the same task or with the name of the task as its id.
+    pub(crate) linked: usize,
+}
+
+/// The result of `choose`: the units in the order of the moves, and what stays.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Choice {
+    pub(crate) units: Vec<Unit>,
+    pub(crate) stayed: Stayed,
+}
+
+/// The choice of the old tasks (ticket dispatch-finds-the-tasks-that-are-old), with no look at the
+/// disk. `tickets` are the tickets of the live file, `tasks` the facts of the tasks, `now` and `age`
+/// are in milliseconds, and `kept` holds the unit names that cannot move (a move of them failed):
+/// they count in no reason.
+///
+/// A unit is a ticket in Done or Canceled with the task that it names, or a finished task that no
+/// ticket names. It can move when its task, if it has one, is finished and waits for nothing, and
+/// the newest of the last ticket line and the task files is `age` old or older. A closed ticket
+/// without a task moves too (user decision 1), and no topic group keeps a ticket (user decision 2).
+///
+/// The links, repeated until nothing changes: a parent and its parts move only together, as the
+/// tickets of one task do; a ticket stays while a ticket that stays comes after it, so the fold of
+/// the live file drops no arrow. A task without a ticket stays when a ticket has its name as id:
+/// `move_in` would take that ticket.
+///
+/// The order: a ticket before each ticket that it comes after, a part before its parent, else the
+/// order of the file; the tasks without a ticket last.
+pub(crate) fn choose(tickets: &[Ticket], tasks: &[TaskAge], now: u64, age: u64, kept: &HashSet<String>) -> Choice {
+    let task_of: HashMap<&str, &TaskAge> = tasks.iter().map(|task| (task.name.as_str(), task)).collect();
+    let old = |newest: u64| now.saturating_sub(newest) >= age;
+    let mut stayed = Stayed::default();
+    // The own tests of each ticket.
+    let mut chosen: Vec<bool> = Vec::with_capacity(tickets.len());
+    for ticket in tickets {
+        let task = task_of.get(ticket.task_name());
+        let closed = ticket.status == tickets::DONE || ticket.status == tickets::CANCELED;
+        let moves = if kept.contains(&ticket.id) {
+            false
+        } else if !closed || task.is_some_and(|task| !task.finished) {
+            stayed.open += 1;
+            false
+        } else if task.is_some_and(|task| task.waits) {
+            stayed.waits += 1;
+            false
+        } else if !old(ticket.updated.max(task.map_or(0, |task| task.newest))) {
+            stayed.young += 1;
+            false
+        } else {
+            true
+        };
+        chosen.push(moves);
+    }
+    // The links: the groups that move only together, and the arrows.
+    let at_of: HashMap<&str, usize> = tickets.iter().enumerate().map(|(at, ticket)| (ticket.id.as_str(), at)).collect();
+    let mut families: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut of_task: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, ticket) in tickets.iter().enumerate() {
+        of_task.entry(ticket.task_name()).or_default().push(at);
+        if !ticket.parent.is_empty() {
+            let family = families.entry(ticket.parent.as_str()).or_default();
+            if family.is_empty() {
+                family.extend(at_of.get(ticket.parent.as_str()).copied());
+            }
+            family.push(at);
+        }
+    }
+    let groups: Vec<&Vec<usize>> = families.values().chain(of_task.values().filter(|group| group.len() > 1)).collect();
+    loop {
+        let mut changed = false;
+        for group in &groups {
+            if group.iter().all(|at| chosen[*at]) {
+                continue;
+            }
+            for at in group.iter().filter(|at| chosen[**at]).copied().collect::<Vec<_>>() {
+                chosen[at] = false;
+                stayed.linked += 1;
+                changed = true;
+            }
+        }
+        for other in 0..tickets.len() {
+            if chosen[other] {
+                continue;
+            }
+            for id in &tickets[other].after {
+                let Some(at) = at_of.get(id.as_str()).copied() else { continue };
+                if chosen[at] {
+                    chosen[at] = false;
+                    stayed.linked += 1;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // The order of the tickets: `next[x]` holds the tickets that move after `x`.
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); tickets.len()];
+    let mut waits: Vec<usize> = vec![0; tickets.len()];
+    for (at, ticket) in tickets.iter().enumerate().filter(|(at, _)| chosen[*at]) {
+        let parent = (!ticket.parent.is_empty()).then_some(ticket.parent.as_str());
+        for id in ticket.after.iter().map(String::as_str).chain(parent) {
+            let Some(later) = at_of.get(id).copied().filter(|later| chosen[*later] && *later != at) else { continue };
+            if !next[at].contains(&later) {
+                next[at].push(later);
+                waits[later] += 1;
+            }
+        }
+    }
+    let mut left: BTreeSet<usize> = (0..tickets.len()).filter(|at| chosen[*at]).collect();
+    let mut ready: BTreeSet<usize> = left.iter().copied().filter(|at| waits[*at] == 0).collect();
+    let mut units = Vec::new();
+    // A loop of arrows leaves no ticket ready: the first of the file goes then.
+    while let Some(at) = ready.pop_first().or_else(|| left.first().copied()) {
+        if !left.remove(&at) {
+            continue;
+        }
+        units.push(Unit { name: tickets[at].id.clone(), task: tickets[at].task_name().to_string(), ticket: true });
+        for later in &next[at] {
+            waits[*later] = waits[*later].saturating_sub(1);
+            if waits[*later] == 0 && left.contains(later) {
+                ready.insert(*later);
+            }
+        }
+    }
+    // The tasks without a ticket, last.
+    for task in tasks {
+        if of_task.contains_key(task.name.as_str()) || kept.contains(&task.name) {
+            continue;
+        }
+        if !task.finished {
+            stayed.open += 1;
+        } else if task.waits {
+            stayed.waits += 1;
+        } else if !old(task.newest) {
+            stayed.young += 1;
+        } else if at_of.contains_key(task.name.as_str()) {
+            stayed.linked += 1;
+        } else {
+            units.push(Unit { name: task.name.clone(), task: task.name.clone(), ticket: false });
+        }
+    }
+    Choice { units, stayed }
+}
+
+/// The note of the setup time: the oldest creation time of the state files that moved into the
+/// archive, in milliseconds since the Unix epoch. `setup_time` of the task read takes it, so the
+/// setup time of the project stays when its oldest state files leave the live folder. The folder
+/// `work` stays on this computer, and the look of the task read lists it.
+pub(crate) fn setup_note(project: &Project) -> PathBuf {
+    project.work_dir().join("archive-setup.txt")
+}
+
+/// The time of the text of the setup note; none for a text that is no number.
+pub(crate) fn setup_note_of(text: &str) -> Option<u64> {
+    text.trim_start_matches('\u{feff}').trim().parse().ok()
+}
+
+/// Before the state files of `tasks` move: writes the oldest of their creation times into the setup
+/// note, when it is older than the note. Nothing where the file system gives no creation time.
+pub(crate) fn keep_setup_time<'a>(project: &Project, tasks: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let created = |task: &str| {
+        let created = fs::metadata(project.reports.join(format!("{task}.state"))).and_then(|meta| meta.created()).ok()?;
+        created.duration_since(std::time::UNIX_EPOCH).ok().map(|time| time.as_millis() as u64)
+    };
+    let Some(oldest) = tasks.filter_map(created).min() else { return Ok(()) };
+    let path = setup_note(project);
+    if fs::read_to_string(&path).ok().and_then(|text| setup_note_of(&text)).is_some_and(|note| note <= oldest) {
+        return Ok(());
+    }
+    crate::core::pipeline::write_file(&path, &format!("{oldest}\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,5 +874,195 @@ mod tests {
         assert_eq!(month_of(0), "1970-01");
         let ticket = tickets::fold(&open_line("x", "2026-02-28T23:59:59.000Z", "new")).remove(0);
         assert_eq!(month_of(ticket.created), "2026-02");
+    }
+
+    // The choice of the old tasks (ticket dispatch-finds-the-tasks-that-are-old).
+    const DAY: u64 = 24 * 3600 * 1000;
+    /// The time of the choice in these tests, and its age.
+    const NOW: u64 = 100 * DAY;
+    const AGE: u64 = 14 * DAY;
+    /// A change that is exactly the age old, and one that is one minute younger.
+    const OLD: u64 = NOW - AGE;
+    const YOUNG: u64 = OLD + 60_000;
+
+    /// A ticket in Done whose last line has the time `updated`.
+    fn done(id: &str, updated: u64) -> Ticket {
+        let lines = [format!(r#"{{"op":"open","id":"{id}","ts":1,"title":"T","status":"in_progress"}}"#), format!(r#"{{"op":"close","ref":"{id}","ts":{updated},"resolution":"done"}}"#)];
+        tickets::fold(&lines.join("\n")).remove(0)
+    }
+
+    /// A ticket In progress, opened long ago.
+    fn open(id: &str) -> Ticket {
+        tickets::fold(&format!(r#"{{"op":"open","id":"{id}","ts":1,"title":"T","status":"in_progress"}}"#)).remove(0)
+    }
+
+    /// A finished task that waits for nothing, with the newest change of its files.
+    fn task(name: &str, newest: u64) -> TaskAge {
+        TaskAge { name: name.to_string(), finished: true, waits: false, newest }
+    }
+
+    fn pick(tickets: &[Ticket], tasks: &[TaskAge]) -> Choice {
+        choose(tickets, tasks, NOW, AGE, &HashSet::new())
+    }
+
+    fn unit_names(choice: &Choice) -> Vec<&str> {
+        choice.units.iter().map(|unit| unit.name.as_str()).collect()
+    }
+
+    /// The age, the closed ticket, the run and the wait; a ticket without a task (user decision 1)
+    /// and a task without a ticket move too, the task last.
+    #[test]
+    fn archive_the_choice_takes_only_the_old_finished_units() {
+        let tickets = [done("t-old", OLD), done("t-minute", YOUNG), done("t-line", OLD), done("t-files", YOUNG), open("t-open"), done("t-run", OLD), done("t-ask", OLD), done("t-bare", OLD)];
+        let tasks = [
+            task("loose-old", OLD),
+            task("t-old", OLD),
+            task("t-minute", YOUNG),
+            task("t-line", YOUNG),
+            task("t-files", 1),
+            task("t-open", 1),
+            TaskAge { finished: false, ..task("t-run", 1) },
+            TaskAge { waits: true, ..task("t-ask", 1) },
+            TaskAge { finished: false, ..task("loose-run", 1) },
+            TaskAge { waits: true, ..task("loose-ask", 1) },
+            task("loose-young", YOUNG),
+        ];
+        let choice = pick(&tickets, &tasks);
+        assert_eq!(unit_names(&choice), ["t-old", "t-bare", "loose-old"]);
+        assert_eq!(choice.units[0], Unit { name: "t-old".into(), task: "t-old".into(), ticket: true });
+        assert_eq!(choice.units[2], Unit { name: "loose-old".into(), task: "loose-old".into(), ticket: false });
+        assert_eq!(choice.stayed, Stayed { open: 3, waits: 2, young: 4, linked: 0 });
+        // One millisecond before the age a unit stays; a time that nobody asked is young.
+        assert!(choose(&tickets[..1], &tasks[1..2], NOW - 1, AGE, &HashSet::new()).units.is_empty());
+        assert!(pick(&[], &[task("loose", u64::MAX)]).units.is_empty());
+        // A ticket with another task name takes the facts of that task.
+        let named = Ticket { task: "other-name".into(), ..done("t-named", OLD) };
+        assert_eq!(pick(std::slice::from_ref(&named), &[task("other-name", YOUNG)]).stayed.young, 1);
+        assert_eq!(pick(&[named], &[task("other-name", OLD)]).units, [Unit { name: "t-named".into(), task: "other-name".into(), ticket: true }]);
+    }
+
+    /// A parent and its parts move together, the parts first, or not at all.
+    #[test]
+    fn archive_the_choice_moves_a_family_together_or_not_at_all() {
+        let part = |id: &str, updated: u64| Ticket { parent: "p".into(), ..done(id, updated) };
+        let family = |last: Ticket| [done("p", OLD), part("p-1", OLD), last];
+        assert_eq!(unit_names(&pick(&family(part("p-2", OLD)), &[])), ["p-1", "p-2", "p"]);
+        let young = pick(&family(part("p-2", YOUNG)), &[]);
+        assert_eq!((unit_names(&young), young.stayed), (vec![], Stayed { young: 1, linked: 2, ..Stayed::default() }));
+        let open_part = pick(&family(Ticket { parent: "p".into(), ..open("p-2") }), &[]);
+        assert_eq!((unit_names(&open_part), open_part.stayed), (vec![], Stayed { open: 1, linked: 2, ..Stayed::default() }));
+        // A parent that waits In progress for its parts keeps them.
+        let waiting = pick(&[open("p"), part("p-1", OLD), part("p-2", OLD)], &[]);
+        assert_eq!((unit_names(&waiting), waiting.stayed), (vec![], Stayed { open: 1, linked: 2, ..Stayed::default() }));
+        // The parts of a parent that is not in the live file are a family too.
+        assert_eq!(unit_names(&pick(&[part("p-1", OLD), part("p-2", OLD)], &[])), ["p-1", "p-2"]);
+        assert!(pick(&[part("p-1", OLD), part("p-2", YOUNG)], &[]).units.is_empty());
+        // Another old ticket of the file moves beside a family that stays.
+        assert_eq!(unit_names(&pick(&[done("p", OLD), part("p-1", YOUNG), done("alone", OLD)], &[])), ["alone"]);
+    }
+
+    /// A ticket stays while a ticket that stays comes after it; two tickets that move keep their
+    /// arrow, and the one that comes after moves first.
+    #[test]
+    fn archive_the_choice_drops_no_arrow_of_a_live_ticket() {
+        let after = |ticket: Ticket, ids: &[&str]| Ticket { after: ids.iter().map(|id| id.to_string()).collect(), ..ticket };
+        let held = pick(&[done("b", OLD), after(open("x"), &["b"])], &[]);
+        assert_eq!((unit_names(&held), held.stayed), (vec![], Stayed { open: 1, linked: 1, ..Stayed::default() }));
+        let by_young = pick(&[done("d", OLD), after(done("c", YOUNG), &["d"])], &[]);
+        assert_eq!((unit_names(&by_young), by_young.stayed), (vec![], Stayed { young: 1, linked: 1, ..Stayed::default() }));
+        assert_eq!(unit_names(&pick(&[done("f", OLD), after(done("e", OLD), &["f"])], &[])), ["e", "f"]);
+        // A chain: the open ticket keeps `g`, and `g` keeps `h`.
+        let chain = pick(&[done("h", OLD), after(done("g", OLD), &["h"]), after(open("x"), &["g"])], &[]);
+        assert_eq!((unit_names(&chain), chain.stayed), (vec![], Stayed { open: 1, linked: 2, ..Stayed::default() }));
+        // The order: `c` comes after `b`, `b` after `a`; a ticket without an arrow keeps its place.
+        let order = pick(&[done("a", OLD), done("b-free", OLD), after(done("b", OLD), &["a"]), after(done("c", OLD), &["b"])], &[]);
+        assert_eq!(unit_names(&order), ["b-free", "c", "b", "a"]);
+        // A loop of arrows moves in the order of the file.
+        assert_eq!(unit_names(&pick(&[after(done("a", OLD), &["b"]), after(done("b", OLD), &["a"])], &[])), ["a", "b"]);
+        // An arrow to a part: the part moves before its parent, and after the ticket that comes after it.
+        let part = Ticket { parent: "p".into(), ..done("p-1", OLD) };
+        assert_eq!(unit_names(&pick(&[done("p", OLD), part, after(done("z", OLD), &["p-1"])], &[])), ["z", "p-1", "p"]);
+    }
+
+    /// A task without a ticket stays when a ticket has its name as id, and the tickets of one task
+    /// move only together.
+    #[test]
+    fn archive_the_choice_takes_no_ticket_or_task_of_another_name() {
+        let other = |ticket: Ticket, task: &str| Ticket { task: task.to_string(), ..ticket };
+        let clash = pick(&[other(open("x"), "y")], &[task("x", OLD), task("y", OLD)]);
+        assert_eq!((unit_names(&clash), clash.stayed), (vec![], Stayed { open: 1, linked: 1, ..Stayed::default() }));
+        let shared = pick(&[other(done("a", OLD), "shared"), other(open("b"), "shared")], &[task("shared", OLD)]);
+        assert_eq!((unit_names(&shared), shared.stayed), (vec![], Stayed { open: 1, linked: 1, ..Stayed::default() }));
+        assert_eq!(unit_names(&pick(&[other(done("a", OLD), "shared"), other(done("b", OLD), "shared")], &[task("shared", OLD)])), ["a", "b"]);
+    }
+
+    /// A unit whose move failed counts as not movable and in no reason; the links hold for it.
+    #[test]
+    fn archive_the_choice_leaves_a_unit_whose_move_failed() {
+        let tickets = [done("b", OLD), Ticket { after: vec!["b".into()], ..done("a", OLD) }, done("c", OLD)];
+        let tasks = [task("loose", OLD)];
+        let kept = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<HashSet<String>>();
+        assert_eq!(unit_names(&pick(&tickets, &tasks)), ["a", "b", "c", "loose"]);
+        let failed = choose(&tickets, &tasks, NOW, AGE, &kept(&["a"]));
+        assert_eq!((unit_names(&failed), failed.stayed), (vec!["c", "loose"], Stayed { linked: 1, ..Stayed::default() }));
+        // The ticket `a` takes its arrow with it: `b` stays and loses nothing.
+        let later = choose(&tickets, &tasks, NOW, AGE, &kept(&["b", "loose"]));
+        assert_eq!((unit_names(&later), later.stayed), (vec!["a", "c"], Stayed::default()));
+    }
+
+    /// The newest change of a task: the largest time of its live paths, the path itself.
+    #[test]
+    fn archive_the_newest_change_is_the_time_of_the_paths_themselves() {
+        let (project, base) = scratch("newest");
+        let set = |path: &Path, millis: u64| fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis)).unwrap();
+        assert_eq!(newest_change(&project, "t-1"), 0);
+        let (state, report, plan) = (project.reports.join("t-1.state"), project.reports.join("t-1.md"), project.plans().join("t-1.md"));
+        for (path, millis) in [(&state, 5_000), (&report, 9_000), (&plan, 7_000)] {
+            write_file(path, "x\n").unwrap();
+            set(path, millis);
+        }
+        // The file of another task does not count.
+        write_file(&project.reports.join("t-1-other.md"), "x\n").unwrap();
+        assert_eq!(newest_change(&project, "t-1"), 9_000);
+        // A folder counts with its own time: no walk into it.
+        let inner = project.reports.join("proof").join("t-1").join("run.mjs");
+        write_file(&inner, "run\n").unwrap();
+        set(&inner, 9_000_000_000_000);
+        let folder = fs::metadata(project.reports.join("proof").join("t-1")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        assert_eq!(newest_change(&project, "t-1"), folder);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// The setup note keeps the oldest creation time of the state files that move.
+    #[test]
+    fn archive_the_setup_note_keeps_the_oldest_state_file() {
+        assert_eq!((setup_note_of("\u{feff}1234\n"), setup_note_of("soon"), setup_note_of("")), (Some(1234), None, None));
+        let (project, base) = scratch("setup-note");
+        let note = setup_note(&project);
+        assert_eq!(note, project.reports.join("work").join("archive-setup.txt"));
+        // No state file: no note.
+        keep_setup_time(&project, ["t-none"].into_iter()).unwrap();
+        assert!(!note.exists());
+        let state = project.reports.join("t-1.state");
+        write_file(&state, "working\n").unwrap();
+        // A file system without creation times writes no note.
+        let Some(created) = fs::metadata(&state).and_then(|meta| meta.created()).ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_millis() as u64) else {
+            keep_setup_time(&project, ["t-1"].into_iter()).unwrap();
+            assert!(!note.exists());
+            let _ = fs::remove_dir_all(base);
+            return;
+        };
+        keep_setup_time(&project, ["t-none", "t-1"].into_iter()).unwrap();
+        assert_eq!(setup_note_of(&fs::read_to_string(&note).unwrap()), Some(created));
+        // An older note stays; a younger or a broken one is replaced.
+        write_file(&note, &format!("{}\n", created - 1000)).unwrap();
+        keep_setup_time(&project, ["t-1"].into_iter()).unwrap();
+        assert_eq!(setup_note_of(&fs::read_to_string(&note).unwrap()), Some(created - 1000));
+        for text in [format!("{}\n", created + 1000), "soon\n".to_string()] {
+            write_file(&note, &text).unwrap();
+            keep_setup_time(&project, ["t-1"].into_iter()).unwrap();
+            assert_eq!(setup_note_of(&fs::read_to_string(&note).unwrap()), Some(created));
+        }
+        let _ = fs::remove_dir_all(base);
     }
 }
