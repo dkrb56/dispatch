@@ -359,6 +359,13 @@ fn tickets_rule() -> String {
 /// The line of the "Background workers" section for a project with "No triage" on (ticket
 /// no-triage-a-project-switch-no-triage-in). `reports` is the reports folder with `/`, `script` the
 /// command of the worker script.
+/// Ticket a-worker-finds-the-files-of-an-archived: the one line that names where the files of an
+/// archived task are. Every project has it, with an archive or not (user decision 2).
+fn archive_rule(reports: &str) -> String {
+    format!("- A file of an archived task is at `{reports}/archive/tasks/<task>/` plus its old path below `{reports}/`; its ticket lines are in `{reports}/archive/tickets/`. Read first can name either path.
+")
+}
+
 fn no_triage_rule() -> String {
     "- No triage is on in this project: Dispatch writes the brief of each New ticket and starts its plan run. A plain chat starts no task, writes no brief and approves, revises or rejects no plan.
 ".to_string()
@@ -1304,6 +1311,8 @@ impl Project {
         // With "No triage" on (every project since ticket remove-the-triage-from-options) the rules
         // of the triage chat stay out: no triage session reads them (ticket
         // shorter-prose-for-the-enforced-worker, user decision 2).
+        // Where the files of an archived task are (ticket a-worker-finds-the-files-of-an-archived).
+        let archive = archive_rule(&reports);
         let (triage_start, triage_end) = if options.no_triage {
             (no_triage_rule(), String::new())
         } else {
@@ -1325,7 +1334,7 @@ impl Project {
         };
         format!(
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
-{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
+{archive}{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
 - Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
 - Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:` and `What I expect:`.
 {checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. {tasks_git}
@@ -4587,12 +4596,40 @@ function Run-Checks([string]$Place, [scriptblock]$LogOf, [int]$Limit, [switch]$S
   return $null
 }
 
+# Ticket a-worker-finds-the-files-of-an-archived: a finished task moves from <reports>/<old path> to
+# <reports>/archive/tasks/<task>/<old path>. $Full is a path in the reports folder of the project or of
+# the work folder $Root. Gives the archive copy and its name for the heading, or $null when the path is
+# not below the reports folder, is already in the archive, or has no archive copy. The task: <t>.<kind>
+# is the name without its last extension, plans/<t>.md the second part without .md, proof/<t>/... the
+# second part. A task name may hold a dot.
+function Archived-Path([string]$Full, [string]$Root) {
+  $whole = [IO.Path]::GetFullPath($Full)
+  $leaf = Split-Path $Reports -Leaf
+  $how = if ($OnWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $rest = $null
+  foreach ($base in @($Reports, (Join-Path $Root $leaf))) {
+    $prefix = [IO.Path]::GetFullPath($base).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($whole.StartsWith($prefix, $how)) { $rest = $whole.Substring($prefix.Length); break }
+  }
+  if (-not $rest) { return $null }
+  $rest = $rest -replace '\\', '/'
+  if ($rest -match '^archive(/|$)') { return $null }
+  $parts = @($rest -split '/')
+  $task = if ($parts.Count -eq 1) { [IO.Path]::GetFileNameWithoutExtension($parts[0]) } elseif ($parts.Count -eq 2) { $parts[1] -replace '\.md$', '' } else { $parts[1] }
+  if (-not $task) { return $null }
+  $copy = Join-Path (Join-Path (Join-Path $Reports 'archive') 'tasks') (Join-Path $task $rest)
+  if (-not (Test-Path -LiteralPath $copy -PathType Leaf)) { return $null }
+  return ,@($copy, "$leaf/archive/tasks/$task/$rest")
+}
+
 # The section Read first of the plan (ticket a-plan-names-the-lines-that-its-work-run): one list item
 # per range, <path>:<first>-<last> | <anchor>. At Approve the ranges go into run-settings\<ticket-id>.reads.md,
 # with the line numbers as the Read tool shows them, so the work run reads them in one step. $Root is
 # the folder where the run works, after the base came in. A range whose first line does not hold the
 # anchor moves to the one line that holds it; no such line, or more than one, leaves it out. The file
-# stays under 60 KB and 1,900 lines (one Read call). Gives the sentence for the prompt, or '' when no
+# stays under 60 KB and 1,900 lines (one Read call). A file below the reports folder that is gone comes
+# from the archive copy of its task, and the heading names both paths; a live file wins (ticket
+# a-worker-finds-the-files-of-an-archived). Gives the sentence for the prompt, or '' when no
 # range was copied: then no file stays and the prompt is as before. $Pending: the run merges the base itself.
 function Read-First([string]$Root, [bool]$Pending) {
   $folder = Join-Path $Reports 'run-settings'
@@ -4631,7 +4668,15 @@ function Read-First([string]$Root, [bool]$Pending) {
     if ($first -lt 1 -or $last -lt $first) { $left += "- ${name}: not a range"; continue }
     if (-not $anchor) { $left += "- ${name}: no anchor"; continue }
     $full = if ([IO.Path]::IsPathRooted($path)) { $path } else { Join-Path $Root $path }
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { $left += "- ${name}: file missing"; continue }
+    $shown = $path
+    $note = ''
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+      $moved = Archived-Path $full $Root
+      if (-not $moved) { $left += "- ${name}: file missing"; continue }
+      $full = $moved[0]
+      $shown = $moved[1]
+      $note = " (the plan names $path)"
+    }
     $text = @([IO.File]::ReadAllText($full, [Text.Encoding]::UTF8) -split "`r?`n")
     # The line break at the end of the file starts no line of its own.
     if ($text.Count -gt 1 -and $text[-1] -eq '') { $text = @($text[0..($text.Count - 2)]) }
@@ -4645,7 +4690,7 @@ function Read-First([string]$Root, [bool]$Pending) {
     }
     $last = [Math]::Min($last, $text.Count)
     $block = New-Object Text.StringBuilder
-    [void]$block.Append("`n## $path lines $first-$last`n`n")
+    [void]$block.Append("`n## $shown lines $first-$last$note`n`n")
     for ($n = $first; $n -le $last; $n++) { [void]$block.Append("$n`t$($text[$n - 1])`n") }
     $size = $utf8.GetByteCount($block.ToString())
     $count = $last - $first + 3
@@ -13131,6 +13176,19 @@ pub(crate) mod tests {
         assert!(body.contains("This turn end does not end the task: the report comes when the work is done."), "{body}");
     }
 
+    /// Ticket a-worker-finds-the-files-of-an-archived: the rules text names the archive path of an
+    /// old task once, in a project without an archive too.
+    #[test]
+    fn the_rules_tell_the_worker_where_an_archived_task_is() {
+        let project = scratch("archive-rule");
+        let body = project.section_body();
+        let line = archive_rule(&project.reports_text());
+        assert!(line.contains("/archive/tasks/<task>/` plus its old path below `"), "{line}");
+        assert_eq!(body.matches(line.as_str()).count(), 1, "{body}");
+        assert!(body.contains(&format!("executes the approved plan.\n{line}")), "{body}");
+        clean(&project);
+    }
+
     /// Ticket shorter-prose-for-the-enforced-worker: the section is at most half of its size before
     /// that ticket, with the default switches and with every switch on.
     #[test]
@@ -13146,10 +13204,12 @@ pub(crate) mod tests {
         // The lengths before ticket shorter-prose-for-the-enforced-worker, measured with this setup.
         const DEFAULT_BEFORE: usize = 13430;
         const FULL_BEFORE: usize = 23116;
+        // Ticket a-worker-finds-the-files-of-an-archived: each limit grows by the archive line only (user decision 1).
+        let archive = archive_rule(".dispatch").len();
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
-        assert!(plain_len <= DEFAULT_BEFORE / 2, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2);
-        assert!(full_len <= FULL_BEFORE / 2, "every switch on: {full_len} > {}", FULL_BEFORE / 2);
+        assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
+        assert!(full_len <= FULL_BEFORE / 2 + archive, "every switch on: {full_len} > {}", FULL_BEFORE / 2 + archive);
         clean(&plain);
         clean(&full);
     }
@@ -15751,6 +15811,36 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let none = approve("## Read first\n- long.txt:1-2000 | x1\n");
         assert_eq!(none, plain);
         assert!(!reads.exists());
+    }
+
+    /// Ticket a-worker-finds-the-files-of-an-archived: approve copies a range of a file below
+    /// .dispatch that moved to the archive of its task, names both paths, lets a live file win and
+    /// leaves a file that is in neither place under Not copied.
+    #[test]
+    fn read_first_finds_a_range_of_an_archived_task() {
+        let project = scratch("read-first-archive");
+        apply(&project, &[]).unwrap();
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        let tasks = project.reports.join("archive").join("tasks");
+        let old = tasks.join("old-1");
+        write_file(&old.join("proof").join("old-1").join("run.mjs"), "one\nrun two\nthree\n").unwrap();
+        write_file(&old.join("plans").join("old-1.md"), "# Plan\nplan two\n").unwrap();
+        write_file(&old.join("old-1.md"), "state: done\nreport two\n").unwrap();
+        write_file(&project.reports.join("proof").join("old-2").join("note.txt"), "live text\n").unwrap();
+        write_file(&tasks.join("old-2").join("proof").join("old-2").join("note.txt"), "archive text\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "# Plan\n\n## Read first\n- .dispatch/proof/old-1/run.mjs:2-2 | run two\n- .dispatch/plans/old-1.md:2-2 | plan two\n- .dispatch/old-1.md:2-2 | report two\n- .dispatch/proof/old-2/note.txt:1-1 | text\n- .dispatch/proof/old-3/none.txt:1-1 | x\n\n## Steps\n1. x\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
+        assert_eq!(code, 0, "{out}");
+        let text = read(&project.reports.join("run-settings").join("t-1.reads.md"));
+        assert!(text.contains("\n## .dispatch/archive/tasks/old-1/proof/old-1/run.mjs lines 2-2 (the plan names .dispatch/proof/old-1/run.mjs)\n\n2\trun two\n"), "{text}");
+        assert!(text.contains("\n## .dispatch/archive/tasks/old-1/plans/old-1.md lines 2-2 (the plan names .dispatch/plans/old-1.md)\n\n2\tplan two\n"), "{text}");
+        assert!(text.contains("\n## .dispatch/archive/tasks/old-1/old-1.md lines 2-2 (the plan names .dispatch/old-1.md)\n\n2\treport two\n"), "{text}");
+        assert!(text.contains("\n## .dispatch/proof/old-2/note.txt lines 1-1\n\n1\tlive text\n"), "{text}");
+        assert!(!text.contains("archive text"), "{text}");
+        assert!(text.ends_with("\n## Not copied\n\n- .dispatch/proof/old-3/none.txt:1-1: file missing\n"), "{text}");
+        clean(&project);
     }
 
     #[test]
@@ -19528,7 +19618,9 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         set_no_triage(&project, true);
         let body = project.section_body();
         let rule = no_triage_rule();
-        assert!(body.contains(&format!("executes the approved plan.\n{rule}- A plan has these sections")), "{body}");
+        // The archive line stands first after the first bullet (ticket a-worker-finds-the-files-of-an-archived).
+        let archive = archive_rule(&reports);
+        assert!(body.contains(&format!("executes the approved plan.\n{archive}{rule}- A plan has these sections")), "{body}");
         assert!(!body.contains("Triage") && !body.contains(&format!("`{script} reply <ticket-id>")), "{body}");
         assert_eq!(triage_prompt(project.options(), &reports), role_before);
         assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md"]);

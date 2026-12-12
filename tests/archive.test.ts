@@ -142,6 +142,13 @@ test("the Help names the button Archive in the section of the tickets", () => {
   assert.match(section, /Bring back/);
 });
 
+// Ticket a-worker-finds-the-files-of-an-archived: the Help says where a worker finds the files of an archived task.
+test("the Help names the archive path of an old task in the section of the tickets", () => {
+  const from = html.indexOf("<h3>Tickets</h3>");
+  const section = html.slice(from, html.indexOf("<h3>", from + 1));
+  assert.match(section, /\.dispatch\/archive\/tasks\//);
+});
+
 test("the page calls the four calls of the archive, and a month only at its opening", () => {
   for (const command of ["archive_months", "archive_tickets", "archive_task", "archive_back"]) {
     assert.ok(main.includes(`"${command}"`), command);
