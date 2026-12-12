@@ -135,27 +135,27 @@ fn folder_name(root: &Path) -> String {
 type Sums = BTreeMap<(u64, String, &'static str, String), [u64; 4]>;
 
 /// Adds the replies of one session in the range to the sums; a reply counts once over the project.
-fn add_session(projects: &Path, session: &str, since: u64, consumer: &str, kind_of: impl Fn(bool) -> &'static str, seen: &mut HashSet<String>, sums: &mut Sums) -> bool {
+fn add_session(projects: &Path, session: &str, since: u64, consumer: &str, kind_of: impl Fn(bool) -> &'static str, seen: &mut HashSet<u64>, sums: &mut Sums) -> bool {
     let mut any = false;
-    for (reply, agent) in session_replies(projects, session, since) {
-        let Some(time) = reply.time.as_deref().and_then(parse_time) else { continue };
-        if time < since || !seen.insert(reply.id.clone()) {
-            continue;
+    // A reply row holds its id as a key and its time as a number; a row without a time is left out.
+    session_replies(projects, session, since, |reply, model, agent| {
+        let Some(time) = reply.time() else { return };
+        if time < since || !seen.insert(reply.id) {
+            return;
         }
         any = true;
-        let model = reply.model.unwrap_or_else(|| "unknown".to_string());
-        let sum = sums.entry((time / HOUR_MS * HOUR_MS, consumer.to_string(), kind_of(agent), model)).or_default();
+        let sum = sums.entry((time / HOUR_MS * HOUR_MS, consumer.to_string(), kind_of(agent), model.to_string())).or_default();
         sum[0] += reply.input;
         sum[1] += reply.cache_write;
         sum[2] += reply.cache_read;
         sum[3] += reply.output;
-    }
+    });
     any
 }
 
 /// The tokens of a project since `since` from the transcripts in `projects` (see `token_report`).
 fn report_in(project: &Project, projects: &Path, since: u64) -> TokenReport {
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     let mut sums = Sums::new();
     let mut consumers = Vec::new();
     let mut known: HashSet<String> = HashSet::new();

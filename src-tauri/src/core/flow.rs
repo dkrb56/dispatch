@@ -3,10 +3,12 @@
 //! line to the transcript when a message or a tool result is complete (2.1.319), so the view is
 //! as new as the last read. Each read starts where the one before ended.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -394,19 +396,45 @@ fn flow_of(projects: &Path, session: &str, from: &HashMap<String, u64>) -> Resul
     Ok(files)
 }
 
-/// One reply of a transcript, for the token sum of a task and the token window (ticket token-usage).
-#[derive(Clone)]
+/// The key of a text (ticket the-parsed-chat-file-is-small-and-nobody): a hash with fixed keys, so
+/// the same text gives the same number in each file. The kept file holds it in place of a message id
+/// or a command that a reader only compares. It never goes to disk or into a reply.
+pub(crate) fn key_of(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The time of a reply row whose line has no time, or one that `tokens::parse_time` does not read.
+const NO_TIME: u64 = u64::MAX;
+/// The model of a reply row whose line has no model.
+const NO_MODEL: u32 = u32::MAX;
+
+/// One reply of a transcript, for the token sum of a task and the token window (ticket token-usage):
+/// a row of numbers with no text (ticket the-parsed-chat-file-is-small-and-nobody).
+#[derive(Clone, Copy)]
 pub(crate) struct Reply {
-    pub(crate) id: String,
-    pub(crate) model: Option<String>,
+    /// The key of the message id (`key_of`).
+    pub(crate) id: u64,
+    /// The time of the line in milliseconds since the Unix epoch, or `NO_TIME`; see `time`.
+    time: u64,
     pub(crate) input: u64,
     pub(crate) cache_write: u64,
     pub(crate) cache_read: u64,
     pub(crate) output: u64,
-    /// The time of the line, RFC 3339, as Claude Code wrote it (ticket token-usage).
-    pub(crate) time: Option<String>,
+    /// The place of the model in the model names of the file, or `NO_MODEL`.
+    model: u32,
     /// The line is an agent line in the transcript of its session (`isSidechain`).
     pub(crate) sidechain: bool,
+}
+
+impl Reply {
+    /// The time of the line in milliseconds since the Unix epoch (ticket token-usage); a line
+    /// without a time, or with a time that does not parse, has none.
+    pub(crate) fn time(&self) -> Option<u64> {
+        (self.time != NO_TIME).then_some(self.time)
+    }
 }
 
 /// A Bash call of a transcript, for the evidence of a task (ticket task-evidence).
@@ -415,8 +443,11 @@ struct BashUse {
     id: String,
     command: String,
     time: Option<String>,
-    /// The message id of the line (ticket cost-of-a-run-on-the-task-card): a repeat counts per step.
-    message: Option<String>,
+    /// The key of the message id of the line (ticket cost-of-a-run-on-the-task-card): a repeat
+    /// counts per step.
+    message: Option<u64>,
+    /// The key of the trimmed command: a repeat is a command whose key an earlier step has.
+    command_key: u64,
     /// The line is an agent line in the transcript of its session (`isSidechain`).
     sidechain: bool,
 }
@@ -424,17 +455,29 @@ struct BashUse {
 /// The result of a Bash call: its exit code and the last lines of its text.
 #[derive(Clone)]
 struct BashResult {
-    exit: String,
-    tail: Vec<String>,
+    /// The place of a Bash call of the file with the tool call id of the result.
+    used: u32,
+    /// The exit code; none shows as `unknown`.
+    exit: Option<i64>,
+    /// The last lines of the text as one text, with a line end after each line (`tail_of`).
+    tail: String,
 }
 
 /// What the task list takes from one transcript: the replies for the token sum, the Bash calls and
-/// their results (by tool call id) for the evidence.
+/// their results for the evidence. A file with `all` unset holds replies only: the token window
+/// asked for it, and no task read yet.
 #[derive(Clone, Default)]
 struct Transcript {
     replies: Vec<Reply>,
+    /// The model names of the file; a reply row holds the place of its model here.
+    models: Vec<String>,
+    /// The newest main reply (no agent line) with a time that parses: its time in milliseconds and
+    /// as Claude Code wrote it, RFC 3339. Of two replies with the same time the first one stays.
+    newest: Option<(u64, String)>,
+    /// The file holds more than replies: the Bash calls, the results, the steps and the waits.
+    all: bool,
     uses: Vec<BashUse>,
-    results: Vec<(String, BashResult)>,
+    results: Vec<BashResult>,
     /// The step lines of the worker in the order of the file; no agent line gives one.
     steps: Vec<StepMark>,
     /// The time of the last main line (no agent line) with a time, RFC 3339.
@@ -442,6 +485,13 @@ struct Transcript {
     /// The waits for a prompt (ticket title-step-timer-counts-the-wait-for-the): from the last main
     /// line before a prompt of the user to the time of that prompt, RFC 3339.
     waits: Vec<(String, String)>,
+}
+
+impl Transcript {
+    /// The model name of a reply row of this file; a reply without a model counts under `unknown`.
+    fn model_of(&self, reply: &Reply) -> &str {
+        self.models.get(reply.model as usize).map_or("unknown", String::as_str)
+    }
 }
 
 /// A step of a work run that the worker started (ticket under-work-run-i-want-to-see-bullets-of):
@@ -483,152 +533,500 @@ pub(crate) fn cut_line(line: &str, max: usize) -> String {
     }
 }
 
-/// The text of a tool result: the `content` string, or the `text` parts of a `content` list.
-fn result_text(part: &Value) -> String {
-    match part.get("content") {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Array(parts)) => parts
-            .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
+/// A JSON value of any kind in the content of a transcript line (ticket
+/// the-parsed-chat-file-is-small-and-nobody): what a text, a flag, a list or an object gives a
+/// type; each other kind gives its default, so a field of the wrong kind gives nothing and the line
+/// stays. The parse reads each value in full, as the JSON tree of before did, so it drops the same
+/// lines; it keeps only what a type takes, and no tree.
+trait Loose<'de>: Sized + Default {
+    /// A text that the parse had to copy: it has an escape.
+    fn text(_text: &str) -> Self {
+        Self::default()
+    }
+    /// A text that stands in the line as it is.
+    fn borrowed(text: &'de str) -> Self {
+        Self::text(text)
+    }
+    fn flag(_flag: bool) -> Self {
+        Self::default()
+    }
+    fn list<A: serde::de::SeqAccess<'de>>(mut list: A) -> Result<Self, A::Error> {
+        while list.next_element::<Skip>()?.is_some() {}
+        Ok(Self::default())
+    }
+    fn object<A: serde::de::MapAccess<'de>>(mut object: A) -> Result<Self, A::Error> {
+        while object.next_entry::<Skip, Skip>()?.is_some() {}
+        Ok(Self::default())
     }
 }
 
-/// The exit code of a Bash result (decision 2 of the series): `0` without the error flag, the
-/// number of `Exit code N` on the first line of an error text, else `unknown`.
-fn exit_of(error: bool, text: &str) -> String {
+/// Gives a JSON value of any kind to a `Loose` type.
+struct LooseVisitor<T>(std::marker::PhantomData<T>);
+
+impl<'de, T: Loose<'de>> serde::de::Visitor<'de> for LooseVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+    fn visit_bool<E: serde::de::Error>(self, flag: bool) -> Result<T, E> {
+        Ok(T::flag(flag))
+    }
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<T, E> {
+        Ok(T::default())
+    }
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<T, E> {
+        Ok(T::default())
+    }
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<T, E> {
+        Ok(T::default())
+    }
+    fn visit_unit<E: serde::de::Error>(self) -> Result<T, E> {
+        Ok(T::default())
+    }
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<T, E> {
+        Ok(T::text(text))
+    }
+    fn visit_borrowed_str<E: serde::de::Error>(self, text: &'de str) -> Result<T, E> {
+        Ok(T::borrowed(text))
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, list: A) -> Result<T, A::Error> {
+        T::list(list)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, object: A) -> Result<T, A::Error> {
+        T::object(object)
+    }
+}
+
+/// Each `Loose` type reads a JSON value of any kind.
+macro_rules! loose {
+    ($($name:ident$(<$life:lifetime>)?),*) => {$(
+        impl<'de $(: $life, $life)?> Deserialize<'de> for $name$(<$life>)? {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer.deserialize_any(LooseVisitor(std::marker::PhantomData))
+            }
+        }
+    )*};
+}
+loose!(Skip, Field, Flag, MaybeText<'a>, Command<'a>, Content<'a>, Part<'a>);
+
+/// A value that the parse reads and nobody keeps.
+#[derive(Default)]
+struct Skip;
+
+impl Loose<'_> for Skip {}
+
+/// The key of a field of a part that `read_transcript_line` uses; `Command` is the one of its `input`.
+#[derive(Default)]
+enum Field {
+    Kind,
+    Text,
+    Name,
+    Id,
+    Input,
+    Command,
+    ToolUseId,
+    IsError,
+    Content,
+    #[default]
+    Other,
+}
+
+impl Loose<'_> for Field {
+    fn text(text: &str) -> Self {
+        match text {
+            "type" => Field::Kind,
+            "text" => Field::Text,
+            "name" => Field::Name,
+            "id" => Field::Id,
+            "input" => Field::Input,
+            "command" => Field::Command,
+            "tool_use_id" => Field::ToolUseId,
+            "is_error" => Field::IsError,
+            "content" => Field::Content,
+            _ => Field::Other,
+        }
+    }
+}
+
+/// A flag; a value of another kind gives none.
+#[derive(Default)]
+struct Flag(Option<bool>);
+
+impl Loose<'_> for Flag {
+    fn flag(flag: bool) -> Self {
+        Flag(Some(flag))
+    }
+}
+
+/// A text that borrows from the line, or owns its copy when the text has an escape; a value of
+/// another kind gives none.
+#[derive(Default)]
+struct MaybeText<'a>(Option<Cow<'a, str>>);
+
+impl<'de: 'a, 'a> Loose<'de> for MaybeText<'a> {
+    fn text(text: &str) -> Self {
+        MaybeText(Some(Cow::Owned(text.to_owned())))
+    }
+    fn borrowed(text: &'de str) -> Self {
+        MaybeText(Some(Cow::Borrowed(text)))
+    }
+}
+
+/// The `command` text of the `input` of a tool call; the last one of a key that stands twice counts,
+/// as in the JSON tree of before.
+#[derive(Default)]
+struct Command<'a>(Option<Cow<'a, str>>);
+
+impl<'de: 'a, 'a> Loose<'de> for Command<'a> {
+    fn object<A: serde::de::MapAccess<'de>>(mut object: A) -> Result<Self, A::Error> {
+        let mut command = None;
+        while let Some(field) = object.next_key::<Field>()? {
+            match field {
+                Field::Command => command = object.next_value::<MaybeText>()?.0,
+                _ => {
+                    object.next_value::<Skip>()?;
+                }
+            }
+        }
+        Ok(Command(command))
+    }
+}
+
+/// The `content` of a message or of a tool result: a text, or a list of parts.
+#[derive(Default)]
+enum Content<'a> {
+    Text(Cow<'a, str>),
+    Parts(Vec<Part<'a>>),
+    #[default]
+    Other,
+}
+
+impl<'de: 'a, 'a> Loose<'de> for Content<'a> {
+    fn text(text: &str) -> Self {
+        Content::Text(Cow::Owned(text.to_owned()))
+    }
+    fn borrowed(text: &'de str) -> Self {
+        Content::Text(Cow::Borrowed(text))
+    }
+    fn list<A: serde::de::SeqAccess<'de>>(mut list: A) -> Result<Self, A::Error> {
+        let mut parts = Vec::new();
+        while let Some(part) = list.next_element::<Part>()? {
+            parts.push(part);
+        }
+        Ok(Content::Parts(parts))
+    }
+}
+
+/// One part of a `content` list: only the fields that `read_transcript_line` uses. A part that is
+/// no object has none of them.
+#[derive(Default)]
+struct Part<'a> {
+    kind: Option<Cow<'a, str>>,
+    text: Option<Cow<'a, str>>,
+    name: Option<Cow<'a, str>>,
+    id: Option<Cow<'a, str>>,
+    /// The `command` of the `input` of a tool call.
+    command: Option<Cow<'a, str>>,
+    tool_use_id: Option<Cow<'a, str>>,
+    is_error: Option<bool>,
+    content: Content<'a>,
+}
+
+impl<'de: 'a, 'a> Loose<'de> for Part<'a> {
+    fn object<A: serde::de::MapAccess<'de>>(mut object: A) -> Result<Self, A::Error> {
+        let mut part = Part::default();
+        // The last one of a key that stands twice counts, as in the JSON tree of before.
+        while let Some(field) = object.next_key::<Field>()? {
+            match field {
+                Field::Kind => part.kind = object.next_value::<MaybeText>()?.0,
+                Field::Text => part.text = object.next_value::<MaybeText>()?.0,
+                Field::Name => part.name = object.next_value::<MaybeText>()?.0,
+                Field::Id => part.id = object.next_value::<MaybeText>()?.0,
+                Field::Input => part.command = object.next_value::<Command>()?.0,
+                Field::ToolUseId => part.tool_use_id = object.next_value::<MaybeText>()?.0,
+                Field::IsError => part.is_error = object.next_value::<Flag>()?.0,
+                Field::Content => part.content = object.next_value::<Content>()?,
+                Field::Command | Field::Other => {
+                    object.next_value::<Skip>()?;
+                }
+            }
+        }
+        Ok(part)
+    }
+}
+
+/// A text of a top field of a transcript line: it borrows from the line, or owns its copy when the
+/// text has an escape. A value of another kind is an error that drops the line, as before.
+struct Strict<'a>(Cow<'a, str>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for Strict<'a> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+        impl<'de> serde::de::Visitor<'de> for TextVisitor {
+            type Value = Cow<'de, str>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Cow<'de, str>, E> {
+                Ok(Cow::Owned(text.to_owned()))
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(self, text: &'de str) -> Result<Cow<'de, str>, E> {
+                Ok(Cow::Borrowed(text))
+            }
+        }
+        deserializer.deserialize_str(TextVisitor).map(Strict)
+    }
+}
+
+/// A transcript line for `read_transcript_line` (ticket the-parsed-chat-file-is-small-and-nobody):
+/// the top fields of `FlowLine` with the same rules, and the content as the type `C`: `Content` for
+/// a file that holds all, `Skip` for a file that holds replies only. It borrows the text of the line.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatLine<'a, C> {
+    #[serde(rename = "type", borrow)]
+    kind: Strict<'a>,
+    #[serde(borrow)]
+    timestamp: Option<Strict<'a>>,
+    #[serde(default)]
+    is_sidechain: bool,
+    #[serde(default)]
+    is_meta: bool,
+    #[serde(borrow)]
+    message: Option<ChatMessage<'a, C>>,
+}
+
+#[derive(Deserialize)]
+struct ChatMessage<'a, C> {
+    #[serde(borrow)]
+    id: Option<Strict<'a>>,
+    #[serde(borrow)]
+    model: Option<Strict<'a>>,
+    content: C,
+    usage: Option<Usage>,
+}
+
+/// The text of a tool result: the `content` string, or the `text` parts of a `content` list.
+fn result_text<'a>(part: &'a Part) -> Cow<'a, str> {
+    match &part.content {
+        Content::Text(text) => Cow::Borrowed(text),
+        Content::Parts(parts) => Cow::Owned(
+            parts
+                .iter()
+                .filter(|part| part.kind.as_deref() == Some("text"))
+                .filter_map(|part| part.text.as_deref())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Content::Other => Cow::Borrowed(""),
+    }
+}
+
+/// The exit code of a Bash result (decision 2 of the series): 0 without the error flag, the number
+/// of `Exit code N` on the first line of an error text, else none (it shows as `unknown`).
+fn exit_of(error: bool, text: &str) -> Option<i64> {
     if !error {
-        return "0".to_string();
+        return Some(0);
     }
     text.lines()
         .next()
         .and_then(|first| first.trim().strip_prefix("Exit code "))
         .and_then(|number| number.trim().parse::<i64>().ok())
-        .map_or_else(|| "unknown".to_string(), |number| number.to_string())
 }
 
-/// The last `TAIL_LINES` lines of a text, each cut to `TAIL_CHARS`.
-fn tail_of(text: &str) -> Vec<String> {
+/// The last `TAIL_LINES` lines of a text, each cut to `TAIL_CHARS`, as one text with a line end
+/// after each line: a tail of no line is empty, a tail of one empty line is one line end. A reader
+/// splits it at each line end; a line can end with a carriage return, so `lines()` is no way back.
+fn tail_of(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(TAIL_LINES)..].iter().map(|line| cut_line(line, TAIL_CHARS)).collect()
+    let mut tail = String::new();
+    for line in &lines[lines.len().saturating_sub(TAIL_LINES)..] {
+        tail.push_str(&cut_line(line, TAIL_CHARS));
+        tail.push('\n');
+    }
+    tail.shrink_to_fit();
+    tail
 }
 
 /// Whether the content of a user line is a notice of Claude Code and no message of the user: the
 /// end of a background command, or the hand-back of an agent. Only the start of the text counts,
 /// as a reply of the user can quote a notice.
-fn notice_line(content: &Value) -> bool {
-    let text: String = match content.as_str() {
-        Some(text) => text.to_string(),
-        None => content.as_array().into_iter().flatten().filter_map(|part| part.get("text").and_then(Value::as_str)).collect(),
+fn notice_line(content: &Content) -> bool {
+    let text: Cow<str> = match content {
+        Content::Text(text) => Cow::Borrowed(text),
+        Content::Parts(parts) => Cow::Owned(parts.iter().filter_map(|part| part.text.as_deref()).collect()),
+        Content::Other => Cow::Borrowed(""),
     };
     let text = text.trim_start();
     text.starts_with("<task-notification>") || text.starts_with("Another Claude session sent a message:")
 }
 
+/// Adds the reply row of an assistant line with a message id and a usage. The newest main reply of
+/// the file keeps its time as text too: the end of a run shows it.
+fn add_reply<C>(time: Option<&str>, sidechain: bool, message: &ChatMessage<C>, read: &mut Transcript) {
+    let (Some(id), Some(usage)) = (&message.id, &message.usage) else { return };
+    let at = time.and_then(crate::core::tokens::parse_time);
+    if let (false, Some(at), Some(time)) = (sidechain, at, time) {
+        if read.newest.as_ref().is_none_or(|(newest, _)| at > *newest) {
+            read.newest = Some((at, time.to_string()));
+        }
+    }
+    let model = match message.model.as_ref().map(|model| model.0.as_ref()) {
+        None => NO_MODEL,
+        Some(name) => match read.models.iter().position(|known| known == name) {
+            Some(place) => place as u32,
+            None => {
+                read.models.push(name.to_string());
+                (read.models.len() - 1) as u32
+            }
+        },
+    };
+    read.replies.push(Reply {
+        id: key_of(&id.0),
+        time: at.unwrap_or(NO_TIME),
+        input: usage.input_tokens.unwrap_or(0),
+        cache_write: usage.cache_creation_input_tokens.unwrap_or(0),
+        cache_read: usage.cache_read_input_tokens.unwrap_or(0),
+        output: usage.output_tokens.unwrap_or(0),
+        model,
+        sidechain,
+    });
+}
+
 /// Adds what one transcript line gives: the reply of an assistant line with a message id and a
 /// usage, its Bash calls, and the results of the Bash calls of the file. The lines of the agents in
 /// the transcript of a session (`isSidechain`) count too: the message id and the tool call id
-/// remove the line that the agent file also has.
-fn read_transcript_line(line: &str, read: &mut Transcript) {
+/// remove the line that the agent file also has. Without `all` the file holds replies only: only an
+/// assistant line gives something, its reply row.
+fn read_transcript_line(line: &str, all: bool, read: &mut Transcript) {
     if !line.contains("\"type\":\"assistant\"") && !line.contains("\"type\":\"user\"") {
         return;
     }
-    let Ok(entry) = serde_json::from_str::<FlowLine>(line) else { return };
+    if !all {
+        let Ok(entry) = serde_json::from_str::<ChatLine<Skip>>(line) else { return };
+        if let (true, Some(message)) = (entry.kind.0 == "assistant", entry.message.as_ref()) {
+            add_reply(entry.timestamp.as_ref().map(|time| time.0.as_ref()), entry.is_sidechain, message, read);
+        }
+        return;
+    }
+    let Ok(entry) = serde_json::from_str::<ChatLine<Content>>(line) else { return };
     let Some(message) = entry.message else { return };
-    let parts = message.content.as_array().map(Vec::as_slice).unwrap_or_default();
-    let text_of = |part: &Value, key: &str| part.get(key).and_then(Value::as_str).map(str::to_string);
+    let time = entry.timestamp.as_ref().map(|time| time.0.as_ref());
+    let parts: &[Part] = match &message.content {
+        Content::Parts(parts) => parts,
+        _ => &[],
+    };
+    let kind_is = |part: &Part, kind: &str| part.kind.as_deref() == Some(kind);
     // A prompt of the user (a reply or a resume) after the end of a turn: the run waited for it.
-    if let (false, Some(time)) = (entry.is_sidechain, entry.timestamp.as_ref()) {
-        let prompt = entry.kind == "user"
+    if let (false, Some(time)) = (entry.is_sidechain, time) {
+        let prompt = entry.kind.0 == "user"
             && !entry.is_meta
             && !notice_line(&message.content)
-            && (message.content.is_string()
-                || (!parts.is_empty() && parts.iter().all(|part| text_of(part, "type").as_deref() != Some("tool_result"))));
+            && (matches!(message.content, Content::Text(_)) || (!parts.is_empty() && parts.iter().all(|part| !kind_is(part, "tool_result"))));
         if let (true, Some(last)) = (prompt, read.last_time.as_ref()) {
-            if last < time {
-                read.waits.push((last.clone(), time.clone()));
+            if last.as_str() < time {
+                read.waits.push((last.clone(), time.to_string()));
             }
         }
-        read.last_time = Some(time.clone());
+        read.last_time = Some(time.to_string());
     }
-    match entry.kind.as_str() {
+    match entry.kind.0.as_ref() {
         "assistant" => {
             // An agent of the worker does not move the steps of the run.
-            if let (false, Some(time)) = (entry.is_sidechain, entry.timestamp.as_ref()) {
-                for part in parts.iter().filter(|part| text_of(part, "type").as_deref() == Some("text")) {
-                    for (number, text) in text_of(part, "text").unwrap_or_default().lines().filter_map(step_line) {
-                        read.steps.push(StepMark { number, text, time: time.clone() });
+            if let (false, Some(time)) = (entry.is_sidechain, time) {
+                for part in parts.iter().filter(|part| kind_is(part, "text")) {
+                    for (number, text) in part.text.as_deref().unwrap_or_default().lines().filter_map(step_line) {
+                        read.steps.push(StepMark { number, text, time: time.to_string() });
                     }
                 }
             }
-            for part in parts.iter().filter(|part| text_of(part, "type").as_deref() == Some("tool_use") && text_of(part, "name").as_deref() == Some("Bash")) {
-                let command = part.get("input").and_then(|input| text_of(input, "command"));
-                if let (Some(id), Some(command)) = (text_of(part, "id"), command) {
-                    read.uses.push(BashUse { id, command, time: entry.timestamp.clone(), message: message.id.clone(), sidechain: entry.is_sidechain });
+            for part in parts.iter().filter(|part| kind_is(part, "tool_use") && part.name.as_deref() == Some("Bash")) {
+                if let (Some(id), Some(command)) = (part.id.as_deref(), part.command.as_deref()) {
+                    read.uses.push(BashUse {
+                        id: id.to_string(),
+                        command: command.to_string(),
+                        time: time.map(str::to_string),
+                        message: message.id.as_ref().map(|id| key_of(&id.0)),
+                        command_key: key_of(command.trim()),
+                        sidechain: entry.is_sidechain,
+                    });
                 }
             }
-            if let (Some(id), Some(usage)) = (message.id, message.usage) {
-                read.replies.push(Reply {
-                    id,
-                    model: message.model,
-                    input: usage.input_tokens.unwrap_or(0),
-                    cache_write: usage.cache_creation_input_tokens.unwrap_or(0),
-                    cache_read: usage.cache_read_input_tokens.unwrap_or(0),
-                    output: usage.output_tokens.unwrap_or(0),
-                    time: entry.timestamp.clone(),
-                    sidechain: entry.is_sidechain,
-                });
-            }
+            add_reply(time, entry.is_sidechain, &message, read);
         }
         "user" => {
-            for part in parts.iter().filter(|part| text_of(part, "type").as_deref() == Some("tool_result")) {
-                let Some(id) = text_of(part, "tool_use_id") else { continue };
+            for part in parts.iter().filter(|part| kind_is(part, "tool_result")) {
+                let Some(id) = part.tool_use_id.as_deref() else { continue };
                 // Claude Code writes the call and its result into the same file.
-                if !read.uses.iter().any(|bash| bash.id == id) {
-                    continue;
-                }
-                let error = part.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                let Some(used) = read.uses.iter().position(|bash| bash.id == id) else { continue };
                 let text = result_text(part);
-                read.results.push((id, BashResult { exit: exit_of(error, &text), tail: tail_of(&text) }));
+                read.results.push(BashResult { used: used as u32, exit: exit_of(part.is_error.unwrap_or(false), &text), tail: tail_of(&text) });
             }
         }
         _ => {}
     }
 }
 
+/// Adds what the complete lines of a block of a transcript give (ticket
+/// the-parsed-chat-file-is-small-and-nobody), then each list of the file gives back its spare room:
+/// a list that doubles holds about 1.4 times its rows.
+fn read_lines(block: &[u8], read: &mut Transcript) {
+    let all = read.all;
+    for line in block.split(|&byte| byte == b'\n') {
+        if let Ok(line) = std::str::from_utf8(line) {
+            read_transcript_line(line, all, read);
+        }
+    }
+    read.replies.shrink_to_fit();
+    read.models.shrink_to_fit();
+    read.uses.shrink_to_fit();
+    read.results.shrink_to_fit();
+    read.steps.shrink_to_fit();
+    read.waits.shrink_to_fit();
+}
+
+/// What a reader needs of a transcript (ticket the-parsed-chat-file-is-small-and-nobody): the token
+/// window needs the replies only, a task read needs all.
+#[derive(Clone, Copy, PartialEq)]
+enum Need {
+    Replies,
+    All,
+}
+
 /// What the task list knows of one transcript: where the last read ended, the modification time,
-/// and what the complete lines before it gave.
+/// and what the complete lines before it gave. Each reader shares the kept file.
 struct ReadTranscript {
     next: u64,
     modified: Option<std::time::SystemTime>,
-    transcript: Transcript,
+    transcript: Arc<Transcript>,
 }
 
 /// The reads of each transcript by path. The task list asks every 5 s; a transcript that did not
 /// change is not read again, and one that grew is read from where the last read ended.
 static TRANSCRIPTS: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, ReadTranscript>>> = std::sync::OnceLock::new();
 
-/// What a transcript gives, through the cache. A file that is now shorter is read from the start.
-fn transcript_of(path: &Path) -> Transcript {
-    let Ok(meta) = fs::metadata(path) else { return Transcript::default() };
+/// What a transcript gives, through the cache: the kept file itself, and no copy of it. A file that
+/// is now shorter is read from the start, and so is a kept file with replies only when the reader
+/// needs all. A file that grows while a reader still holds it gets a copy of its own for the new
+/// lines; the reader keeps what it has.
+fn transcript_of(path: &Path, need: Need) -> Arc<Transcript> {
+    let Ok(meta) = fs::metadata(path) else { return Arc::default() };
     let (len, modified) = (meta.len(), meta.modified().ok());
     let mut cache = TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let known = cache.remove(path).filter(|known| known.next <= len);
-    let mut read = known.unwrap_or(ReadTranscript { next: 0, modified: None, transcript: Transcript::default() });
+    let kept = cache.remove(path);
+    // A kept file that holds all stays so, also for the token window.
+    let all = need == Need::All || kept.as_ref().is_some_and(|kept| kept.transcript.all);
+    let known = kept.filter(|known| known.next <= len && known.transcript.all == all);
+    let mut read = known.unwrap_or_else(|| ReadTranscript { next: 0, modified: None, transcript: Arc::new(Transcript { all, ..Transcript::default() }) });
     if read.modified != modified || read.next == 0 {
         if let Ok(mut file) = fs::File::open(path) {
             let mut bytes = Vec::new();
             if file.seek(SeekFrom::Start(read.next)).is_ok() && file.read_to_end(&mut bytes).is_ok() {
                 // Claude Code can be in the middle of a line. Use complete lines only.
                 if let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') {
-                    for line in bytes[..end].split(|&byte| byte == b'\n') {
-                        if let Ok(line) = std::str::from_utf8(line) {
-                            read_transcript_line(line, &mut read.transcript);
-                        }
-                    }
+                    read_lines(&bytes[..end], Arc::make_mut(&mut read.transcript));
                     read.next += end as u64 + 1;
                 }
                 read.modified = modified;
@@ -666,12 +1064,13 @@ static TRANSCRIPT_INDEX: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, T
 /// The bytes of a parsed transcript on the heap (ticket measure-the-memory-of-the-host-and-name).
 fn transcript_bytes(transcript: &Transcript) -> usize {
     use crate::core::size::{list, maybe_text, text};
-    let replies: usize = transcript.replies.iter().map(|reply| text(&reply.id) + maybe_text(&reply.model) + maybe_text(&reply.time)).sum();
-    let uses: usize = transcript.uses.iter().map(|used| text(&used.id) + text(&used.command) + maybe_text(&used.time) + maybe_text(&used.message)).sum();
-    let results: usize = transcript.results.iter().map(|(id, result)| text(id) + text(&result.exit) + list(&result.tail) + result.tail.iter().map(text).sum::<usize>()).sum();
+    let models: usize = transcript.models.iter().map(text).sum();
+    let newest = transcript.newest.as_ref().map_or(0, |(_, time)| text(time));
+    let uses: usize = transcript.uses.iter().map(|used| text(&used.id) + text(&used.command) + maybe_text(&used.time)).sum();
+    let results: usize = transcript.results.iter().map(|result| text(&result.tail)).sum();
     let steps: usize = transcript.steps.iter().map(|step| text(&step.text) + text(&step.time)).sum();
     let waits: usize = transcript.waits.iter().map(|(from, to)| text(from) + text(to)).sum();
-    list(&transcript.replies) + replies + list(&transcript.uses) + uses + list(&transcript.results) + results + list(&transcript.steps) + steps + maybe_text(&transcript.last_time) + list(&transcript.waits) + waits
+    list(&transcript.replies) + list(&transcript.models) + models + newest + list(&transcript.uses) + uses + list(&transcript.results) + results + list(&transcript.steps) + steps + maybe_text(&transcript.last_time) + list(&transcript.waits) + waits
 }
 
 /// The size of the kept reads of the transcripts.
@@ -790,26 +1189,26 @@ fn transcripts_of(projects: &Path, session: &str) -> Vec<PathBuf> {
 }
 
 /// The replies of one session and its agents, through the cache of the task list (ticket
-/// token-usage): each reply with `true` when it comes from an `agent-*.jsonl` file of the session or
-/// is an agent line of its transcript. A reply on several lines stands here several times; the caller
-/// counts it once by its id. An id that is no session id gives none. A file that changed last before
-/// `since` (milliseconds since the Unix epoch) has no reply in the range and is not opened.
-pub(crate) fn session_replies(projects: &Path, session: &str, since: u64) -> Vec<(Reply, bool)> {
+/// token-usage): `each` gets each reply row, its model name (`unknown` without one) and `true` when
+/// the reply comes from an `agent-*.jsonl` file of the session or is an agent line of its
+/// transcript. A reply on several lines comes several times; the caller counts it once by its id
+/// key. An id that is no session id gives none. A file that changed last before `since`
+/// (milliseconds since the Unix epoch) has no reply in the range and is not opened. The token
+/// window needs the replies only: a file that no task read asked for holds nothing else.
+pub(crate) fn session_replies(projects: &Path, session: &str, since: u64, mut each: impl FnMut(&Reply, &str, bool)) {
     if !valid_session(session) {
-        return Vec::new();
+        return;
     }
-    let mut list = Vec::new();
     for file in transcripts_of(projects, session) {
         if modified_millis(&file).is_some_and(|modified| modified < since) {
             continue;
         }
         let agent_file = file.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("agent-"));
-        for reply in transcript_of(&file).replies {
-            let agent = agent_file || reply.sidechain;
-            list.push((reply, agent));
+        let transcript = transcript_of(&file, Need::Replies);
+        for reply in &transcript.replies {
+            each(reply, transcript.model_of(reply), agent_file || reply.sidechain);
         }
     }
-    list
 }
 
 /// The change time of a file in milliseconds since the Unix epoch.
@@ -863,20 +1262,27 @@ pub fn token_usage(projects: &Path, sessions: &[String]) -> Vec<ModelUsage> {
             continue;
         }
         for file in transcripts_of(projects, session) {
-            for reply in transcript_of(&file).replies {
-                if !seen.insert(reply.id.clone()) {
-                    continue;
+            let transcript = transcript_of(&file, Need::All);
+            for reply in &transcript.replies {
+                if seen.insert(reply.id) {
+                    add_to_model(&mut sums, transcript.model_of(reply), reply);
                 }
-                let model = reply.model.unwrap_or_else(|| "unknown".to_string());
-                let sum = sums.entry(model.clone()).or_insert_with(|| ModelUsage { model, ..ModelUsage::default() });
-                sum.input += reply.input;
-                sum.cache_write += reply.cache_write;
-                sum.cache_read += reply.cache_read;
-                sum.output += reply.output;
             }
         }
     }
     sums.into_values().collect()
+}
+
+/// Adds the counts of a reply to the sum of its model; only a new model takes a new text.
+fn add_to_model(sums: &mut std::collections::BTreeMap<String, ModelUsage>, model: &str, reply: &Reply) {
+    if !sums.contains_key(model) {
+        sums.insert(model.to_string(), ModelUsage { model: model.to_string(), ..ModelUsage::default() });
+    }
+    let Some(sum) = sums.get_mut(model) else { return };
+    sum.input += reply.input;
+    sum.cache_write += reply.cache_write;
+    sum.cache_read += reply.cache_read;
+    sum.output += reply.output;
 }
 
 /// The tokens of each run of a task (ticket run-tokens): `runs` are the `(run, session id)` lines
@@ -907,47 +1313,42 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
             continue;
         }
         let mains = find_transcripts(projects, session);
+        // The kept files of the session: the sets below hold number keys, and texts of these files.
+        let transcripts: Vec<Arc<Transcript>> = files.iter().map(|file| transcript_of(file, Need::All)).collect();
         let (mut steps, mut tools, mut commands, mut repeats) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
         let (mut context, mut peak) = (0, 0);
-        let mut ended: Option<(u64, String)> = None;
+        let mut ended: Option<(u64, &String)> = None;
         let mut sums: std::collections::BTreeMap<String, ModelUsage> = std::collections::BTreeMap::new();
-        for file in files {
-            let transcript = transcript_of(&file);
-            if mains.contains(&file) {
+        for (file, transcript) in files.iter().zip(&transcripts) {
+            if mains.contains(file) {
                 for reply in transcript.replies.iter().filter(|reply| !reply.sidechain) {
-                    steps.insert(reply.id.clone());
+                    steps.insert(reply.id);
                     let size = reply.input + reply.cache_write + reply.cache_read;
-                    if mains.first() == Some(&file) {
+                    if mains.first() == Some(file) {
                         context = size;
                     }
                     peak = peak.max(size);
-                    if let Some((time, at)) = reply.time.as_ref().and_then(|time| Some((time, crate::core::tokens::parse_time(time)?))) {
-                        if ended.as_ref().is_none_or(|(newest, _)| at > *newest) {
-                            ended = Some((at, time.clone()));
-                        }
+                }
+                // The file keeps its first main reply with the largest time; the first file wins too.
+                if let Some((at, time)) = transcript.newest.as_ref() {
+                    if ended.is_none_or(|(newest, _)| *at > newest) {
+                        ended = Some((*at, time));
                     }
                 }
                 for bash in transcript.uses.iter().filter(|bash| !bash.sidechain) {
-                    if !tools.insert(bash.id.clone()) {
+                    if !tools.insert(bash.id.as_str()) {
                         continue;
                     }
-                    let command = bash.command.trim().to_string();
-                    if let (true, Some(message)) = (commands.contains(&command), bash.message.as_ref()) {
-                        repeats.insert(message.clone());
+                    if let (true, Some(message)) = (commands.contains(&bash.command_key), bash.message) {
+                        repeats.insert(message);
                     }
-                    commands.insert(command);
+                    commands.insert(bash.command_key);
                 }
             }
-            for reply in transcript.replies {
-                if !seen.insert(reply.id.clone()) {
-                    continue;
+            for reply in &transcript.replies {
+                if seen.insert(reply.id) {
+                    add_to_model(&mut sums, transcript.model_of(reply), reply);
                 }
-                let model = reply.model.unwrap_or_else(|| "unknown".to_string());
-                let sum = sums.entry(model.clone()).or_insert_with(|| ModelUsage { model, ..ModelUsage::default() });
-                sum.input += reply.input;
-                sum.cache_write += reply.cache_write;
-                sum.cache_read += reply.cache_read;
-                sum.output += reply.output;
             }
         }
         list.push(RunUsage {
@@ -958,7 +1359,7 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
             repeats: repeats.len() as u64,
             context,
             peak,
-            ended: ended.map(|(_, time)| time),
+            ended: ended.map(|(_, time)| time.clone()),
         });
     }
     list
@@ -971,36 +1372,44 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
 /// without a result has the exit `unknown` and no output. Sorted by the time of the call; an id
 /// that is no session id is left out.
 pub fn evidence_of(projects: &Path, runs: &[(String, String)]) -> Vec<Evidence> {
-    let mut seen = std::collections::HashSet::new();
-    let mut uses: Vec<(String, BashUse)> = Vec::new();
-    let mut results: HashMap<String, BashResult> = HashMap::new();
+    // The kept files of the runs, in their order: the lists below point into them.
+    let mut files: Vec<(&str, Arc<Transcript>)> = Vec::new();
     for (run, session) in runs {
         if !valid_session(session) {
             continue;
         }
         for file in transcripts_of(projects, session) {
-            let transcript = transcript_of(&file);
-            for bash in transcript.uses {
-                if seen.insert(bash.id.clone()) {
-                    uses.push((run.to_uppercase(), bash));
-                }
+            files.push((run, transcript_of(&file, Need::All)));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut uses: Vec<(&str, &BashUse)> = Vec::new();
+    let mut results: HashMap<&str, &BashResult> = HashMap::new();
+    for (run, transcript) in &files {
+        for bash in &transcript.uses {
+            if seen.insert(bash.id.as_str()) {
+                uses.push((run, bash));
             }
-            for (id, result) in transcript.results {
-                results.entry(id).or_insert(result);
+        }
+        // The first result of a tool call id counts, also from another file than its call.
+        for result in &transcript.results {
+            if let Some(bash) = transcript.uses.get(result.used as usize) {
+                results.entry(bash.id.as_str()).or_insert(result);
             }
         }
     }
+    // Only what the list gives back is copied; the tail text gives its lines again.
     let mut list: Vec<Evidence> = uses
         .into_iter()
-        .map(|(stage, bash)| {
-            let result = results.remove(&bash.id);
+        .map(|(run, bash)| {
+            let result = results.get(bash.id.as_str());
             Evidence {
-                exit: result.as_ref().map_or_else(|| "unknown".to_string(), |result| result.exit.clone()),
-                output_tail: result.map(|result| result.tail).unwrap_or_default(),
-                id: bash.id,
-                time: bash.time,
-                stage,
-                command: bash.command,
+                exit: result.and_then(|result| result.exit).map_or_else(|| "unknown".to_string(), |number| number.to_string()),
+                output_tail: result.map(|result| result.tail.split_terminator('\n').map(str::to_string).collect()).unwrap_or_default(),
+                id: bash.id.clone(),
+                time: bash.time.clone(),
+                stage: run.to_uppercase(),
+                command: bash.command.clone(),
             }
         })
         .collect();
@@ -1016,11 +1425,11 @@ pub fn step_marks(projects: &Path, runs: &[(String, String)]) -> Vec<StepMark> {
     let mut marks: std::collections::BTreeMap<u32, StepMark> = std::collections::BTreeMap::new();
     for (_, session) in runs.iter().filter(|(run, session)| run == "work" && valid_session(session)) {
         for file in find_transcripts(projects, session) {
-            for mark in transcript_of(&file).steps {
+            for mark in &transcript_of(&file, Need::All).steps {
                 match marks.get(&mark.number) {
                     Some(known) if known.time <= mark.time => {}
                     _ => {
-                        marks.insert(mark.number, mark);
+                        marks.insert(mark.number, mark.clone());
                     }
                 }
             }
@@ -1037,7 +1446,11 @@ pub fn work_waits(projects: &Path, runs: &[(String, String)]) -> Vec<(String, St
     let mut waits = std::collections::BTreeSet::new();
     for (_, session) in runs.iter().filter(|(run, session)| run == "work" && valid_session(session)) {
         for file in find_transcripts(projects, session) {
-            waits.extend(transcript_of(&file).waits);
+            for wait in &transcript_of(&file, Need::All).waits {
+                if !waits.contains(wait) {
+                    waits.insert(wait.clone());
+                }
+            }
         }
     }
     waits.into_iter().collect()
@@ -1697,13 +2110,13 @@ mod tests {
     /// list gives its entries and bytes.
     #[test]
     fn kept_size_of_the_transcripts_and_the_index() {
-        let mut transcript = Transcript::default();
-        read_transcript_line(ASSISTANT, &mut transcript);
-        read_transcript_line(RESULT, &mut transcript);
+        let mut transcript = Transcript { all: true, ..Transcript::default() };
+        read_transcript_line(ASSISTANT, true, &mut transcript);
+        read_transcript_line(RESULT, true, &mut transcript);
         let empty = transcripts_size(&HashMap::new());
         assert_eq!((empty.entries, empty.bytes), (0, 0));
         let mut cache = HashMap::new();
-        cache.insert(PathBuf::from("a.jsonl"), ReadTranscript { next: 1, modified: None, transcript });
+        cache.insert(PathBuf::from("a.jsonl"), ReadTranscript { next: 1, modified: None, transcript: Arc::new(transcript) });
         let size = transcripts_size(&cache);
         assert_eq!((size.name, size.entries), ("transcripts", 1));
         assert!(size.bytes > 0);
@@ -1715,6 +2128,253 @@ mod tests {
         let size = transcript_index_size(&index);
         assert_eq!((size.name, size.entries, size.note.as_str()), ("transcript_index", 1, "1 session ids, 1 agent folder names"));
         assert!(size.bytes > 0);
+    }
+
+    /// Ticket the-parsed-chat-file-is-small-and-nobody: each reader gets the kept file itself. A file
+    /// that grows while a reader holds it leaves that reader what it has; without such a reader it
+    /// grows in place, and its lists hold no spare room.
+    #[test]
+    fn a_reader_gets_the_kept_file_and_no_copy() {
+        let projects = scratch_projects("shared");
+        let path = projects.join("D--project").join("99999999-0000-0000-0000-000000000001.jsonl");
+        fs::write(&path, format!("{}\n", bash_line("msg_1", &[("toolu_1", "git status")], 100, false))).unwrap();
+        let first = transcript_of(&path, Need::All);
+        let second = transcript_of(&path, Need::All);
+        assert!(Arc::ptr_eq(&first, &second), "two task reads share the file");
+        assert!(Arc::ptr_eq(&first, &transcript_of(&path, Need::Replies)), "the token window shares it too");
+        let kept = TRANSCRIPTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&path).map(|read| read.transcript.clone()).unwrap();
+        assert!(Arc::ptr_eq(&first, &kept), "the reader holds the file of the kept list");
+        drop((second, kept));
+
+        // The file grows while a reader holds it: the reader keeps its lines, the next one has all.
+        let append = |line: String| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(file, "{line}").unwrap();
+        };
+        append(bash_line("msg_2", &[("toolu_2", "git diff")], 200, false));
+        let grown = transcript_of(&path, Need::All);
+        assert_eq!((first.replies.len(), first.uses.len(), grown.replies.len(), grown.uses.len()), (1, 1, 2, 2));
+        assert!(!Arc::ptr_eq(&first, &grown));
+        drop(first);
+
+        // No reader holds it: the new lines go into the same kept file.
+        let place = Arc::as_ptr(&grown);
+        drop(grown);
+        append(bash_line("msg_3", &[("toolu_3", "git log")], 300, false));
+        let again = transcript_of(&path, Need::All);
+        assert_eq!(Arc::as_ptr(&again), place);
+        assert_eq!((again.replies.len(), again.uses.len()), (3, 3));
+        assert_eq!((again.replies.capacity(), again.uses.capacity(), again.models.capacity()), (3, 3, 1), "no spare room");
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Ticket the-parsed-chat-file-is-small-and-nobody: a reply is a row of numbers. The file holds
+    /// each model name once, and the text of its newest main time.
+    #[test]
+    fn a_reply_row_holds_numbers_only() {
+        assert!(std::mem::size_of::<Reply>() <= 56, "{} bytes", std::mem::size_of::<Reply>());
+        let lines = [
+            timed_line("msg_1", "2026-12-07T10:00:00.000Z", 1000, false),
+            // The same time in another zone: the first reply stays the newest.
+            timed_line("msg_2", "2026-12-07T11:00:00.000+01:00", 2000, false),
+            // An agent line is later, but no main reply.
+            timed_line("msg_s", "2026-12-07T12:00:00.000Z", 3000, true),
+            // A time that does not parse, and a second model.
+            reply_line("msg_3", "claude-fable-5-1", 1, 2, 3, 4),
+            // No model, no time and one count only.
+            serde_json::json!({"type": "assistant", "message": {"id": "msg_4", "content": [], "usage": {"output_tokens": 7}}}).to_string(),
+        ];
+        let mut read = Transcript { all: true, ..Transcript::default() };
+        for line in &lines {
+            read_transcript_line(line, true, &mut read);
+        }
+        assert_eq!(read.models, ["claude-opus-5-5", "claude-fable-5-1"]);
+        let ten = crate::core::tokens::parse_time("2026-12-07T10:00:00.000Z");
+        let rows: Vec<(u64, Option<u64>, &str, [u64; 4], bool)> =
+            read.replies.iter().map(|reply| (reply.id, reply.time(), read.model_of(reply), [reply.input, reply.cache_write, reply.cache_read, reply.output], reply.sidechain)).collect();
+        assert_eq!(
+            rows,
+            [
+                (key_of("msg_1"), ten, "claude-opus-5-5", [0, 0, 1000, 1], false),
+                (key_of("msg_2"), ten, "claude-opus-5-5", [0, 0, 2000, 1], false),
+                (key_of("msg_s"), crate::core::tokens::parse_time("2026-12-07T12:00:00.000Z"), "claude-opus-5-5", [0, 0, 3000, 1], true),
+                (key_of("msg_3"), None, "claude-fable-5-1", [1, 2, 3, 4], false),
+                (key_of("msg_4"), None, "unknown", [0, 0, 0, 7], false),
+            ]
+        );
+        assert_eq!(read.newest, Some((ten.unwrap(), "2026-12-07T10:00:00.000Z".to_string())));
+
+        // The same id gives the same key in another file, also in one with replies only.
+        let mut other = Transcript::default();
+        read_transcript_line(&lines[0], false, &mut other);
+        assert_eq!(other.replies[0].id, read.replies[0].id);
+        assert_ne!(key_of("msg_1"), key_of("msg_2"));
+    }
+
+    /// Ticket the-parsed-chat-file-is-small-and-nobody: a file that only the token window asked for
+    /// holds replies only. The first task read reads it again from the start, once; then the token
+    /// window shares the full file.
+    #[test]
+    fn a_file_of_the_token_window_holds_no_bash_use() {
+        let projects = scratch_projects("token-level");
+        let session = "99999999-0000-0000-0000-000000000002";
+        let path = projects.join("D--project").join(format!("{session}.jsonl"));
+        let lines = [
+            prompt_line("Plan approved", "2026-11-18T01:00:00.000Z"),
+            text_line("Step 1: Read the code", "2026-11-18T01:00:01.000Z"),
+            bash_line("msg_1", &[("toolu_1", "git status")], 100, false),
+            tool_result("toolu_1", serde_json::json!("ok"), None, "2026-11-18T01:00:05.000Z"),
+            text_line("A question for you.", "2026-11-18T01:28:00.000Z"),
+            prompt_line("Answer to question 1: Yes", "2026-11-18T09:40:00.000Z"),
+        ];
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let rows_of = || {
+            let mut rows = Vec::new();
+            session_replies(&projects, session, 0, |reply, model, agent| rows.push((reply.id, model.to_string(), reply.cache_read, agent)));
+            rows
+        };
+        let expected = vec![(key_of("msg_1"), "claude-opus-5-5".to_string(), 100, false)];
+        assert_eq!(rows_of(), expected);
+        let kept = transcript_of(&path, Need::Replies);
+        assert!(!kept.all);
+        assert_eq!((kept.replies.len(), kept.uses.len(), kept.results.len(), kept.steps.len(), kept.waits.len(), kept.last_time.as_deref()), (1, 0, 0, 0, 0, None));
+
+        // A task read needs more than the replies.
+        let runs = [work(session)];
+        assert_eq!(evidence_of(&projects, &runs).iter().map(row).collect::<Vec<_>>(), [("toolu_1", "WORK", "0", vec!["ok"])]);
+        assert_eq!(marks_of(&projects, &runs), vec![(1, "Read the code".to_string(), "2026-11-18T01:00:01.000Z".to_string())]);
+        assert_eq!(work_waits(&projects, &runs), vec![("2026-11-18T01:28:00.000Z".to_string(), "2026-11-18T09:40:00.000Z".to_string())]);
+        let all = transcript_of(&path, Need::All);
+        assert!(all.all && !Arc::ptr_eq(&kept, &all));
+        assert_eq!((all.replies.len(), all.uses.len(), all.results.len(), all.steps.len(), all.waits.len()), (1, 1, 1, 1, 1), "one read from the start");
+
+        // The token window takes the full file as it is.
+        assert!(Arc::ptr_eq(&all, &transcript_of(&path, Need::Replies)));
+        assert_eq!(rows_of(), expected);
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Ticket the-parsed-chat-file-is-small-and-nobody: the tail of a result is one text with a line
+    /// end after each line, and the exit code is a number. The evidence shows the same lines and
+    /// the same exit text as before.
+    #[test]
+    fn an_output_tail_keeps_its_lines_as_one_text() {
+        assert_eq!(tail_of(""), "");
+        assert_eq!(tail_of("\n"), "\n");
+        assert_eq!(tail_of("a\r\r\nb\n\nc"), "a\r\nb\n\nc\n");
+        let long: Vec<String> = (1..=25).map(|n| format!("line {n}")).collect();
+        let tail = tail_of(&long.join("\n"));
+        assert_eq!((tail.matches('\n').count(), tail.starts_with("line 6\n"), tail.ends_with("line 25\n")), (TAIL_LINES, true, true));
+        assert_eq!(tail.capacity(), tail.len(), "no spare room");
+        assert_eq!(tail_of(&"w".repeat(250)), format!("{}…\n", "w".repeat(TAIL_CHARS)));
+        assert_eq!(exit_of(false, "Exit code 3"), Some(0));
+        assert_eq!(exit_of(true, "Exit code 3\nx"), Some(3));
+        assert_eq!(exit_of(true, "  Exit code -2  "), Some(-2));
+        assert_eq!(exit_of(true, "denied"), None);
+
+        let projects = scratch_projects("tail");
+        let session = "99999999-0000-0000-0000-000000000003";
+        let text = |text: &str| Value::String(text.into());
+        let lines = [
+            bash_use("toolu_t1", "a", "2026-11-13T10:00:01Z"),
+            tool_result("toolu_t1", text(""), None, "2026-11-13T10:00:02Z"),
+            bash_use("toolu_t2", "b", "2026-11-13T10:00:03Z"),
+            tool_result("toolu_t2", text("\n"), None, "2026-11-13T10:00:04Z"),
+            bash_use("toolu_t3", "c", "2026-11-13T10:00:05Z"),
+            tool_result("toolu_t3", text("a\r\r\nb\n\nc"), None, "2026-11-13T10:00:06Z"),
+            bash_use("toolu_t4", "d", "2026-11-13T10:00:07Z"),
+            tool_result("toolu_t4", text("Exit code 007\nfail"), Some(true), "2026-11-13T10:00:08Z"),
+            bash_use("toolu_t5", "e", "2026-11-13T10:00:09Z"),
+            tool_result("toolu_t5", text("boom"), Some(true), "2026-11-13T10:00:10Z"),
+        ];
+        fs::write(projects.join("D--project").join(format!("{session}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let list = evidence_of(&projects, &[("plan".to_string(), session.to_string())]);
+        assert_eq!(
+            list.iter().map(row).collect::<Vec<_>>(),
+            [
+                ("toolu_t1", "PLAN", "0", vec![]),
+                ("toolu_t2", "PLAN", "0", vec![""]),
+                ("toolu_t3", "PLAN", "0", vec!["a\r", "b", "", "c"]),
+                ("toolu_t4", "PLAN", "7", vec!["Exit code 007", "fail"]),
+                ("toolu_t5", "PLAN", "unknown", vec!["boom"]),
+            ]
+        );
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    /// Ticket the-parsed-chat-file-is-small-and-nobody: the parse without a JSON tree keeps the
+    /// rules of the tree. A field of a part with the wrong kind gives nothing and the line stays; a
+    /// top field of the wrong kind drops the line, and so does a bad value in the content.
+    #[test]
+    fn a_part_of_the_wrong_kind_gives_nothing() {
+        let mut read = Transcript { all: true, ..Transcript::default() };
+        let assistant = serde_json::json!({"type": "assistant", "timestamp": "2026-11-18T10:00:00.000Z", "message": {"id": "msg_w", "model": "m", "content": [
+            5, "text", null, true, [1, 2],
+            {"type": 5, "text": "Step 1: no type"},
+            {"type": "text", "text": ["Step 2: a list"]},
+            {"type": "text", "text": "Step 3: counts"},
+            {"type": "tool_use", "name": "Bash", "id": 7, "input": {"command": "a"}},
+            {"type": "tool_use", "name": "Bash", "id": "toolu_x1", "input": ["command"]},
+            {"type": "tool_use", "name": "Bash", "id": "toolu_x2", "input": {"command": 5}},
+            {"type": "tool_use", "name": ["Bash"], "id": "toolu_x3", "input": {"command": "b"}},
+            {"type": "tool_use", "name": "Bash", "id": "toolu_ok", "input": {"timeout": 1.5e3, "nested": {"command": "no"}, "command": " git status "}},
+        ], "usage": {"output_tokens": 3}}})
+        .to_string();
+        read_transcript_line(&assistant, true, &mut read);
+        assert_eq!(read.steps, [StepMark { number: 3, text: "counts".into(), time: "2026-11-18T10:00:00.000Z".into() }]);
+        let uses: Vec<(&str, &str, Option<u64>, u64)> = read.uses.iter().map(|used| (used.id.as_str(), used.command.as_str(), used.message, used.command_key)).collect();
+        assert_eq!(uses, [("toolu_ok", " git status ", Some(key_of("msg_w")), key_of("git status"))]);
+        assert_eq!(read.replies.len(), 1);
+
+        let user = serde_json::json!({"type": "user", "timestamp": "2026-11-18T10:00:01.000Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": 5, "content": "no id"},
+            {"type": "tool_result", "tool_use_id": "toolu_ok", "is_error": "yes", "content": "Exit code 1\nx"},
+            {"type": "tool_result", "tool_use_id": "toolu_ok", "is_error": true, "content": {"text": "x"}},
+            {"type": "tool_result", "tool_use_id": "toolu_ok", "content": [{"type": "text", "text": "a"}, 5, {"type": "text", "text": 7}, {"type": "image", "text": "no"}, {"type": "text", "text": "b"}]},
+        ]}})
+        .to_string();
+        read_transcript_line(&user, true, &mut read);
+        let results: Vec<(u32, Option<i64>, &str)> = read.results.iter().map(|result| (result.used, result.exit, result.tail.as_str())).collect();
+        assert_eq!(results, [(0, Some(0), "Exit code 1\nx\n"), (0, None, ""), (0, Some(0), "a\nb\n")]);
+
+        // The last one of a key that stands twice counts, in a part and in its input.
+        let twice = r#"{"type":"assistant","timestamp":"2026-11-18T10:00:02.000Z","message":{"id":"msg_d","content":[{"type":"text","type":"tool_use","name":"Bash","id":"toolu_d","input":{"command":"first"},"input":{"command":"x","command":"second"}}],"usage":{}}}"#;
+        read_transcript_line(twice, true, &mut read);
+        assert_eq!(read.uses.last().map(|used| (used.id.as_str(), used.command.as_str())), Some(("toolu_d", "second")));
+        assert_eq!(read.replies.len(), 2);
+
+        // A content of any kind keeps the line, with all and with replies only.
+        let mut replies = Transcript::default();
+        for content in ["5", "null", r#"{"a":[1]}"#, r#""text""#] {
+            let line = format!(r#"{{"type":"assistant","message":{{"id":"msg_c","content":{content},"usage":{{}}}}}}"#);
+            let before = (read.replies.len(), replies.replies.len());
+            read_transcript_line(&line, true, &mut read);
+            read_transcript_line(&line, false, &mut replies);
+            assert_eq!((read.replies.len(), replies.replies.len()), (before.0 + 1, before.1 + 1), "{line}");
+        }
+
+        // These lines are dropped, with all and with replies only: a top field of the wrong kind or
+        // twice, no content, and a value in the content that the JSON tree did not take.
+        let dropped = [
+            r#"{"type":"assistant","timestamp":5,"message":{"id":"msg_x","content":[],"usage":{}}}"#,
+            r#"{"type":"assistant","isSidechain":"yes","message":{"id":"msg_x","content":[],"usage":{}}}"#,
+            r#"{"type":"assistant","type":"assistant","message":{"id":"msg_x","content":[],"usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":5,"content":[],"usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_x","model":5,"content":[],"usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_x","content":[],"usage":{"output_tokens":"3"}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_x","usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_x","content":[{"type":"text","text":"\ud83d"}],"usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_x","content":[{"type":"tool_use","input":{"n":1e999}}],"usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_x","content":[{"type":"text","source":{"\ud83d":1}}],"usage":{}}}"#,
+        ];
+        for line in dropped {
+            assert!(serde_json::from_str::<FlowLine>(line).is_err(), "the JSON tree took: {line}");
+            let before = (read.replies.len(), replies.replies.len());
+            read_transcript_line(line, true, &mut read);
+            read_transcript_line(line, false, &mut replies);
+            assert_eq!((read.replies.len(), replies.replies.len()), before, "{line}");
+        }
     }
 
     /// The chat files of a projects folder: `<chat folder>/<id>.jsonl`, and the agent files
@@ -1740,52 +2400,42 @@ mod tests {
 
     /// Ticket the-host-keeps-less-in-memory: what the parsed chat files hold. It parses each chat
     /// file of the folder in `DISPATCH_PARSED_FOLDER` (the chat folder of this computer without it)
-    /// with `read_transcript_line`, the complete lines as `transcript_of` takes them and without the
-    /// kept list, and prints the counts and the heap bytes per field group, each as
+    /// with `read_lines`, the complete lines as `transcript_of` takes them for a task read and
+    /// without the kept list, and prints the counts and the heap bytes per field group, each as
     /// `parsed <name>: <value>`. The bytes are the reserved room, as `transcript_bytes` counts them.
-    /// It only reads.
+    /// The bytes of the replies are the rows, the model names of each file and the text of its
+    /// newest main time; a row holds its id and its time, so the id bytes are 0. It only reads.
     #[test]
     #[ignore]
     fn sizes_of_the_parsed_chat_files() {
         use crate::core::size::{list, maybe_text, text};
-        use std::hash::{Hash, Hasher};
         let folder = std::env::var_os("DISPATCH_PARSED_FOLDER").map(PathBuf::from).or_else(crate::core::pipeline::claude_projects_dir).expect("no projects folder");
         let files = chat_files(&folder);
         let mut ids = std::collections::HashSet::new();
         let (mut file_bytes, mut total_bytes) = (0u64, 0usize);
-        let (mut reply_rows, mut reply_bytes, mut reply_id_bytes, mut reply_model_bytes, mut reply_time_bytes) = (0, 0, 0, 0, 0);
-        let (mut bash_uses, mut command_bytes, mut use_bytes, mut use_message_bytes) = (0, 0, 0, 0);
+        let (mut reply_rows, mut reply_bytes, reply_id_bytes, mut reply_model_bytes, mut reply_time_bytes) = (0, 0, 0, 0, 0);
+        let (mut bash_uses, mut command_bytes, mut use_bytes, use_message_bytes) = (0, 0, 0, 0);
         let (mut results, mut tail_bytes, mut result_bytes) = (0, 0, 0);
         let (mut steps, mut step_bytes, mut waits, mut wait_bytes) = (0, 0, 0, 0);
         for file in &files {
             let Ok(bytes) = fs::read(file) else { continue };
             file_bytes += bytes.len() as u64;
-            let mut read = Transcript::default();
+            let mut read = Transcript { all: true, ..Transcript::default() };
             if let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') {
-                for line in bytes[..end].split(|&byte| byte == b'\n') {
-                    if let Ok(line) = std::str::from_utf8(line) {
-                        read_transcript_line(line, &mut read);
-                    }
-                }
+                read_lines(&bytes[..end], &mut read);
             }
             total_bytes += transcript_bytes(&read);
             reply_rows += read.replies.len();
-            for reply in &read.replies {
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                reply.id.hash(&mut hasher);
-                ids.insert(hasher.finish());
-                reply_id_bytes += text(&reply.id);
-                reply_model_bytes += maybe_text(&reply.model);
-                reply_time_bytes += maybe_text(&reply.time);
-            }
+            ids.extend(read.replies.iter().map(|reply| reply.id));
+            reply_model_bytes += list(&read.models) + read.models.iter().map(text).sum::<usize>();
+            reply_time_bytes += read.newest.as_ref().map_or(0, |(_, time)| text(time));
             reply_bytes += list(&read.replies);
             bash_uses += read.uses.len();
             command_bytes += read.uses.iter().map(|used| text(&used.command)).sum::<usize>();
-            use_message_bytes += read.uses.iter().map(|used| maybe_text(&used.message)).sum::<usize>();
             use_bytes += list(&read.uses) + read.uses.iter().map(|used| text(&used.id) + maybe_text(&used.time)).sum::<usize>();
             results += read.results.len();
-            tail_bytes += read.results.iter().map(|(_, result)| list(&result.tail) + result.tail.iter().map(text).sum::<usize>()).sum::<usize>();
-            result_bytes += list(&read.results) + read.results.iter().map(|(id, result)| text(id) + text(&result.exit)).sum::<usize>();
+            tail_bytes += read.results.iter().map(|result| text(&result.tail)).sum::<usize>();
+            result_bytes += list(&read.results);
             steps += read.steps.len();
             step_bytes += list(&read.steps) + read.steps.iter().map(|step| text(&step.text) + text(&step.time)).sum::<usize>();
             waits += read.waits.len();
