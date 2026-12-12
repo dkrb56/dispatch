@@ -612,6 +612,41 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).map_err(err)?;
+    let claude: Option<PathBuf> = core.home_dir().ok().map(|home| home.join(".claude"));
+    let mut ended = ENDED_WORKERS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut reports = REPORT_STATES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(workers_of(sessions, claude.as_deref(), &mut ended, &mut reports, SystemTime::now()))
+}
+
+/// Marks the start of a part of the worker list for the measuring test `load_of_the_worker_list`
+/// (ticket the-worker-list-does-no-work-for-ended): the test counts the operations of each part.
+/// No code outside the tests.
+macro_rules! worker_part {
+    ($name:expr) => {
+        #[cfg(test)]
+        worker_tests::part_mark($name);
+    };
+}
+
+/// The project of a folder, once per folder and call. `Project::find` reads the files of git.
+fn project_of<'a>(found: &'a mut HashMap<String, Option<crate::core::pipeline::Project>>, cwd: &str) -> Option<&'a crate::core::pipeline::Project> {
+    worker_part!("project find");
+    let project = found.entry(cwd.to_string()).or_insert_with(|| crate::core::pipeline::Project::find(cwd).ok()).as_ref();
+    worker_part!("rest");
+    project
+}
+
+/// The stamp of the file `name` of the folder `dir`, from one folder list per folder and call.
+fn listed_stamp(listed: &mut HashMap<PathBuf, HashMap<String, FileStamp>>, dir: PathBuf, name: &str) -> Option<FileStamp> {
+    worker_part!("plan and report lists");
+    let stamp = listed.entry(dir).or_insert_with_key(|dir| listed_files(dir)).get(name).copied();
+    worker_part!("rest");
+    stamp
+}
+
+/// The workers of the parsed list of `claude agents --json --all` at the time `now`: the three loops
+/// of `worker_list`, with the kept facts of the ended workers and the kept report states.
+fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mut EndedWorkers, reports: &mut ReportStates, now: SystemTime) -> Vec<Worker> {
     // The list has the interactive sessions too. They have no `id`, and are not workers. The text
     // of each entry is a part of the key of the kept facts of an ended worker.
     let (mut workers, entries): (Vec<Worker>, Vec<String>) = sessions
@@ -622,67 +657,114 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
             Some((serde_json::from_value(session).ok()?, entry))
         })
         .unzip();
-    let claude: Option<PathBuf> = core.home_dir().ok().map(|home| home.join(".claude"));
-    let projects: Vec<PathBuf> = claude
-        .as_ref()
-        .and_then(|claude| fs::read_dir(claude.join("projects")).ok())
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|dir| dir.path())
-        .collect();
-    let folders = claude.as_ref().map(|claude| crate::core::flow::session_folders(&claude.join("projects"))).unwrap_or_default();
-    let mut ended = ENDED_WORKERS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    for (worker, entry) in workers.iter_mut().zip(&entries) {
+    worker_part!("chat folder list");
+    let projects: Vec<PathBuf> = claude.and_then(|claude| fs::read_dir(claude.join("projects")).ok()).into_iter().flatten().flatten().map(|dir| dir.path()).collect();
+    worker_part!("session folders");
+    let folders = claude.map(|claude| crate::core::flow::session_folders(&claude.join("projects"))).unwrap_or_default();
+    worker_part!("rest");
+    // While no window asks, a worker can run and end unseen: after a pause every record is read again.
+    if ended.1.last_call.is_some_and(|last| now.duration_since(last).is_ok_and(|gap| gap > ENDED_PAUSE)) {
+        ended.0.clear();
+    }
+    ended.1.last_call = Some(now);
+    for worker in &mut workers {
         worker.settle();
         // Only a session at a permission prompt runs `claude logs`.
         if worker.state.as_deref() == Some("blocked") && worker.status.as_deref() == Some("waiting") {
+            worker_part!("prompt");
             worker.prompt = worker_prompt(&worker.id);
+            worker_part!("rest");
         }
-        // A worker that runs has no end yet: the window counts from its start until now.
-        let live = matches!(worker.state.as_deref(), Some("working" | "blocked"));
-        if !live {
-            let (end, agents) = ended.facts(claude.as_deref(), &folders, worker, entry);
+    }
+    // A worker that runs has no end yet: the window counts from its start until now.
+    let live: Vec<bool> = workers.iter().map(|worker| matches!(worker.state.as_deref(), Some("working" | "blocked"))).collect();
+    // The start of the next job with the same name in the same folder, for each worker with a folder.
+    let next_starts: Vec<Option<u64>> = workers
+        .iter()
+        .map(|worker| {
+            let (cwd, start) = (worker.cwd.as_deref()?, worker.started_at?);
+            workers
+                .iter()
+                .filter(|other| other.name == worker.name && other.cwd.as_deref() == Some(cwd))
+                .filter_map(|other| other.started_at.filter(|other| *other > start))
+                .min()
+        })
+        .collect();
+    let why = quiet_rule(&workers, &entries, &next_starts, &live, ended, now);
+    #[cfg(test)]
+    worker_tests::note_reasons(workers.iter().map(|worker| worker.id.clone()).zip(why.iter().copied()).collect());
+    let quiet: Vec<bool> = why.iter().map(|why| *why == "quiet").collect();
+    // For each worker that does not run and is read again: whether this call saw a change, and its
+    // last change and watched files before this call.
+    let prior: Vec<Option<(bool, Option<SystemTime>, Option<Vec<Watched>>)>> = workers
+        .iter()
+        .enumerate()
+        .map(|(i, worker)| {
+            if live[i] || quiet[i] {
+                return None;
+            }
+            let known = ended.0.get(&worker.id);
+            let seen = matches!(why[i], "changed" | "round") || (known.is_none() && ended.1.was_live.contains(&worker.id));
+            Some((seen, known.and_then(|known| known.changed), known.map(|known| known.watched.clone())))
+        })
+        .collect();
+    // Whether the late crash rule asked for the report of a worker.
+    let mut late_check = vec![false; workers.len()];
+    for (i, (worker, entry)) in workers.iter_mut().zip(&entries).enumerate() {
+        if quiet[i] {
+            ended.0[&worker.id].apply(worker);
+            continue;
+        }
+        if !live[i] {
+            let state = worker.state.clone();
+            let (end, agents) = ended.facts(claude, &folders, worker, entry);
             let last_state = end.as_ref().and_then(|(_, state)| state.clone());
             worker.ended_at = end.map(|(at, _)| at);
             // The report check runs git; only a failed worker whose last step is blocked needs it.
             if worker.state.as_deref() == Some("failed") && last_state.as_deref() == Some("blocked") {
+                worker_part!("report check of a late crash");
                 let has_report = crate::core::pipeline::Project::has_report(worker.cwd.as_deref(), worker.name.as_deref());
+                worker_part!("rest");
                 worker.settle_late_crash(last_state.as_deref(), has_report);
+                late_check[i] = true;
+            }
+            if let Some(known) = ended.0.get_mut(&worker.id) {
+                known.late_done = worker.state != state;
             }
             // A worker that ended has no active agent.
             (worker.agents, worker.agents_active) = (agents, 0);
             continue;
         }
+        // A worker that runs loses its record: when it ends again with the same entry text, it is
+        // read again.
+        ended.0.remove(&worker.id);
+        ended.1.was_live.insert(worker.id.clone());
         let Some(session_id) = &worker.session_id else { continue };
+        worker_part!("agents of a live worker");
         (worker.agents, worker.agents_active) = count_agents(&folders, session_id);
+        worker_part!("rest");
         // A worker that ended has no active agent.
         if worker.state.as_deref() != Some("working") {
             worker.agents_active = 0;
         }
     }
     ended.keep_only(workers.iter().map(|worker| worker.id.as_str()).collect());
-    drop(ended);
     // The result of each done run. `Project::find` runs git: once per folder.
-    let starts: Vec<(Option<String>, Option<String>, Option<u64>)> =
-        workers.iter().map(|worker| (worker.name.clone(), worker.cwd.clone(), worker.started_at)).collect();
     let mut found: HashMap<String, Option<crate::core::pipeline::Project>> = HashMap::new();
     // The plans and the reports of each project: one folder list per folder and call, not one file
     // call per worker. A plan can change after its run, so nothing of it is kept between calls.
     let mut listed: HashMap<PathBuf, HashMap<String, FileStamp>> = HashMap::new();
-    for worker in &mut workers {
+    for (i, worker) in workers.iter_mut().enumerate() {
+        // A quiet worker has its facts from its record.
+        if quiet[i] {
+            continue;
+        }
         let Some(cwd) = worker.cwd.clone() else { continue };
-        let next_start = worker.started_at.and_then(|start| {
-            starts
-                .iter()
-                .filter(|(name, folder, _)| *name == worker.name && folder.as_deref() == Some(cwd.as_str()))
-                .filter_map(|(_, _, other)| other.filter(|other| *other > start))
-                .min()
-        });
+        let next_start = next_starts[i];
         let mut modified = |ticket: &str, plan: bool| {
-            let project = found.entry(cwd.clone()).or_insert_with(|| crate::core::pipeline::Project::find(&cwd).ok()).as_ref()?;
+            let project = project_of(&mut found, &cwd)?;
             let dir = if plan { project.plans() } else { project.reports.clone() };
-            let (time, _) = listed.entry(dir).or_insert_with_key(|dir| listed_files(dir)).get(&format!("{ticket}.md")).copied()?;
+            let (time, _) = listed_stamp(&mut listed, dir, &format!("{ticket}.md"))?;
             Some(time.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
         };
         // A run that is idle but still `working` ended when it wrote its result in this run.
@@ -694,20 +776,26 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
             worker.superseded = !written && later && worker.state.as_deref() == Some("done");
             // The first loop reads the end only for a worker that does not run.
             if worker.state.as_deref() == Some("done") {
-                worker.ended_at = claude.as_deref().and_then(|claude| worker_end(claude, &worker.id)).map(|(at, _)| at);
+                worker_part!("timeline read");
+                worker.ended_at = claude.and_then(|claude| worker_end(claude, &worker.id)).map(|(at, _)| at);
+                worker_part!("rest");
                 worker.agents_active = 0;
             }
         }
         // A run of the pipeline that is still `working` and idle has no turn, unless its job still
         // has background work in flight.
         if worker.state.as_deref() == Some("working") && worker.status.as_deref() == Some("idle") && worker.name.as_deref().and_then(run_of).is_some() {
-            let text = claude.as_deref().and_then(|claude| job_state(claude, &worker.id));
+            worker_part!("job state");
+            let text = claude.and_then(|claude| job_state(claude, &worker.id));
+            worker_part!("rest");
             worker.settle_idle(text.as_deref().and_then(job_finished));
         }
         worker.result = run_result(worker.state.as_deref(), worker.name.as_deref(), worker.started_at, next_start, &mut modified);
         if worker.result == Some(false) {
             // One read of the state file gives both facts.
-            let text = claude.as_deref().and_then(|claude| job_state(claude, &worker.id));
+            worker_part!("job state");
+            let text = claude.and_then(|claude| job_state(claude, &worker.id));
+            worker_part!("rest");
             worker.finished = text.as_deref().and_then(job_finished);
             if worker.finished == Some(true) {
                 worker.reason = text.as_deref().and_then(job_needs);
@@ -725,31 +813,173 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
         // (ticket if-claude-hourly-or-weekly-limits-are).
         let idle = worker.idle && worker.state.as_deref() == Some("working");
         if (without_result || idle) && next_start.is_none() {
+            worker_part!("transcript error");
             let (error, kind) = worker.session_id.as_deref().and_then(|id| worker_error(&projects, id)).unzip();
+            worker_part!("rest");
             worker.error = error;
             worker.error_kind = kind.flatten();
             // A failed job that the daemon found dead has no error; its state file says when it died.
             if worker.state.as_deref() == Some("failed") {
-                worker.reaped_at = claude.as_deref().and_then(|claude| job_state(claude, &worker.id)).as_deref().and_then(job_reaped);
+                worker_part!("job state");
+                worker.reaped_at = claude.and_then(|claude| job_state(claude, &worker.id)).as_deref().and_then(job_reaped);
+                worker_part!("rest");
             }
         }
     }
     // The state of the report of each done work run with its result, from the same project cache.
     // A report is read again only when its time or its length in the folder list changed.
-    let mut reports = REPORT_STATES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut asked = std::collections::HashSet::new();
-    for worker in &mut workers {
+    for (i, worker) in workers.iter_mut().enumerate() {
+        if quiet[i] {
+            continue;
+        }
         let (Some(true), Some(cwd)) = (worker.result, worker.cwd.as_deref()) else { continue };
         let Some((ticket, false)) = worker.name.as_deref().and_then(run_of) else { continue };
-        let Some(project) = found.entry(cwd.to_string()).or_insert_with(|| crate::core::pipeline::Project::find(cwd).ok()).as_ref() else { continue };
+        let Some(reports_dir) = project_of(&mut found, cwd).map(|project| project.reports.clone()) else { continue };
         let name = format!("{ticket}.md");
-        let stamp = listed.entry(project.reports.clone()).or_insert_with_key(|dir| listed_files(dir)).get(&name).copied();
-        let path = project.reports.join(name);
+        let stamp = listed_stamp(&mut listed, reports_dir.clone(), &name);
+        let path = reports_dir.join(name);
+        worker_part!("report state");
         worker.report_state = reports.state(&path, stamp);
+        worker_part!("rest");
         asked.insert(path);
     }
     reports.0.retain(|path, _| asked.contains(path));
-    Ok(workers)
+    // The record of each worker that does not run and was read in this call.
+    worker_part!("record");
+    for (i, worker) in workers.iter().enumerate() {
+        let Some((seen, before_changed, before_watched)) = prior[i].clone() else { continue };
+        ended.1.was_live.remove(&worker.id);
+        let mut watched: Vec<Watched> = Vec::new();
+        if let (Some(claude), Ok(())) = (claude, check_session_id(&worker.id)) {
+            let timeline = ended.0.get(&worker.id).and_then(|known| known.timeline);
+            watched.push((claude.join("jobs").join(&worker.id).join("timeline.jsonl"), timeline));
+        }
+        if let Some(cwd) = worker.cwd.as_deref() {
+            let name = worker.name.as_deref().unwrap_or_default();
+            // The plan or the report of the run, and the report that the late crash rule asked for.
+            let mut files: Vec<(String, bool)> = Vec::new();
+            if let Some((ticket, plan)) = run_of(name) {
+                files.push((ticket.to_string(), plan));
+            }
+            if late_check[i] {
+                let ticket = name.strip_suffix(" [plan]").or_else(|| name.strip_suffix(" [work]")).unwrap_or(name);
+                if crate::core::pipeline::check_ticket(ticket).is_ok() {
+                    files.push((ticket.to_string(), false));
+                }
+            }
+            if !files.is_empty() {
+                if let Some(project) = project_of(&mut found, cwd) {
+                    for (ticket, plan) in files {
+                        let path = if plan { project.plans() } else { project.reports.clone() }.join(format!("{ticket}.md"));
+                        if !watched.iter().any(|(known, _)| *known == path) {
+                            let stamp = file_stamp(&path);
+                            watched.push((path, stamp));
+                        }
+                    }
+                }
+            }
+        }
+        let Some(known) = ended.0.get_mut(&worker.id) else { continue };
+        let young = known.timeline.is_some_and(|(time, _)| within(now, time, ENDED_FRESH));
+        let changed = match &before_watched {
+            Some(before) => seen || *before != watched,
+            None => seen || young,
+        };
+        known.changed = if changed { Some(now) } else { before_changed };
+        known.watched = watched;
+        known.checked = Some(now);
+        known.next_start = next_starts[i];
+        known.result = worker.result;
+        known.finished = worker.finished;
+        known.reason = worker.reason.clone();
+        known.error = worker.error.clone();
+        known.error_kind = worker.error_kind.clone();
+        known.reaped_at = worker.reaped_at.clone();
+        known.report_state = worker.report_state.clone();
+    }
+    worker_part!("rest");
+    workers
+}
+
+/// A worker that ended stays fresh for this time after the last change that this process saw and
+/// after the change time of its timeline: it is read again at each call.
+const ENDED_FRESH: Duration = Duration::from_secs(120);
+
+/// A done run without its result whose job still has work in flight is read again at each call
+/// while its timeline is younger than this: it can become lost with no timeline line.
+const ENDED_PENDING: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// After a gap of more than this between two calls, every record is read again.
+const ENDED_PAUSE: Duration = Duration::from_secs(60);
+
+/// The quiet workers whose watched files each call asks: the oldest checks first. With about 1,750
+/// ended workers and a call each 5 s, each worker is checked about every 30 minutes (decision 1 of
+/// ticket the-worker-list-does-no-work-for-ended).
+const SLOW_ROUND: usize = 6;
+
+/// Whether `time` is less than `span` before `now`. A time after `now` counts as within.
+fn within(now: SystemTime, time: SystemTime, span: Duration) -> bool {
+    now.duration_since(time).map_or(true, |age| age < span)
+}
+
+/// The change time and the length of a file, from the file. None without the file.
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Why each worker is read or not at this call: `quiet` for a worker that takes every fact from its
+/// record and asks no file. Else `live` (it runs), `new` (no record), `changed` (its entry or the
+/// start of the next job of its name changed), `fresh` (a change a short time ago), `pending`
+/// (background work in flight), `round` (the slow round saw a changed file) or `later` (a later job of
+/// its name and folder is not quiet). The slow round asks the watched files of the oldest checks.
+fn quiet_rule(workers: &[Worker], entries: &[String], next_starts: &[Option<u64>], live: &[bool], ended: &mut EndedWorkers, now: SystemTime) -> Vec<&'static str> {
+    let mut why: Vec<&'static str> = workers
+        .iter()
+        .enumerate()
+        .map(|(i, worker)| {
+            if live[i] {
+                return "live";
+            }
+            match ended.0.get(&worker.id) {
+                None => "new",
+                Some(known) if known.entry != entries[i] || known.next_start != next_starts[i] => "changed",
+                Some(known) if known.fresh(now) => "fresh",
+                Some(known) if known.pending(now) => "pending",
+                Some(_) => "quiet",
+            }
+        })
+        .collect();
+    worker_part!("slow round");
+    let mut round: Vec<(Option<SystemTime>, &str, usize)> =
+        workers.iter().enumerate().filter(|(i, _)| why[*i] == "quiet").map(|(i, worker)| (ended.0[&worker.id].checked, worker.id.as_str(), i)).collect();
+    round.sort_unstable();
+    for (_, id, i) in round.into_iter().take(SLOW_ROUND) {
+        let Some(known) = ended.0.get_mut(id) else { continue };
+        if known.watched.iter().any(|(path, stamp)| file_stamp(path) != *stamp) {
+            why[i] = "round";
+        } else {
+            known.checked = Some(now);
+        }
+    }
+    worker_part!("rest");
+    // A job stays fresh while a later job of its name and folder is not quiet.
+    let mut newest: HashMap<(Option<&str>, &str), u64> = HashMap::new();
+    for (i, worker) in workers.iter().enumerate() {
+        let (Some(cwd), Some(start)) = (worker.cwd.as_deref(), worker.started_at) else { continue };
+        if why[i] != "quiet" {
+            let known = newest.entry((worker.name.as_deref(), cwd)).or_insert(start);
+            *known = (*known).max(start);
+        }
+    }
+    for (i, worker) in workers.iter().enumerate() {
+        let (Some(cwd), Some(start)) = (worker.cwd.as_deref(), worker.started_at) else { continue };
+        if why[i] == "quiet" && newest.get(&(worker.name.as_deref(), cwd)).is_some_and(|newest| *newest > start) {
+            why[i] = "later";
+        }
+    }
+    why
 }
 
 /// The change time and the length of a file.
@@ -782,40 +1012,105 @@ fn timeline_stamp(claude: &Path, id: &str) -> Option<FileStamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// What `worker_list` keeps of a worker that does not run (ticket
-/// remove-the-cause-of-the-bursts-that-the): the text of its entry of `claude agents`, the stamp of
-/// its timeline, its end and its agent count. A read of each timeline and a question to each chat
-/// folder for each worker at each call was the burst of the worker list. Claude Code gives no change
-/// time in the entry, so the timeline is asked at each call: a follow-up that starts and ends between
-/// two calls changes it.
+/// A file that the record of a worker watches, with its stamp at the last read. None without the file.
+type Watched = (PathBuf, Option<FileStamp>);
+
+/// What `worker_list` keeps of a worker that does not run (tickets
+/// remove-the-cause-of-the-bursts-that-the and the-worker-list-does-no-work-for-ended): the text of
+/// its entry of `claude agents`, the stamp of its timeline, its end, its agent count and every fact
+/// that the call gave it. A quiet worker (see `quiet_rule`) takes all of them and asks no file: the
+/// question for the timeline of each of about 1,750 ended workers at each call was 7,096 of the 9,989
+/// operations of a call. Claude Code gives no change time in the entry; a follow-up changes the
+/// entry or the start of the next job of its name, and the slow round finds the rest.
+#[derive(Default, Clone)]
 struct EndedFacts {
     entry: String,
     timeline: Option<FileStamp>,
     end: Option<(String, Option<String>)>,
     agents: u32,
+    /// The late crash rule made the `failed` worker done.
+    late_done: bool,
+    result: Option<bool>,
+    finished: Option<bool>,
+    reason: Option<String>,
+    error: Option<String>,
+    error_kind: Option<String>,
+    reaped_at: Option<String>,
+    report_state: Option<String>,
+    /// The start of the next job with the same name in the same folder.
+    next_start: Option<u64>,
+    /// The timeline, the plan or the report of the run, and the report of a late crash check.
+    watched: Vec<Watched>,
+    /// The time of the last read or slow round check.
+    checked: Option<SystemTime>,
+    /// The time of the last change that this process saw.
+    changed: Option<SystemTime>,
+}
+
+impl EndedFacts {
+    /// A change a short time ago: the worker is read again.
+    fn fresh(&self, now: SystemTime) -> bool {
+        self.changed.is_some_and(|changed| within(now, changed, ENDED_FRESH)) || self.timeline.is_some_and(|(time, _)| within(now, time, ENDED_FRESH))
+    }
+
+    /// A done run without its result whose job still has work in flight, with a young timeline.
+    fn pending(&self, now: SystemTime) -> bool {
+        self.result == Some(false) && self.finished == Some(false) && self.timeline.is_some_and(|(time, _)| within(now, time, ENDED_PENDING))
+    }
+
+    /// Gives a quiet worker (after `settle`) the facts of its last read.
+    fn apply(&self, worker: &mut Worker) {
+        if self.late_done {
+            worker.state = Some("done".to_string());
+            worker.waiting_for = None;
+        }
+        worker.ended_at = self.end.as_ref().map(|(at, _)| at.clone());
+        (worker.agents, worker.agents_active) = (self.agents, 0);
+        worker.result = self.result;
+        worker.finished = self.finished;
+        worker.reason = self.reason.clone();
+        worker.error = self.error.clone();
+        worker.error_kind = self.error_kind.clone();
+        worker.reaped_at = self.reaped_at.clone();
+        worker.report_state = self.report_state.clone();
+    }
+}
+
+/// The time of the last call and the ids of the workers that ran at a call and have no record since.
+#[derive(Default)]
+struct EndedCalls {
+    last_call: Option<SystemTime>,
+    was_live: std::collections::HashSet<String>,
 }
 
 /// The kept facts of the workers that do not run, by job id.
 #[derive(Default)]
-struct EndedWorkers(HashMap<String, EndedFacts>);
+struct EndedWorkers(HashMap<String, EndedFacts>, EndedCalls);
 
 impl EndedWorkers {
     /// The end of a worker that does not run and its agent count: the kept ones when the entry text
     /// and the timeline stamp are the same as at the last read, else read again and kept.
     fn facts(&mut self, claude: Option<&Path>, folders: &HashMap<String, Vec<PathBuf>>, worker: &Worker, entry: &str) -> (Option<(String, Option<String>)>, u32) {
+        worker_part!("timeline stamp");
         let timeline = claude.and_then(|claude| timeline_stamp(claude, &worker.id));
+        worker_part!("rest");
         if let Some(known) = self.0.get(&worker.id).filter(|known| known.entry == entry && known.timeline == timeline) {
             return (known.end.clone(), known.agents);
         }
+        worker_part!("timeline read");
         let end = claude.and_then(|claude| worker_end(claude, &worker.id));
+        worker_part!("agents of an ended worker");
         let agents = worker.session_id.as_deref().map_or(0, |session| count_agents(folders, session).0);
-        self.0.insert(worker.id.clone(), EndedFacts { entry: entry.to_string(), timeline, end: end.clone(), agents });
+        worker_part!("rest");
+        let known = self.0.entry(worker.id.clone()).or_default();
+        (known.entry, known.timeline, known.end, known.agents) = (entry.to_string(), timeline, end.clone(), agents);
         (end, agents)
     }
 
     /// Drops the facts of the ids that left the list.
     fn keep_only(&mut self, ids: std::collections::HashSet<&str>) {
         self.0.retain(|id, _| ids.contains(id.as_str()));
+        self.1.was_live.retain(|id| ids.contains(id.as_str()));
     }
 }
 
@@ -848,7 +1143,19 @@ static REPORT_STATES: std::sync::OnceLock<Mutex<ReportStates>> = std::sync::Once
 /// The size of the kept facts of the ended workers (ticket measure-the-memory-of-the-host-and-name).
 fn ended_workers_size(ended: &EndedWorkers) -> crate::core::KeptSize {
     use crate::core::size::{map, maybe_text, text};
-    let bytes = map(&ended.0) + ended.0.iter().map(|(id, facts)| text(id) + text(&facts.entry) + facts.end.as_ref().map_or(0, |(end, cause)| text(end) + maybe_text(cause))).sum::<usize>();
+    let bytes = map(&ended.0)
+        + ended
+            .0
+            .iter()
+            .map(|(id, facts)| {
+                text(id)
+                    + text(&facts.entry)
+                    + facts.end.as_ref().map_or(0, |(end, cause)| text(end) + maybe_text(cause))
+                    + [&facts.reason, &facts.error, &facts.error_kind, &facts.reaped_at, &facts.report_state].into_iter().map(maybe_text).sum::<usize>()
+                    + facts.watched.capacity() * std::mem::size_of::<Watched>()
+                    + facts.watched.iter().map(|(file, _)| crate::core::size::path(file)).sum::<usize>()
+            })
+            .sum::<usize>();
     crate::core::KeptSize { name: "ended_workers", entries: ended.0.len(), bytes, note: "drops the ids that left the list".to_string() }
 }
 
@@ -1415,7 +1722,7 @@ mod worker_tests {
         let empty = super::ended_workers_size(&EndedWorkers::default());
         assert_eq!((empty.entries, empty.bytes), (0, 0));
         let mut ended = EndedWorkers::default();
-        ended.0.insert("e1".to_string(), super::EndedFacts { entry: "entry".to_string(), timeline: None, end: Some(("2026-12-11T10:00:00Z".to_string(), None)), agents: 0 });
+        ended.0.insert("e1".to_string(), super::EndedFacts { entry: "entry".to_string(), end: Some(("2026-12-11T10:00:00Z".to_string(), None)), ..Default::default() });
         let size = super::ended_workers_size(&ended);
         assert_eq!((size.name, size.entries), ("ended_workers", 1));
         assert!(size.bytes > 0);
@@ -1468,6 +1775,450 @@ mod worker_tests {
         assert_eq!(listed.1, 16);
         assert_eq!(listed, transcript_facts(&entry, true).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    thread_local! {
+        /// The marks of the parts of the worker list while `load_of_the_worker_list` records: the
+        /// name of each part and the operations of this process at its start.
+        static PART_MARKS: std::cell::RefCell<Option<Vec<(&'static str, u64)>>> = const { std::cell::RefCell::new(None) };
+        /// The id and the reason of `quiet_rule` of each worker at the last call on this thread.
+        static REASONS: std::cell::RefCell<Vec<(String, &'static str)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Keeps the reasons of `quiet_rule` of the last call on this thread.
+    pub(super) fn note_reasons(reasons: Vec<(String, &'static str)>) {
+        REASONS.with(|known| *known.borrow_mut() = reasons);
+    }
+
+    /// The reason of `quiet_rule` for the worker `id` at the last call on this thread.
+    fn reason_of(id: &str) -> Option<&'static str> {
+        REASONS.with(|known| known.borrow().iter().find(|(known, _)| known == id).map(|(_, why)| *why))
+    }
+
+    /// The reasons of `quiet_rule` of the last call on this thread.
+    #[cfg(windows)]
+    fn reasons() -> Vec<(String, &'static str)> {
+        REASONS.with(|known| known.borrow().clone())
+    }
+
+    /// A scratch `.claude` folder and a scratch project for the worker list, with its own kept maps
+    /// and its own time. The time starts 3 minutes after the clock: a timeline written now is not young.
+    struct Bench {
+        root: std::path::PathBuf,
+        claude: std::path::PathBuf,
+        project: std::path::PathBuf,
+        ended: EndedWorkers,
+        reports: ReportStates,
+        now: std::time::SystemTime,
+    }
+
+    impl Bench {
+        fn new(name: &str) -> Bench {
+            let root = scratch(name);
+            let (claude, project) = (root.join(".claude"), root.join("project"));
+            std::fs::create_dir_all(claude.join("projects")).unwrap();
+            std::fs::create_dir_all(project.join(".dispatch").join("plans")).unwrap();
+            let now = std::time::SystemTime::now() + std::time::Duration::from_secs(180);
+            Bench { root, claude, project, ended: EndedWorkers::default(), reports: ReportStates::default(), now }
+        }
+
+        /// An entry of `claude agents` in the scratch project.
+        fn entry(&self, id: &str, name: &str, state: &str, started_at: u64) -> serde_json::Value {
+            serde_json::json!({ "id": id, "kind": "background", "name": name, "cwd": self.project.to_string_lossy(), "sessionId": format!("{id}-s"), "startedAt": started_at, "state": state })
+        }
+
+        /// Six ended workers without files whose ids sort before the others: the slow round takes
+        /// them first while their checks are as old as the others.
+        fn fillers() -> Vec<serde_json::Value> {
+            (1..=6).map(|n| serde_json::json!({ "id": format!("a{n}"), "kind": "background", "state": "done" })).collect()
+        }
+
+        fn job(&self, id: &str) -> std::path::PathBuf {
+            let job = self.claude.join("jobs").join(id);
+            std::fs::create_dir_all(&job).unwrap();
+            job
+        }
+
+        /// Adds a line to the timeline of the job `id`.
+        fn step(&self, id: &str, at: &str, state: &str) {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(self.job(id).join("timeline.jsonl")).unwrap();
+            writeln!(file, "{{\"at\":\"{at}\",\"state\":\"{state}\"}}").unwrap();
+        }
+
+        /// Adds an agent file to the session of the job `id`.
+        fn agent(&self, id: &str, n: u32) {
+            let dir = self.claude.join("projects").join("p--one").join(format!("{id}-s")).join("subagents");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("agent-{n}.jsonl")), "{}\n").unwrap();
+        }
+
+        fn report(&self, ticket: &str, state: &str) {
+            std::fs::write(self.project.join(".dispatch").join(format!("{ticket}.md")), format!("state: {state}\nneeds: nothing\nfiles: none\nplan: p.md\n")).unwrap();
+        }
+
+        /// One call `seconds` after the last one.
+        fn call(&mut self, seconds: u64, sessions: &[serde_json::Value]) -> Vec<Worker> {
+            self.now += std::time::Duration::from_secs(seconds);
+            super::workers_of(sessions.to_vec(), Some(&self.claude), &mut self.ended, &mut self.reports, self.now)
+        }
+
+        /// Calls each 50 s until the fresh time of 2 minutes is over.
+        fn wait_fresh(&mut self, sessions: &[serde_json::Value]) -> Vec<Worker> {
+            self.call(50, sessions);
+            self.call(50, sessions);
+            self.call(50, sessions)
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn find<'a>(workers: &'a [Worker], id: &str) -> &'a Worker {
+        workers.iter().find(|worker| worker.id == id).unwrap()
+    }
+
+    fn end_of(workers: &[Worker], id: &str) -> Option<String> {
+        find(workers, id).ended_at.clone()
+    }
+
+    /// A worker that ends is read at each call in its fresh time (ticket
+    /// the-worker-list-does-no-work-for-ended).
+    #[test]
+    fn a_worker_that_ends_is_read_until_its_fresh_time_is_over() {
+        let mut bench = Bench::new("quiet-ends");
+        let working = vec![bench.entry("w1", "t-1 [work]", "working", 1000)];
+        bench.call(0, &working);
+        assert_eq!(reason_of("w1"), Some("live"));
+        bench.step("w1", "2026-12-11T10:00:00Z", "done");
+        let done = vec![bench.entry("w1", "t-1 [work]", "done", 1000)];
+        assert_eq!(end_of(&bench.call(5, &done), "w1").as_deref(), Some("2026-12-11T10:00:00Z"));
+        assert_eq!(reason_of("w1"), Some("new"));
+        // A line added in the fresh time gives the new end at the next call.
+        bench.step("w1", "2026-12-11T10:05:00Z", "done");
+        assert_eq!(end_of(&bench.call(5, &done), "w1").as_deref(), Some("2026-12-11T10:05:00Z"));
+        assert_eq!(reason_of("w1"), Some("fresh"));
+        assert_eq!(end_of(&bench.wait_fresh(&done), "w1").as_deref(), Some("2026-12-11T10:05:00Z"));
+        assert_eq!(reason_of("w1"), Some("quiet"));
+    }
+
+    #[test]
+    fn a_quiet_worker_asks_no_file() {
+        let mut bench = Bench::new("quiet-no-file");
+        bench.step("zz", "2026-12-11T10:00:00Z", "done");
+        bench.agent("zz", 1);
+        bench.report("t-1", "done");
+        let mut sessions = Bench::fillers();
+        sessions.push(bench.entry("zz", "t-1 [work]", "done", 1000));
+        let first = bench.call(0, &sessions);
+        let worker = find(&first, "zz");
+        assert_eq!((worker.ended_at.as_deref(), worker.agents, worker.result, worker.report_state.as_deref()), (Some("2026-12-11T10:00:00Z"), 1, Some(true), Some("done")));
+        std::fs::remove_dir_all(bench.claude.join("jobs").join("zz")).unwrap();
+        std::fs::remove_dir_all(bench.claude.join("projects").join("p--one")).unwrap();
+        std::fs::remove_file(bench.project.join(".dispatch").join("t-1.md")).unwrap();
+        // The slow round takes the six fillers: the worker asks no file and keeps every fact.
+        let second = bench.call(5, &sessions);
+        assert_eq!(reason_of("zz"), Some("quiet"));
+        let worker = find(&second, "zz");
+        assert_eq!((worker.ended_at.as_deref(), worker.agents, worker.agents_active, worker.result, worker.report_state.as_deref()), (Some("2026-12-11T10:00:00Z"), 1, 0, Some(true), Some("done")));
+    }
+
+    #[test]
+    fn a_worker_that_continues_gives_its_new_end_and_agent_count() {
+        let mut bench = Bench::new("quiet-continues");
+        bench.step("zz", "2026-12-11T10:00:00Z", "done");
+        bench.agent("zz", 1);
+        let mut done = Bench::fillers();
+        done.push(bench.entry("zz", "t-1 [work]", "done", 1000));
+        bench.call(0, &done);
+        bench.call(5, &done);
+        assert_eq!(reason_of("zz"), Some("quiet"));
+        let mut working = Bench::fillers();
+        working.push(bench.entry("zz", "t-1 [work]", "working", 1000));
+        bench.call(5, &working);
+        assert_eq!(reason_of("zz"), Some("live"));
+        bench.step("zz", "2026-12-11T11:00:00Z", "done");
+        bench.agent("zz", 2);
+        // The same entry text as before the follow-up.
+        let workers = bench.call(5, &done);
+        assert_eq!(reason_of("zz"), Some("new"));
+        assert_eq!((end_of(&workers, "zz").as_deref(), find(&workers, "zz").agents), (Some("2026-12-11T11:00:00Z"), 2));
+        // The end of the live state keeps it fresh.
+        bench.call(5, &done);
+        assert_eq!(reason_of("zz"), Some("fresh"));
+    }
+
+    #[test]
+    fn a_late_crash_keeps_its_state_when_quiet() {
+        let mut bench = Bench::new("quiet-late-crash");
+        bench.step("c1", "2026-12-11T10:00:00Z", "blocked");
+        bench.step("c2", "2026-12-11T10:00:00Z", "blocked");
+        bench.report("t-1", "needs-decision");
+        let blocked = vec![bench.entry("c1", "t-1 [work]", "blocked", 1000), bench.entry("c2", "t-2 [work]", "blocked", 1000)];
+        let workers = bench.call(0, &blocked);
+        assert_eq!(find(&workers, "c1").state.as_deref(), Some("done"));
+        let failed = vec![bench.entry("c1", "t-1 [work]", "failed", 1000), bench.entry("c2", "t-2 [work]", "failed", 1000)];
+        let workers = bench.call(5, &failed);
+        assert_eq!(reason_of("c1"), Some("changed"));
+        assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c2").state.as_deref()), (Some("done"), Some("failed")));
+        let workers = bench.wait_fresh(&failed);
+        assert_eq!((reason_of("c1"), reason_of("c2")), (Some("quiet"), Some("quiet")));
+        assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c2").state.as_deref()), (Some("done"), Some("failed")));
+        assert_eq!(find(&workers, "c1").report_state.as_deref(), Some("needs-decision"));
+    }
+
+    #[test]
+    fn a_pending_worker_reads_its_state_file_at_each_call() {
+        let mut bench = Bench::new("quiet-pending");
+        bench.step("p1", "2026-12-11T10:00:00Z", "done");
+        std::fs::write(bench.job("p1").join("state.json"), "{\"inFlight\":{\"tasks\":1,\"queued\":0}}").unwrap();
+        let sessions = vec![bench.entry("p1", "t-3 [plan]", "done", 1000)];
+        let workers = bench.wait_fresh(&sessions);
+        assert_eq!(reason_of("p1"), Some("pending"));
+        assert_eq!((find(&workers, "p1").result, find(&workers, "p1").finished), (Some(false), Some(false)));
+        std::fs::write(bench.job("p1").join("state.json"), "{\"inFlight\":{\"tasks\":0,\"queued\":0},\"needs\":\"login required\"}").unwrap();
+        let workers = bench.call(5, &sessions);
+        assert_eq!(reason_of("p1"), Some("pending"));
+        assert_eq!((find(&workers, "p1").finished, find(&workers, "p1").reason.as_deref()), (Some(true), Some("login required")));
+    }
+
+    #[test]
+    fn a_new_job_of_the_same_name_makes_the_older_job_fresh() {
+        let mut bench = Bench::new("quiet-later-job");
+        bench.step("o1", "2026-12-11T10:00:00Z", "done");
+        let older = bench.entry("o1", "t-4 [work]", "done", 1000);
+        bench.call(0, std::slice::from_ref(&older));
+        bench.call(5, std::slice::from_ref(&older));
+        assert_eq!(reason_of("o1"), Some("quiet"));
+        let both = vec![older.clone(), bench.entry("n1", "t-4 [work]", "working", 2000)];
+        bench.call(5, &both);
+        assert_eq!(reason_of("o1"), Some("changed"));
+        // The new job is still live after the fresh time of the older one.
+        bench.wait_fresh(&both);
+        assert_eq!(reason_of("o1"), Some("later"));
+        bench.step("n1", "2026-12-11T11:00:00Z", "done");
+        let ended = vec![older, bench.entry("n1", "t-4 [work]", "done", 2000)];
+        bench.call(5, &ended);
+        assert_eq!((reason_of("n1"), reason_of("o1")), (Some("new"), Some("later")));
+        bench.wait_fresh(&ended);
+        assert_eq!((reason_of("n1"), reason_of("o1")), (Some("quiet"), Some("quiet")));
+    }
+
+    #[test]
+    fn the_slow_round_takes_the_oldest_checks_six_per_call() {
+        let mut bench = Bench::new("quiet-round");
+        let mut sessions = Vec::new();
+        for n in 1..=9 {
+            let id = format!("w{n:02}");
+            bench.step(&id, "2026-12-11T10:00:00Z", "done");
+            sessions.push(bench.entry(&id, &id, "done", 1000 + n));
+        }
+        bench.step("w10", "2026-12-11T10:00:00Z", "done");
+        sessions.push(bench.entry("w10", "t-5 [work]", "done", 1000));
+        let first = bench.call(0, &sessions);
+        assert_eq!(find(&first, "w10").result, Some(false));
+        let checked = |bench: &Bench, id: &str| bench.ended.0[id].checked;
+        let start = checked(&bench, "w01");
+        bench.call(5, &sessions);
+        // The six oldest checks by id: w01 to w06.
+        let second = checked(&bench, "w01");
+        assert!(second > start);
+        assert_eq!((checked(&bench, "w06"), checked(&bench, "w07")), (second, start));
+        bench.step("w05", "2026-12-11T11:00:00Z", "done");
+        bench.step("w07", "2026-12-11T11:00:00Z", "done");
+        bench.report("t-5", "done");
+        let third = bench.call(5, &sessions);
+        // w07 to w10, w01 and w02 are taken; w05 waits for the next call.
+        assert_eq!((reason_of("w07"), reason_of("w10"), reason_of("w05"), reason_of("w03")), (Some("round"), Some("round"), Some("quiet"), Some("quiet")));
+        assert_eq!((end_of(&third, "w07").as_deref(), end_of(&third, "w05").as_deref()), (Some("2026-12-11T11:00:00Z"), Some("2026-12-11T10:00:00Z")));
+        assert_eq!((find(&third, "w10").result, find(&third, "w10").report_state.as_deref()), (Some(true), Some("done")));
+        assert_eq!(checked(&bench, "w02"), checked(&bench, "w08"));
+        let fourth = bench.call(5, &sessions);
+        assert_eq!(reason_of("w05"), Some("round"));
+        assert_eq!(end_of(&fourth, "w05").as_deref(), Some("2026-12-11T11:00:00Z"));
+    }
+
+    #[test]
+    fn after_a_pause_every_record_is_read_again() {
+        let mut bench = Bench::new("quiet-pause");
+        bench.step("zz", "2026-12-11T10:00:00Z", "done");
+        let mut sessions = Bench::fillers();
+        sessions.push(bench.entry("zz", "t-1 [work]", "done", 1000));
+        bench.call(0, &sessions);
+        std::fs::remove_dir_all(bench.claude.join("jobs").join("zz")).unwrap();
+        assert_eq!(end_of(&bench.call(5, &sessions), "zz").as_deref(), Some("2026-12-11T10:00:00Z"));
+        assert_eq!(reason_of("zz"), Some("quiet"));
+        // More than 60 s without a call.
+        assert_eq!(end_of(&bench.call(61, &sessions), "zz"), None);
+        assert_eq!(reason_of("zz"), Some("new"));
+    }
+
+    #[test]
+    fn a_changed_entry_reads_again_and_a_gone_id_loses_its_record() {
+        let mut bench = Bench::new("quiet-entry");
+        bench.step("zz", "2026-12-11T10:00:00Z", "done");
+        let mut sessions = Bench::fillers();
+        sessions.push(bench.entry("zz", "t-1 [work]", "done", 1000));
+        bench.call(0, &sessions);
+        std::fs::remove_dir_all(bench.claude.join("jobs").join("zz")).unwrap();
+        bench.call(5, &sessions);
+        assert_eq!(reason_of("zz"), Some("quiet"));
+        let mut changed = sessions.clone();
+        changed.last_mut().unwrap()["status"] = serde_json::json!("idle");
+        assert_eq!(end_of(&bench.call(5, &changed), "zz"), None);
+        assert_eq!(reason_of("zz"), Some("changed"));
+        bench.call(5, &Bench::fillers());
+        assert!(!bench.ended.0.contains_key("zz"));
+    }
+
+    /// Records the start of a part of the worker list for `load_of_the_worker_list`: nothing while
+    /// that test does not record, and nothing outside Windows.
+    pub(super) fn part_mark(name: &'static str) {
+        #[cfg(windows)]
+        PART_MARKS.with(|marks| {
+            if let Some(marks) = marks.borrow_mut().as_mut() {
+                marks.push((name, io_operations()));
+            }
+        });
+        #[cfg(not(windows))]
+        let _ = name;
+    }
+
+    /// The other I/O operations of this process so far (opens, queries, folder lists).
+    #[cfg(windows)]
+    fn io_operations() -> u64 {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessIoCounters, IO_COUNTERS};
+        let mut counters = IO_COUNTERS { ReadOperationCount: 0, WriteOperationCount: 0, OtherOperationCount: 0, ReadTransferCount: 0, WriteTransferCount: 0, OtherTransferCount: 0 };
+        // SAFETY: the handle of the own process needs no close, and the struct lives for the call.
+        unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counters) };
+        counters.OtherOperationCount
+    }
+
+    /// One call of the worker list on `sessions` with the kept maps: the workers, the operations of
+    /// the call and the operations of each part.
+    #[cfg(windows)]
+    fn measured_call(sessions: &[serde_json::Value], claude: &std::path::Path, ended: &mut EndedWorkers, reports: &mut ReportStates) -> (Vec<Worker>, u64, Vec<(&'static str, u64)>) {
+        let sessions = sessions.to_vec();
+        PART_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
+        let first = io_operations();
+        let workers = super::workers_of(sessions, Some(claude), ended, reports, std::time::SystemTime::now());
+        part_mark("end");
+        let end = io_operations();
+        let marks = PART_MARKS.with(|marks| marks.borrow_mut().take()).unwrap_or_default();
+        let mut parts: Vec<(&'static str, u64)> = Vec::new();
+        for pair in marks.windows(2) {
+            let ops = pair[1].1 - pair[0].1;
+            match parts.iter_mut().find(|(name, _)| *name == pair[0].0) {
+                Some(part) => part.1 += ops,
+                None => parts.push((pair[0].0, ops)),
+            }
+        }
+        (workers, end - first, parts)
+    }
+
+    /// The mean operations of a call of the worker list on `sessions` with new kept maps: one first
+    /// pass, then 3 passes. Each pass waits 2.1 s, so it has one refresh of the transcript index, as a
+    /// call of the window has. Gives the mean, the mean of each part, whether the parts add up to the
+    /// operations, and the kept maps after the passes.
+    #[cfg(windows)]
+    fn measure_list(sessions: &[serde_json::Value], claude: &std::path::Path) -> (u64, Vec<(&'static str, u64)>, bool, EndedWorkers, ReportStates) {
+        let (mut ended, mut reports) = (EndedWorkers::default(), ReportStates::default());
+        let wait = std::time::Duration::from_millis(2100);
+        std::thread::sleep(wait);
+        measured_call(sessions, claude, &mut ended, &mut reports);
+        let (mut total, mut sum) = (0, Vec::<(&'static str, u64)>::new());
+        for _ in 0..3 {
+            std::thread::sleep(wait);
+            let (_, ops, parts) = measured_call(sessions, claude, &mut ended, &mut reports);
+            total += ops;
+            for (name, ops) in parts {
+                match sum.iter_mut().find(|(known, _)| *known == name) {
+                    Some(part) => part.1 += ops,
+                    None => sum.push((name, ops)),
+                }
+            }
+        }
+        let matches = sum.iter().map(|(_, ops)| ops).sum::<u64>() == total;
+        (total / 3, sum.into_iter().map(|(name, ops)| (name, ops / 3)).collect(), matches, ended, reports)
+    }
+
+    /// Whether an entry of `claude agents` is a worker that runs after `settle`.
+    #[cfg(windows)]
+    fn live_entry(session: &serde_json::Value) -> bool {
+        let field = |name: &str| session.get(name).and_then(serde_json::Value::as_str);
+        field("state") == Some("working") || (field("state") == Some("blocked") && field("status") == Some("waiting"))
+    }
+
+    /// The measuring test of measure-worker-list.ps1 (ticket the-worker-list-does-no-work-for-ended):
+    /// the operations of a call of the worker list on the saved list `DISPATCH_LOAD_AGENTS`, with
+    /// the real `%USERPROFILE%\.claude` and the real project folders, against the same list with
+    /// only the live entries. It writes nothing there.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn load_of_the_worker_list() {
+        let Some(path) = std::env::var_os("DISPATCH_LOAD_AGENTS") else {
+            println!("DISPATCH_LOAD_AGENTS names no list: nothing measured");
+            return;
+        };
+        let sessions: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let claude = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap()).join(".claude");
+        // The app refreshes the transcript index at most every 2 s; the other tests take zero.
+        crate::core::flow::INDEX_REFRESH_MS.store(2000, std::sync::atomic::Ordering::Relaxed);
+        let workers = sessions.iter().filter(|session| session.get("kind").is_some_and(|kind| kind != "interactive")).count();
+        let live: Vec<serde_json::Value> = sessions.iter().filter(|session| session.get("kind").is_some_and(|kind| kind != "interactive") && live_entry(session)).cloned().collect();
+        println!("ended_entries: {}", workers - live.len());
+        println!("live_entries: {}", live.len());
+        let all = measure_list(&sessions, &claude);
+        let only_live = measure_list(&live, &claude);
+        println!("ops_per_call_all: {}", all.0);
+        println!("ops_per_call_live_only: {}", only_live.0);
+        println!("difference: {}", all.0 as i64 - only_live.0 as i64);
+        for (name, ops) in &all.1 {
+            println!("part_ops: {name}: {ops}");
+        }
+        for (name, ops) in &only_live.1 {
+            println!("part_ops_live_only: {name}: {ops}");
+        }
+        println!("parts_sum_match: {}", if all.2 && only_live.2 { "True" } else { "False" });
+        // One more call with the kept maps of the whole list gives the reasons of each worker; a call
+        // with new maps right after it is the full read of the same time.
+        let (mut ended, mut reports) = (all.3, all.4);
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        let (kept, _, _) = measured_call(&sessions, &claude, &mut ended, &mut reports);
+        let why = reasons();
+        let (full, _, _) = measured_call(&sessions, &claude, &mut EndedWorkers::default(), &mut ReportStates::default());
+        let differ: Vec<String> = kept
+            .iter()
+            .zip(&full)
+            .filter(|(kept, full)| serde_json::to_value(kept).unwrap() != serde_json::to_value(full).unwrap())
+            .map(|(kept, _)| kept.id.clone())
+            .collect();
+        println!("facts_differ: {}", differ.len());
+        for id in &differ {
+            println!("facts_differ_id: {id}");
+        }
+        let quiet: std::collections::HashSet<&str> = why.iter().filter(|(_, why)| *why == "quiet").map(|(id, _)| id.as_str()).collect();
+        let pending: Vec<&str> = why.iter().filter(|(_, why)| *why == "pending").map(|(id, _)| id.as_str()).collect();
+        let fresh: Vec<String> = why.iter().filter(|(_, why)| !matches!(*why, "quiet" | "pending" | "live")).map(|(id, why)| format!("{id} ({why})")).collect();
+        println!("quiet_ended: {}", quiet.len());
+        println!("fresh_ended: {}", fresh.len());
+        for id in &fresh {
+            println!("fresh_ended_id: {id}");
+        }
+        println!("pending_ended: {}", pending.len());
+        for id in &pending {
+            println!("pending_ended_id: {id}");
+        }
+        // The list without the quiet workers.
+        let loud: Vec<serde_json::Value> = sessions.iter().filter(|session| !session.get("id").and_then(serde_json::Value::as_str).is_some_and(|id| quiet.contains(id))).cloned().collect();
+        let without_quiet = measure_list(&loud, &claude);
+        println!("ops_per_call_without_quiet: {}", without_quiet.0);
+        println!("quiet_cost: {}", all.0 as i64 - without_quiet.0 as i64);
+        crate::core::flow::INDEX_REFRESH_MS.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
