@@ -27,7 +27,7 @@ A task folder is always below `archive/tasks/`, never directly in `archive/`: a 
 - The way back moves the files to their old paths and puts the lines back into the live file: at the end, or in front of the first line of the ticket that is still in the live file. The month file keeps its lines.
 - Live wins. A ticket with an open line or a delete line in the live file is a live ticket, also when a month file holds lines of it. The way back then puts no line back.
 - The ids of archived tickets and the names of archived tasks stay taken. No new ticket gets one.
-- Two computers: a move on one computer arrives on the other as the same move (part 4).
+- Two computers: a move on one computer arrives on the other as the same move. A task that the other computer changed after the move comes back on both. See the section "Two computers".
 - The save of the task files keeps the file list of `.dispatch/archive` and lists its folders again only after a move in, a move back, a join that wrote or removed a file, or a start of Dispatch. It has no minute rule. A file that someone changes by hand in the archive is saved at the next start, or earlier with the next other change. A new call that writes into the archive (the waste delete of part 7, the action runs of part 5) must call `archive_changed` of `pipeline.rs` too. The commit of a move names the task: `archive of <task>`.
 - A worker finds a file of an old task at `.dispatch/archive/tasks/<task>/` plus the old path (part 6).
 
@@ -81,6 +81,44 @@ The four calls, each with the project folder `cwd`:
 The mark of Bring back: the task counts as changed at the time of the call, so the choice of the old tasks leaves it for 14 days, and its card stands first in its column. For a ticket the mark is one update line with only the time in the live file. For a task without a ticket it is the modified time of one of its files: the state file, else the report, else the plan. When the move worked and the mark failed, the call gives an error that says so; the task is on the board.
 
 After Bring back the page reads the tasks of the project again, draws the board, and reads the months again.
+
+## Two computers
+
+Ticket two-computers-the-archive-joins-like-the. The archive goes to the other computer with the branch `dispatch/tasks`, as the live task files do. For git, a move in is a deletion of the live files plus new files below `.dispatch/archive/`. The join of that branch (`join_tasks_branch` and `joined_tasks_tree` of `pipeline.rs`) knows this.
+
+The union rule: `.dispatch/.gitattributes` has the lines `tickets.jsonl merge=union` and `archive/tickets/*.jsonl merge=union`. The join adds each missing line before the merge, because git reads the rules from the disk. So a month file that both computers created or extended holds the lines of both, each once. The check of the Setup step still asks only for the first line. A month file that is still in conflict is joined in code: the local lines, then the other lines that the local file lacks.
+
+Moved files: when a tip holds `.dispatch/archive`, the merge runs with `merge.renames=false`. Git then does not follow a moved file. With the follow, a small change of a moved report goes into the archive copy where nobody sees it, and a new proof file of the other computer goes to an archive path and can be dropped.
+
+A conflicted path follows the rule of before (the local version, or the path goes when the local tip lacks it), with three new cases:
+- A live path of a task that the local tip lacks and the other tip holds, while the local tip holds the archive folder of the task: the other version stays. This computer moved the file, the other computer changed it.
+- A path below `.dispatch/archive/` that only the other tip holds: it stays. A join never drops an archive file.
+- A path below `.dispatch/archive/tasks/<task>/` that both tips hold with other bytes: the local version stays, and the other version goes to `.replaced/<time>/` of that task folder.
+
+After the files of the join are on the disk:
+- Git keeps no empty folder. The folders that the removals emptied go, upward, but never a folder directly in `.dispatch` or directly in `.dispatch/archive`.
+- The setup time stays: the state files that the join removes give their creation time to `work/archive-setup.txt` first.
+- A file that the other computer moved into the archive or back without a change keeps the modified time of its old place. Else a state file gets the time of the join, the task seems to run again, and the ticket rules can close a ticket that the user opened again.
+
+The settle (`settle` of `archive.rs`) then finishes each unit that the join touched: each task with a changed path below its archive folder, each task with a changed live path whose archive folder exists, and, after a change of the tickets file or a month file, each ticket that both the live file and a month file name. A unit is archived when its archive folder holds a file outside `.replaced`, or a month file holds its ticket. A unit that is not archived stays as it is. An archived unit goes one of two ways:
+- Changed after the move: the live file holds a line of the ticket that no month file holds, or a live file of the task has other bytes than its archive copy. Then the task comes back. Each archive file goes to its old path. Where a live file with other bytes is, the live file stays and the archive file goes into `.replaced/<time>/`. The local files come back from `archive/local`. The archived ticket lines come first in the live file, then the live lines that they lack. The month file keeps its lines, and live wins. The log has the line `task <task> came back from the archive: the other computer changed it after the move`.
+- Not changed: the move in is finished. Live copies with the same bytes go, the local files move to `archive/local/<task>`, and the live lines of the ticket leave the live file. This also takes a line out again that the union put back into the live file.
+
+A settle that fails does not fail the join. Its task goes into a list per project in the memory, and the next save of the task files tries it again. The error is logged once per text.
+
+An older Dispatch on the other computer does not know the archive:
+- Its join follows moved files. A new file of a task that this computer archived at the same moment can leave its disk. The history of `dispatch/tasks` keeps it.
+- It leaves its local files in the live folders.
+- It shows no Archive button.
+- It can give a new ticket the id of an archived ticket.
+- It shows no ticket whose open line the join took, until a newer Dispatch brings the ticket back.
+
+The limits:
+- A project that still tracks `.dispatch` in its checkout has no join of Dispatch: the git of the user merges.
+- The retry list is lost at a restart of Dispatch.
+- A way back through a join brings one task with its tickets, not its parent or its other parts.
+- A ticket without files that came back without its time mark can go into the archive again at a join.
+- The live file and the archive copy are compared byte for byte. A file that differs only in its line ends (CRLF or LF) counts as changed.
 
 ## The tickets file and its lock
 

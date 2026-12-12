@@ -13,7 +13,7 @@
 // button and no timer starts that call yet. A move in and a move back mark the archive before the
 // first file operation and at each exit (`ArchiveMark`), so the next save of the task files walks it.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -97,6 +97,25 @@ pub(crate) fn task_paths(project: &Project, task: &str) -> Vec<TaskPath> {
     paths.into_iter().filter(|(path, _)| path.symlink_metadata().is_ok()).map(|(path, local)| TaskPath { rel: rel_of(project, &path), local }).collect()
 }
 
+/// The task of a live path that git saves, below `.dispatch` with `/` (ticket
+/// two-computers-the-archive-joins-like-the): `<t>.<kind>` for the kinds of `TASK_FILE_KINDS` and
+/// `reply`, `plans/<t>.md`, `briefs/<t>.md`, `logs/<t>.md` and `proof/<t>/…`; none for each other
+/// path. The reverse of the saved paths of `task_paths`.
+pub(crate) fn live_task_of(rel: &str) -> Option<String> {
+    let task = if let Some(rest) = rel.strip_prefix("proof/") {
+        rest.split_once('/').map(|(task, _)| task)
+    } else if let Some((dir, name)) = rel.split_once('/') {
+        if !matches!(dir, "plans" | "briefs" | "logs") || name.contains('/') {
+            return None;
+        }
+        name.strip_suffix(".md")
+    } else {
+        let (task, kind) = rel.rsplit_once('.')?;
+        (TASK_FILE_KINDS.contains(&kind) || kind == "reply").then_some(task)
+    }?;
+    (!task.is_empty() && check_ticket(task).is_ok()).then(|| task.to_string())
+}
+
 /// The gate logs `merge/<task>-<digits>.log` of a task. Such a name is also the gate log of a task
 /// `<task>-<digits>`: it belongs to `task` only when no task of that name has a file.
 fn gate_logs(project: &Project, task: &str) -> Vec<PathBuf> {
@@ -136,7 +155,7 @@ pub(crate) struct Moved {
 }
 
 /// The UTC time of the folder `.replaced/<time>` of a move.
-fn replaced_name() -> String {
+pub(crate) fn replaced_name() -> String {
     let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
     let digits: String = tickets::iso(now).chars().filter(char::is_ascii_digit).take(17).collect();
     format!("{}-{}", &digits[..8], &digits[8..])
@@ -145,8 +164,10 @@ fn replaced_name() -> String {
 /// Moves `from` to `to` and never overwrites: a missing target takes the whole file or folder in one
 /// step; two folders join entry by entry; a target file with the same bytes stays and the source
 /// goes; a target with other bytes goes to `aside` first. `aside` is the folder `.replaced/<time>` and
-/// `rel` the path below it.
-fn move_path(from: &Path, to: &Path, aside: &Path, rel: &Path, moved: &mut Moved) -> Result<(), String> {
+/// `rel` the path below it. With `keep_target` the target with other bytes stays and the moved file
+/// goes to `aside` instead: the settle of a join keeps the live file (ticket
+/// two-computers-the-archive-joins-like-the).
+fn move_path(from: &Path, to: &Path, aside: &Path, rel: &Path, keep_target: bool, moved: &mut Moved) -> Result<(), String> {
     let Ok(source) = from.symlink_metadata() else { return Ok(()) };
     let error = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     let Ok(target) = to.symlink_metadata() else {
@@ -161,7 +182,7 @@ fn move_path(from: &Path, to: &Path, aside: &Path, rel: &Path, moved: &mut Moved
         let mut entries: Vec<_> = fs::read_dir(from).map_err(|e| error(from, e))?.flatten().map(|entry| entry.file_name()).collect();
         entries.sort();
         for name in entries {
-            move_path(&from.join(&name), &to.join(&name), aside, &rel.join(&name), moved)?;
+            move_path(&from.join(&name), &to.join(&name), aside, &rel.join(&name), keep_target, moved)?;
         }
         return fs::remove_dir(from).map_err(|e| error(from, e));
     }
@@ -171,6 +192,11 @@ fn move_path(from: &Path, to: &Path, aside: &Path, rel: &Path, moved: &mut Moved
     let put = aside.join(rel);
     if let Some(parent) = put.parent() {
         fs::create_dir_all(parent).map_err(|e| error(parent, e))?;
+    }
+    if keep_target {
+        fs::rename(from, &put).map_err(|e| format!("{} → {}: {e}", from.display(), put.display()))?;
+        moved.replaced += 1;
+        return Ok(());
     }
     fs::rename(to, &put).map_err(|e| format!("{} → {}: {e}", to.display(), put.display()))?;
     moved.replaced += 1;
@@ -246,7 +272,7 @@ pub(crate) fn move_in(project: &Project, name: &str) -> Result<Moved, String> {
     for path in &paths {
         let base = if path.local { local_dir(project, &task) } else { task_dir(project, &task) };
         let aside = base.join(".replaced").join(&aside_name);
-        move_path(&project.reports.join(&path.rel), &base.join(&path.rel), &aside, Path::new(&path.rel), &mut moved)?;
+        move_path(&project.reports.join(&path.rel), &base.join(&path.rel), &aside, Path::new(&path.rel), false, &mut moved)?;
     }
     // Last the live file loses the lines; a line written since the first step goes into the month
     // file under the lock.
@@ -525,7 +551,7 @@ pub(crate) fn move_back(project: &Project, name: &str) -> Result<Moved, String> 
         entries.sort();
         let aside = base.join(".replaced").join(&aside_name);
         for entry in entries {
-            move_path(&base.join(&entry), &project.reports.join(&entry), &aside, Path::new(&entry), &mut moved)?;
+            move_path(&base.join(&entry), &project.reports.join(&entry), &aside, Path::new(&entry), false, &mut moved)?;
         }
         // The empty folder of the task goes; a folder with replaced files stays.
         let _ = fs::remove_dir(base);
@@ -546,6 +572,185 @@ fn names(line: &str, id: &str) -> bool {
     let text_of = |key: &str| event.get(key).and_then(serde_json::Value::as_str).map(str::trim);
     let of = if text_of("op") == Some("open") { text_of("id") } else { text_of("ref").or_else(|| text_of("id")) };
     of == Some(id)
+}
+
+// ---- The settle of a join of two computers (ticket two-computers-the-archive-joins-like-the) ----
+
+/// The ticket that a line names: the id of an open line, else its `ref` or `id`.
+fn line_id(line: &str) -> Option<String> {
+    let Ok(serde_json::Value::Object(event)) = serde_json::from_str::<serde_json::Value>(line.trim().trim_start_matches('\u{feff}')) else { return None };
+    let text_of = |key: &str| event.get(key).and_then(serde_json::Value::as_str).map(str::trim).map(str::to_string);
+    if text_of("op").as_deref() == Some("open") { text_of("id") } else { text_of("ref").or_else(|| text_of("id")) }
+}
+
+/// What the settle of a join did.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Settled {
+    /// The tasks whose move in the settle finished.
+    pub(crate) went_in: Vec<String>,
+    /// The tasks that came back: the other computer changed them after the move.
+    pub(crate) came_back: Vec<String>,
+    /// The tasks whose settle failed, with the error. They stay as they are.
+    pub(crate) failed: Vec<(String, String)>,
+}
+
+/// The month files, read once for a settle: the lines of each ticket (once each, in their order,
+/// without line breaks) and the ticket with the fold of its month file.
+#[derive(Default)]
+struct Months {
+    lines: HashMap<String, Vec<String>>,
+    tickets: HashMap<String, Ticket>,
+}
+
+fn read_months(project: &Project) -> Months {
+    let mut months = Months::default();
+    for path in month_files(project) {
+        let text = fs::read_to_string(&path).unwrap_or_default();
+        for ticket in tickets::fold(&text) {
+            months.tickets.entry(ticket.id.clone()).or_insert(ticket);
+        }
+        for line in text.lines().map(|line| line.trim_end().trim_start_matches('\u{feff}')) {
+            let Some(id) = line_id(line) else { continue };
+            let list = months.lines.entry(id).or_default();
+            if !list.iter().any(|known| known == line) {
+                list.push(line.to_string());
+            }
+        }
+    }
+    months
+}
+
+/// Whether a folder holds a file below it; the folder `.replaced` directly in `dir` does not count.
+fn holds_files(dir: &Path, top: bool) -> bool {
+    fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| {
+        if top && entry.file_name() == ".replaced" {
+            return false;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => holds_files(&entry.path(), false),
+            Ok(_) => true,
+            Err(_) => false,
+        }
+    })
+}
+
+/// Whether a live file, or a file below a live folder, has no file with the same bytes at its
+/// archive path.
+fn differs(live: &Path, archived: &Path) -> bool {
+    let Ok(meta) = live.symlink_metadata() else { return false };
+    if meta.is_dir() {
+        return fs::read_dir(live).into_iter().flatten().flatten().any(|entry| differs(&entry.path(), &archived.join(entry.file_name())));
+    }
+    !archived.is_file() || fs::read(live).ok() != fs::read(archived).ok()
+}
+
+/// Finishes the units of a join of two computers. `tasks` are the tasks of the paths that the join
+/// changed; with `tickets_changed` (the join changed the tickets file or a month file), each ticket
+/// that the live file and a month file both name is a unit too. A unit is a task with each archived
+/// ticket that names it. It is archived when its archive folder holds a file outside `.replaced`
+/// or a month file holds one of its tickets; else it stays as it is.
+///
+/// Changed after the move: the live file holds a line of the ticket that no month file holds, or a
+/// saved live path of the task has no file with the same bytes at its archive path. Then the task
+/// comes back with the live file first: each archive file goes to its old path, and where a live
+/// file with other bytes is, the live file stays and the archive file goes into `.replaced/<time>/`;
+/// the local files come back from `archive/local`; the ticket lines join through
+/// `tickets::join_lines_back`. Else the move in is finished: live copies with the same bytes go, the
+/// local files move to `archive/local/<task>`, and the live lines of the ticket leave the live file.
+/// It calls no task read: the join runs under the read lock.
+pub(crate) fn settle(project: &Project, tasks: &BTreeSet<String>, tickets_changed: bool) -> Settled {
+    let mut settled = Settled::default();
+    if tasks.is_empty() && !tickets_changed {
+        return settled;
+    }
+    let months = read_months(project);
+    let mut units: BTreeMap<String, BTreeSet<String>> = tasks.iter().map(|task| (task.clone(), BTreeSet::new())).collect();
+    if tickets_changed && !months.tickets.is_empty() {
+        for id in tickets::named_ids(project) {
+            if let Some(ticket) = months.tickets.get(&id) {
+                units.entry(ticket.task_name().to_string()).or_default();
+            }
+        }
+    }
+    for (id, ticket) in &months.tickets {
+        if let Some(ids) = units.get_mut(ticket.task_name()) {
+            ids.insert(id.clone());
+        }
+    }
+    let aside_name = replaced_name();
+    for (task, ids) in units {
+        match settle_unit(project, &task, &ids, &months, &aside_name) {
+            Ok(Some(true)) => settled.came_back.push(task),
+            Ok(Some(false)) => settled.went_in.push(task),
+            Ok(None) => {}
+            Err(error) => settled.failed.push((task, error)),
+        }
+    }
+    settled
+}
+
+/// One unit of `settle`: gives whether it came back (true) or went in (false), none when nothing
+/// moved.
+fn settle_unit(project: &Project, task: &str, ids: &BTreeSet<String>, months: &Months, aside_name: &str) -> Result<Option<bool>, String> {
+    check_ticket(task)?;
+    let base = task_dir(project, task);
+    if ids.is_empty() && !holds_files(&base, true) {
+        return Ok(None);
+    }
+    let no_lines = Vec::new();
+    let archived_lines = |id: &str| months.lines.get(id).unwrap_or(&no_lines);
+    let live_lines: Vec<(&String, Vec<String>)> = ids.iter().map(|id| (id, tickets::lines_of(project, id))).collect();
+    let new_line = live_lines.iter().any(|(id, lines)| lines.iter().any(|line| !archived_lines(id).iter().any(|known| known == line.trim_end())));
+    let paths = task_paths(project, task);
+    let new_file = paths.iter().filter(|path| !path.local).any(|path| differs(&project.reports.join(&path.rel), &base.join(&path.rel)));
+    let mut moved = Moved::default();
+    if new_line || new_file {
+        // The way back, the live file first.
+        for dir in [base.clone(), local_dir(project, task)] {
+            let mut entries: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.file_name()).filter(|name| name != ".replaced").collect();
+            if entries.is_empty() {
+                continue;
+            }
+            entries.sort();
+            let _mark = ArchiveMark::new(project);
+            let aside = dir.join(".replaced").join(aside_name);
+            for entry in entries {
+                move_path(&dir.join(&entry), &project.reports.join(&entry), &aside, Path::new(&entry), true, &mut moved)?;
+            }
+            // The empty folder of the task goes; a folder with replaced files stays.
+            let _ = fs::remove_dir(&dir);
+        }
+        for (id, live) in &live_lines {
+            let archived = archived_lines(id);
+            if archived.iter().any(|line| !live.iter().any(|known| known.trim_end() == line)) && tickets::join_lines_back(project, id, archived)? {
+                moved.lines += 1;
+            }
+        }
+        return Ok((moved != Moved::default()).then_some(true));
+    }
+    // The move in is finished: the file loop of `move_in`, then the lines.
+    let live_any = live_lines.iter().any(|(_, lines)| !lines.is_empty());
+    if paths.is_empty() && !live_any {
+        return Ok(None);
+    }
+    let _mark = ArchiveMark::new(project);
+    if paths.iter().any(|path| path.local) {
+        ignore_local(project)?;
+    }
+    for path in &paths {
+        let dir = if path.local { local_dir(project, task) } else { base.clone() };
+        let aside = dir.join(".replaced").join(aside_name);
+        move_path(&project.reports.join(&path.rel), &dir.join(&path.rel), &aside, Path::new(&path.rel), false, &mut moved)?;
+    }
+    for (id, lines) in &live_lines {
+        if lines.is_empty() {
+            continue;
+        }
+        let Some(ticket) = months.tickets.get(id.as_str()) else { continue };
+        let month = month_file(project, ticket);
+        moved.lines += tickets::take_lines(project, std::slice::from_ref(id), |lines| add_to_month(&month, lines))?.len();
+    }
+    Ok((moved != Moved::default()).then_some(false))
 }
 
 /// The names of each month file, kept while its modified time and its length stay (a month file
@@ -1492,6 +1697,119 @@ mod tests {
             assert_eq!(task_in(&project, name, PROOF_LIMIT).err(), Some(format!("no archived ticket and no archived task of {name}")));
         }
         assert!(task_in(&project, "../p-1", PROOF_LIMIT).is_err());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket two-computers-the-archive-joins-like-the: the task of a saved live path, and none for a
+    /// path of this computer, of the archive or of no task.
+    #[test]
+    fn archive_two_computers_the_task_of_a_live_path() {
+        let cases = [
+            ("t-1.md", Some("t-1")),
+            ("t-1.state", Some("t-1")),
+            ("t-1.reply", Some("t-1")),
+            ("a.b.cost", Some("a.b")),
+            ("plans/t-1.md", Some("t-1")),
+            ("briefs/t-1.md", Some("t-1")),
+            ("logs/t-1.md", Some("t-1")),
+            ("proof/t-1/run.mjs", Some("t-1")),
+            ("proof/t-1/scripts/a/b.txt", Some("t-1")),
+            ("proof/t-1", None),
+            ("plans/t-1.txt", None),
+            ("plans/x/t-1.md", None),
+            ("tickets.jsonl", None),
+            (".gitattributes", None),
+            ("checks.txt", None),
+            ("t-1.json", None),
+            ("checks/t-1/1.log", None),
+            ("run-settings/t-1.json", None),
+            ("archive/tasks/t-1/t-1.md", None),
+            ("archive/tickets/2026-11.jsonl", None),
+        ];
+        for (rel, task) in cases {
+            assert_eq!(live_task_of(rel).as_deref(), task, "{rel}");
+        }
+    }
+
+    /// Ticket two-computers-the-archive-joins-like-the: the settle finishes a move that a join
+    /// brought half (the other computer moved the task), and brings a task back that this computer
+    /// changed after the move. The half states are built by hand, with no git.
+    #[test]
+    fn archive_two_computers_settle_finishes_a_move_or_brings_the_task_back() {
+        // A finished move: the state of a move in on this computer.
+        let (project, base) = set_up("settle-in");
+        let r = project.reports.clone();
+        move_in(&project, "t-1").unwrap();
+        let done = tree(&project);
+        // The half state of a join: the local files are still live, the archive/local folder is not
+        // there, a copy of the report with the same bytes is live, and the union put the last line of
+        // the ticket back.
+        for (rel, bytes) in &done {
+            if let Some(rel) = rel.strip_prefix("archive/local/t-1/") {
+                write_file(&r.join(rel), &String::from_utf8(bytes.clone()).unwrap()).unwrap();
+            }
+        }
+        fs::remove_dir_all(local_root(&project)).unwrap();
+        fs::copy(task_dir(&project, "t-1").join("t-1.md"), r.join("t-1.md")).unwrap();
+        let last = ticket_lines()[5].clone();
+        write_file(&project.tickets_file(), &format!("{}{last}\n", live_text(&project))).unwrap();
+        assert!(!tickets::read(&project).iter().any(|ticket| ticket.id == "t-1"), "the fold drops the stray line");
+        let units: BTreeSet<String> = ["t-1", "t-open"].iter().map(|name| name.to_string()).collect();
+        let settled = settle(&project, &units, true);
+        assert_eq!(settled, Settled { went_in: vec!["t-1".into()], ..Settled::default() });
+        // The files of the run settings and the gate logs moved too: the tree is that of the move.
+        let after = tree(&project);
+        let missing: Vec<&String> = done.keys().filter(|rel| !after.contains_key(*rel)).collect();
+        let more: Vec<&String> = after.keys().filter(|rel| !done.contains_key(*rel)).collect();
+        assert!(missing.is_empty() && more.is_empty(), "missing {missing:?}, more {more:?}");
+        assert_eq!(after, done);
+        // A second settle changes nothing.
+        assert_eq!(settle(&project, &units, true), Settled::default());
+        assert_eq!(tree(&project), done);
+        let _ = fs::remove_dir_all(base);
+
+        // A task that this computer changed after the move of the other computer: a new report, a new
+        // proof file and a new ticket line.
+        let (project, base) = set_up("settle-back");
+        let r = project.reports.clone();
+        let before = old_paths(&project);
+        move_in(&project, "t-1").unwrap();
+        let month = fs::read_to_string(r.join("archive").join("tickets").join("2026-11.jsonl")).unwrap();
+        write_file(&r.join("t-1.md"), "the new report of the other computer\n").unwrap();
+        write_file(&r.join("proof").join("t-1").join("new.txt"), "new\n").unwrap();
+        let reopen = r#"{"op":"status","ref":"t-1","ts":"2026-12-10T10:00:00.000Z","status":"in_progress"}"#;
+        write_file(&project.tickets_file(), &format!("{}{reopen}\n", live_text(&project))).unwrap();
+        let units: BTreeSet<String> = ["t-1".to_string()].into_iter().collect();
+        let settled = settle(&project, &units, true);
+        assert_eq!(settled, Settled { came_back: vec!["t-1".into()], ..Settled::default() });
+        // The newer report is live, the older one is in `.replaced/<time>/` of the task, and each other
+        // file is back at its old path; the new proof file stays.
+        let after = old_paths(&project);
+        assert_eq!(after["t-1.md"], b"the new report of the other computer\n");
+        assert_eq!(after["proof/t-1/new.txt"], b"new\n");
+        let replaced: Vec<PathBuf> = fs::read_dir(task_dir(&project, "t-1").join(".replaced")).unwrap().flatten().map(|entry| entry.path()).collect();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(fs::read_to_string(replaced[0].join("t-1.md")).unwrap(), "md of t-1\n");
+        assert!(!holds_files(&task_dir(&project, "t-1"), true), "a file stayed in the archive");
+        assert!(!local_dir(&project, "t-1").exists(), "the local files stayed in the archive");
+        for (rel, bytes) in &before {
+            if rel != "t-1.md" {
+                assert_eq!(after.get(rel), Some(bytes), "{rel}");
+            }
+        }
+        // The ticket is open with all its lines and the new one; the month file keeps its lines.
+        let text = live_text(&project);
+        let of_ticket: Vec<&str> = text.lines().filter(|line| names(line, "t-1")).collect();
+        let mut expected: Vec<&str> = month.lines().collect();
+        expected.push(reopen);
+        assert_eq!(of_ticket, expected);
+        let ticket = tickets::read(&project).into_iter().find(|ticket| ticket.id == "t-1").unwrap();
+        assert_eq!(ticket.status, tickets::IN_PROGRESS);
+        assert_eq!(fs::read_to_string(r.join("archive").join("tickets").join("2026-11.jsonl")).unwrap(), month);
+        // A second settle changes nothing.
+        let again = tree(&project);
+        assert_eq!(settle(&project, &units, true), Settled::default());
+        assert_eq!(tree(&project), again);
         let _ = fs::remove_dir_all(base);
     }
 }

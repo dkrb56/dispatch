@@ -756,6 +756,61 @@ pub(crate) fn put_lines_back(project: &Project, id: &str, lines: &[String]) -> R
     Ok(put.is_some())
 }
 
+/// The ids that the live file names with any line (ticket two-computers-the-archive-joins-like-the):
+/// the settle of a join finds the tickets that are in the live file and in a month file.
+pub(crate) fn named_ids(project: &Project) -> HashSet<String> {
+    locked_text(project).lines().filter_map(line_ticket).map(|(_, id)| id).collect()
+}
+
+/// Joins the archived lines of the ticket `id` with its lines in the live file, after a join of two
+/// computers brought the ticket back (ticket two-computers-the-archive-joins-like-the). Under the
+/// lock of a rewrite the lines of the ticket become the archived lines, then the live lines that
+/// the archived lines lack, in their order, at the place of the first live line of the ticket, else
+/// at the end. Each other line stays byte for byte; a second call changes nothing. Unlike
+/// `put_lines_back` it also works when the live file has an open line of the ticket: a join can
+/// leave a part of the lines there. Gives whether the file changed.
+pub(crate) fn join_lines_back(project: &Project, id: &str, archived: &[String]) -> Result<bool, String> {
+    let clean = |line: &str| line.trim_end_matches(['\r', '\n']).trim_start_matches('\u{feff}').to_string();
+    if !project.tickets_file().is_file() {
+        if archived.is_empty() {
+            return Ok(false);
+        }
+        append_raw(project, &archived.iter().map(|line| format!("{}\n", clean(line))).collect::<String>())?;
+        return Ok(true);
+    }
+    let changed = rewrite(project, |old| {
+        let named = |line: &str| line_ticket(line).is_some_and(|(_, of)| of == id);
+        let live: Vec<String> = old.split_inclusive('\n').filter(|line| named(line)).map(clean).collect();
+        let mut lines: Vec<String> = archived.iter().map(|line| clean(line)).collect();
+        let known: HashSet<String> = lines.iter().map(|line| line.trim_end().to_string()).collect();
+        lines.extend(live.into_iter().filter(|line| !known.contains(line.trim_end())));
+        let block: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        let mut new = String::new();
+        let mut placed = false;
+        for line in old.split_inclusive('\n') {
+            if named(line) {
+                if !placed {
+                    new.push_str(&block);
+                    placed = true;
+                }
+                continue;
+            }
+            new.push_str(line);
+        }
+        if !placed && !block.is_empty() {
+            if !new.is_empty() && !new.ends_with('\n') {
+                new.push('\n');
+            }
+            new.push_str(&block);
+        }
+        if new == old {
+            return Ok(None);
+        }
+        Ok(Some((new, ())))
+    })?;
+    Ok(changed.is_some())
+}
+
 /// A new tickets file with the given text (the way back into a project without a live file).
 #[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
 fn append_raw(project: &Project, text: &str) -> Result<(), String> {
@@ -3416,6 +3471,40 @@ mod tests {
         assert_eq!(taken.len(), 1);
         assert!(!bak_file(&project).exists());
         assert_eq!(read(&project).len(), 1);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket two-computers-the-archive-joins-like-the: the archived lines of a ticket join the lines
+    /// that a join left in the live file: a stray later line, a part of the lines, all lines; each
+    /// other line stays byte for byte, and a second call changes nothing.
+    #[test]
+    fn archive_two_computers_the_archived_lines_join_the_live_lines() {
+        let (project, base) = scratch("archive-join-lines");
+        let other_a = r#"{"op":"open","id":"t-a","title":"a","status":"todo"}"#;
+        let other_b = "{\"op\":\"open\",\"id\":\"t-b\",\"title\":\"b\",\"status\":\"todo\"}\r";
+        let open = r#"{"op":"open","id":"t-x","title":"x","status":"done","ts":"2026-11-01T00:00:00Z"}"#;
+        let first = r#"{"op":"update","ref":"t-x","title":"x2"}"#;
+        let later = r#"{"op":"move","ref":"t-x","status":"todo"}"#;
+        let archived = [open.to_string(), first.to_string()];
+        let cases: [(&str, String, String); 4] = [
+            // A stray later line: the archived lines come in front of it.
+            ("stray", format!("{other_a}\n{later}\n{other_b}\n"), format!("{other_a}\n{open}\n{first}\n{later}\n{other_b}\n")),
+            // A part of the lines: the missing ones come in, the order of the archive first.
+            ("part", format!("{other_a}\n{first}\n{other_b}\n{later}\n"), format!("{other_a}\n{open}\n{first}\n{later}\n{other_b}\n")),
+            // All lines: nothing changes.
+            ("all", format!("{other_a}\n{open}\n{first}\n{other_b}\n"), format!("{other_a}\n{open}\n{first}\n{other_b}\n")),
+            // No line of the ticket: the archived lines go to the end.
+            ("none", format!("{other_a}\n{other_b}"), format!("{other_a}\n{other_b}\n{open}\n{first}\n")),
+        ];
+        for (name, before, after) in cases {
+            fs::write(project.tickets_file(), &before).unwrap();
+            let changed = join_lines_back(&project, "t-x", &archived).unwrap();
+            assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), after, "case {name}");
+            assert_eq!(changed, before != after, "case {name}");
+            assert!(!join_lines_back(&project, "t-x", &archived).unwrap(), "case {name}: the second call changed the file");
+            assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), after, "case {name}: second call");
+            assert!(named_ids(&project).contains("t-x"), "case {name}");
+        }
         let _ = fs::remove_dir_all(base);
     }
 }

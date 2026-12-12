@@ -36,6 +36,9 @@ const NOT_TASKS: &str = ":(exclude).dispatch";
 /// The line of `.dispatch/.gitattributes` that makes git join the ticket lines of two computers: the
 /// tickets file only grows, so a merge keeps the lines of both sides (ticket tickets-in-git).
 const TICKETS_UNION: &str = "tickets.jsonl merge=union";
+/// The line of `.dispatch/.gitattributes` that makes git join the month files of the archive line by
+/// line: a month file only grows (ticket two-computers-the-archive-joins-like-the).
+const MONTHS_UNION: &str = "archive/tickets/*.jsonl merge=union";
 /// The line of `.dispatch/.gitignore` that keeps the scratch folder of the measuring out of git.
 const MEASURE_IGNORE: &str = "measure/";
 /// The time limit of a measuring command in seconds, when the list names none.
@@ -6030,18 +6033,23 @@ fn ignore_line(project: &Project, line: &str) -> Result<(), String> {
     write_file(&project.tasks_ignore(), &text)
 }
 
-/// Adds the line `tickets.jsonl merge=union` to `.dispatch/.gitattributes`, and makes the file when it
-/// is absent. The other lines stay.
+/// Adds the lines `tickets.jsonl merge=union` and `archive/tickets/*.jsonl merge=union` to
+/// `.dispatch/.gitattributes`, each when the file lacks it, and makes the file when it is absent. The
+/// other lines stay. `joins_tickets`, the check of the Setup step, asks only for the first line.
 fn join_tickets(project: &Project) -> Result<(), String> {
-    if project.joins_tickets() {
+    let old = fs::read_to_string(project.tasks_attributes()).unwrap_or_default();
+    let missing: Vec<&str> = [TICKETS_UNION, MONTHS_UNION].into_iter().filter(|line| !old.lines().any(|known| known.trim() == *line)).collect();
+    if missing.is_empty() {
         return Ok(());
     }
-    let mut text = fs::read_to_string(project.tasks_attributes()).unwrap_or_default();
+    let mut text = old;
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(TICKETS_UNION);
-    text.push('\n');
+    for line in missing {
+        text.push_str(line);
+        text.push('\n');
+    }
     write_file(&project.tasks_attributes(), &text)
 }
 
@@ -11637,13 +11645,16 @@ fn commit_and_join_tasks(project: &Project, options: &Options) -> Result<(usize,
     }
     let before = branch_hash(project, TASKS_BRANCH);
     let tasks = commit_tasks_branch(project)?;
+    // A settle of the archive that failed at an earlier join runs again (ticket
+    // two-computers-the-archive-joins-like-the).
+    let settled = settle_again(project);
     let joined = match join_tasks_branch(project) {
         Ok(joined) => joined,
         Err(error) => {
             eprintln!("task files of the other computer not joined: {error}");
             false
         }
-    };
+    } || settled;
     // The push (ticket dispatch-pushes-the-task-branch): only when this call moved the tip, so an
     // idle read starts no git, and only to a remote with a copy that differs (a fast-forward of the
     // join to the remote copy needs no push). The tests push inline: a thread would race with their
@@ -12096,11 +12107,37 @@ fn join_tasks_branch(project: &Project) -> Result<bool, String> {
     // A join can bring archive files of the other computer: the next save walks the archive again,
     // also after a write that failed half way (ticket the-save-of-the-task-files-looks-at-the).
     let _mark = (!removed.is_empty() || !written.is_empty()).then(|| ArchiveMark::new(project));
+    // The setup time of the project stays when the move of the other computer takes state files
+    // from the disk (ticket two-computers-the-archive-joins-like-the).
+    let states: Vec<&str> = removed.iter().filter_map(|path| path.strip_prefix(&prefix)).filter(|rel| !rel.contains('/')).filter_map(|rel| rel.strip_suffix(".state")).collect();
+    if !states.is_empty() {
+        if let Err(error) = crate::core::archive::keep_setup_time(project, states.into_iter()) {
+            eprintln!("the setup time before the join not kept: {error}");
+        }
+    }
+    // A live file that the other computer moved into the archive with the same content: its archive
+    // copy takes the time of the live file, so a task that comes back keeps the times of its files.
+    // A state file with the time of the join would count as a new run, and the ticket rules would
+    // close a ticket that the user opened again.
+    let times = moved_file_times(root, &removed, &written, &local, &new);
     for path in &removed {
         if let Err(error) = fs::remove_file(root.join(path)) {
             if error.kind() != std::io::ErrorKind::NotFound {
                 return Err(format!("{path} not removed: {error}"));
             }
+        }
+    }
+    // Git keeps no empty folder: the folders that the removals emptied go, upward, but never a
+    // folder directly in `.dispatch` or directly in `.dispatch/archive`.
+    let tasks_dir = root.join(TASKS_DIR);
+    for path in &removed {
+        let mut dir = root.join(path).parent().map(Path::to_path_buf);
+        while let Some(at) = dir {
+            let Some(parent) = at.parent() else { break };
+            if !at.starts_with(&tasks_dir) || parent == tasks_dir || parent == tasks_dir.join("archive") || fs::remove_dir(&at).is_err() {
+                break;
+            }
+            dir = Some(parent.to_path_buf());
         }
     }
     if !written.is_empty() {
@@ -12113,7 +12150,133 @@ fn join_tasks_branch(project: &Project) -> Result<bool, String> {
             in_index(&args)?;
         }
     }
-    Ok(!removed.is_empty() || !written.is_empty())
+    for (path, time) in &times {
+        let _ = fs::OpenOptions::new().write(true).open(root.join(path)).and_then(|file| file.set_modified(*time));
+    }
+    // The settle of the archive: the units of the changed paths finish their move in, or come back
+    // when the other computer changed them after the move.
+    let mut tasks = std::collections::BTreeSet::new();
+    let mut tickets_changed = false;
+    for rel in removed.iter().chain(&written).filter_map(|path| path.strip_prefix(&prefix)) {
+        if rel == "tickets.jsonl" || (rel.starts_with("archive/tickets/") && rel.ends_with(".jsonl")) {
+            tickets_changed = true;
+        } else if let Some(rest) = rel.strip_prefix("archive/tasks/") {
+            tasks.extend(rest.split_once('/').map(|(task, _)| task.to_string()));
+        } else if let Some(task) = crate::core::archive::live_task_of(rel) {
+            if crate::core::archive::task_dir(project, &task).exists() || crate::core::archive::local_dir(project, &task).exists() {
+                tasks.insert(task);
+            }
+        }
+    }
+    let settled = settle_archive(project, &tasks, tickets_changed);
+    Ok(!removed.is_empty() || !written.is_empty() || settled)
+}
+
+/// For `join_tasks_branch`: the paths among `written` that are the other place of a path among
+/// `removed` (a live path and its archive path, in either direction) with the same blob in the old
+/// tip `local` and the new tip `new`: the other computer moved the file into the archive or back and
+/// did not change it. Each with the modified time of the removed file on the disk. Best effort: a git
+/// error gives fewer pairs.
+fn moved_file_times(root: &Path, removed: &[&str], written: &[&str], local: &str, new: &str) -> Vec<(String, std::time::SystemTime)> {
+    let prefix = format!("{TASKS_DIR}/");
+    let written: std::collections::HashSet<&str> = written.iter().copied().collect();
+    let moved: Vec<(&str, String)> = removed
+        .iter()
+        .filter_map(|path| {
+            let rel = path.strip_prefix(&prefix)?;
+            let other = match rel.strip_prefix("archive/tasks/") {
+                Some(rest) => {
+                    let (task, inner) = rest.split_once('/')?;
+                    (crate::core::archive::live_task_of(inner)? == task).then(|| format!("{prefix}{inner}"))?
+                }
+                None => format!("{prefix}archive/tasks/{}/{rel}", crate::core::archive::live_task_of(rel)?),
+            };
+            written.contains(other.as_str()).then_some((*path, other))
+        })
+        .collect();
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    // The blob of each path of a tip: `<mode> blob <hash>\t<path>\0`.
+    let blobs = |tip: &str, paths: Vec<&str>| {
+        let mut found = std::collections::HashMap::new();
+        for group in paths.chunks(100) {
+            let mut args = vec!["ls-tree", "-r", "-z", tip, "--"];
+            args.extend(group);
+            for entry in run_git(root, &args).unwrap_or_default().split('\0') {
+                let Some((info, path)) = entry.split_once('\t') else { continue };
+                if let Some(hash) = info.split_whitespace().nth(2) {
+                    found.insert(path.to_string(), hash.to_string());
+                }
+            }
+        }
+        found
+    };
+    let old = blobs(local, moved.iter().map(|(path, _)| *path).collect());
+    let now = blobs(new, moved.iter().map(|(_, archived)| archived.as_str()).collect());
+    moved
+        .into_iter()
+        .filter(|(path, archived)| old.get(*path).is_some_and(|blob| now.get(archived) == Some(blob)))
+        .filter_map(|(path, archived)| Some((archived, fs::metadata(root.join(path)).and_then(|meta| meta.modified()).ok()?)))
+        .collect()
+}
+
+/// The tasks whose settle after a join failed, per project root (ticket
+/// two-computers-the-archive-joins-like-the): `commit_and_join_tasks` tries them again at its next
+/// call. The list lives in the memory only.
+static SETTLE_AGAIN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>>> = std::sync::OnceLock::new();
+
+/// The error texts of a settle that were logged: each is logged once.
+static SETTLE_LOGGED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+
+/// Runs `archive::settle` for the tasks of a join and keeps the books: the kept facts of each task
+/// that went in go (as in `archive_old_at`), one log line per task that came back, and a task whose
+/// settle failed goes into `SETTLE_AGAIN` with its error logged once. Gives whether a file or a
+/// ticket line moved. It calls no task read: the join runs under the read lock.
+fn settle_archive(project: &Project, tasks: &std::collections::BTreeSet<String>, tickets_changed: bool) -> bool {
+    let settled = crate::core::archive::settle(project, tasks, tickets_changed);
+    let again = SETTLE_AGAIN.get_or_init(Default::default);
+    if let Ok(mut again) = again.lock() {
+        let list = again.entry(project.root.clone()).or_default();
+        for task in settled.went_in.iter().chain(&settled.came_back).chain(tasks) {
+            list.remove(task);
+        }
+        for (task, _) in &settled.failed {
+            list.insert(task.clone());
+        }
+        if list.is_empty() {
+            again.remove(&project.root);
+        }
+    }
+    for (task, error) in &settled.failed {
+        let text = format!("the archive of task {task} not settled after the join: {error}");
+        if SETTLE_LOGGED.get_or_init(Default::default).lock().is_ok_and(|mut logged| logged.insert(text.clone())) {
+            eprintln!("{text}");
+        }
+    }
+    for task in &settled.came_back {
+        eprintln!("task {task} came back from the archive: the other computer changed it after the move");
+    }
+    if !settled.went_in.is_empty() {
+        if let Some(facts) = TASK_FACTS.get() {
+            let mut facts = facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            for task in &settled.went_in {
+                facts.remove(&(project.root.clone(), task.clone()));
+            }
+        }
+    }
+    let moved = !settled.went_in.is_empty() || !settled.came_back.is_empty();
+    if moved {
+        let _ = TaskLook::new(project);
+    }
+    moved
+}
+
+/// The settle of the tasks whose settle after a join failed (`SETTLE_AGAIN`). Gives whether a file
+/// or a ticket line moved.
+fn settle_again(project: &Project) -> bool {
+    let tasks = SETTLE_AGAIN.get().and_then(|again| again.lock().ok().and_then(|again| again.get(&project.root).cloned())).unwrap_or_default();
+    !tasks.is_empty() && settle_archive(project, &tasks, false)
 }
 
 /// The time limit of one push of `dispatch/tasks` (`push_tasks_branch`), in seconds: a network that
@@ -12243,14 +12406,31 @@ fn start_tasks_push(project: &Project) {
 /// exits with 1 when a conflict exists (`run_git` would take that as a failure, so the command runs
 /// here). Each conflicted path takes the entry of the local tip in the index file `index`
 /// (`update-index --cacheinfo`), or goes when the local tip lacks it; `write-tree` gives the result.
+///
+/// When a tip holds `.dispatch/archive` (ticket two-computers-the-archive-joins-like-the, user
+/// decision 1), git does not follow moved files (`merge.renames=false`): a move into the archive is a
+/// deletion plus new files, and a change of the other computer stays at its old path. Three conflict
+/// cases differ from the rule above: a live path of a task that the local tip lacks and the remote
+/// tip holds, while the local tip holds the archive folder of the task, takes the remote entry (this
+/// computer moved the file, the other one changed it); a path below `.dispatch/archive/` that the
+/// local tip lacks takes the remote entry (a join never drops an archive file); a path below
+/// `.dispatch/archive/tasks/<task>/` that both tips hold keeps the local entry, and the remote entry
+/// goes to `.replaced/<time>/<rest of the path>` of that task folder. A month file that is still
+/// conflicted gets the local lines, then the remote lines that the local file lacks.
 fn joined_tasks_tree(project: &Project, index: &Path, local: &str, remote: &str) -> Result<String, String> {
     let root = &project.root;
+    let archive = format!("{TASKS_DIR}/archive");
+    let archived = [local, remote].iter().any(|tip| git(root, &["cat-file", "-e", &format!("{tip}:{archive}")]).is_some());
     // `core.quotePath=false`: a path with a special character is not quoted.
-    let args = ["-c", "core.quotePath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", local, remote];
+    let mut args = vec!["-c", "core.quotePath=false"];
+    if archived {
+        args.extend(["-c", "merge.renames=false"]);
+    }
+    args.extend(["merge-tree", "--write-tree", "--name-only", "--no-messages", local, remote]);
     #[cfg(test)]
     gitfiles::count_start(false, &args);
     let mut command = gitfiles::git_program().command();
-    command.arg("-C").arg(root).args(args).stdin(Stdio::null());
+    command.arg("-C").arg(root).args(&args).stdin(Stdio::null());
     let output = command.no_window().output().map_err(|e| format!("git did not start: {e}"))?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if !matches!(output.status.code(), Some(0 | 1)) {
@@ -12267,27 +12447,93 @@ fn joined_tasks_tree(project: &Project, index: &Path, local: &str, remote: &str)
     }
     let in_index = |args: &[&str]| run_git_index(root, Some(index), args);
     in_index(&["read-tree", tree])?;
-    // `<mode> blob <hash>\t<path>\0` per conflicted path that the local tip holds.
-    let mut list = vec!["ls-tree", "-r", "-z", local, "--"];
-    list.extend(&conflicted);
-    let listed = run_git(root, &list)?;
+    // `<mode> blob <hash>\t<path>\0` per conflicted path that a tip holds.
+    let entries = |tip: &str| -> Result<std::collections::HashMap<String, (String, String)>, String> {
+        let mut list = vec!["ls-tree", "-r", "-z", tip, "--"];
+        list.extend(&conflicted);
+        let listed = run_git(root, &list)?;
+        let mut found = std::collections::HashMap::new();
+        for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+            let Some((info, path)) = entry.split_once('\t') else { continue };
+            let mut info = info.split_whitespace();
+            let (Some(mode), Some(_), Some(hash)) = (info.next(), info.next(), info.next()) else { continue };
+            found.insert(path.to_string(), (mode.to_string(), hash.to_string()));
+        }
+        Ok(found)
+    };
+    let ours = entries(local)?;
+    let theirs = if archived { entries(remote)? } else { Default::default() };
+    let prefix = format!("{TASKS_DIR}/");
+    let rel_of = |path: &str| path.strip_prefix(&prefix).map(str::to_string);
+    // The tasks of the live paths that only the remote tip holds, whose archive folder the local tip
+    // holds.
+    let mut moved_here: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if archived {
+        let tasks: std::collections::BTreeSet<String> = conflicted
+            .iter()
+            .filter(|path| !ours.contains_key(**path) && theirs.contains_key(**path))
+            .filter_map(|path| rel_of(path).and_then(|rel| crate::core::archive::live_task_of(&rel)))
+            .collect();
+        if !tasks.is_empty() {
+            let dirs: Vec<String> = tasks.iter().map(|task| format!("{archive}/tasks/{task}")).collect();
+            let mut list = vec!["ls-tree", "-z", "--name-only", local, "--"];
+            list.extend(dirs.iter().map(String::as_str));
+            let listed = run_git(root, &list)?;
+            for dir in listed.split('\0').filter(|dir| !dir.is_empty()) {
+                if let Some(task) = dir.strip_prefix(&format!("{archive}/tasks/")) {
+                    moved_here.insert(task.to_string());
+                }
+            }
+        }
+    }
+    let replaced = crate::core::archive::replaced_name();
     let mut keep: Vec<String> = Vec::new();
-    let mut held: Vec<&str> = Vec::new();
-    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
-        let Some((info, path)) = entry.split_once('\t') else { continue };
-        let mut info = info.split_whitespace();
-        let (Some(mode), Some(_), Some(hash)) = (info.next(), info.next(), info.next()) else { continue };
-        keep.push(format!("{mode},{hash},{path}"));
-        held.push(path);
+    let mut gone: Vec<&str> = Vec::new();
+    for path in &conflicted {
+        let rel = rel_of(path).unwrap_or_default();
+        let entry = |(mode, hash): &(String, String), at: &str| format!("{mode},{hash},{at}");
+        match (ours.get(*path), theirs.get(*path)) {
+            (Some(own), Some(other)) if archived && rel.starts_with("archive/tickets/") && rel.ends_with(".jsonl") => {
+                // A month file that the union rule did not join: the local lines, then the remote
+                // lines that the local file lacks.
+                let own_text = run_git(root, &["cat-file", "blob", &own.1])?;
+                let other_text = run_git(root, &["cat-file", "blob", &other.1])?;
+                let known: std::collections::HashSet<&str> = own_text.lines().map(str::trim_end).collect();
+                let mut joined = own_text.clone();
+                if !joined.is_empty() && !joined.ends_with('\n') {
+                    joined.push('\n');
+                }
+                for line in other_text.lines().filter(|line| !line.trim().is_empty() && !known.contains(line.trim_end())) {
+                    joined.push_str(line.trim_end_matches('\r'));
+                    joined.push('\n');
+                }
+                let file = index.with_file_name("dispatch-tasks.month");
+                fs::write(&file, &joined).map_err(|e| format!("{}: {e}", file.display()))?;
+                let hash = run_git(root, &["hash-object", "-w", "--no-filters", &file.to_string_lossy()]);
+                let _ = fs::remove_file(&file);
+                keep.push(entry(&(own.0.clone(), hash?.trim().to_string()), path));
+            }
+            (Some(own), Some(other)) if archived && rel.starts_with("archive/tasks/") => {
+                keep.push(entry(own, path));
+                // Both versions stay: the remote one in `.replaced/<time>/` of the task folder.
+                let rest = &rel["archive/tasks/".len()..];
+                if let Some((task, inner)) = rest.split_once('/') {
+                    keep.push(entry(other, &format!("{archive}/tasks/{task}/.replaced/{replaced}/{inner}")));
+                }
+            }
+            (Some(own), _) => keep.push(entry(own, path)),
+            (None, Some(other)) if rel.starts_with("archive/") => keep.push(entry(other, path)),
+            (None, Some(other)) if crate::core::archive::live_task_of(&rel).is_some_and(|task| moved_here.contains(&task)) => keep.push(entry(other, path)),
+            (None, _) => gone.push(path),
+        }
     }
     if !keep.is_empty() {
-        let mut args = vec!["update-index"];
+        let mut args = vec!["update-index", "--add"];
         for entry in &keep {
             args.extend(["--cacheinfo", entry.as_str()]);
         }
         in_index(&args)?;
     }
-    let gone: Vec<&str> = conflicted.iter().copied().filter(|path| !held.contains(path)).collect();
     if !gone.is_empty() {
         let mut args = vec!["update-index", "--force-remove", "--"];
         args.extend(&gone);
@@ -17915,6 +18161,312 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let log = git_out(&two, &["log", "--format=%h", TASKS_BRANCH]);
         task_list(two.root.to_string_lossy().into_owned()).unwrap();
         assert_eq!(git_out(&two, &["log", "--format=%h", TASKS_BRANCH]), log);
+        clean(&project);
+    }
+
+    // The tests of the archive on two computers (ticket two-computers-the-archive-joins-like-the).
+
+    /// The bytes with each CRLF as LF: git on Windows can write a checked-out file with CRLF
+    /// (`core.autocrlf`), and git saves both as the same content.
+    fn lf(bytes: Vec<u8>) -> Vec<u8> {
+        String::from_utf8(bytes).unwrap().replace("\r\n", "\n").into_bytes()
+    }
+
+    /// The text of a file with each CRLF as LF.
+    fn read_lf(path: &Path) -> String {
+        read(path).replace("\r\n", "\n")
+    }
+
+    /// `archive_tree` with each CRLF as LF.
+    fn archive_tree_lf(project: &Project, all: bool) -> std::collections::BTreeMap<String, Vec<u8>> {
+        archive_tree(project, all).into_iter().map(|(rel, bytes)| (rel, lf(bytes))).collect()
+    }
+
+    /// The tip of dispatch/tasks of a clone.
+    fn tasks_tip(project: &Project) -> String {
+        git_out(project, &["rev-parse", TASKS_BRANCH])
+    }
+
+    /// The user fetches on both clones and Dispatch reads on both, in rounds, until both have the same
+    /// tip of dispatch/tasks and a save on each gives 0 changes: the saved live files and the archive
+    /// of both are the same.
+    fn sync_pair(one: &Project, two: &Project) {
+        for _ in 0..8 {
+            for clone in [one, two] {
+                run_git(&clone.root, &["fetch", "-q", "origin"]).unwrap();
+                task_list(clone.root.to_string_lossy().into_owned()).unwrap();
+            }
+            for clone in [one, two] {
+                run_git(&clone.root, &["fetch", "-q", "origin"]).unwrap();
+            }
+            if tasks_tip(one) == tasks_tip(two) && keep_tasks_committed(one) == Ok(0) && keep_tasks_committed(two) == Ok(0) && tasks_tip(one) == tasks_tip(two) {
+                return;
+            }
+        }
+        panic!("the two clones did not settle: {} and {}", tasks_tip(one), tasks_tip(two));
+    }
+
+    /// Two clones with the done task `id` of `one` (a ticket, a brief, a state file, a report and a
+    /// proof file) on both, and the same tip.
+    fn archive_pair(name: &str, id: &str) -> (Project, Project, Project) {
+        let (project, one, two) = remote_and_two_clones(name);
+        write_file(&one.reports.join("proof").join(id).join("run.mjs"), "run\n").unwrap();
+        own_task(&one, id);
+        sync_pair(&one, &two);
+        for clone in [&one, &two] {
+            let ticket = crate::core::tickets::read(clone).into_iter().find(|ticket| ticket.id == id).expect("the ticket is live");
+            assert_eq!(ticket.status, crate::core::tickets::DONE);
+            assert!(clone.reports.join("proof").join(id).join("run.mjs").is_file());
+        }
+        (project, one, two)
+    }
+
+    /// The lines of the live tickets file of a clone that name `id`.
+    fn live_lines_of(project: &Project, id: &str) -> Vec<String> {
+        crate::core::tickets::lines_of(project, id)
+    }
+
+    /// The files of the branch dispatch/tasks of a clone, read from its disk, as pairs of the old path
+    /// (an archive path without `archive/tasks/<task>/` and `.replaced/<time>/`) and the bytes. The
+    /// tickets file, the month files and `.gitattributes` are left out.
+    fn old_pairs(project: &Project) -> std::collections::BTreeSet<(String, Vec<u8>)> {
+        let prefix = format!("{TASKS_DIR}/");
+        let mut pairs = std::collections::BTreeSet::new();
+        for path in tasks_tree(project) {
+            let Some(rel) = path.strip_prefix(&prefix) else { continue };
+            if rel == "tickets.jsonl" || rel == ".gitattributes" || rel.starts_with("archive/tickets/") {
+                continue;
+            }
+            let mut old = rel.to_string();
+            if let Some(rest) = rel.strip_prefix("archive/tasks/") {
+                let inner = rest.split_once('/').map_or("", |(_, inner)| inner);
+                old = match inner.strip_prefix(".replaced/") {
+                    Some(replaced) => replaced.split_once('/').map_or("", |(_, inner)| inner).to_string(),
+                    None => inner.to_string(),
+                };
+            }
+            pairs.insert((old, lf(fs::read(project.root.join(&path)).unwrap())));
+        }
+        pairs
+    }
+
+    /// The files below `.replaced` of the archive folder of a task, by the path below
+    /// `.replaced/<time>/`, with their bytes.
+    fn replaced_files(project: &Project, task: &str) -> Vec<(String, Vec<u8>)> {
+        let base = crate::core::archive::task_dir(project, task).join(".replaced");
+        let mut found = Vec::new();
+        for (rel, bytes) in archive_tree_lf(project, true) {
+            let full = project.reports.join(&rel);
+            if let Ok(inner) = full.strip_prefix(&base) {
+                let inner = inner.to_string_lossy().replace('\\', "/");
+                found.push((inner.split_once('/').map_or(String::new(), |(_, rest)| rest.to_string()), bytes));
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn archive_two_computers_a_move_and_the_way_back_arrive_as_the_same_moves() {
+        let (project, one, two) = archive_pair("archive-two-move", "t-x");
+        // The files of the task that stay on the computer two.
+        write_file(&two.reports.join("run-settings").join("t-x.json"), "{}\n").unwrap();
+        write_file(&two.reports.join("checks").join("t-x").join("1.log"), "check\n").unwrap();
+        let setup = setup_time(&two, &TaskLook::new(&two));
+        assert!(setup.is_some());
+        crate::core::archive::move_in(&one, "t-x").unwrap();
+        sync_pair(&one, &two);
+        for clone in [&one, &two] {
+            assert_eq!(archive_holds(clone), (vec!["t-x".to_string()], vec!["t-x".to_string()]));
+            assert!(live_lines_of(clone, "t-x").is_empty(), "a line of t-x is live");
+            assert!(crate::core::archive::task_paths(clone, "t-x").is_empty(), "{:?}", crate::core::archive::task_paths(clone, "t-x"));
+            assert!(!clone.reports.join("proof").join("t-x").exists(), "the empty proof folder stayed");
+            assert!(crate::core::archive::task_dir(clone, "t-x").join("proof").join("t-x").join("run.mjs").is_file());
+        }
+        assert_eq!(archive_tree_lf(&one, true).into_iter().filter(|(rel, _)| rel.starts_with("archive/tasks/")).collect::<Vec<_>>(), archive_tree_lf(&two, true).into_iter().filter(|(rel, _)| rel.starts_with("archive/tasks/")).collect::<Vec<_>>());
+        let local = crate::core::archive::local_dir(&two, "t-x");
+        assert_eq!(read_lf(&local.join("run-settings").join("t-x.json")), "{}\n");
+        assert_eq!(read_lf(&local.join("checks").join("t-x").join("1.log")), "check\n");
+        assert_eq!(setup_time(&two, &TaskLook::new(&two)), setup, "the setup time of two changed");
+        // The way back on one arrives on two in the same way.
+        archive_back(one.root.to_string_lossy().into_owned(), "t-x".to_string()).unwrap();
+        sync_pair(&one, &two);
+        for clone in [&one, &two] {
+            let ticket = crate::core::tickets::read(clone).into_iter().find(|ticket| ticket.id == "t-x").expect("t-x is live again");
+            assert_eq!(ticket.status, crate::core::tickets::DONE);
+            assert!(clone.reports.join("proof").join("t-x").join("run.mjs").is_file());
+            assert!(clone.reports.join("t-x.md").is_file() && clone.reports.join("t-x.state").is_file());
+            assert!(!crate::core::archive::task_dir(clone, "t-x").exists(), "the archive folder of t-x stayed");
+            assert!(!crate::core::archive::local_dir(clone, "t-x").exists(), "the local folder of t-x stayed");
+        }
+        assert_eq!(read(&two.reports.join("run-settings").join("t-x.json")), "{}\n");
+        assert_eq!(read(&two.reports.join("checks").join("t-x").join("1.log")), "check\n");
+        assert_eq!(archive_tree_lf(&one, false), archive_tree_lf(&two, false).into_iter().filter(|(rel, _)| !rel.starts_with("run-settings/") && !rel.starts_with("checks/")).collect());
+        clean(&project);
+    }
+
+    #[test]
+    fn archive_two_computers_both_archive_the_same_task() {
+        let (project, one, two) = archive_pair("archive-two-both", "t-x");
+        crate::core::archive::move_in(&one, "t-x").unwrap();
+        crate::core::archive::move_in(&two, "t-x").unwrap();
+        assert!(keep_tasks_committed(&one).unwrap() > 0);
+        // Two saves of the same move in the same second give the same commit: git keeps the time
+        // in seconds. The pause makes a real join.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(keep_tasks_committed(&two).unwrap() > 0);
+        assert_ne!(tasks_tip(&one), tasks_tip(&two));
+        sync_pair(&one, &two);
+        for clone in [&one, &two] {
+            assert_eq!(archive_holds(clone), (vec!["t-x".to_string()], vec!["t-x".to_string()]));
+            assert!(!crate::core::archive::task_dir(clone, "t-x").join(".replaced").exists(), "a second copy");
+            assert!(live_lines_of(clone, "t-x").is_empty(), "a line of t-x is live");
+            let months: Vec<PathBuf> = fs::read_dir(clone.reports.join("archive").join("tickets")).unwrap().flatten().map(|entry| entry.path()).collect();
+            assert_eq!(months.len(), 1);
+            let text = read(&months[0]);
+            let lines: Vec<&str> = text.lines().collect();
+            let once: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
+            assert_eq!(lines.len(), once.len(), "a line stands twice:\n{text}");
+            assert!(!lines.is_empty());
+            let archive = crate::core::archive::months(clone.root.to_string_lossy().into_owned()).unwrap();
+            assert_eq!(serde_json::to_value(&archive).unwrap()["months"][0]["count"], 1);
+        }
+        clean(&project);
+    }
+
+    #[test]
+    fn archive_two_computers_a_file_that_both_archived_with_other_bytes_keeps_both() {
+        let (project, one, two) = archive_pair("archive-two-bytes", "t-x");
+        write_file(&two.reports.join("proof").join("t-x").join("run.mjs"), "run of two\n").unwrap();
+        crate::core::archive::move_in(&one, "t-x").unwrap();
+        crate::core::archive::move_in(&two, "t-x").unwrap();
+        assert!(keep_tasks_committed(&one).unwrap() > 0);
+        assert!(keep_tasks_committed(&two).unwrap() > 0);
+        sync_pair(&one, &two);
+        for clone in [&one, &two] {
+            let placed = lf(fs::read(crate::core::archive::task_dir(clone, "t-x").join("proof").join("t-x").join("run.mjs")).unwrap());
+            let replaced = replaced_files(clone, "t-x");
+            assert_eq!(replaced.len(), 1, "{replaced:?}");
+            assert_eq!(replaced[0].0, "proof/t-x/run.mjs");
+            let mut both = vec![placed, replaced[0].1.clone()];
+            both.sort();
+            assert_eq!(both, vec![b"run\n".to_vec(), b"run of two\n".to_vec()]);
+            assert!(live_lines_of(clone, "t-x").is_empty());
+            assert!(!clone.reports.join("proof").join("t-x").exists());
+        }
+        clean(&project);
+    }
+
+    #[test]
+    fn archive_two_computers_a_change_after_the_move_brings_the_task_back() {
+        let old_report = "state: done\nneeds: nothing\nfiles: work.txt\nplan: p\n\nDid the work.\n";
+        let small = "state: done\nneeds: nothing\nfiles: work.txt\nplan: p\n\nDid the work again.\n";
+        let large: String = format!("state: done\nneeds: nothing\nfiles: other.txt\nplan: q\n\n{}", (0..40).map(|at| format!("A new line {at} of the second report.\n")).collect::<String>());
+        let mut results: Vec<(bool, std::collections::BTreeMap<String, Vec<u8>>)> = Vec::new();
+        for (large_change, two_first) in [(false, true), (false, false), (true, true), (true, false)] {
+            let name = format!("archive-two-back-{}-{}", if large_change { "large" } else { "small" }, if two_first { "two" } else { "one" });
+            let (project, one, two) = archive_pair(&name, "t-x");
+            assert_eq!(read(&one.reports.join("t-x.md")), old_report);
+            let report = if large_change { large.clone() } else { small.to_string() };
+            // Two opens the ticket again and writes a new report and a new proof file, while one
+            // moves the task into the archive.
+            crate::core::tickets::ticket_move(two.root.to_string_lossy().into_owned(), "t-x".into(), crate::core::tickets::NEW.into(), Vec::new(), None).unwrap();
+            write_file(&two.reports.join("t-x.md"), &report).unwrap();
+            write_file(&two.reports.join("proof").join("t-x").join("new.txt"), "new of two\n").unwrap();
+            crate::core::archive::move_in(&one, "t-x").unwrap();
+            // The first to save pushes; the other is refused and joins first.
+            let (first, second) = if two_first { (&two, &one) } else { (&one, &two) };
+            assert!(keep_tasks_committed(first).unwrap() > 0);
+            assert!(keep_tasks_committed(second).unwrap() > 0);
+            let before: std::collections::BTreeSet<(String, Vec<u8>)> = old_pairs(&one).into_iter().chain(old_pairs(&two)).collect();
+            sync_pair(&one, &two);
+            for clone in [&one, &two] {
+                let ticket = crate::core::tickets::read(clone).into_iter().find(|ticket| ticket.id == "t-x").expect("t-x is live again");
+                assert_eq!(ticket.status, crate::core::tickets::NEW, "{name} on {}: {:#?}", clone.root.display(), live_lines_of(clone, "t-x"));
+                assert_eq!(read_lf(&clone.reports.join("t-x.md")), report, "{name}: the live report");
+                assert_eq!(read_lf(&clone.reports.join("proof").join("t-x").join("new.txt")), "new of two\n", "{name}");
+                assert_eq!(read_lf(&clone.reports.join("proof").join("t-x").join("run.mjs")), "run\n", "{name}");
+                assert_eq!(replaced_files(clone, "t-x"), vec![("t-x.md".to_string(), old_report.as_bytes().to_vec())], "{name}");
+                let after = old_pairs(clone);
+                let lost: Vec<&(String, Vec<u8>)> = before.iter().filter(|pair| !after.contains(*pair)).collect();
+                assert!(lost.is_empty(), "{name}: lost {lost:?}");
+                assert!(crate::core::archive::task_paths(clone, "t-x").iter().any(|path| path.rel == "t-x.state"));
+            }
+            // One result for each order: the saved files apart from the times.
+            let normal: std::collections::BTreeMap<String, Vec<u8>> = archive_tree_lf(&one, true)
+                .into_iter()
+                .filter(|(rel, _)| rel != "tickets.jsonl" && !rel.starts_with("archive/tickets/") && !rel.starts_with("logs/") && tasks_tree(&one).contains(&format!("{TASKS_DIR}/{rel}")))
+                .map(|(rel, bytes)| {
+                    let rel = match rel.split_once("/.replaced/") {
+                        Some((head, tail)) => format!("{head}/.replaced/<time>/{}", tail.split_once('/').map_or("", |(_, rest)| rest)),
+                        None => rel,
+                    };
+                    (rel, bytes)
+                })
+                .collect();
+            results.push((large_change, normal));
+            clean(&project);
+        }
+        assert_eq!(results[0].1, results[1].1, "the small change: one result for both orders");
+        assert_eq!(results[2].1, results[3].1, "the large change: one result for both orders");
+    }
+
+    #[test]
+    fn archive_two_computers_the_month_files_join_line_by_line() {
+        let (project, one, two) = remote_and_two_clones("archive-two-months");
+        let mut order: Vec<(String, Vec<String>)> = Vec::new();
+        for (round, (of_one, of_two)) in [("t-a", "t-b"), ("t-c", "t-d")].into_iter().enumerate() {
+            // Each clone archives a task of its own before a join: the first round creates the month
+            // file on both sides, the second extends it on both.
+            own_task(&one, of_one);
+            own_task(&two, of_two);
+            for (clone, id) in [(&one, of_one), (&two, of_two)] {
+                task_list(clone.root.to_string_lossy().into_owned()).unwrap();
+                order.push((id.to_string(), live_lines_of(clone, id)));
+                crate::core::archive::move_in(clone, id).unwrap();
+                assert!(keep_tasks_committed(clone).unwrap() > 0, "round {round}");
+            }
+            sync_pair(&one, &two);
+            for clone in [&one, &two] {
+                let months: Vec<PathBuf> = fs::read_dir(clone.reports.join("archive").join("tickets")).unwrap().flatten().map(|entry| entry.path()).collect();
+                assert_eq!(months.len(), 1, "round {round}");
+                let text = read(&months[0]);
+                let lines: Vec<&str> = text.lines().collect();
+                let once: std::collections::BTreeSet<&str> = lines.iter().copied().collect();
+                assert_eq!(lines.len(), once.len(), "round {round}: a line stands twice:\n{text}");
+                for (id, own) in &order {
+                    let of_ticket: Vec<&str> = lines.iter().copied().filter(|line| line.contains(&format!("\"{id}\""))).collect();
+                    assert_eq!(of_ticket, own.iter().map(String::as_str).collect::<Vec<_>>(), "round {round}: the lines of {id}");
+                    assert!(live_lines_of(clone, id).is_empty(), "round {round}: a line of {id} is live");
+                }
+                let attributes = read(&clone.tasks_attributes());
+                assert!(attributes.lines().any(|line| line == TICKETS_UNION) && attributes.lines().any(|line| line == MONTHS_UNION), "{attributes}");
+            }
+        }
+        clean(&project);
+    }
+
+    #[test]
+    fn archive_two_computers_a_line_that_the_join_brought_back_leaves_again() {
+        let (project, one, two) = archive_pair("archive-two-line", "t-x");
+        // The last line of the common tickets file is a line of t-x.
+        let text = read(&one.tickets_file());
+        assert!(text.lines().last().unwrap().contains("\"t-x\""), "{text}");
+        crate::core::archive::move_in(&one, "t-x").unwrap();
+        crate::core::tickets::ticket_add(two.root.to_string_lossy().into_owned(), "Another ticket".into(), None, None, None).unwrap();
+        assert!(keep_tasks_committed(&one).unwrap() > 0);
+        assert!(keep_tasks_committed(&two).unwrap() > 0);
+        // The union of git brings the last line of t-x back into the joined tickets file.
+        run_git(&two.root, &["fetch", "-q", "origin"]).unwrap();
+        let output = gitfiles::git_program().command().arg("-C").arg(&two.root).args(["-c", "merge.renames=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", &tasks_tip(&two), &format!("origin/{TASKS_BRANCH}")]).output().unwrap();
+        let tree = String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or_default().trim().to_string();
+        let joined = git_out(&two, &["show", &format!("{tree}:{TASKS_DIR}/tickets.jsonl")]);
+        assert!(joined.lines().any(|line| line.contains("\"t-x\"")), "the union put no line of t-x back:\n{joined}");
+        sync_pair(&one, &two);
+        for clone in [&one, &two] {
+            assert!(live_lines_of(clone, "t-x").is_empty(), "a line of t-x is live: {:?}", live_lines_of(clone, "t-x"));
+            assert_eq!(archive_holds(clone), (vec!["t-x".to_string()], vec!["t-x".to_string()]));
+            assert!(crate::core::tickets::read(clone).iter().any(|ticket| ticket.title == "Another ticket"));
+        }
         clean(&project);
     }
 
