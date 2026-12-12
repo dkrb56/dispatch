@@ -1716,4 +1716,105 @@ mod tests {
         assert_eq!((size.name, size.entries, size.note.as_str()), ("transcript_index", 1, "1 session ids, 1 agent folder names"));
         assert!(size.bytes > 0);
     }
+
+    /// The chat files of a projects folder: `<chat folder>/<id>.jsonl`, and the agent files
+    /// `<chat folder>/<id>/subagents/agent-*.jsonl` beside them.
+    fn chat_files(projects: &Path) -> Vec<PathBuf> {
+        let entries = |folder: &Path| fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<PathBuf>>();
+        let mut files = Vec::new();
+        for folder in entries(projects) {
+            for path in entries(&folder) {
+                if path.extension().is_some_and(|extension| extension == "jsonl") {
+                    files.push(path);
+                } else if path.is_dir() {
+                    files.extend(entries(&path.join("subagents")).into_iter().filter(|agent| {
+                        let name = agent.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+                        name.starts_with("agent-") && name.ends_with(".jsonl")
+                    }));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    /// Ticket the-host-keeps-less-in-memory: what the parsed chat files hold. It parses each chat
+    /// file of the folder in `DISPATCH_PARSED_FOLDER` (the chat folder of this computer without it)
+    /// with `read_transcript_line`, the complete lines as `transcript_of` takes them and without the
+    /// kept list, and prints the counts and the heap bytes per field group, each as
+    /// `parsed <name>: <value>`. The bytes are the reserved room, as `transcript_bytes` counts them.
+    /// It only reads.
+    #[test]
+    #[ignore]
+    fn sizes_of_the_parsed_chat_files() {
+        use crate::core::size::{list, maybe_text, text};
+        use std::hash::{Hash, Hasher};
+        let folder = std::env::var_os("DISPATCH_PARSED_FOLDER").map(PathBuf::from).or_else(crate::core::pipeline::claude_projects_dir).expect("no projects folder");
+        let files = chat_files(&folder);
+        let mut ids = std::collections::HashSet::new();
+        let (mut file_bytes, mut total_bytes) = (0u64, 0usize);
+        let (mut reply_rows, mut reply_bytes, mut reply_id_bytes, mut reply_model_bytes, mut reply_time_bytes) = (0, 0, 0, 0, 0);
+        let (mut bash_uses, mut command_bytes, mut use_bytes, mut use_message_bytes) = (0, 0, 0, 0);
+        let (mut results, mut tail_bytes, mut result_bytes) = (0, 0, 0);
+        let (mut steps, mut step_bytes, mut waits, mut wait_bytes) = (0, 0, 0, 0);
+        for file in &files {
+            let Ok(bytes) = fs::read(file) else { continue };
+            file_bytes += bytes.len() as u64;
+            let mut read = Transcript::default();
+            if let Some(end) = bytes.iter().rposition(|&byte| byte == b'\n') {
+                for line in bytes[..end].split(|&byte| byte == b'\n') {
+                    if let Ok(line) = std::str::from_utf8(line) {
+                        read_transcript_line(line, &mut read);
+                    }
+                }
+            }
+            total_bytes += transcript_bytes(&read);
+            reply_rows += read.replies.len();
+            for reply in &read.replies {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                reply.id.hash(&mut hasher);
+                ids.insert(hasher.finish());
+                reply_id_bytes += text(&reply.id);
+                reply_model_bytes += maybe_text(&reply.model);
+                reply_time_bytes += maybe_text(&reply.time);
+            }
+            reply_bytes += list(&read.replies);
+            bash_uses += read.uses.len();
+            command_bytes += read.uses.iter().map(|used| text(&used.command)).sum::<usize>();
+            use_message_bytes += read.uses.iter().map(|used| maybe_text(&used.message)).sum::<usize>();
+            use_bytes += list(&read.uses) + read.uses.iter().map(|used| text(&used.id) + maybe_text(&used.time)).sum::<usize>();
+            results += read.results.len();
+            tail_bytes += read.results.iter().map(|(_, result)| list(&result.tail) + result.tail.iter().map(text).sum::<usize>()).sum::<usize>();
+            result_bytes += list(&read.results) + read.results.iter().map(|(id, result)| text(id) + text(&result.exit)).sum::<usize>();
+            steps += read.steps.len();
+            step_bytes += list(&read.steps) + read.steps.iter().map(|step| text(&step.text) + text(&step.time)).sum::<usize>();
+            waits += read.waits.len();
+            wait_bytes += list(&read.waits) + read.waits.iter().map(|(from, to)| text(from) + text(to)).sum::<usize>() + maybe_text(&read.last_time);
+        }
+        reply_bytes += reply_id_bytes + reply_model_bytes + reply_time_bytes;
+        use_bytes += use_message_bytes;
+        // cargo writes the name of the test without a line end before this output.
+        println!();
+        println!("parsed folder: {}", folder.display());
+        println!("parsed files: {}", files.len());
+        println!("parsed file_bytes: {file_bytes}");
+        println!("parsed total_bytes: {total_bytes}");
+        println!("parsed reply_rows: {reply_rows}");
+        println!("parsed distinct_reply_ids: {}", ids.len());
+        println!("parsed reply_bytes: {reply_bytes}");
+        println!("parsed reply_id_bytes: {reply_id_bytes}");
+        println!("parsed reply_model_bytes: {reply_model_bytes}");
+        println!("parsed reply_time_bytes: {reply_time_bytes}");
+        println!("parsed bash_uses: {bash_uses}");
+        println!("parsed command_bytes: {command_bytes}");
+        println!("parsed use_bytes_without_command: {use_bytes}");
+        println!("parsed use_message_id_bytes: {use_message_bytes}");
+        println!("parsed results: {results}");
+        println!("parsed tail_bytes: {tail_bytes}");
+        println!("parsed result_bytes_without_tail: {result_bytes}");
+        println!("parsed steps: {steps}");
+        println!("parsed step_bytes: {step_bytes}");
+        println!("parsed waits: {waits}");
+        println!("parsed wait_bytes: {wait_bytes}");
+    }
 }

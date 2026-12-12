@@ -6703,7 +6703,14 @@ fn task_work_waits(project: &Project, projects: &Path, name: &str) -> Vec<WorkWa
 struct TranscriptFacts {
     tokens: Vec<crate::core::flow::ModelUsage>,
     run_tokens: Vec<crate::core::flow::RunUsage>,
-    evidence: Vec<crate::core::flow::Evidence>,
+    /// How many Bash commands of the task belong to its work run. The commands are no part of the
+    /// facts (ticket the-host-keeps-less-in-memory): each read copies the facts, and the commands
+    /// of all tasks were most of the kept memory. `transcript_facts` gives them apart.
+    work_commands: usize,
+    /// A number that is new at each compute of the facts in `task_transcripts` and stays while
+    /// the kept facts stay: the kept report check takes it for the commands. 0 from
+    /// `transcript_facts`.
+    mark: u64,
     /// The task has sessions, and none of them has a transcript on this computer (ticket
     /// second-computer).
     no_transcript: bool,
@@ -6727,16 +6734,19 @@ struct TaskStamp {
     brief_steps: bool,
 }
 
-/// The transcript facts of a task from the `(run, session id)` lines of its session file. `brief`
-/// is the text of its brief, empty without one.
-fn transcript_facts(project: &Project, projects: &Path, name: &str, runs: &[(String, String)], brief: &str) -> TranscriptFacts {
+/// The transcript facts of a task from the `(run, session id)` lines of its session file, and the
+/// Bash commands of its runs apart: the caller decides whether the commands stay. `brief` is the
+/// text of its brief, empty without one.
+fn transcript_facts(project: &Project, projects: &Path, name: &str, runs: &[(String, String)], brief: &str) -> (TranscriptFacts, Vec<crate::core::flow::Evidence>) {
     use crate::core::flow::{evidence_of, has_transcript, run_token_usage, token_usage};
     let mut facts = TranscriptFacts::default();
+    let mut commands = Vec::new();
     if !runs.is_empty() {
         let sessions: Vec<String> = runs.iter().map(|(_, id)| id.clone()).collect();
         facts.tokens = token_usage(projects, &sessions);
         facts.run_tokens = run_token_usage(projects, runs);
-        facts.evidence = evidence_of(projects, runs);
+        commands = evidence_of(projects, runs);
+        facts.work_commands = commands.iter().filter(|item| item.stage == "WORK").count();
         facts.no_transcript = !has_transcript(projects, &sessions);
         facts.elsewhere = runs.last().is_some_and(|(_, newest)| !has_transcript(projects, std::slice::from_ref(newest)));
         // A work run with its own transcript: an old work run that resumed the plan session has
@@ -6747,7 +6757,24 @@ fn transcript_facts(project: &Project, projects: &Path, name: &str, runs: &[(Str
     if !facts.work_steps.is_empty() {
         facts.work_waits = task_work_waits(project, projects, name);
     }
-    facts
+    (facts, commands)
+}
+
+/// The Bash commands of a task as one read of the task list carries them: one list that the kept
+/// facts and the read share, with no copy.
+type Commands = std::sync::Arc<Vec<crate::core::flow::Evidence>>;
+
+/// The next mark of `TranscriptFacts.mark`: never 0, never the same twice in one process.
+fn next_facts_mark() -> u64 {
+    static MARK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The Bash commands of a task for a read that has no list of them: one read of the chat files of
+/// its sessions, as `task_evidence` makes it. The list never goes into the kept facts.
+fn commands_again(project: &Project, projects: Option<&Path>, name: &str) -> Vec<crate::core::flow::Evidence> {
+    let Some(projects) = projects else { return Vec::new() };
+    crate::core::flow::evidence_of(projects, &read_session_runs(&project.session_file(name)))
 }
 
 /// What the task list keeps of the transcript facts of one task: the inputs that gave them and
@@ -6760,6 +6787,10 @@ struct KeptFacts {
     /// The newest change time of the files of the task at that compare.
     newest: u64,
     facts: TranscriptFacts,
+    /// The Bash commands of the task, only while it is live (ticket the-host-keeps-less-in-memory,
+    /// user decision 2): a task with no change for `LIVE_MS` holds no command text. The report
+    /// check and the log of such a task read the commands again when they need them.
+    commands: Option<Commands>,
     /// The last task read found the task finished (`task_finished`, ticket
     /// finished-tasks-leave-the-live-picture-of): its files are compared again only after a change
     /// of its stamp, in its live window or after `task_opened`. False in a new entry.
@@ -6776,14 +6807,19 @@ fn facts_bytes(facts: &TranscriptFacts) -> usize {
     use crate::core::size::{list, maybe_text, text};
     let tokens: usize = facts.tokens.iter().map(|usage| text(&usage.model)).sum();
     let runs: usize = facts.run_tokens.iter().map(|run| text(&run.run) + text(&run.session) + list(&run.models) + run.models.iter().map(|usage| text(&usage.model)).sum::<usize>() + maybe_text(&run.ended)).sum();
-    let evidence: usize = facts
-        .evidence
+    let steps: usize = facts.work_steps.iter().map(|step| text(&step.text) + maybe_text(&step.started_at)).sum();
+    let waits: usize = facts.work_waits.iter().map(|wait| text(&wait.from) + text(&wait.to)).sum();
+    list(&facts.tokens) + tokens + list(&facts.run_tokens) + runs + list(&facts.work_steps) + steps + list(&facts.work_waits) + waits
+}
+
+/// The bytes of a kept list of Bash commands on the heap.
+fn commands_bytes(commands: &Vec<crate::core::flow::Evidence>) -> usize {
+    use crate::core::size::{list, maybe_text, text};
+    let items: usize = commands
         .iter()
         .map(|item| text(&item.id) + maybe_text(&item.time) + text(&item.stage) + text(&item.command) + text(&item.exit) + list(&item.output_tail) + item.output_tail.iter().map(text).sum::<usize>())
         .sum();
-    let steps: usize = facts.work_steps.iter().map(|step| text(&step.text) + maybe_text(&step.started_at)).sum();
-    let waits: usize = facts.work_waits.iter().map(|wait| text(&wait.from) + text(&wait.to)).sum();
-    list(&facts.tokens) + tokens + list(&facts.run_tokens) + runs + list(&facts.evidence) + evidence + list(&facts.work_steps) + steps + list(&facts.work_waits) + waits
+    list(commands) + items
 }
 
 /// The size of the kept transcript facts: one entry per task.
@@ -6794,10 +6830,12 @@ fn task_facts_size(kept: &std::collections::HashMap<(PathBuf, String), KeptFacts
         bytes += path(root) + text(name) + text(&known.stamp.state);
         bytes += list(&known.runs) + known.runs.iter().map(|(run, session)| text(run) + text(session)).sum::<usize>();
         bytes += list(&known.files) + known.files.iter().map(|file| path(&file.path)).sum::<usize>();
-        bytes += facts_bytes(&known.facts);
+        bytes += facts_bytes(&known.facts) + known.commands.as_ref().map_or(0, |commands| commands_bytes(commands));
     }
-    let evidence: usize = kept.values().map(|known| known.facts.evidence.len()).sum();
-    crate::core::KeptSize { name: "task_facts", entries: kept.len(), bytes, note: format!("{evidence} evidence commands; drops the entry of a task that archive_old moved") }
+    let evidence: usize = kept.values().filter_map(|known| known.commands.as_ref()).map(|commands| commands.len()).sum();
+    let holding = kept.values().filter(|known| known.commands.is_some()).count();
+    let note = format!("{evidence} evidence commands of {holding} tasks; a task with no change for {} minutes holds no command text; drops the entry of a task that archive_old moved", LIVE_MS / 60_000);
+    crate::core::KeptSize { name: "task_facts", entries: kept.len(), bytes, note }
 }
 
 /// A task whose files changed this short time ago is live: its files are compared at each read.
@@ -6812,7 +6850,12 @@ const QUIET_CHECK_MS: u64 = 60 * 1000;
 /// minute, and a finished task only after a change of its stamp or `task_opened`. A change of the
 /// stamp compares at once; a change of the files computes the facts again. `now` is the time of the
 /// read in milliseconds since the Unix epoch.
-fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &TaskStamp, brief: &str, now: u64) -> TranscriptFacts {
+///
+/// The second value is the list of the Bash commands, when it is in memory (ticket
+/// the-host-keeps-less-in-memory): the kept list of a live task, shared and not copied, or the list
+/// of the compute of this call. A task that is not live loses its kept list at this call, and one
+/// that is not live at the compute never keeps it: the read that computed it gets it once.
+fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &TaskStamp, brief: &str, now: u64) -> (TranscriptFacts, Option<Commands>) {
     let kept_facts = || TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let key = (project.root.clone(), name.to_string());
     // The rule of `work_live`, and a plan run before its plan.
@@ -6822,13 +6865,14 @@ fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &Task
     let compare_all = tests::kept_off();
     #[cfg(not(test))]
     let compare_all = false;
-    let kept = kept_facts();
-    if let Some(known) = kept.get(&key).filter(|_| !compare_all) {
+    let mut kept = kept_facts();
+    if let Some(known) = kept.get_mut(&key).filter(|_| !compare_all) {
         let live = running || now.saturating_sub(known.newest) < LIVE_MS;
         // A finished task waits for a change of its stamp, its live window or `task_opened`, with no
         // limit of time (ticket finished-tasks-leave-the-live-picture-of).
         if !live && known.stamp == *stamp && (known.finished || now.abs_diff(known.checked) < QUIET_CHECK_MS) {
-            return known.facts.clone();
+            known.commands = None;
+            return (known.facts.clone(), None);
         }
     }
     drop(kept);
@@ -6839,15 +6883,21 @@ fn task_transcripts(project: &Project, projects: &Path, name: &str, stamp: &Task
     let files = crate::core::flow::transcript_stamps(projects, &sessions);
     let times = files.iter().filter_map(|file| file.modified?.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_millis() as u64);
     let newest = times.chain([stamp.state_time, stamp.plan, stamp.report].into_iter().flatten()).max().unwrap_or(0);
+    let live = running || now.saturating_sub(newest) < LIVE_MS;
     let mut kept = kept_facts();
     if let Some(known) = kept.get_mut(&key).filter(|known| known.stamp == *stamp && known.runs == runs && known.files == files) {
         (known.checked, known.newest) = (now, newest);
-        return known.facts.clone();
+        if !live {
+            known.commands = None;
+        }
+        return (known.facts.clone(), known.commands.clone());
     }
     drop(kept);
-    let facts = transcript_facts(project, projects, name, &runs, brief);
-    kept_facts().insert(key, KeptFacts { stamp: stamp.clone(), runs, files, checked: now, newest, facts: facts.clone(), finished: false });
-    facts
+    let (mut facts, commands) = transcript_facts(project, projects, name, &runs, brief);
+    facts.mark = next_facts_mark();
+    let commands = Commands::new(commands);
+    kept_facts().insert(key, KeptFacts { stamp: stamp.clone(), runs, files, checked: now, newest, facts: facts.clone(), commands: live.then(|| commands.clone()), finished: false });
+    (facts, Some(commands))
 }
 
 /// The task is finished (ticket finished-tasks-leave-the-live-picture-of, user decision 1): no run
@@ -8426,9 +8476,12 @@ pub struct TaskInfo {
     /// from the transcripts of the sessions of `<ticket>.session` (ticket task-evidence). Empty
     /// without the file or without a transcript. The report check and the task log use it; it stays
     /// out of the reply, which each poll reads (ticket dispatch-lags): `task_evidence` gives it.
+    /// None when this read has no list (ticket the-host-keeps-less-in-memory): the task is not
+    /// live, and the check and the log read the commands again when they need them
+    /// (`commands_again`).
     #[serde(skip_serializing)]
-    evidence: Vec<crate::core::flow::Evidence>,
-    /// How many commands of `evidence` belong to the work run: the count of the commands row of the
+    evidence: Option<Commands>,
+    /// How many commands of the task belong to the work run: the count of the commands row of the
     /// task card (ticket dispatch-lags).
     #[serde(rename = "workCommands")]
     work_commands: usize,
@@ -8675,6 +8728,11 @@ pub(crate) fn read_session_runs(path: &Path) -> Vec<(String, String)> {
 /// (`USERPROFILE`, else `HOME`). The task list has no `Core`, so it takes the home folder from the
 /// environment, as `extra_directories` does.
 pub(crate) fn claude_projects_dir() -> Option<PathBuf> {
+    // A test of the task read with chat files of its own names their folder for its thread.
+    #[cfg(test)]
+    if let Some(folder) = tests::chat_folder() {
+        return Some(folder);
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(PathBuf::from(home).join(".claude").join("projects"))
 }
@@ -10467,7 +10525,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             tokens: Vec::new(),
             run_tokens: Vec::new(),
             cost: Vec::new(),
-            evidence: Vec::new(),
+            evidence: None,
             work_commands: 0,
             work_steps: Vec::new(),
             work_waits: Vec::new(),
@@ -10626,6 +10684,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         let brief_read = brief.as_ref().and_then(|_| look.part(&brief_path, BriefRead::of));
         part_mark!(if tests::kept_finished(&project.root, &task.name) { "transcripts finished" } else { "transcripts" });
         let mut work_transcript = false;
+        // The mark of the facts of the task: it stands for the commands in the kept report check.
+        let mut facts_mark = 0;
         if let Some(projects) = projects.as_ref() {
             let text = brief.as_deref().unwrap_or_default();
             let stamp = TaskStamp {
@@ -10635,9 +10695,9 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
                 report: task.report.as_ref().map(|entry| entry.modified),
                 brief_steps: brief_read.as_ref().is_some_and(|brief| brief.steps),
             };
-            let facts = task_transcripts(project, projects, &task.name, &stamp, text, now);
-            task.work_commands = facts.evidence.iter().filter(|item| item.stage == "WORK").count();
-            (task.tokens, task.run_tokens, task.evidence, task.elsewhere) = (facts.tokens, facts.run_tokens, facts.evidence, facts.elsewhere);
+            let (facts, commands) = task_transcripts(project, projects, &task.name, &stamp, text, now);
+            (task.work_commands, facts_mark) = (facts.work_commands, facts.mark);
+            (task.tokens, task.run_tokens, task.evidence, task.elsewhere) = (facts.tokens, facts.run_tokens, commands, facts.elsewhere);
             (task.work_steps, task.work_waits) = (facts.work_steps, facts.work_waits);
             work_transcript = facts.work_transcript;
             if facts.no_transcript {
@@ -10650,13 +10710,20 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
         // chose (ticket the-report-check-uses-the-commands-of). The report file stays; the task
         // list shows it as working. Without the transcript of the work run there is no check.
         // The result is kept with the report for the same commands and checks (ticket
-        // the-task-list-reads-only-the-task-files).
+        // the-task-list-reads-only-the-task-files). The mark of the facts stands for the commands
+        // (ticket the-host-keeps-less-in-memory): a kept copy of them was a third of their memory.
+        // A check that runs takes the list of this read; without one it reads the commands again.
         if work_transcript && task.header.as_ref().is_some_and(|header| header.state == "done") {
             let path = project.reports.join(format!("{}.md", task.name));
             let taken = look.text(&project.taken_file(&task.name));
             let chosen = if no_checks { Vec::new() } else { chosen_checks(&task.checks) };
-            let inputs = (task.evidence.clone(), chosen);
-            let check_text = |text: &str| check_report(text, &inputs.0, work_transcript, &inputs.1);
+            let inputs = (facts_mark, chosen);
+            let again = std::cell::OnceCell::new();
+            let commands = || match task.evidence.as_deref() {
+                Some(list) => list.as_slice(),
+                None => again.get_or_init(|| commands_again(project, projects.as_deref(), &task.name)).as_slice(),
+            };
+            let check_text = |text: &str| check_report(text, commands(), work_transcript, &inputs.1);
             let check = look.part_with(&path, &inputs, || check_text(&read_task_file(&path).unwrap_or_default())).unwrap_or_else(|| check_text(""));
             (task.unverified, task.taken) = apply_report_check(&mut task.header, &mut task.did, check, taken.as_deref());
         }
@@ -10790,10 +10857,20 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             // dispatch-wrote-a-task-log-again-from-the); a log with markers adds nothing. Its text is
             // not kept: the write below drops it.
             let old_text = read_task_file(&path).unwrap_or_default();
+            // The commands of this read; a task that is not live has none here and reads them again
+            // (ticket the-host-keeps-less-in-memory).
+            let again;
+            let commands: &[crate::core::flow::Evidence] = match task.evidence.as_deref() {
+                Some(list) => list,
+                None => {
+                    again = commands_again(project, projects.as_deref(), &task.name);
+                    &again
+                }
+            };
             let (evidence, tokens) = if has_markers(&old_text) {
-                (task.evidence.clone(), task.tokens.clone())
+                (commands.to_vec(), task.tokens.clone())
             } else {
-                merge_log_parts(&old_text, &task.evidence, &task.tokens)
+                merge_log_parts(&old_text, commands, &task.tokens)
             };
             let text = task_log_text(&LogInput {
                 id: &task.name,
@@ -14590,7 +14667,7 @@ pub(crate) mod tests {
         let json = serde_json::to_value(&list.tasks[0]).unwrap();
         assert_eq!(json["tokens"], serde_json::json!([]));
         assert_eq!(json["runTokens"], serde_json::json!([]));
-        assert!(list.tasks[0].evidence.is_empty());
+        assert!(list.tasks[0].evidence.as_ref().is_none_or(|commands| commands.is_empty()));
         // The list stays out of the reply; the card gets its count, and the list on open (ticket dispatch-lags).
         assert!(json.get("evidence").is_none());
         assert_eq!(json["workCommands"], serde_json::json!(0));
@@ -14624,15 +14701,16 @@ pub(crate) mod tests {
     fn evidence_of_the_project_for_the_proof() {
         let Ok(cwd) = std::env::var("DISPATCH_PROOF_CWD") else { return };
         let list = task_list(cwd).unwrap();
-        for task in list.tasks.iter().filter(|task| !task.evidence.is_empty()) {
-            let count = |stage: &str| task.evidence.iter().filter(|item| item.stage == stage).count();
+        // The first read of a process computes the facts of each task, so each task has its list.
+        for (task, evidence) in list.tasks.iter().filter_map(|task| Some((task, task.evidence.as_ref().filter(|commands| !commands.is_empty())?))) {
+            let count = |stage: &str| evidence.iter().filter(|item| item.stage == stage).count();
             // cargo writes the name of the test without a line end before this output.
-            println!("\ntask {}: {} commands, PLAN {}, WORK {}", task.name, task.evidence.len(), count("PLAN"), count("WORK"));
-            for item in &task.evidence {
+            println!("\ntask {}: {} commands, PLAN {}, WORK {}", task.name, evidence.len(), count("PLAN"), count("WORK"));
+            for item in evidence.iter() {
                 let first = item.command.lines().next().unwrap_or_default();
                 println!("  {} | {} | exit {} | {}", item.stage, item.time.as_deref().unwrap_or("-"), item.exit, first);
             }
-            for item in &task.evidence {
+            for item in evidence.iter() {
                 println!("\n--- {} {} exit {}\nCOMMAND:\n{}\nOUTPUT ({} lines):", item.stage, item.time.as_deref().unwrap_or("-"), item.exit, item.command, item.output_tail.len());
                 for line in &item.output_tail {
                     println!("    {line}");
@@ -14666,8 +14744,8 @@ pub(crate) mod tests {
                 file_state,
                 shown,
                 if session { "yes" } else { "no" },
-                task.evidence.len(),
-                task.evidence.iter().filter(|item| item.stage == "WORK").count(),
+                task.evidence.as_ref().map_or(0, |commands| commands.len()),
+                task.work_commands,
                 task.unverified.len(),
                 if project.taken_file(&task.name).is_file() { "yes" } else { "no" }
             );
@@ -15394,7 +15472,7 @@ Blockers: none
             tokens: Vec::new(),
             run_tokens: Vec::new(),
             cost: Vec::new(),
-            evidence: Vec::new(),
+            evidence: None,
             work_commands: 0,
             work_steps: Vec::new(),
             work_waits: Vec::new(),
@@ -26739,8 +26817,9 @@ process.exit(result.status === null ? 1 : result.status);
         // A work run without a report: the rule of `work_live`.
         let stamp = TaskStamp { state: "working".into(), state_time: Some(now), ..TaskStamp::default() };
         let read = |at: u64| {
-            let facts = task_transcripts(&project, &projects, "t-1", &stamp, "", at);
-            assert_eq!(facts, transcript_facts(&project, &projects, "t-1", &read_session_runs(&project.session_file("t-1")), ""));
+            let (facts, _) = task_transcripts(&project, &projects, "t-1", &stamp, "", at);
+            // The mark is of the kept facts alone.
+            assert_eq!(TranscriptFacts { mark: 0, ..facts.clone() }, transcript_facts(&project, &projects, "t-1", &read_session_runs(&project.session_file("t-1")), "").0);
             facts_output(&facts)
         };
         let (opus, haiku, sonnet) = ("claude-opus-5-5".to_string(), "claude-haiku-5-5".to_string(), "claude-sonnet-5-5".to_string());
@@ -26752,7 +26831,7 @@ process.exit(result.status === null ? 1 : result.status);
         write_file(&folder.join(format!("{work}.jsonl")), &format!("{}\n", facts_reply("msg_4", "claude-sonnet-5-5", 8))).unwrap();
         append_line(&project.session_file("t-1"), &format!("work {work}"));
         assert_eq!(read(now + 3), [(haiku, 7), (opus, 11), (sonnet, 8)]);
-        let facts = task_transcripts(&project, &projects, "t-1", &stamp, "", now + 4);
+        let (facts, _) = task_transcripts(&project, &projects, "t-1", &stamp, "", now + 4);
         assert_eq!((facts.run_tokens.len(), facts.work_transcript, facts.no_transcript, facts.elsewhere), (2, true, false, false));
         clean(&project);
     }
@@ -26773,7 +26852,7 @@ process.exit(result.status === null ? 1 : result.status);
         set_file_millis(&main, hours_ago);
         // A work run that wrote its report two hours ago.
         let stamp = TaskStamp { state: "working".into(), state_time: Some(hours_ago), plan: Some(hours_ago), report: Some(hours_ago), brief_steps: false };
-        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at));
+        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at).0);
         let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
         assert_eq!(read(now), opus(5));
         append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
@@ -26813,7 +26892,7 @@ process.exit(result.status === null ? 1 : result.status);
             tokens: Vec::new(),
             run_tokens: Vec::new(),
             cost: Vec::new(),
-            evidence: Vec::new(),
+            evidence: None,
             work_commands: 0,
             work_steps: Vec::new(),
             work_waits: Vec::new(),
@@ -26908,7 +26987,7 @@ process.exit(result.status === null ? 1 : result.status);
     #[test]
     fn a_finished_task_keeps_its_chat_facts() {
         let (project, projects, main, stamp, now) = finished_chat("finished-keeps");
-        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at));
+        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at).0);
         let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
         assert_eq!(read(now), opus(5));
         keep_finished(&project, &[finished_rule_reported(&project, "t-1", "done", "nothing")], &[]);
@@ -26929,12 +27008,12 @@ process.exit(result.status === null ? 1 : result.status);
     fn a_finished_task_compares_after_a_change_of_its_files() {
         let (project, projects, main, stamp, now) = finished_chat("finished-change");
         let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
-        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", now)), opus(5));
+        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", now).0), opus(5));
         keep_finished(&project, &[finished_rule_reported(&project, "t-1", "done", "nothing")], &[]);
         finished_chat_reply(&main, "msg_2", 6);
-        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", now + 1000)), opus(5));
+        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", now + 1000).0), opus(5));
         let newer = TaskStamp { report: stamp.report.map(|report| report + 1000), ..stamp.clone() };
-        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &newer, "", now + 2000)), opus(11));
+        assert_eq!(facts_output(&task_transcripts(&project, &projects, "t-1", &newer, "", now + 2000).0), opus(11));
         clean(&project);
     }
 
@@ -26943,7 +27022,7 @@ process.exit(result.status === null ? 1 : result.status);
     #[test]
     fn an_opened_card_of_a_finished_task_compares_once() {
         let (project, projects, main, stamp, now) = finished_chat("finished-opened");
-        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at));
+        let read = |at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", &stamp, "", at).0);
         let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
         let done = finished_rule_reported(&project, "t-1", "done", "nothing");
         assert_eq!(read(now), opus(5));
@@ -26975,7 +27054,7 @@ process.exit(result.status === null ? 1 : result.status);
         let hours_ago = now - 2 * 3600 * 1000;
         set_file_millis(&main, hours_ago);
         let stamp = TaskStamp { state: "working".into(), state_time: Some(hours_ago), plan: Some(hours_ago), report: Some(hours_ago), brief_steps: false };
-        let read = |stamp: &TaskStamp, at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", stamp, "", at));
+        let read = |stamp: &TaskStamp, at: u64| facts_output(&task_transcripts(&project, &projects, "t-1", stamp, "", at).0);
         let opus = |output: u64| vec![("claude-opus-5-5".to_string(), output)];
         assert_eq!(read(&stamp, now), opus(5));
         // Each change keeps the file two hours old, with a new time: the task stays quiet.
@@ -26989,6 +27068,178 @@ process.exit(result.status === null ? 1 : result.status);
         assert_eq!(read(&reported, now + 3_000), opus(11));
         let stopped = TaskStamp { state: "stopped".into(), ..reported.clone() };
         assert_eq!(read(&stopped, now + 4_000), opus(18));
+        clean(&project);
+    }
+
+    /// Two lines of a chat file: a Bash command of the run and its result, with no tokens.
+    fn facts_bash(id: &str, command: &str) -> String {
+        let call = json!({"type": "assistant", "timestamp": "2026-12-11T10:00:01.000Z", "message": {"content": [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}});
+        let result = json!({"type": "user", "timestamp": "2026-12-11T10:00:02.000Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "ok", "is_error": false}]}});
+        format!("{call}\n{result}")
+    }
+
+    /// How many Bash commands the kept transcript facts of a task hold; None without a kept list.
+    fn kept_commands(root: &Path, name: &str) -> Option<usize> {
+        let kept = TASK_FACTS.get()?.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.get(&(root.to_path_buf(), name.to_string()))?.commands.as_ref().map(|commands| commands.len())
+    }
+
+    /// Ticket the-host-keeps-less-in-memory, user decision 2: a task with no change for 10 minutes
+    /// keeps no command text. The read that computes its facts gets the commands once; a later read
+    /// gets their count and no list. A task with a change 5 minutes ago keeps the list, and loses
+    /// it at the first read after its 10 minutes.
+    #[test]
+    fn a_quiet_task_keeps_no_command_text() {
+        let (project, projects, main, stamp, now) = finished_chat("commands-quiet");
+        let hours_ago = now - 2 * 3600 * 1000;
+        append_line(&main, &facts_bash("toolu_1", "cargo test --lib"));
+        set_file_millis(&main, hours_ago);
+        let read = |at: u64| task_transcripts(&project, &projects, "t-1", &stamp, "", at);
+        let (facts, commands) = read(now);
+        let commands = commands.expect("the read that computes the facts has the commands");
+        assert_eq!((facts.work_commands, commands.len(), commands[0].command.as_str(), commands[0].stage.as_str()), (1, 1, "cargo test --lib", "WORK"));
+        assert_ne!(facts.mark, 0);
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "a quiet task kept its commands");
+        // A read with no compare, and one with a compare after a minute: the same facts, no list.
+        for at in [now + 1_000, now + 61_000] {
+            let (later, none) = read(at);
+            assert!(none.is_none(), "a quiet task gave a list at {at}");
+            assert_eq!(later, facts);
+        }
+        // A change 5 minutes ago: the task is live again and keeps the list.
+        let recent = now - 5 * 60 * 1000;
+        append_line(&main, &facts_bash("toolu_2", "git status"));
+        set_file_millis(&main, recent);
+        let (live, commands) = read(now + 122_000);
+        let commands = commands.expect("the read that computes the facts has the commands");
+        assert_eq!((live.work_commands, commands.len()), (2, 2));
+        assert_ne!(live.mark, facts.mark, "a compute kept the old mark");
+        assert_eq!(kept_commands(&project.root, "t-1"), Some(2));
+        // One second before the end of its 10 minutes it has the same list, with no copy.
+        let (same, shared) = read(recent + LIVE_MS - 1_000);
+        assert!(std::sync::Arc::ptr_eq(&commands, &shared.expect("a live task has its list")), "a read copied the commands");
+        assert_eq!(same, live);
+        // One second after it the list goes, at that read; the facts and their mark stay.
+        let (quiet, none) = read(recent + LIVE_MS + 1_000);
+        assert!(none.is_none());
+        assert_eq!(quiet, live);
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "the list stayed after the 10 minutes");
+        clean(&project);
+    }
+
+    /// Ticket the-host-keeps-less-in-memory: a task whose run can be going on gives each read the
+    /// same list of commands, not a copy; a new command gives a new list and a new mark; after the
+    /// report and 10 minutes with no change the list goes at the compare of that read.
+    #[test]
+    fn a_live_task_shares_its_commands_with_each_read() {
+        let project = scratch("commands-live");
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let work = "88888888-0000-0000-0000-000000000030";
+        let main = projects.join("D--project").join(format!("{work}.jsonl"));
+        write_file(&main, &format!("{}\n{}\n", facts_reply("msg_1", "claude-opus-5-5", 5), facts_bash("toolu_1", "cargo test --lib"))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("work {work}\n")).unwrap();
+        let now = now_millis();
+        // A work run without a report: the rule of `work_live`.
+        let stamp = TaskStamp { state: "working".into(), state_time: Some(now), ..TaskStamp::default() };
+        let (first, one) = task_transcripts(&project, &projects, "t-1", &stamp, "", now);
+        let (second, two) = task_transcripts(&project, &projects, "t-1", &stamp, "", now + 1);
+        let (one, two) = (one.expect("a live task has its list"), two.expect("a live task has its list"));
+        assert!(std::sync::Arc::ptr_eq(&one, &two), "a read copied the commands");
+        assert_eq!(first, second);
+        assert_eq!((first.work_commands, one.len(), kept_commands(&project.root, "t-1")), (1, 1, Some(1)));
+        append_line(&main, &facts_bash("toolu_2", "git status"));
+        let (third, three) = task_transcripts(&project, &projects, "t-1", &stamp, "", now + 2);
+        let three = three.expect("a live task has its list");
+        assert_eq!((third.work_commands, three.len(), kept_commands(&project.root, "t-1")), (2, 2, Some(2)));
+        assert_ne!(third.mark, first.mark, "a compute kept the old mark");
+        // The list of the earlier read is as it was.
+        assert_eq!(one.len(), 1);
+        // The report: a change of the stamp computes again, and the task stays live for 10 minutes.
+        let reported = TaskStamp { report: Some(now + 3), ..stamp.clone() };
+        let (done, four) = task_transcripts(&project, &projects, "t-1", &reported, "", now + 3);
+        assert!(four.is_some());
+        assert_eq!(kept_commands(&project.root, "t-1"), Some(2));
+        let (quiet, none) = task_transcripts(&project, &projects, "t-1", &reported, "", now + LIVE_MS + 60_000);
+        assert!(none.is_none(), "a task with no change for 10 minutes gave a list");
+        assert_eq!(quiet, done);
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "the list stayed after the 10 minutes");
+        clean(&project);
+    }
+
+    /// A task t-1 of a scratch project whose work run ran `cargo test --lib` and wrote a done report
+    /// two hours ago, with chat files of its own for the task reads of this thread
+    /// (`set_chat_folder`): the project and the chat file. Its plan has the section `Checks chosen`
+    /// with the checks unit and net; the list of the project has only unit.
+    fn quiet_done_task(name: &str) -> (Project, PathBuf) {
+        let project = scratch(name);
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let work = "88888888-0000-0000-0000-000000000031";
+        let main = projects.join("D--project").join(format!("{work}.jsonl"));
+        write_file(&main, &format!("{}\n{}\n", facts_reply("msg_1", "claude-opus-5-5", 5), facts_bash("toolu_1", "cd /d/p && cargo test --lib 2>&1 | tail -5"))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("work {work}\n")).unwrap();
+        write_file(&project.checks_file(), "unit | cargo test --lib\n").unwrap();
+        let files = [project.reports.join("t-1.state"), project.plans().join("t-1.md"), project.reports.join("t-1.md")];
+        write_file(&files[0], "working\n").unwrap();
+        write_file(&files[1], "# t-1: one\n\n## Summary\n- The gist.\n\n## Checks chosen\n\n- [x] unit\n- [x] net\n").unwrap();
+        write_file(&files[2], &new_report("- Ran the tests.\n")).unwrap();
+        let hours_ago = now_millis() - 2 * 3600 * 1000;
+        for file in files.iter().chain([&main]) {
+            set_file_millis(file, hours_ago);
+        }
+        set_chat_folder(Some(projects));
+        (project, main)
+    }
+
+    /// Ticket the-host-keeps-less-in-memory: the report check of a task that holds no command text
+    /// reads the commands again when its inputs change. Here the list of the project gets a second
+    /// chosen check: the check names the one that did not run, so it saw the command that ran. Its
+    /// result is kept: the next read reads no chat file.
+    #[test]
+    fn the_report_check_of_a_quiet_task_reads_its_commands_again() {
+        let (project, main) = quiet_done_task("commands-check");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let shown = |list: &TaskList| {
+            let task = &list.tasks[0];
+            (task.header.as_ref().map(|header| header.state.clone()).unwrap_or_default(), task.did.clone(), task.unverified.clone(), task.work_commands, task.evidence.is_some())
+        };
+        // The first read computes the facts: it has the list, and the check passes.
+        let first = shown(&task_list(cwd.clone()).unwrap());
+        assert_eq!((first.0.as_str(), first.2.len(), first.3), ("done", 0, 1), "{first:?}");
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "a quiet task kept its commands");
+        // The second read has no list and takes the kept result.
+        let second = shown(&task_list(cwd.clone()).unwrap());
+        assert_eq!((second.0.as_str(), second.2.len(), second.3, second.4), ("done", 0, 1, false), "{second:?}");
+        // A second chosen check: the facts stay, the check runs again and reads the commands.
+        write_file(&project.checks_file(), "unit | cargo test --lib\nnet | node net.mjs\n").unwrap();
+        let reason = "The report says done, but the chosen check net did not run in its work run.";
+        let third = shown(&task_list(cwd.clone()).unwrap());
+        assert_eq!(third, ("working".to_string(), reason.to_string(), vec!["node net.mjs".to_string()], 1, false));
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "the commands of the check went into the kept facts");
+        // Without the chat file a new read of the commands would find none: the kept result holds.
+        fs::remove_file(&main).unwrap();
+        assert_eq!(shown(&task_list(cwd).unwrap()), third);
+        set_chat_folder(None);
+        clean(&project);
+    }
+
+    /// Ticket the-host-keeps-less-in-memory: the log of a task that holds no command text reads the
+    /// commands again. The first read writes the log with the command; without the log file the
+    /// second read, which has no list, writes the same log.
+    #[test]
+    fn the_log_of_a_quiet_task_reads_its_commands_again() {
+        let (project, _) = quiet_done_task("commands-log");
+        let cwd = project.root.to_string_lossy().into_owned();
+        task_list(cwd.clone()).unwrap();
+        let log = project.log_file("t-1");
+        let text = read(&log);
+        assert!(text.contains("cargo test --lib"), "{text}");
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "a quiet task kept its commands");
+        fs::remove_file(&log).unwrap();
+        let list = task_list(cwd).unwrap();
+        assert!(list.tasks[0].evidence.is_none(), "the second read had a list");
+        assert_eq!(read(&log), text, "the log of the second read differs");
+        assert_eq!(kept_commands(&project.root, "t-1"), None, "the commands of the log went into the kept facts");
+        set_chat_folder(None);
         clean(&project);
     }
 
@@ -27231,9 +27482,10 @@ The second words.
             for (name, stamp, brief) in load_inputs(project) {
                 let runs = read_session_runs(&project.session_file(&name));
                 ids.extend(runs.iter().map(|(_, id)| id.clone()));
-                let kept = task_transcripts(project, &projects, &name, &stamp, &brief, now);
-                let fresh = transcript_facts(project, &projects, &name, &runs, &brief);
-                if kept != fresh {
+                let (kept, _) = task_transcripts(project, &projects, &name, &stamp, &brief, now);
+                let (fresh, _) = transcript_facts(project, &projects, &name, &runs, &brief);
+                // The mark is of the kept facts alone.
+                if (TranscriptFacts { mark: 0, ..kept }) != fresh {
                     differing.push(format!("{}|{name}", project.root.display()));
                 }
                 lines.push(format!("{}|{name}\t{:016x}", project.root.display(), facts_hash(&fresh)));
@@ -27269,6 +27521,9 @@ The second words.
         /// The switch that turns the look and the kept results off for the reads of this thread
         /// (ticket the-task-list-reads-only-the-task-files): each question goes to the disk as before.
         static KEPT_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// The folder of the chat files for the task reads of this thread (ticket
+        /// the-host-keeps-less-in-memory); the folder of the home folder without it.
+        static CHAT_FOLDER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
         /// The task files that the reads of this thread read or asked of the disk through the look
         /// and the kept results.
         static TASK_FILE_READS: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -27338,6 +27593,16 @@ The second words.
     /// The look and the kept results are off for the reads of this thread.
     pub(super) fn kept_off() -> bool {
         KEPT_OFF.with(std::cell::Cell::get)
+    }
+
+    /// The folder of the chat files that a test set for the task reads of this thread.
+    pub(super) fn chat_folder() -> Option<PathBuf> {
+        CHAT_FOLDER.with(|folder| folder.borrow().clone())
+    }
+
+    /// Sets the folder of the chat files for the task reads of this thread; None takes it back.
+    fn set_chat_folder(folder: Option<PathBuf>) {
+        CHAT_FOLDER.with(|here| *here.borrow_mut() = folder);
     }
 
     /// Counts a task file that a read of this thread read or asked of the disk.
@@ -27413,12 +27678,13 @@ The second words.
         (texts, order, serde_json::to_string(&list).unwrap().replace(&from, &to))
     }
 
-    /// The kept transcript facts of the tasks of a project folder (`TASK_FACTS`), by task name.
+    /// The kept transcript facts of the tasks of a project folder (`TASK_FACTS`), by task name,
+    /// without their mark: a compute of the same facts gives a new one.
     #[cfg(windows)]
     fn kept_facts_of(root: &Path) -> std::collections::HashMap<String, TranscriptFacts> {
         let Some(kept) = TASK_FACTS.get() else { return Default::default() };
         let kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.iter().filter(|((known, _), _)| known == root).map(|((_, name), facts)| (name.clone(), facts.facts.clone())).collect()
+        kept.iter().filter(|((known, _), _)| known == root).map(|((_, name), facts)| (name.clone(), TranscriptFacts { mark: 0, ..facts.facts.clone() })).collect()
     }
 
     /// Ticket the-task-list-reads-only-the-task-files: the load of the task list on the copies that
@@ -27802,15 +28068,21 @@ The second words.
     fn kept_size_of_the_task_facts_and_the_task_files() {
         let empty = task_facts_size(&std::collections::HashMap::new());
         assert_eq!((empty.entries, empty.bytes), (0, 0));
-        let facts = TranscriptFacts { evidence: vec![crate::core::flow::Evidence { id: "toolu_1".into(), command: "cargo test".into(), output_tail: vec!["ok".into()], ..Default::default() }], ..Default::default() };
+        let commands = Commands::new(vec![crate::core::flow::Evidence { id: "toolu_1".into(), command: "cargo test".into(), output_tail: vec!["ok".into()], ..Default::default() }]);
         let files = vec![crate::core::flow::FileStamp { path: PathBuf::from("a.jsonl"), len: 1, modified: None }];
-        let known = KeptFacts { stamp: TaskStamp::default(), runs: vec![("plan".into(), "s1".into())], files, checked: 0, newest: 0, facts, finished: false };
+        let known = KeptFacts { stamp: TaskStamp::default(), runs: vec![("plan".into(), "s1".into())], files, checked: 0, newest: 0, facts: TranscriptFacts::default(), commands: Some(commands), finished: false };
+        let key = (PathBuf::from("project"), "task".to_string());
         let mut kept = std::collections::HashMap::new();
-        kept.insert((PathBuf::from("project"), "task".to_string()), known);
+        kept.insert(key.clone(), known);
         let size = task_facts_size(&kept);
         assert_eq!((size.name, size.entries), ("task_facts", 1));
         assert!(size.bytes > 0);
-        assert!(size.note.starts_with("1 evidence"), "{}", size.note);
+        assert_eq!(size.note, "1 evidence commands of 1 tasks; a task with no change for 10 minutes holds no command text; drops the entry of a task that archive_old moved");
+        // Ticket the-host-keeps-less-in-memory: an entry without its commands counts less.
+        kept.get_mut(&key).unwrap().commands = None;
+        let without = task_facts_size(&kept);
+        assert!(without.bytes < size.bytes, "{} {}", without.bytes, size.bytes);
+        assert!(without.note.starts_with("0 evidence commands of 0 tasks;"), "{}", without.note);
 
         let file = KeptFile { modified: None, size: 4, read_at: 0, look: 0, text: Some("text".into()), parts: vec![std::sync::Arc::new(7u64)] };
         let mut kept = std::collections::HashMap::new();
