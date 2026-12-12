@@ -28,6 +28,7 @@ A task folder is always below `archive/tasks/`, never directly in `archive/`: a 
 - Live wins. A ticket with an open line or a delete line in the live file is a live ticket, also when a month file holds lines of it. The way back then puts no line back.
 - The ids of archived tickets and the names of archived tasks stay taken. No new ticket gets one.
 - Two computers: a move on one computer arrives on the other as the same move (part 4).
+- The save of the task files keeps the file list of `.dispatch/archive` and lists its folders again only after a move in, a move back, a join that wrote or removed a file, or a start of Dispatch. It has no minute rule. A file that someone changes by hand in the archive is saved at the next start, or earlier with the next other change. A new call that writes into the archive (the waste delete of part 7, the action runs of part 5) must call `archive_changed` of `pipeline.rs` too. The commit of a move names the task: `archive of <task>`.
 - A worker finds a file of an old task at `.dispatch/archive/tasks/<task>/` plus the old path (part 6).
 
 ## The choice of the old tasks

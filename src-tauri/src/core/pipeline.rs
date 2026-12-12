@@ -11422,8 +11422,8 @@ fn repair_conflicts(project: &Project, look: &mut TaskLook) -> Vec<String> {
 /// changed project notes.
 fn tasks_message(paths: &[&str], notes: usize) -> String {
     use std::collections::BTreeMap;
-    // brief, plan, report, log changed
-    let mut by_task: BTreeMap<String, [bool; 4]> = BTreeMap::new();
+    // brief, plan, report, log changed, and the archive folder of the task
+    let mut by_task: BTreeMap<String, [bool; 5]> = BTreeMap::new();
     let (mut tickets, mut settings, mut other) = (false, false, false);
     let folder = format!("{TASKS_DIR}/");
     for path in paths {
@@ -11436,7 +11436,15 @@ fn tasks_message(paths: &[&str], notes: usize) -> String {
             by_task.entry(task.to_string()).or_default()[slot] = true;
         };
         if let Some((dir, name)) = rest.split_once('/') {
-            if dir == "backlog" {
+            if dir == "archive" {
+                // A move into the archive or back names its task (ticket
+                // the-save-of-the-task-files-looks-at-the); the month files are ticket lines.
+                match name.strip_prefix("tasks/").and_then(|rest| rest.split_once('/')).filter(|(task, _)| !task.is_empty()) {
+                    Some((task, _)) => mark(task, 4),
+                    None if name.starts_with("tickets/") => tickets = true,
+                    None => other = true,
+                }
+            } else if dir == "backlog" {
                 tickets = true;
             } else if let (Some(task), true) = (name.strip_suffix(".md"), !name.contains('/')) {
                 match dir {
@@ -11459,15 +11467,15 @@ fn tasks_message(paths: &[&str], notes: usize) -> String {
         }
     }
     let mut parts: Vec<String> = Vec::new();
-    for (task, [brief, plan, report, log]) in by_task.iter().take(3) {
+    for (task, [brief, plan, report, log, archive]) in by_task.iter().take(3) {
         let mut words: Vec<&str> = Vec::new();
         for (on, word) in [(*brief, "brief"), (*plan, "plan"), (*report, "report")] {
-            if on {
+            if on && !*archive {
                 words.push(word);
             }
         }
         if words.is_empty() {
-            words.push(if *log { "log" } else { "status" });
+            words.push(if *archive { "archive" } else if *log { "log" } else { "status" });
         }
         let joined = match words.as_slice() {
             [one] => one.to_string(),
@@ -11682,22 +11690,27 @@ type DiskFile = (String, Option<std::time::SystemTime>, u64);
 
 /// The folders of `.dispatch` in the task half of the walk (ticket the-save-of-the-task-files-lists-the):
 /// with the files directly in `.dispatch` they hold the task files, which change often. The other
-/// folders (`proof`, `old`, `actions` and others) form the other half.
+/// folders (`proof`, `old`, `actions` and others) form the other half. The folder `archive` is the
+/// third part: it has no minute rule and is listed again only after `archive_changed` or a start.
 const TASK_HALF_DIRS: [&str; 3] = ["plans", "briefs", "logs"];
 
-/// The time between two walks of the other half while the task half and the tip stay the same.
+/// The time between two walks of the other half while the task half and the tip stay the same. The
+/// archive (the third part of the walk) has no such rule: see `ARCHIVE_LOOKS`.
 const OTHER_HALF_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The files under `.dispatch` that the commit on `dispatch/tasks` takes, with their modified times
 /// and lengths, in path order; the excluded folders are not entered (a work folder is a whole
 /// checkout). The same list as at the last commit means: nothing to commit, and git is not started.
 /// The task half (the files directly in `.dispatch` and `TASK_HALF_DIRS`) and the folders of the
-/// other half that the list of the top folder found; `tasks_other_files` walks these folders.
-fn tasks_disk_files(project: &Project, excludes: &[String]) -> (Vec<DiskFile>, Vec<PathBuf>) {
+/// other half that the list of the top folder found; `tasks_other_files` walks these folders. The
+/// folder `archive`, when there is one, comes back alone and is not in the other half.
+fn tasks_disk_files(project: &Project, excludes: &[String]) -> (Vec<DiskFile>, Vec<PathBuf>, Option<PathBuf>) {
     let root = &project.root;
-    let (mut files, mut other_dirs) = (Vec::new(), Vec::new());
+    let (mut files, mut other_dirs, mut archive) = (Vec::new(), Vec::new(), None);
     #[cfg(test)]
     tests::count_walk(1, 0);
+    #[cfg(test)]
+    tests::note_walk(root, &project.reports);
     for entry in fs::read_dir(&project.reports).into_iter().flatten().flatten() {
         #[cfg(test)]
         tests::count_walk(0, 1);
@@ -11711,12 +11724,14 @@ fn tasks_disk_files(project: &Project, excludes: &[String]) -> (Vec<DiskFile>, V
             files.push((name, meta.modified().ok(), meta.len()));
         } else if TASK_HALF_DIRS.iter().any(|dir| entry.file_name() == *dir) {
             walk_tasks_dir(root, &path, excludes, &mut files);
+        } else if entry.file_name() == "archive" {
+            archive = Some(path);
         } else {
             other_dirs.push(path);
         }
     }
     files.sort_by(|one, two| one.0.cmp(&two.0));
-    (files, other_dirs)
+    (files, other_dirs, archive)
 }
 
 /// The other half of the walk: the files of the folders of `.dispatch` outside `TASK_HALF_DIRS` that
@@ -11735,6 +11750,8 @@ fn tasks_other_files(project: &Project, excludes: &[String], other_dirs: &[PathB
 fn walk_tasks_dir(root: &Path, dir: &Path, excludes: &[String], files: &mut Vec<DiskFile>) {
     #[cfg(test)]
     tests::count_walk(1, 0);
+    #[cfg(test)]
+    tests::note_walk(root, dir);
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         #[cfg(test)]
         tests::count_walk(0, 1);
@@ -11752,9 +11769,10 @@ fn walk_tasks_dir(root: &Path, dir: &Path, excludes: &[String], files: &mut Vec<
     }
 }
 
-/// The files of the two halves of the walk in path order, as one walk of both gives them.
-fn both_halves<'a>(one: &'a [DiskFile], two: &'a [DiskFile]) -> impl Iterator<Item = &'a DiskFile> {
-    let (mut one, mut two) = (one.iter().peekable(), two.iter().peekable());
+/// The files of the two halves of the walk in path order, as one walk of both gives them. Each half
+/// is in path order; a half can itself be a merge, so the archive joins as a third part.
+fn both_halves<'a>(one: impl IntoIterator<Item = &'a DiskFile>, two: impl IntoIterator<Item = &'a DiskFile>) -> impl Iterator<Item = &'a DiskFile> {
+    let (mut one, mut two) = (one.into_iter().peekable(), two.into_iter().peekable());
     std::iter::from_fn(move || match (one.peek(), two.peek()) {
         (Some(first), Some(second)) if second.0 < first.0 => two.next(),
         (Some(_), _) => one.next(),
@@ -11766,6 +11784,73 @@ fn both_halves<'a>(one: &'a [DiskFile], two: &'a [DiskFile]) -> impl Iterator<It
 /// the-save-of-the-task-files-lists-the): a read in the same minute with the same task half and tip
 /// as the last look takes the other half from here and lists none of its folders.
 static OTHER_HALVES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, Vec<DiskFile>)>>> = std::sync::OnceLock::new();
+
+/// The files below `.dispatch/archive` per project root (ticket the-save-of-the-task-files-looks-at-the):
+/// the number of marks of `archive_changed` and the files of the last walk of the archive, in path
+/// order. No files mean: the next save walks the archive. A walk keeps its files only when no mark
+/// came during the walk. The archive has no minute rule: a change by hand waits for the next start.
+type ArchiveLook = (u64, Option<std::sync::Arc<Vec<DiskFile>>>);
+static ARCHIVE_LOOKS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, ArchiveLook>>> = std::sync::OnceLock::new();
+
+/// Marks the archive of `project` as changed: the next save of the task files walks it again. A move
+/// into the archive, a move back and a join that wrote or removed a file call it.
+pub(crate) fn archive_changed(project: &Project) {
+    if let Ok(mut map) = ARCHIVE_LOOKS.get_or_init(Default::default).lock() {
+        let look = map.entry(project.root.clone()).or_default();
+        look.0 += 1;
+        look.1 = None;
+    }
+}
+
+/// `archive_changed` now and again when it goes out of scope, also on an error return: a save between
+/// the two marks keeps a half changed archive, and the second mark clears it again.
+pub(crate) struct ArchiveMark<'a>(&'a Project);
+
+impl<'a> ArchiveMark<'a> {
+    pub(crate) fn new(project: &'a Project) -> Self {
+        archive_changed(project);
+        ArchiveMark(project)
+    }
+}
+
+impl Drop for ArchiveMark<'_> {
+    fn drop(&mut self) {
+        archive_changed(self.0);
+    }
+}
+
+/// The files of the archive folder `dir` of the walk: the kept files of the last walk, or a new walk
+/// that is kept when no mark came during it. No folder: no files, and nothing kept.
+fn archive_files(project: &Project, excludes: &[String], dir: Option<&Path>) -> std::sync::Arc<Vec<DiskFile>> {
+    let looks = ARCHIVE_LOOKS.get_or_init(Default::default);
+    let Some(dir) = dir else {
+        if let Ok(mut map) = looks.lock() {
+            if let Some(look) = map.get_mut(&project.root) {
+                look.1 = None;
+            }
+        }
+        return Default::default();
+    };
+    let marks = match looks.lock() {
+        Ok(map) => match map.get(&project.root) {
+            Some((_, Some(files))) => return files.clone(),
+            Some((marks, None)) => *marks,
+            None => 0,
+        },
+        Err(_) => 0,
+    };
+    let mut files = Vec::new();
+    walk_tasks_dir(&project.root, dir, excludes, &mut files);
+    files.sort_by(|one, two| one.0.cmp(&two.0));
+    let files = std::sync::Arc::new(files);
+    if let Ok(mut map) = looks.lock() {
+        let look = map.entry(project.root.clone()).or_default();
+        if look.0 == marks {
+            look.1 = Some(files.clone());
+        }
+    }
+    files
+}
 
 /// The tip of `dispatch/tasks` and the files of the disk at the last commit on it (or the last look
 /// that found nothing), per project root: the next look with the same tip and the same files starts
@@ -11804,8 +11889,11 @@ fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
     let every = OTHER_HALF_EVERY;
     #[cfg(test)]
     let every = tests::other_half_every();
-    let (task_half, other_dirs) = tasks_disk_files(project, &excludes);
-    let same = |tip: &Option<String>, other_half: &[DiskFile]| looks.lock().ok().is_some_and(|map| map.get(root).is_some_and(|(seen, files)| seen == tip && files.iter().eq(both_halves(&task_half, other_half))));
+    let (task_half, other_dirs, archive_dir) = tasks_disk_files(project, &excludes);
+    // The archive is the third part (ticket the-save-of-the-task-files-looks-at-the): kept until a
+    // move, a move back, a join or a start, and not in the other half of the minute rule.
+    let archive = archive_files(project, &excludes, archive_dir.as_deref());
+    let same = |tip: &Option<String>, other_half: &[DiskFile]| looks.lock().ok().is_some_and(|map| map.get(root).is_some_and(|(seen, files)| seen == tip && files.iter().eq(both_halves(&task_half, both_halves(other_half, archive.as_slice())))));
     let kept = halves.lock().ok().is_some_and(|map| map.get(root).is_some_and(|(at, other_half)| at.elapsed() < every && same(&tip, other_half)));
     if kept {
         part_mark!("commit git");
@@ -11819,7 +11907,7 @@ fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
     if same(&tip, &other_half) {
         return Ok(0);
     }
-    let look: TasksLook = (tip.clone(), both_halves(&task_half, &other_half).cloned().collect());
+    let look: TasksLook = (tip.clone(), both_halves(&task_half, both_halves(&other_half, archive.as_slice())).cloned().collect());
     let remember = |tip: Option<String>, files: Vec<DiskFile>| {
         if let Ok(mut map) = looks.lock() {
             map.insert(root.clone(), (tip, files));
@@ -11940,6 +12028,9 @@ fn join_tasks_branch(project: &Project) -> Result<bool, String> {
             written.push(path);
         }
     }
+    // A join can bring archive files of the other computer: the next save walks the archive again,
+    // also after a write that failed half way (ticket the-save-of-the-task-files-looks-at-the).
+    let _mark = (!removed.is_empty() || !written.is_empty()).then(|| ArchiveMark::new(project));
     for path in &removed {
         if let Err(error) = fs::remove_file(root.join(path)) {
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -16497,6 +16588,124 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         clean(&project);
     }
 
+    /// A git project with a commit of the user and the files of the done task t-1 (ticket, report,
+    /// state, plan, proof), and a proof file of t-2 that keeps the folder `proof` in the other half.
+    fn done_task_for_archive(name: &str) -> Project {
+        let project = git_scratch(name);
+        let root = project.root.clone();
+        write_file(&root.join("README.md"), "the project\n").unwrap();
+        run_git(&root, &["add", "README.md"]).unwrap();
+        run_git(&root, &["commit", "-q", "-m", "the project"]).unwrap();
+        set_other_half_every(std::time::Duration::ZERO);
+        let ticket = "{\"op\":\"open\",\"id\":\"t-1\",\"ts\":\"2026-11-03T10:00:00.000Z\",\"title\":\"One\",\"status\":\"new\",\"order\":1}\n{\"op\":\"close\",\"ref\":\"t-1\",\"ts\":\"2026-11-04T10:00:00.000Z\",\"resolution\":\"done\"}\n";
+        write_file(&project.tickets_file(), ticket).unwrap();
+        write_file(&project.reports.join("t-1.md"), "state: done\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "done\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "the plan\n").unwrap();
+        write_file(&project.reports.join("proof").join("t-1").join("run.mjs"), "run\n").unwrap();
+        write_file(&project.reports.join("proof").join("t-2").join("run.mjs"), "run two\n").unwrap();
+        project
+    }
+
+    /// Whether a walk listed a folder of the archive.
+    fn archive_listed(dirs: &[String]) -> bool {
+        dirs.iter().any(|dir| dir == ".dispatch/archive" || dir.starts_with(".dispatch/archive/"))
+    }
+
+    /// A start of the process for `root`: the kept looks of the save of the task files are gone.
+    fn forget_task_looks(root: &Path) {
+        if let Ok(mut map) = TASKS_LOOKS.get_or_init(Default::default).lock() {
+            map.remove(root);
+        }
+        if let Ok(mut map) = OTHER_HALVES.get_or_init(Default::default).lock() {
+            map.remove(root);
+        }
+        if let Ok(mut map) = ARCHIVE_LOOKS.get_or_init(Default::default).lock() {
+            map.remove(root);
+        }
+    }
+
+    /// Ticket the-save-of-the-task-files-looks-at-the: with files in the archive and no change, 10
+    /// saves list no folder of the archive and start no git; the other half is still walked at each
+    /// save (the minute of the tests is zero).
+    #[test]
+    fn archive_files_with_no_change_ten_saves_list_no_archive_folder() {
+        let project = done_task_for_archive("archive-quiet");
+        crate::core::archive::move_in(&project, "t-1").unwrap();
+        assert!(keep_tasks_committed(&project).unwrap() > 0);
+        let tree = run_git(&project.root, &["ls-tree", "-r", "--name-only", TASKS_BRANCH]).unwrap();
+        assert!(tree.lines().any(|line| line == ".dispatch/archive/tasks/t-1/t-1.md"), "{tree}");
+        assert_eq!(keep_tasks_committed(&project), Ok(0));
+        let _ = take_walk_count();
+        let _ = take_walk_dirs();
+        for save in 1..=10 {
+            let (count, all, _) = git_starts(|| keep_tasks_committed(&project));
+            assert_eq!((count, all), (Ok(0), 0), "save {save}");
+            let dirs = take_walk_dirs();
+            assert!(!archive_listed(&dirs), "save {save} listed the archive: {dirs:?}");
+            assert!(dirs.iter().any(|dir| dir == ".dispatch/proof"), "save {save} did not walk the other half: {dirs:?}");
+        }
+        clean(&project);
+    }
+
+    /// Ticket the-save-of-the-task-files-looks-at-the: the save after a move in makes exactly one
+    /// commit with the removal of the live files and the new archive files, and the save after it
+    /// starts no git; the same for the move back.
+    #[test]
+    fn archive_move_in_and_back_each_make_one_commit_and_then_no_git() {
+        let project = done_task_for_archive("archive-moves");
+        let root = project.root.clone();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        assert!(keep_tasks_committed(&project).unwrap() > 0);
+        assert_eq!(keep_tasks_committed(&project), Ok(0));
+        let commits = || git(&["rev-list", "--count", TASKS_BRANCH]).trim().parse::<u32>().unwrap();
+        for back in [false, true] {
+            let step = if back { "back" } else { "in" };
+            let before = commits();
+            if back {
+                crate::core::archive::move_back(&project, "t-1").unwrap();
+            } else {
+                crate::core::archive::move_in(&project, "t-1").unwrap();
+            }
+            assert!(keep_tasks_committed(&project).unwrap() > 0, "the save after the move {step}");
+            assert_eq!(commits(), before + 1, "one commit for the move {step}");
+            let changed = git(&["show", "--no-renames", "--name-status", "--format=", TASKS_BRANCH]);
+            let has = |status: &str, path: &str| changed.lines().any(|line| line.split('\t').eq([status, path]));
+            let (live, archived) = if back { ("A", "D") } else { ("D", "A") };
+            for path in [".dispatch/t-1.md", ".dispatch/plans/t-1.md"] {
+                assert!(has(live, path), "{live} {path} is not in the commit of the move {step}:\n{changed}");
+            }
+            for path in [".dispatch/archive/tasks/t-1/t-1.md", ".dispatch/archive/tasks/t-1/plans/t-1.md", ".dispatch/archive/tasks/t-1/proof/t-1/run.mjs"] {
+                assert!(has(archived, path), "{archived} {path} is not in the commit of the move {step}:\n{changed}");
+            }
+            assert_eq!(git(&["log", "-1", "--format=%s", TASKS_BRANCH]).trim(), "Dispatch: archive of t-1; tickets; other files", "the live proof folder stays other files");
+            let (count, all, _) = git_starts(|| keep_tasks_committed(&project));
+            assert_eq!((count, all), (Ok(0), 0), "the save after the save of the move {step}");
+        }
+        clean(&project);
+    }
+
+    /// Ticket the-save-of-the-task-files-looks-at-the: a file that someone changed by hand in the
+    /// archive stays off the branch at the next save, and the first save after a start takes it.
+    #[test]
+    fn archive_file_changed_by_hand_is_saved_after_the_next_start() {
+        let project = done_task_for_archive("archive-by-hand");
+        let root = project.root.clone();
+        let on_branch = |path: &str| run_git(&root, &["ls-tree", "-r", "--name-only", TASKS_BRANCH]).unwrap().lines().any(|line| line == path);
+        crate::core::archive::move_in(&project, "t-1").unwrap();
+        assert!(keep_tasks_committed(&project).unwrap() > 0);
+        assert_eq!(keep_tasks_committed(&project), Ok(0));
+        write_file(&project.reports.join("archive").join("tasks").join("t-1").join("extra.txt"), "by hand\n").unwrap();
+        let (count, all, _) = git_starts(|| keep_tasks_committed(&project));
+        assert_eq!((count, all), (Ok(0), 0));
+        assert!(!on_branch(".dispatch/archive/tasks/t-1/extra.txt"));
+        forget_task_looks(&root);
+        assert_eq!(keep_tasks_committed(&project), Ok(1));
+        assert!(on_branch(".dispatch/archive/tasks/t-1/extra.txt"));
+        assert_eq!(keep_tasks_committed(&project), Ok(0));
+        clean(&project);
+    }
+
     // The tests of `archive_old` (ticket dispatch-finds-the-tasks-that-are-old).
     const ARCHIVE_DAY: u64 = 24 * 3600 * 1000;
     const ARCHIVE_AGE: u64 = crate::core::archive::OLD_AGE_MS;
@@ -17500,6 +17709,34 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let log = git_out(&two, &["log", "--format=%h", TASKS_BRANCH]);
         task_list(two.root.to_string_lossy().into_owned()).unwrap();
         assert_eq!(git_out(&two, &["log", "--format=%h", TASKS_BRANCH]), log);
+        clean(&project);
+    }
+
+    /// Ticket the-save-of-the-task-files-looks-at-the: after a join that wrote an archive file, the
+    /// next save lists the archive folders once, and the save after it lists none.
+    #[test]
+    fn archive_a_join_that_wrote_an_archive_file_lists_the_archive_once() {
+        let (project, one, two) = remote_and_two_clones("archive-join");
+        let file = format!("{TASKS_DIR}/archive/tasks/t-old/t-old.md");
+        write_file(&one.root.join(&file), "state: done\n").unwrap();
+        // As a move does.
+        archive_changed(&one);
+        assert_eq!(keep_tasks_committed(&one), Ok(1));
+        assert!(tasks_tree(&one).contains(&file), "the archive file is not on the branch of one");
+        assert_eq!(keep_tasks_committed(&two), Ok(0));
+        push_and_pull(&one, &two);
+        let _ = take_walk_dirs();
+        assert_eq!(keep_tasks_committed(&two), Ok(0));
+        assert!(two.root.join(&file).is_file(), "the join did not write the archive file");
+        let _ = take_walk_dirs();
+        assert_eq!(keep_tasks_committed(&two), Ok(0));
+        let dirs = take_walk_dirs();
+        for dir in [".dispatch/archive", ".dispatch/archive/tasks", ".dispatch/archive/tasks/t-old"] {
+            assert_eq!(dirs.iter().filter(|listed| *listed == dir).count(), 1, "{dir} in the save after the join: {dirs:?}");
+        }
+        assert_eq!(keep_tasks_committed(&two), Ok(0));
+        let dirs = take_walk_dirs();
+        assert!(!archive_listed(&dirs), "the second save after the join listed the archive: {dirs:?}");
         clean(&project);
     }
 
@@ -24409,6 +24646,12 @@ process.exit(result.status === null ? 1 : result.status);
         assert_eq!(tasks_message(&[], 1), "Dispatch: 1 note");
         assert_eq!(tasks_message(&[".dispatch/release-0.1.46.state"], 0), "Dispatch: status of release-0.1.46");
         assert_eq!(tasks_message(&[".dispatch/old/t-1-20260101/t-1.md"], 0), "Dispatch: other files");
+        // Ticket the-save-of-the-task-files-looks-at-the: a move into the archive or back names the task.
+        let move_in = [".dispatch/archive/tasks/t-1/plans/t-1.md", ".dispatch/archive/tasks/t-1/t-1.md", ".dispatch/archive/tickets/2026-11.jsonl", ".dispatch/plans/t-1.md", ".dispatch/t-1.md", ".dispatch/tickets.jsonl"];
+        assert_eq!(tasks_message(&move_in, 0), "Dispatch: archive of t-1; tickets");
+        assert_eq!(tasks_message(&[".dispatch/archive/tasks/t-1/.replaced/1/t-1.md", ".dispatch/archive/tasks/t-2/t-2.state"], 0), "Dispatch: archive of t-1; archive of t-2");
+        assert_eq!(tasks_message(&[".dispatch/archive/tickets/2026-11.jsonl"], 0), "Dispatch: tickets");
+        assert_eq!(tasks_message(&[".dispatch/archive/notes.txt"], 0), "Dispatch: other files");
         assert_eq!(tasks_message(&[".dispatch/briefs/old.md -> .dispatch/briefs/new.md"], 0), "Dispatch: brief of new");
     }
 
@@ -25225,6 +25468,9 @@ The second words.
         /// The folder lists and the entries of the walk of the commit on `dispatch/tasks` on this
         /// thread (ticket the-save-of-the-task-files-lists-the).
         static WALK_COUNT: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+        /// The folders that the walk of the commit on `dispatch/tasks` listed on this thread, by
+        /// their paths from the project root (ticket the-save-of-the-task-files-looks-at-the).
+        static WALK_DIRS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// The time between two walks of the other half for the reads of this thread: zero, so
         /// each read walks both halves as before, unless a test sets it.
         static OTHER_HALF_EVERY_HERE: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
@@ -25269,6 +25515,17 @@ The second words.
     /// The folder lists and the entries of the walk on this thread since the last call.
     fn take_walk_count() -> (u64, u64) {
         WALK_COUNT.with(|count| count.replace((0, 0)))
+    }
+
+    /// Notes a folder that the walk of the commit on `dispatch/tasks` lists, by its path from `root`.
+    pub(super) fn note_walk(root: &Path, dir: &Path) {
+        let name = dir.strip_prefix(root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        WALK_DIRS.with(|dirs| dirs.borrow_mut().push(name));
+    }
+
+    /// The folders that the walk listed on this thread since the last call.
+    fn take_walk_dirs() -> Vec<String> {
+        WALK_DIRS.with(|dirs| dirs.take())
     }
 
     /// The look and the kept results are off for the reads of this thread.

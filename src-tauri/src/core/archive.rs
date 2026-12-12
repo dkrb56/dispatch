@@ -10,7 +10,8 @@
 // first, then moves the files, then takes the lines out of the live file, so a stop half way leaves
 // the ticket live and the same move runs again. The call `archive_old` of `pipeline.rs` (ticket
 // dispatch-finds-the-tasks-that-are-old) starts a move in for each unit that `choose` gives; no
-// button and no timer starts that call yet.
+// button and no timer starts that call yet. A move in and a move back mark the archive before the
+// first file operation and at each exit (`ArchiveMark`), so the next save of the task files walks it.
 
 // `move_back` and `month_tickets` have no caller outside the tests yet (later parts of the ticket).
 #![cfg_attr(not(test), allow(dead_code))]
@@ -22,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use crate::core::pipeline::{check_ticket, Project, TASK_FILE_KINDS};
+use crate::core::pipeline::{check_ticket, ArchiveMark, Project, TASK_FILE_KINDS};
 use crate::core::tickets::{self, Ticket};
 
 /// The folder of the archive in the task folder.
@@ -232,6 +233,7 @@ pub(crate) fn move_in(project: &Project, name: &str) -> Result<Moved, String> {
     if ticket.is_none() && paths.is_empty() {
         return Err(format!("no ticket and no task files of {name}"));
     }
+    let _mark = ArchiveMark::new(project);
     let mut moved = Moved::default();
     // First the lines into the month file, so a stop leaves no line only in the live file.
     let month = ticket.as_ref().map(|ticket| month_file(project, ticket));
@@ -291,6 +293,7 @@ pub(crate) fn move_back(project: &Project, name: &str) -> Result<Moved, String> 
     if archived.is_none() && !bases.iter().any(|base| base.exists()) {
         return Err(format!("no archived ticket and no archived task of {name}"));
     }
+    let _mark = ArchiveMark::new(project);
     let mut moved = Moved::default();
     let aside_name = replaced_name();
     for base in &bases {
