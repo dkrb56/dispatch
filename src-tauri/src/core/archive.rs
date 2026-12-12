@@ -5,6 +5,7 @@
 //   archive/tasks/<task>/<old path below .dispatch>   the files of the task that git saves
 //   archive/local/<task>/<old path below .dispatch>   the files that stay on this computer
 //   archive/tickets/<year-month>.jsonl                 the ticket lines, by the month of the opening
+//   archive/actions/<run>.json                         the old run files of the actions, same name
 // A move never overwrites and never drops a file: a file at the target with other bytes goes aside
 // into `.replaced/<time>/` of the archive folder of the task first. A move in writes the month file
 // first, then moves the files, then takes the lines out of the live file, so a stop half way leaves
@@ -42,6 +43,11 @@ fn local_root(project: &Project) -> PathBuf {
 /// The archive folder of the files of a task that stay on this computer.
 pub(crate) fn local_dir(project: &Project, task: &str) -> PathBuf {
     local_root(project).join(task)
+}
+
+/// The folder of the old run files of the actions (ticket old-runs-of-the-actions-move-to-the).
+pub(crate) fn actions_dir(project: &Project) -> PathBuf {
+    archive_dir(project).join("actions")
 }
 
 /// The folder of the month files.
@@ -281,6 +287,23 @@ pub(crate) fn move_in(project: &Project, name: &str) -> Result<Moved, String> {
         moved.lines = taken.len();
     }
     Ok(moved)
+}
+
+/// Moves the run files `names` (`<run>.json`) of `actions/` to `archive/actions/` with the same
+/// names (ticket old-runs-of-the-actions-move-to-the). Never overwrites: a target with other bytes
+/// goes aside into `archive/actions/.replaced/<time>/` first. Gives the count of the moved files.
+pub(crate) fn move_runs(project: &Project, names: &[String]) -> Result<usize, String> {
+    if names.is_empty() {
+        return Ok(0);
+    }
+    let _mark = ArchiveMark::new(project);
+    let target = actions_dir(project);
+    let aside = target.join(".replaced").join(replaced_name());
+    let mut moved = Moved::default();
+    for name in names {
+        move_path(&project.actions_dir().join(name), &target.join(name), &aside, Path::new(name), false, &mut moved)?;
+    }
+    Ok(moved.paths)
 }
 
 /// The month files of the archive, in name order.

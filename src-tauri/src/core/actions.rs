@@ -342,6 +342,41 @@ pub(crate) fn list(project: &Project) -> ActionList {
     ActionList { actions, runs, error }
 }
 
+/// The names (`<run>.json`) of the run files that can move into the archive (ticket
+/// old-runs-of-the-actions-move-to-the). Per field `action`, sorted as `list` sorts, a run stays
+/// when it is among the `RUNS_SHOWN` newest, runs or is held, or its newest time is younger than
+/// `age`. Only files that parse as a run count; no run file is written.
+fn old_runs(project: &Project, now: u64, age: u64) -> Vec<String> {
+    let mut runs: Vec<(String, ActionRun)> = pipeline::files_with(&project.actions_dir(), "json")
+        .into_iter()
+        .filter_map(|(_, path, _)| {
+            let run = serde_json::from_str::<ActionRun>(&fs::read_to_string(&path).ok()?).ok()?;
+            Some((path.file_name()?.to_string_lossy().into_owned(), run))
+        })
+        .collect();
+    runs.sort_by(|(_, a), (_, b)| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));
+    let mut count: HashMap<String, usize> = HashMap::new();
+    let mut names = Vec::new();
+    for (name, run) in runs {
+        let seen = count.entry(run.action.clone()).or_default();
+        *seen += 1;
+        let newest = run.ended.map_or(run.started, |ended| ended.max(run.started));
+        let young = now.saturating_sub(newest) < age;
+        if *seen <= RUNS_SHOWN || matches!(run.state.as_str(), "running" | "held") || young {
+            continue;
+        }
+        names.push(name);
+    }
+    names.sort();
+    names
+}
+
+/// Moves the old run files of the project into `archive/actions/` and gives their count (ticket
+/// old-runs-of-the-actions-move-to-the; `docs/archive.md`). The caller holds the read lock.
+pub(crate) fn archive_runs(project: &Project, now: u64, age: u64) -> Result<usize, String> {
+    crate::core::archive::move_runs(project, &old_runs(project, now, age))
+}
+
 /// The next version after a tag: the tag without `v` with its last number plus one; `0.0.1`
 /// without a tag; empty when the last part is no number.
 fn next_version(tag: &str) -> String {
@@ -433,6 +468,23 @@ pub fn action_delete(cwd: String, id: String) -> Result<ActionList, String> {
     for run in runs.iter().filter(|run| run.action == id) {
         let _ = fs::remove_file(run_path(&project, &run.id));
         let _ = fs::remove_dir_all(web_dir(&project).join(&run.id));
+    }
+    // The archived runs of the action go too (decision 2 of ticket old-runs-of-the-actions-move-to-the).
+    let archived: Vec<PathBuf> = pipeline::files_with(&crate::core::archive::actions_dir(&project), "json")
+        .into_iter()
+        .filter_map(|(_, path, _)| {
+            let run = serde_json::from_str::<ActionRun>(&fs::read_to_string(&path).ok()?).ok()?;
+            (run.action == id).then(|| {
+                let _ = fs::remove_dir_all(web_dir(&project).join(&run.id));
+                path
+            })
+        })
+        .collect();
+    if !archived.is_empty() {
+        let _mark = pipeline::ArchiveMark::new(&project);
+        for path in archived {
+            let _ = fs::remove_file(path);
+        }
     }
     Ok(list(&project))
 }
@@ -1765,6 +1817,129 @@ mod tests {
         let value = serde_json::to_value(pipeline::task_list(cwd.clone()).unwrap()).unwrap();
         let task = value["tasks"].as_array().unwrap().iter().find(|task| task["name"] == "t-auto").unwrap().clone();
         assert_eq!(task["auto"], serde_json::json!(false));
+        clean(&project);
+    }
+
+    // The tests of the move of old runs (ticket old-runs-of-the-actions-move-to-the).
+    const ARCHIVE_DAY: u64 = 24 * 3600 * 1000;
+
+    /// A run of `action` that started at `at` and ended one second later, in the state `state`; a
+    /// `running` run is at a running Claude step, so `list` does not mark it failed.
+    fn archive_run(project: &Project, id: &str, action: &str, at: u64, state: &str) {
+        let running = state == "running";
+        let step = RunStep { kind: "claude".to_string(), ticket: "t-x".to_string(), state: if running { "running" } else { "done" }.to_string(), started: Some(at), ..RunStep::default() };
+        let run = ActionRun { id: id.to_string(), action: action.to_string(), name: format!("Action {action}"), started: at, ended: (!running).then_some(at + 1000), state: state.to_string(), steps: vec![step], ..ActionRun::default() };
+        write_run(project, &run).unwrap();
+    }
+
+    /// The files below `.dispatch` with their bytes, by their path with `/`.
+    fn archive_files(project: &Project) -> BTreeMap<String, Vec<u8>> {
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    out.insert(path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&project.reports, &project.reports, &mut out);
+        out
+    }
+
+    /// The names of the run files directly in a folder, sorted.
+    fn archive_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|entry| entry.path().is_file()).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// A project with the actions `a` and `b` and old and young runs (`now` minus days):
+    /// - `a`: 2 young runs, 12 old done runs `a-old-00` (oldest) to `a-old-11`, and an old running
+    ///   and an old held run older than all of them;
+    /// - `b`: 3 old runs; `gone` (no definition): 12 old runs;
+    /// - a file that does not parse, a `.tmp` file and the web copy of `a-old-00`.
+    fn archive_scratch(name: &str, now: u64) -> Project {
+        let project = git_scratch(name);
+        let cwd = cwd_of(&project);
+        save(&cwd, "a", vec![command("echo a")]);
+        save(&cwd, "b", vec![command("echo b")]);
+        let old = now - 30 * ARCHIVE_DAY;
+        for index in 0..12u64 {
+            archive_run(&project, &format!("a-old-{index:02}"), "a", old + index * 60_000, "done");
+            archive_run(&project, &format!("gone-old-{index:02}"), "gone", old + index * 60_000, "failed");
+        }
+        archive_run(&project, "a-young-1", "a", now - ARCHIVE_DAY, "done");
+        archive_run(&project, "a-young-2", "a", now - 2 * ARCHIVE_DAY, "failed");
+        archive_run(&project, "a-running", "a", old - ARCHIVE_DAY, "running");
+        archive_run(&project, "a-held", "a", old - 2 * ARCHIVE_DAY, "held");
+        for index in 0..3u64 {
+            archive_run(&project, &format!("b-old-{index}"), "b", old + index * 60_000, "done");
+        }
+        write_file(&project.actions_dir().join("broken.json"), "{ not json").unwrap();
+        write_file(&project.actions_dir().join("stray.tmp"), "half").unwrap();
+        write_file(&web_dir(&project).join("a-old-00").join("page.html"), "<p>copy</p>").unwrap();
+        project
+    }
+
+    /// Ticket old-runs-of-the-actions-move-to-the: the move keeps the 10 newest runs of each action,
+    /// the young runs and the running and held runs; each other run file is in `archive/actions`
+    /// with the same name and bytes, the panel shows the same rows, the other files stay, and a
+    /// second call moves nothing.
+    #[test]
+    fn archive_runs_moves_only_the_old_runs_and_keeps_the_panel() {
+        let now = now();
+        let project = archive_scratch("actions-archive-move", now);
+        let age = crate::core::archive::OLD_AGE_MS;
+        let before_list = serde_json::to_value(list(&project)).unwrap();
+        let before = archive_files(&project);
+        let running = fs::read(run_path(&project, "a-running")).unwrap();
+
+        assert_eq!(archive_runs(&project, now, age).unwrap(), 6);
+        let archived = crate::core::archive::actions_dir(&project);
+        assert_eq!(archive_names(&archived), ["a-old-00.json", "a-old-01.json", "a-old-02.json", "a-old-03.json", "gone-old-00.json", "gone-old-01.json"]);
+        let mut live: Vec<String> = ["a-held", "a-running", "a-young-1", "a-young-2", "b-old-0", "b-old-1", "b-old-2", "broken"].iter().map(|name| format!("{name}.json")).collect();
+        live.extend((4..12).map(|index| format!("a-old-{index:02}.json")));
+        live.extend((2..12).map(|index| format!("gone-old-{index:02}.json")));
+        live.push("stray.tmp".to_string());
+        live.sort();
+        assert_eq!(archive_names(&project.actions_dir()), live);
+        // The old running run stays with the same bytes; the web copy of a moved run stays.
+        assert_eq!(fs::read(run_path(&project, "a-running")).unwrap(), running);
+        assert!(web_dir(&project).join("a-old-00").join("page.html").is_file());
+        // The files before are the files after, with the archive path turned back.
+        let after: BTreeMap<String, Vec<u8>> = archive_files(&project).into_iter().map(|(rel, bytes)| (rel.strip_prefix("archive/").map_or(rel.clone(), str::to_string), bytes)).collect();
+        assert!(after == before, "the files changed: {:?}", after.keys().collect::<Vec<_>>());
+        // The panel shows the same rows.
+        assert_eq!(serde_json::to_value(list(&project)).unwrap(), before_list);
+
+        // A second call moves nothing.
+        let whole = archive_files(&project);
+        assert_eq!(archive_runs(&project, now, age).unwrap(), 0);
+        assert!(archive_files(&project) == whole, "the second call changed a file");
+        clean(&project);
+    }
+
+    /// Ticket old-runs-of-the-actions-move-to-the, decision 2: Delete action removes the live and the
+    /// archived runs of the action and their web copies; the runs of another action stay.
+    #[test]
+    fn archive_delete_action_removes_its_archived_runs() {
+        let now = now();
+        let project = archive_scratch("actions-archive-delete", now);
+        let cwd = cwd_of(&project);
+        assert_eq!(archive_runs(&project, now, crate::core::archive::OLD_AGE_MS).unwrap(), 6);
+        // The running and the held run end, so the delete is not refused.
+        archive_run(&project, "a-running", "a", now - 40 * ARCHIVE_DAY, "done");
+        archive_run(&project, "a-held", "a", now - 40 * ARCHIVE_DAY, "done");
+        action_delete(cwd.clone(), "a".to_string()).unwrap();
+        let archived = crate::core::archive::actions_dir(&project);
+        assert_eq!(archive_names(&archived), ["gone-old-00.json", "gone-old-01.json"]);
+        assert!(!web_dir(&project).join("a-old-00").exists());
+        let live = archive_names(&project.actions_dir());
+        assert!(!live.iter().any(|name| name.starts_with("a-") && name.ends_with(".json")), "{live:?}");
+        assert!(live.contains(&"b-old-0.json".to_string()) && live.contains(&"gone-old-11.json".to_string()) && live.contains(&"broken.json".to_string()), "{live:?}");
         clean(&project);
     }
 }

@@ -9751,6 +9751,9 @@ pub struct ArchiveOld {
     stayed: crate::core::archive::Stayed,
     /// The moves that failed. Such a unit stays live, and the next call tries it again.
     failed: Vec<ArchiveFailure>,
+    /// The old run files of the actions that moved into `archive/actions` (ticket
+    /// old-runs-of-the-actions-move-to-the).
+    runs: usize,
 }
 
 /// Moves each finished task of the project of a folder that is old enough into the archive, with
@@ -9803,6 +9806,12 @@ fn archive_old_at(project: &Project, now: u64, age: u64) -> Result<ArchiveOld, S
         if !failed {
             break;
         }
+    }
+    // The old run files of the actions move too (ticket old-runs-of-the-actions-move-to-the); a
+    // failure does not stop the reply.
+    match crate::core::actions::archive_runs(project, now, age) {
+        Ok(runs) => reply.runs = runs,
+        Err(error) => reply.failed.push(ArchiveFailure { name: "actions".to_string(), error }),
     }
     if !gone.is_empty() {
         // The kept transcript facts of the moved tasks go; one new look drops the kept results of
@@ -17399,6 +17408,29 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let last = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
         assert_eq!((last.moved, last.failed), (vec!["t-fail".to_string(), "t-held".to_string()], vec![]));
         assert!(archive_live_ids(&project).is_empty());
+        clean(&project);
+    }
+
+    /// Ticket old-runs-of-the-actions-move-to-the: `archive_old` also moves the old run files of the
+    /// actions beyond the 10 newest of an action and gives their count; a second call gives 0.
+    #[test]
+    fn archive_old_moves_the_old_action_runs() {
+        let project = scratch("archive-old-runs");
+        let now = now_millis();
+        let old = now - 30 * ARCHIVE_DAY;
+        for index in 0..12u64 {
+            let run = format!("{{\"id\":\"x-{index:02}\",\"action\":\"x\",\"started\":{},\"ended\":{},\"state\":\"done\"}}
+", old + index * 1000, old + index * 1000 + 500);
+            write_file(&project.actions_dir().join(format!("x-{index:02}.json")), &run).unwrap();
+        }
+        let reply = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!((reply.runs, reply.failed.len()), (2, 0));
+        let archived = crate::core::archive::actions_dir(&project);
+        assert!(archived.join("x-00.json").is_file() && archived.join("x-01.json").is_file());
+        assert!(!project.actions_dir().join("x-00.json").exists() && project.actions_dir().join("x-02.json").is_file());
+        let second = archive_old_at(&project, now, ARCHIVE_AGE).unwrap();
+        assert_eq!(second.runs, 0);
+        assert!(archived.join("x-00.json").is_file() && project.actions_dir().join("x-11.json").is_file());
         clean(&project);
     }
 

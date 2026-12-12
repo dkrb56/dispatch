@@ -15,7 +15,7 @@ The path of each file comes only from the name of the task, so it is the same on
 - `.dispatch/archive/tasks/<task>/<old path below .dispatch>`: the files of one task that git saves. Examples: `archive/tasks/t-1/plans/t-1.md`, `archive/tasks/t-1/t-1.md`, `archive/tasks/t-1/proof/t-1/run.mjs`.
 - `.dispatch/archive/tickets/<year-month>.jsonl`: the ticket lines of the archived tickets, by the month in which the ticket was opened (the first 7 characters of the opening time, UTC). An open line without a time gives `1970-01`. These files only grow.
 - `.dispatch/archive/local/<task>/<old path below .dispatch>`: the files of the task that stay on this computer. The file `archive/local/.gitignore` holds the line `*`, and the save of the task files leaves `archive/local` out of the branch `dispatch/tasks`.
-- `.dispatch/archive/actions/`: old runs of the actions (part 5).
+- `.dispatch/archive/actions/<run>.json`: the old run files of the actions, with the same name as in `.dispatch/actions/` (ticket old-runs-of-the-actions-move-to-the). A run file with other bytes at the target goes aside into `archive/actions/.replaced/<time>/` first. The web copies in `actions/web/` stay where they are.
 
 A task folder is always below `archive/tasks/`, never directly in `archive/`: a task can have the name `tickets`.
 
@@ -56,11 +56,23 @@ The reply of the call:
 - `moved`: the ids of the tickets and the names of the tasks without a ticket that moved, in the order of the moves.
 - `paths` and `lines`: the count of the files and folders, and of the ticket lines, that moved.
 - `stayed`: the count of what stayed, by the first reason that holds: `open` (the ticket is not closed or the task is not finished), `waits`, `young`, `linked` (one of the link rules). A task without a ticket counts in the same way, and as `linked` when a live ticket has its name as id.
-- `failed`: the name and the error of each move that failed. Such a unit is in no count of `stayed`. Its ticket stays live, the link rules hold the tickets that depend on it, and the other units move.
+- `failed`: the name and the error of each move that failed. Such a unit is in no count of `stayed`. Its ticket stays live, the link rules hold the tickets that depend on it, and the other units move. A failed move of the action runs has the name `actions`.
+- `runs`: the count of the run files of the actions that moved into `archive/actions/`.
 
 A second call moves nothing. After the moves the call takes the kept transcript facts and the kept task files of each moved task out of the memory.
 
 The setup time of a project is the oldest creation time of the task folder and of the live state files. A state file that moves would make it later. So the call writes the oldest creation time of the state files that it moves into `work/archive-setup.txt` before the moves, as one number of milliseconds, and keeps an older number of that file. The task list reads the file with the state files. The folder `work` stays on this computer.
+
+## The old runs of the actions
+
+After the tasks, still under the lock, the call `archive_old` moves the old run files of the actions (`archive_runs` of `actions.rs`, `move_runs` of `archive.rs`). It groups the run files of `.dispatch/actions/` by their field `action` and sorts each group as the Actions panel does: newest `started` first, then the id. A run stays when one of these holds:
+- it is among the 10 newest of its group (the rows of the panel);
+- its state is `running` or `held`;
+- its newest time (`ended`, else `started`) is younger than the age (14 days).
+
+Each other run file moves. A file that does not parse as a run, a `.tmp` file and the folder `actions/web` stay. No run file is written, so the panel shows the same rows after the move. The move marks the archive as changed (`ArchiveMark`).
+
+Delete action removes the live and the archived run files of the action and the web copies of each, and marks the archive as changed when an archived file went.
 
 ## The window
 
