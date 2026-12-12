@@ -705,7 +705,7 @@ impl Project {
 
     /// The scratch folder of the measuring: one folder per ticket with the logs and the throw-away
     /// scripts, and the lock file. Git ignores it through `.dispatch/.gitignore`.
-    fn measure_dir(&self) -> PathBuf {
+    pub(crate) fn measure_dir(&self) -> PathBuf {
         self.reports.join("measure")
     }
 
@@ -812,7 +812,7 @@ impl Project {
     }
 
     /// The folder of the merge lock and the gate logs. Git ignores it through `.dispatch/.gitignore`.
-    fn merge_dir(&self) -> PathBuf {
+    pub(crate) fn merge_dir(&self) -> PathBuf {
         self.reports.join("merge")
     }
 
@@ -860,7 +860,7 @@ impl Project {
 
     /// The folder of the logs of the check runs, `checks/<ticket>/<n>.log`. Git ignores it through
     /// `.dispatch/.gitignore`.
-    fn checks_dir(&self) -> PathBuf {
+    pub(crate) fn checks_dir(&self) -> PathBuf {
         self.reports.join("checks")
     }
 
@@ -973,7 +973,7 @@ impl Project {
     }
 
     /// The log of a ticket (ticket task-log): the plan, the commands of its runs and the report.
-    fn log_file(&self, ticket: &str) -> PathBuf {
+    pub(crate) fn log_file(&self, ticket: &str) -> PathBuf {
         self.reports.join("logs").join(format!("{ticket}.md"))
     }
 
@@ -10802,7 +10802,7 @@ fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Proje
 }
 
 /// The kinds of the files `<id>.<kind>` of a task in the task folder.
-const TASK_FILE_KINDS: [&str; 11] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "cost"];
+pub(crate) const TASK_FILE_KINDS: [&str; 11] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "cost"];
 
 /// The kinds of the small task files that a crash can leave empty or zero-filled (ticket
 /// damaged-task-files-no-commit-and-a).
@@ -11504,8 +11504,9 @@ fn commit_in_checkout(project: &Project, with_tasks: bool) -> Result<usize, Stri
 /// worktrees, with a `.git` file each), the merge lock and the gate logs, the measuring output and
 /// the logs of the check runs, and the settings of the work runs, which name absolute paths of this
 /// computer (ticket a-work-run-reads-its-task-files-again). `git add -f` would take them, so each is
-/// an exclude pathspec.
-const TASKS_BRANCH_OUT: [&str; 5] = ["work", "merge", "measure", "checks", "run-settings"];
+/// an exclude pathspec. The archive keeps the same files of an archived task in `archive/local`
+/// (ticket finished-tasks-move-to-an-archive).
+const TASKS_BRANCH_OUT: [&str; 6] = ["work", "merge", "measure", "checks", "run-settings", "archive/local"];
 
 /// The paths under `.dispatch` that the commit on `dispatch/tasks` leaves out, from the top folder:
 /// `TASKS_BRANCH_OUT`, each line of `.dispatch/.gitignore`, and each damaged small task file (ticket
@@ -16326,6 +16327,37 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(subject().starts_with("Dispatch: "), "{}", subject());
         assert!(on_branch(".dispatch/proof/the-ticket/three.txt"));
         set_other_half_every(std::time::Duration::ZERO);
+        clean(&project);
+    }
+
+    /// Ticket finished-tasks-move-to-an-archive: after a move into the archive, the save of the task
+    /// files puts the files below `archive/tasks` onto `dispatch/tasks`, and none below `archive/local`.
+    #[test]
+    fn archive_files_in_git_go_onto_the_tasks_branch_and_local_files_do_not() {
+        let project = git_scratch("archive-branch");
+        let root = project.root.clone();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        write_file(&root.join("README.md"), "the project\n").unwrap();
+        git(&["add", "README.md"]);
+        git(&["commit", "-q", "-m", "the project"]);
+        set_other_half_every(std::time::Duration::ZERO);
+        let ticket = "{\"op\":\"open\",\"id\":\"t-1\",\"ts\":\"2026-11-03T10:00:00.000Z\",\"title\":\"One\",\"status\":\"new\",\"order\":1}\n{\"op\":\"close\",\"ref\":\"t-1\",\"ts\":\"2026-11-04T10:00:00.000Z\",\"resolution\":\"done\"}\n";
+        write_file(&project.tickets_file(), ticket).unwrap();
+        write_file(&project.reports.join("t-1.md"), "state: done\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "done\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "the plan\n").unwrap();
+        write_file(&project.reports.join("proof").join("t-1").join("run.mjs"), "run\n").unwrap();
+        write_file(&project.checks_dir().join("t-1").join("1.log"), "check\n").unwrap();
+        write_file(&project.reports.join("run-settings").join("t-1.json"), "{\"path\":\"C:/x\"}\n").unwrap();
+        crate::core::archive::move_in(&project, "t-1").unwrap();
+        assert!(keep_tasks_committed(&project).unwrap() > 0);
+        let tree = git(&["ls-tree", "-r", "--name-only", TASKS_BRANCH]);
+        for file in [".dispatch/archive/tasks/t-1/t-1.md", ".dispatch/archive/tasks/t-1/t-1.state", ".dispatch/archive/tasks/t-1/plans/t-1.md", ".dispatch/archive/tasks/t-1/proof/t-1/run.mjs", ".dispatch/archive/tickets/2026-11.jsonl"] {
+            assert!(tree.lines().any(|line| line == file), "{file} is not on the branch: {tree}");
+        }
+        assert!(project.reports.join("archive").join("local").join("t-1").join("checks").join("t-1").join("1.log").is_file());
+        assert!(!tree.contains(".dispatch/archive/local/"), "a local file is on the branch: {tree}");
+        assert!(!tree.lines().any(|line| line == ".dispatch/t-1.md" || line == ".dispatch/plans/t-1.md"), "{tree}");
         clean(&project);
     }
 

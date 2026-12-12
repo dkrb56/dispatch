@@ -17,7 +17,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -493,8 +493,11 @@ fn taken_names(project: &Project, tickets: &[Ticket]) -> HashSet<String> {
     let mut names: HashSet<String> = tickets.iter().map(|ticket| ticket.id.clone()).collect();
     // The verb `check full` of the worker script runs the scheduled full run, never a ticket.
     names.insert("full".to_string());
+    // The ids of archived tickets and the names of archived tasks stay taken (ticket
+    // finished-tasks-move-to-an-archive).
+    names.extend(crate::core::archive::taken_names(project));
     // The id of a deleted ticket stays taken: an old claim, a task file or a commit can carry it.
-    for line in fs::read_to_string(project.tickets_file()).unwrap_or_default().lines() {
+    for line in locked_text(project).lines() {
         let Ok(Value::Object(event)) = serde_json::from_str::<Value>(line.trim()) else { continue };
         if event.get("op").and_then(Value::as_str) == Some("delete") {
             if let Some(id) = event.get("ref").or_else(|| event.get("id")).and_then(Value::as_str) {
@@ -539,8 +542,16 @@ fn append(project: &Project, events: &[Value]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    // A file edited by hand may end without a line break: the new line must not join it.
-    let needs_break = fs::read(&path).ok().is_some_and(|bytes| bytes.last().is_some_and(|last| *last != b'\n'));
+    // The lock of the file, which each process obeys: a rewrite of the other process (the app or the
+    // host) must not lose this line (ticket finished-tasks-move-to-an-archive). The handle can read,
+    // as Windows locks only a handle with read or write access.
+    let file = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut locked = Locked::exclusive(file);
+    // A file edited by hand may end without a line break: the new line must not join it. The look
+    // goes through the locked handle, as Windows refuses the reads of each other handle.
+    let length = locked.file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let mut last = [0u8; 1];
+    let needs_break = length > 0 && locked.file.seek(SeekFrom::Start(length - 1)).is_ok() && locked.file.read_exact(&mut last).is_ok() && last[0] != b'\n';
     let mut text = String::new();
     if needs_break {
         text.push('\n');
@@ -549,13 +560,209 @@ fn append(project: &Project, events: &[Value]) -> Result<(), String> {
         text.push_str(&event.to_string());
         text.push('\n');
     }
-    let mut file = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    file.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    locked.file.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The tickets of the file, without the migration.
-fn read(project: &Project) -> Vec<Ticket> {
-    fold(&fs::read_to_string(project.tickets_file()).unwrap_or_default())
+pub(crate) fn read(project: &Project) -> Vec<Ticket> {
+    fold(&locked_text(project))
+}
+
+/// A handle of the tickets file with its lock, which each process obeys (ticket
+/// finished-tasks-move-to-an-archive); the drop gives the lock back at once. A file system that
+/// refuses the lock gives a handle without it.
+struct Locked {
+    file: fs::File,
+    held: bool,
+}
+
+impl Locked {
+    fn exclusive(file: fs::File) -> Locked {
+        let held = file.lock().is_ok();
+        Locked { file, held }
+    }
+
+    fn shared(file: fs::File) -> Locked {
+        let held = file.lock_shared().is_ok();
+        Locked { file, held }
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        if self.held {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
+/// The copy of the whole old text that a rewrite writes first and removes last.
+fn bak_file(project: &Project) -> std::path::PathBuf {
+    project.tickets_file().with_file_name("tickets.jsonl.bak")
+}
+
+/// The text of the tickets file, read under the shared lock: on Windows the lock of a write
+/// refuses the reads of each other handle. A leftover bak file is put back first: it means a stop
+/// in the middle of a rewrite. No file: an empty text.
+fn locked_text(project: &Project) -> String {
+    let path = project.tickets_file();
+    for _ in 0..2 {
+        if let Ok(file) = fs::File::open(&path) {
+            let mut locked = Locked::shared(file);
+            // The rewrite removes its bak file before it gives the lock back: a bak file seen
+            // under the lock is a leftover.
+            if !bak_file(project).exists() {
+                let mut text = String::new();
+                return if locked.file.read_to_string(&mut text).is_ok() { text } else { String::new() };
+            }
+        } else if !bak_file(project).exists() {
+            return String::new();
+        }
+        put_bak_back(project);
+    }
+    fs::read_to_string(&path).unwrap_or_default()
+}
+
+/// Writes the text of a leftover bak file back into the tickets file, under the exclusive lock,
+/// and removes the bak file.
+fn put_bak_back(project: &Project) {
+    let path = project.tickets_file();
+    let _guard = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(file) = OpenOptions::new().create(true).read(true).write(true).open(&path) else { return };
+    let mut locked = Locked::exclusive(file);
+    let Ok(old) = fs::read(bak_file(project)) else { return };
+    if write_in_place(&mut locked.file, &old).is_ok() {
+        let _ = fs::remove_file(bak_file(project));
+    }
+}
+
+/// Replaces the whole text of a file through its handle: no rename, so a waiting writer of another
+/// process, which holds a handle of this file, appends to the new text.
+fn write_in_place(file: &mut fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Rewrites the tickets file under the exclusive lock: `change` gets the old text and gives the
+/// new text, or none for no change. The bak file holds the whole old text while the rewrite runs.
+/// `change` must not read the tickets file: the lock refuses or waits for each other handle.
+#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
+fn rewrite<T>(project: &Project, change: impl FnOnce(&str) -> Result<Option<(String, T)>, String>) -> Result<Option<T>, String> {
+    let path = project.tickets_file();
+    if !path.is_file() {
+        return change("").map(|out| out.map(|(_, value)| value));
+    }
+    let _guard = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut locked = Locked::exclusive(file);
+    // A leftover bak file of a stop is the true text: it goes back first.
+    if let Ok(old) = fs::read(bak_file(project)) {
+        write_in_place(&mut locked.file, &old).map_err(|e| format!("{}: {e}", path.display()))?;
+        fs::remove_file(bak_file(project)).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
+    }
+    let mut old = String::new();
+    locked.file.seek(SeekFrom::Start(0)).and_then(|_| locked.file.read_to_string(&mut old)).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some((new, value)) = change(&old)? else { return Ok(None) };
+    if new != old {
+        fs::write(bak_file(project), &old).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
+        write_in_place(&mut locked.file, new.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+        fs::remove_file(bak_file(project)).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
+    }
+    Ok(Some(value))
+}
+
+/// The ticket that a line of the file names: the id of an open line, else its `ref` or `id`; none
+/// for a line that is no JSON.
+#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
+fn line_ticket(line: &str) -> Option<(String, String)> {
+    let Ok(Value::Object(event)) = serde_json::from_str::<Value>(line.trim().trim_start_matches('\u{feff}')) else { return None };
+    let text_of = |key: &str| event.get(key).and_then(Value::as_str).map(str::trim).map(str::to_string);
+    let op = text_of("op").unwrap_or_default();
+    let id = if op == "open" { text_of("id") } else { text_of("ref").or_else(|| text_of("id")) }?;
+    Some((op, id))
+}
+
+/// The lines of the tickets file that name the ticket `id`, in their order, without line breaks.
+#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
+pub(crate) fn lines_of(project: &Project, id: &str) -> Vec<String> {
+    locked_text(project).lines().filter(|line| line_ticket(line).is_some_and(|(_, of)| of == id)).map(|line| line.trim_start_matches('\u{feff}').to_string()).collect()
+}
+
+/// Takes the lines of the tickets `ids` out of the live file (ticket finished-tasks-move-to-an-archive).
+/// Under the exclusive lock, `keep` gets the lines first (without line breaks, in their order) and
+/// writes them elsewhere; only then the file loses them, in place, with every other line byte for
+/// byte. An error of `keep` leaves the file as it is. Gives the lines that went.
+#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
+pub(crate) fn take_lines(project: &Project, ids: &[String], keep: impl FnOnce(&[String]) -> Result<(), String>) -> Result<Vec<String>, String> {
+    let taken = rewrite(project, |old| {
+        let (mut stay, mut taken) = (String::new(), Vec::new());
+        for line in old.split_inclusive('\n') {
+            if line_ticket(line).is_some_and(|(_, id)| ids.contains(&id)) {
+                taken.push(line.trim_end_matches(['\r', '\n']).trim_start_matches('\u{feff}').to_string());
+            } else {
+                stay.push_str(line);
+            }
+        }
+        if taken.is_empty() {
+            return Ok(None);
+        }
+        keep(&taken)?;
+        Ok(Some((stay, taken)))
+    })?;
+    Ok(taken.unwrap_or_default())
+}
+
+/// Puts the archived lines of the ticket `id` back into the live file: in front of the first line
+/// that names the ticket, else at the end. Live wins: a live file with an open line or a delete
+/// line of the ticket gets nothing. Gives whether the lines went in.
+#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
+pub(crate) fn put_lines_back(project: &Project, id: &str, lines: &[String]) -> Result<bool, String> {
+    if lines.is_empty() {
+        return Ok(false);
+    }
+    let block: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    if !project.tickets_file().is_file() {
+        append_raw(project, &block)?;
+        return Ok(true);
+    }
+    let put = rewrite(project, |old| {
+        let named = |line: &str| line_ticket(line).filter(|(_, of)| of == id);
+        if old.split_inclusive('\n').any(|line| named(line).is_some_and(|(op, _)| op == "open" || op == "delete")) {
+            return Ok(None);
+        }
+        let mut new = String::new();
+        let mut placed = false;
+        for line in old.split_inclusive('\n') {
+            if !placed && named(line).is_some() {
+                new.push_str(&block);
+                placed = true;
+            }
+            new.push_str(line);
+        }
+        if !placed {
+            if !new.is_empty() && !new.ends_with('\n') {
+                new.push('\n');
+            }
+            new.push_str(&block);
+        }
+        Ok(Some((new, ())))
+    })?;
+    Ok(put.is_some())
+}
+
+/// A new tickets file with the given text (the way back into a project without a live file).
+#[cfg_attr(not(test), allow(dead_code))] // The archive calls it; no call of the app starts a move yet.
+fn append_raw(project: &Project, text: &str) -> Result<(), String> {
+    let path = project.tickets_file();
+    let _guard = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let file = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut locked = Locked::exclusive(file);
+    locked.file.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// An event line about a ticket that exists.
@@ -3137,6 +3344,67 @@ mod tests {
         let after = ticket_delete(cwd(&project), parent.id.clone()).unwrap();
         assert_eq!(after.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), vec![other.id.clone()]);
         assert_eq!(after[0].order, Some(1));
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket finished-tasks-move-to-an-archive: a write of another handle waits while the tickets
+    /// file is locked for a rewrite, and its line is in the file after the rewrite.
+    #[test]
+    fn archive_a_write_of_another_handle_waits_for_a_rewrite() {
+        let (project, base) = scratch("archive-lock");
+        let one = ticket_add(cwd(&project), "one".into(), None, None, None).unwrap();
+        let two = ticket_add(cwd(&project), "two".into(), None, None, None).unwrap();
+        // A rewrite of another handle holds the exclusive lock.
+        let mut held = OpenOptions::new().read(true).write(true).open(project.tickets_file()).unwrap();
+        held.lock().unwrap();
+        let (root, reports, id) = (project.root.clone(), project.reports.clone(), two.id.clone());
+        let writer = std::thread::spawn(move || {
+            let project = Project::scratch(root, reports);
+            let mut fields = Map::new();
+            fields.insert("title".into(), json!("two again"));
+            append(&project, &[event("update", &id, now(), fields)])
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!writer.is_finished(), "the write waits for the lock of the rewrite");
+        // The rewrite takes the lines of `one` out, in place.
+        let mut old = String::new();
+        held.read_to_string(&mut old).unwrap();
+        let new: String = old.split_inclusive('\n').filter(|line| !line.contains(&format!("\"{}\"", one.id))).collect();
+        write_in_place(&mut held, new.as_bytes()).unwrap();
+        held.unlock().unwrap();
+        writer.join().unwrap().unwrap();
+        drop(held);
+        let text = fs::read_to_string(project.tickets_file()).unwrap();
+        assert!(text.starts_with(&new), "{text}");
+        assert_eq!(text.lines().count(), new.lines().count() + 1, "{text}");
+        let list = read(&project);
+        assert_eq!(list.iter().map(|t| (t.id.clone(), t.title.clone())).collect::<Vec<_>>(), vec![(two.id.clone(), "two again".to_string())]);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket finished-tasks-move-to-an-archive: a bak file that a stop in the middle of a rewrite
+    /// left goes back at the next read.
+    #[test]
+    fn archive_a_leftover_bak_file_goes_back_at_the_next_read() {
+        let (project, base) = scratch("archive-bak");
+        ticket_add(cwd(&project), "one".into(), None, None, None).unwrap();
+        ticket_add(cwd(&project), "two".into(), None, None, None).unwrap();
+        let whole = fs::read_to_string(project.tickets_file()).unwrap();
+        // The stop: the bak file holds the whole old text, the file only a part of the new one.
+        fs::write(bak_file(&project), &whole).unwrap();
+        fs::write(project.tickets_file(), &whole[..10]).unwrap();
+        assert_eq!(read(&project).len(), 2);
+        assert!(!bak_file(&project).exists(), "the bak file stayed");
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), whole);
+        // A rewrite also puts a leftover bak file back first.
+        fs::write(bak_file(&project), &whole).unwrap();
+        fs::write(project.tickets_file(), "").unwrap();
+        let first = read(&project)[0].id.clone();
+        fs::write(bak_file(&project), &whole).unwrap();
+        let taken = take_lines(&project, std::slice::from_ref(&first), |_| Ok(())).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert!(!bak_file(&project).exists());
+        assert_eq!(read(&project).len(), 1);
         let _ = fs::remove_dir_all(base);
     }
 }
