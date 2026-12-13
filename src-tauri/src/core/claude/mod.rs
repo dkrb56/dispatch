@@ -35,9 +35,18 @@
 //!
 //! No code line outside this module names one of these folders or files; the test
 //! `the_files_of_claude_code_are_named_only_in_the_module` holds it.
+//!
+//! `FIELDS` names each field that Dispatch reads from these files and from the worker list
+//! (ticket one-list-names-the-fields-of-the-claude). The files in `samples/` show exactly those
+//! fields, one file per kind; after an update of Claude Code, put a real file beside its sample and
+//! compare. The test `each_reader_reads_only_the_listed_fields` holds both: it fails when a sample
+//! has a field that the list lacks or the list has a field that no sample has, and it runs the
+//! readers on the samples.
 
 pub mod chats;
 pub(crate) mod cli;
+#[cfg(test)]
+mod fields;
 pub(crate) mod files;
 pub(crate) mod flags;
 pub mod flow;
@@ -85,6 +94,92 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--continue", "Refused in a worker: a worker starts and resumes no session."),
     ("-r", "Refused in a worker: the short form of --resume."),
     ("-c", "Refused in a worker: the short form of --continue."),
+];
+
+/// The fields of the files of Claude Code that Dispatch reads: the file, the field path, then each
+/// reader that uses it and what it needs from it. The files: `worker list` (the JSON of
+/// `claude agents --json --all`), `session file` (`.claude/sessions/<pid>.json`), `job state`
+/// (`.claude/jobs/<id>/state.json`), `job timeline` (`.claude/jobs/<id>/timeline.jsonl`), `agent
+/// meta` (`subagents/agent-<id>.meta.json`) and `transcript` (`<session id>.jsonl`, and the agent
+/// files `agent-<id>.jsonl` with the same lines). A path joins object keys with `.`; `[]` stands for
+/// each element of a list. A path that ends with `*` is a value that a reader passes on whole: the
+/// fields below it are not listed. The print mode replies (`/context`, `/usage`) and the JSON of
+/// `auth status` are not in this list.
+pub const FIELDS: &[(&str, &str, &str)] = &[
+    ("worker list", "id", "chats::workers_of (the Worker id, the key of the kept facts, the job folder), chats::end_session (the session to stop), archive::old_workers (the session to remove), the worker script block (the job folder of Job-InFlight, the attach id)."),
+    ("worker list", "kind", "chats::workers_of: an `interactive` session is no worker. chats::end_session and archive::old_workers: only `background`."),
+    ("worker list", "name", "chats::workers_of (`<ticket> [plan]` or `[work]` is a run of the pipeline), pipeline::worker_runs_in and running_worker_in (the run of a ticket), archive::old_workers, chats::end_session, the worker script block (Run-Name)."),
+    ("worker list", "cwd", "chats::workers_of (the project of a run, the next job of the same name), pipeline::worker_runs_in and running_worker_in (the project root or a work folder), archive::old_workers, the worker script block (Own-Worker)."),
+    ("worker list", "sessionId", "chats::workers_of (the transcript and the agents of a worker), the worker script block (the session of a resume)."),
+    ("worker list", "startedAt", "chats::workers_of (milliseconds; the newest job of a name, the result of a run), pipeline::worker_runs_in and running_worker_in (the newest run), archive::old_workers (the age), the worker script block (the order of the runs)."),
+    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), the worker script block."),
+    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`), pipeline::worker_runs_in and running_worker_in, the worker script block."),
+    ("worker list", "waitingFor", "chats::workers_of: why a blocked worker waits; `settle` drops it for a worker that is done."),
+    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session), archive::old_workers (a session with a process stays)."),
+    ("session file", "pid", "session::running_sessions and find_claude_session: the process of the session below the shell of a terminal."),
+    ("session file", "sessionId", "session::find_claude_session: the transcript of the side panel and of the chat view."),
+    ("session file", "kind", "session::find_claude_session: an `interactive` session comes first."),
+    ("session file", "name", "info: the name of the session in the side panel."),
+    ("session file", "status", "info and chats::chat_view: the status of the session, for example `idle` or `busy`."),
+    ("session file", "bridgeSessionId", "info: Remote Control is connected while the field is there."),
+    ("job state", "inFlight.tasks", "chats::job_finished: 0 with inFlight.queued 0 means nothing left in flight. Job-InFlight of the worker script block, the same."),
+    ("job state", "inFlight.queued", "chats::job_finished and Job-InFlight of the worker script block, as inFlight.tasks."),
+    ("job state", "needs", "chats::job_needs: why a job stopped, as text."),
+    ("job state", "reapedMidWorkAt", "chats::job_reaped: the time at which the daemon found the job dead while it worked."),
+    ("job timeline", "at", "chats::timeline_end: the end of a worker, from the last line with a text `at`."),
+    ("job timeline", "state", "chats::timeline_end: the state of the last step (`blocked` for a question, `working` for a crash)."),
+    ("agent meta", "description", "flow::flow_of: what the session asked the agent to do."),
+    ("agent meta", "toolUseId", "flow::flow_of: the tool call of the session that started the agent."),
+    ("agent meta", "finished", "flow::flow_of: Claude Code marked the agent as finished."),
+    ("transcript", "type", "Each reader: the line kinds `user` and `assistant` (flow, chats::read_chat, chats::worker_error, session::Transcript), `custom-title`, `ai-title` and `last-prompt` (chats::read_summary; `type` stands first in such a line), `attachment` lines pass by their own kind."),
+    ("transcript", "timestamp", "flow: the time of each event, of a reply, of a step mark and of a wait (RFC 3339)."),
+    ("transcript", "cwd", "chats::read_summary: the folder of a chat. session::Transcript: the base of a relative file path."),
+    ("transcript", "isSidechain", "flow (an agent line in the transcript of its session), chats::read_chat, session::Transcript: such a line is left out or counts for the agents."),
+    ("transcript", "isMeta", "flow and chats::read_chat: a line of Claude Code for Claude; it shows nothing and is no prompt."),
+    ("transcript", "isCompactSummary", "session::Transcript (the count of compactions) and chats::read_chat (a note)."),
+    ("transcript", "isApiErrorMessage", "chats::worker_error: the last message is an API error of Claude Code."),
+    ("transcript", "error", "chats::worker_error: the kind of that error, for example `rate_limit` or `authentication_failed`."),
+    ("transcript", "customTitle", "chats::read_summary: the title that the user gave the chat."),
+    ("transcript", "aiTitle", "chats::read_summary: the title that Claude Code made."),
+    ("transcript", "lastPrompt", "chats::read_summary: the last prompt, the title of a chat without another one."),
+    ("transcript", "toolUseResult.answers*", "chats::read_chat: the answers to a question of AskUserQuestion, a text or a list of labels per question."),
+    ("transcript", "attachment.type", "session::Transcript: only `deferred_tools_delta` counts."),
+    ("transcript", "attachment.addedNames[]", "session::Transcript: the tools that the session got; `mcp__<server>__<tool>` gives a connected server."),
+    ("transcript", "attachment.readdedNames[]", "session::Transcript: as attachment.addedNames."),
+    ("transcript", "attachment.removedNames[]", "session::Transcript: the tools that the session lost."),
+    ("transcript", "attachment.pendingMcpServers[]", "session::Transcript: the servers that still connect."),
+    ("transcript", "attachment.failedMcpServers[].name", "session::Transcript: the servers that did not connect."),
+    ("transcript", "message.id", "flow: a reply that stands on several lines counts once; the steps of a run."),
+    ("transcript", "message.model", "flow (the tokens per model) and session::Transcript (the model of the side panel)."),
+    ("transcript", "message.content", "As a text: chats::read_chat (a message of the user, a compact summary), flow (a prompt of the user for the waits). As a list: the parts below."),
+    ("transcript", "message.usage.input_tokens", "flow (tokens, context) and session::Transcript (context)."),
+    ("transcript", "message.usage.cache_creation_input_tokens", "flow (tokens, context) and session::Transcript (context)."),
+    ("transcript", "message.usage.cache_read_input_tokens", "flow (tokens, context) and session::Transcript (context)."),
+    ("transcript", "message.usage.output_tokens", "flow: the tokens that a reply wrote."),
+    ("transcript", "message.content[].type", "flow, chats::read_chat and session::Transcript: the part kinds `text`, `tool_use`, `tool_result` and `image`."),
+    ("transcript", "message.content[].text", "flow (a text event, the step lines `Step N:`), chats::read_chat (a message), chats::worker_error (the error text)."),
+    ("transcript", "message.content[].name", "flow, chats::read_chat and session::Transcript: the tool names Bash, Edit, MultiEdit, Write, NotebookEdit, Read, SendUserFile and AskUserQuestion; each other name shows as it is."),
+    ("transcript", "message.content[].id", "flow (a tool event, the evidence of a Bash call) and chats::read_chat (a question)."),
+    ("transcript", "message.content[].tool_use_id", "flow (a result event, the result of a Bash call) and chats::read_chat (an answer)."),
+    ("transcript", "message.content[].is_error", "flow (a failed call, the exit code of a Bash call) and chats::read_chat (a cancelled question)."),
+    ("transcript", "message.content[].content", "As a text: flow, the output of a Bash call. As a list: the parts below."),
+    ("transcript", "message.content[].content[].type", "flow: only a `text` part of a result counts."),
+    ("transcript", "message.content[].content[].text", "flow: the output of a Bash call (`Exit code N` on the first line of an error)."),
+    ("transcript", "message.content[].input.file_path", "flow (the detail and the file of Edit, MultiEdit and Write), chats::read_chat (the detail), session::Transcript (the files of Write, Edit, MultiEdit and of Read for an image)."),
+    ("transcript", "message.content[].input.notebook_path", "flow (the detail) and session::Transcript (the file of NotebookEdit)."),
+    ("transcript", "message.content[].input.files[]", "session::Transcript: the files of SendUserFile."),
+    ("transcript", "message.content[].input.command", "flow (the detail, the Bash command of the evidence and its repeats) and chats::read_chat (the detail)."),
+    ("transcript", "message.content[].input.pattern", "flow and chats::read_chat: the detail of a tool call."),
+    ("transcript", "message.content[].input.description", "flow and chats::read_chat: the detail of a tool call."),
+    ("transcript", "message.content[].input.skill", "flow and chats::read_chat: the detail of a tool call."),
+    ("transcript", "message.content[].input.url", "flow and chats::read_chat: the detail of a tool call."),
+    ("transcript", "message.content[].input.query", "flow and chats::read_chat: the detail of a tool call."),
+    ("transcript", "message.content[].input.old_string", "flow: the lines that an Edit removes."),
+    ("transcript", "message.content[].input.new_string", "flow: the lines that an Edit adds."),
+    ("transcript", "message.content[].input.content", "flow: the lines that a Write adds."),
+    ("transcript", "message.content[].input.edits[].old_string", "flow: the lines that a MultiEdit removes."),
+    ("transcript", "message.content[].input.edits[].new_string", "flow: the lines that a MultiEdit adds."),
+    ("transcript", "message.content[].input.questions*", "chats::read_chat: the questions of AskUserQuestion, given whole to the chat view."),
 ];
 
 #[cfg(test)]

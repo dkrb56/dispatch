@@ -81,7 +81,7 @@ fn is_project_of(folder: &str, cwd: &str) -> bool {
     name.eq_ignore_ascii_case(folder)
 }
 
-fn read_summary(path: &Path, size: u64) -> Summary {
+pub(super) fn read_summary(path: &Path, size: u64) -> Summary {
     let mut file = fs::File::open(path).ok()?;
     let len = size.min(PART_BYTES);
     let tail = read_part(&mut file, size - len, len)?;
@@ -304,7 +304,7 @@ fn count_agents(folders: &HashMap<String, Vec<PathBuf>>, session_id: &str) -> (u
 /// `at`. Claude Code writes one line for each step of the worker; the last one is its end, and its
 /// state tells how the turn ended (`blocked` for a question, `working` for a crash while it
 /// worked). A last line that is empty or half written is skipped, and the line before it counts.
-fn timeline_end(text: &str) -> Option<(String, Option<String>)> {
+pub(super) fn timeline_end(text: &str) -> Option<(String, Option<String>)> {
     text.lines().rev().find_map(|line| {
         let entry: Value = serde_json::from_str(line.trim()).ok()?;
         let at = entry.get("at")?.as_str()?.to_string();
@@ -325,7 +325,7 @@ fn worker_end(claude: &Path, id: &str) -> Option<(String, Option<String>)> {
 /// Whether a job has nothing left in flight, from the text of its `state.json`: true when
 /// `inFlight.tasks` and `inFlight.queued` are 0, false when either is above 0, None when the
 /// text is no JSON or lacks a field (Claude Code 2.1.319).
-fn job_finished(text: &str) -> Option<bool> {
+pub(super) fn job_finished(text: &str) -> Option<bool> {
     let state: Value = serde_json::from_str(text).ok()?;
     let in_flight = state.get("inFlight")?;
     let tasks = in_flight.get("tasks")?.as_u64()?;
@@ -336,7 +336,7 @@ fn job_finished(text: &str) -> Option<bool> {
 /// Why a job stopped, from the text of its `state.json`: its `needs` field, trimmed and at most 200
 /// characters (ticket a-work-run-that-ended-without-a-report). None when the text is no JSON or the
 /// field is missing, no text or empty (Claude Code 2.1.321, job ea33c60b).
-fn job_needs(text: &str) -> Option<String> {
+pub(super) fn job_needs(text: &str) -> Option<String> {
     let state: Value = serde_json::from_str(text).ok()?;
     let needs = state.get("needs")?.as_str()?.trim();
     if needs.is_empty() {
@@ -348,7 +348,7 @@ fn job_needs(text: &str) -> Option<String> {
 /// The time at which the daemon found a job dead while it worked, from the text of its
 /// `state.json`: its `reapedMidWorkAt` field, trimmed (ticket a-failed-plan-run-or-work-run-gives-a).
 /// None when the text is no JSON or the field is missing, no text or empty.
-fn job_reaped(text: &str) -> Option<String> {
+pub(super) fn job_reaped(text: &str) -> Option<String> {
     let state: Value = serde_json::from_str(text).ok()?;
     let at = state.get("reapedMidWorkAt")?.as_str()?.trim();
     if at.is_empty() {
@@ -417,7 +417,7 @@ fn api_error(last: &Value) -> Option<String> {
 }
 
 /// `transcript_error` and `transcript_error_kind` of the last `PART_BYTES` of `<project>/<session>.jsonl`.
-fn worker_error(projects: &[PathBuf], session_id: &str) -> Option<(String, Option<String>)> {
+pub(super) fn worker_error(projects: &[PathBuf], session_id: &str) -> Option<(String, Option<String>)> {
     // The id becomes a part of a path.
     if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
@@ -642,7 +642,7 @@ fn listed_stamp(listed: &mut HashMap<PathBuf, HashMap<String, FileStamp>>, dir: 
 
 /// The workers of the parsed list of `claude agents --json --all` at the time `now`: the three loops
 /// of `worker_list`, with the kept facts of the ended workers and the kept report states.
-fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mut EndedWorkers, reports: &mut ReportStates, now: SystemTime) -> Vec<Worker> {
+pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mut EndedWorkers, reports: &mut ReportStates, now: SystemTime) -> Vec<Worker> {
     // The list has the interactive sessions too. They have no `id`, and are not workers. The text
     // of each entry is a part of the key of the kept facts of an ended worker.
     let (mut workers, entries): (Vec<Worker>, Vec<String>) = sessions
@@ -1081,7 +1081,7 @@ struct EndedCalls {
 
 /// The kept facts of the workers that do not run, by job id.
 #[derive(Default)]
-struct EndedWorkers(HashMap<String, EndedFacts>, EndedCalls);
+pub(super) struct EndedWorkers(HashMap<String, EndedFacts>, EndedCalls);
 
 impl EndedWorkers {
     /// The end of a worker that does not run and its agent count: the kept ones when the entry text
@@ -1115,7 +1115,7 @@ static ENDED_WORKERS: std::sync::OnceLock<Mutex<EndedWorkers>> = std::sync::Once
 /// The `state` line of each report that `worker_list` read, by path, with the stamp of the file at
 /// that read.
 #[derive(Default)]
-struct ReportStates(HashMap<PathBuf, (FileStamp, Option<String>)>);
+pub(super) struct ReportStates(HashMap<PathBuf, (FileStamp, Option<String>)>);
 
 impl ReportStates {
     /// The `state` line of the report at `path`: the kept one while `stamp` is the same, else read
@@ -2501,7 +2501,7 @@ fn read_chat_line(line: &str, items: &mut Vec<ChatItem>) {
 
 /// Reads the complete lines of a transcript from the position `from`. `None` reads the end part
 /// of the transcript. The reply is the items, the next position, and "the read started again".
-fn read_chat(path: &Path, from: Option<u64>) -> Option<(Vec<ChatItem>, u64, bool)> {
+pub(super) fn read_chat(path: &Path, from: Option<u64>) -> Option<(Vec<ChatItem>, u64, bool)> {
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     // A file that is shorter than before is a different file. Read it again.

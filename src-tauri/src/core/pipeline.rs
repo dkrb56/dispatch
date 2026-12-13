@@ -9290,7 +9290,7 @@ fn work_run_override() -> &'static std::sync::Mutex<std::collections::HashMap<Pa
 /// worker named `<ticket> [work]` or `<ticket>` (an older script) whose folder is the project root
 /// (a worker without a folder counts) runs when its state is `working`, or `blocked` with the
 /// status `waiting`. No such worker: false. Bad JSON: None.
-fn worker_runs_in(json: &str, root: &Path, ticket: &str) -> Option<bool> {
+pub(crate) fn worker_runs_in(json: &str, root: &Path, ticket: &str) -> Option<bool> {
     let sessions: Vec<Value> = serde_json::from_str(json).ok()?;
     let folder = |path: &str| {
         let path = path.replace('\\', "/").to_lowercase();
@@ -9320,7 +9320,7 @@ fn worker_runs_in(json: &str, root: &Path, ticket: &str) -> Option<bool> {
 /// of every project. A bare ticket id (a worker of an older script) counts when `is_task` says that
 /// the project has task files for it: a chat such as Triage has none. It gives "the worker of
 /// <ticket>". No such worker: `Some(None)`. Bad JSON: None.
-fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) -> bool) -> Option<Option<String>> {
+pub(crate) fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) -> bool) -> Option<Option<String>> {
     let sessions: Vec<Value> = serde_json::from_str(json).ok()?;
     let folder = |path: &str| {
         let path = path.replace('\\', "/").to_lowercase();

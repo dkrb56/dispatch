@@ -354,7 +354,7 @@ pub(crate) fn session_folders(projects: &Path) -> HashMap<String, Vec<PathBuf>> 
 
 /// The new events of a session and of its agents. `from` holds the position of the last read of
 /// each transcript by its key; a transcript without one is read from the start.
-fn flow_of(projects: &Path, session: &str, from: &HashMap<String, u64>) -> Result<Vec<FlowFile>, String> {
+pub(super) fn flow_of(projects: &Path, session: &str, from: &HashMap<String, u64>) -> Result<Vec<FlowFile>, String> {
     // The id becomes a part of a path.
     if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(format!("invalid session id: {session}"));
