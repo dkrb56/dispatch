@@ -481,6 +481,27 @@ export function heldBy(
 }
 
 /**
+ * The two order lines of the card of this ticket (ticket i-need-a-more-prominent-display-of):
+ * `waitsFor` names the tickets that still hold it (`heldBy`; a failed one with " (failed)"), and
+ * `waitedBy` names the Scheduled and Backlog tickets that this ticket still holds. Each name is the
+ * title, else the id, in list order.
+ */
+export function orderLines(
+  ticket: Pick<Ticket, "id"> & { after?: readonly string[] },
+  tickets: readonly (Pick<Ticket, "id" | "status" | "title"> & { after?: readonly string[]; note?: string })[],
+): { waitsFor: string[]; waitedBy: string[] } {
+  const waitsFor = heldBy(ticket, tickets).map((id) => {
+    const before = tickets.find((one) => one.id === id);
+    const title = before?.title || id;
+    return before && endFailed({ status: before.status, note: before.note ?? "" }) ? `${title} (failed)` : title;
+  });
+  const waitedBy = tickets
+    .filter((one) => (one.status === "new" || one.status === "backlog") && heldBy(one, tickets).includes(ticket.id))
+    .map((one) => one.title || one.id);
+  return { waitsFor, waitedBy };
+}
+
+/**
  * The ticket to send to triage next: the first New ticket that did not go yet and that no ticket
  * before it holds (`heldBy`, resolved in `all`, by default `tickets`). While a ticket of the project
  * is in flight, none: triage takes one ticket at a time. A paused project sends none (ticket

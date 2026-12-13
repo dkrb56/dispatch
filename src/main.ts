@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -13141,15 +13141,8 @@ function ticketState(project: string, ticket: Ticket, queueIds: string[], record
   if (ticket.status === "new") {
     const card = projectPending(project).find((one) => one.entry === ticket.id);
     if (card) return pendingState(card);
-    const place = `#${queueIds.indexOf(ticket.id) + 1} in the queue`;
-    // A ticket that comes after an open or failed ticket waits for it (ticket there-should-be-a-way-to-schedule-ticket).
-    const tickets = record?.tickets ?? projectTickets(project);
-    const held = heldBy(ticket, tickets).map((id) => {
-      const before = tickets.find((one) => one.id === id);
-      const title = before?.title || id;
-      return before && endFailed(before) ? `${title} (failed)` : title;
-    });
-    return held.length > 0 ? `${place} · waits for ${held.join(", ")}` : place;
+    // What the ticket waits for shows on its own line of the card (ticket i-need-a-more-prominent-display-of).
+    return `#${queueIds.indexOf(ticket.id) + 1} in the queue`;
   }
   if (ticket.status === "in-progress") {
     const task = record ? projectTaskList(record).find((one) => one.name === (ticket.task || ticket.id)) : undefined;
@@ -13383,6 +13376,19 @@ ${ticket.id}`;
   }
   card.append(top, meta);
   if (chainLine) card.append(chainLine);
+  // The order of the tickets on its own line (ticket i-need-a-more-prominent-display-of, user decisions 1 and 2):
+  // what a Scheduled or Backlog ticket waits for, and which waiting tickets this ticket holds.
+  const order = orderLines(ticket, record?.tickets ?? projectTickets(project));
+  if ((ticket.status === "new" || ticket.status === "backlog") && order.waitsFor.length > 0) {
+    const waitsLine = mapElement("div", "ticket-order waits", `Waits for: ${order.waitsFor.join(", ")}`);
+    waitsLine.title = "Dispatch does not start this ticket while a ticket before it is open or failed.";
+    card.append(waitsLine);
+  }
+  if (order.waitedBy.length > 0) {
+    const holdsLine = mapElement("div", "ticket-order holds", `Waiting for this: ${order.waitedBy.join(", ")}`);
+    holdsLine.title = "These Scheduled or Backlog tickets start only after this ticket is done.";
+    card.append(holdsLine);
+  }
   // The line Outcome (ticket ticket-line-for-what-the-user-of-the): with a task the task card shows it once.
   const outcome = outcomeOf(ticket);
   if (outcome !== "" && !ticketTask) {

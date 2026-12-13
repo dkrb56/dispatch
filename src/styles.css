@@ -2919,6 +2919,23 @@ button.ticket-level {
   font-weight: 600;
 }
 
+/* The order of the tickets (ticket i-need-a-more-prominent-display-of): what this ticket waits for, and what waits for it. */
+.ticket-order {
+  font-size: calc(11px * var(--text-scale));
+  overflow-wrap: anywhere;
+}
+
+.ticket-order.waits {
+  color: var(--wait);
+  font-weight: 600;
+  border-left: 3px solid var(--wait-line);
+  padding-left: 6px;
+}
+
+.ticket-order.holds {
+  color: var(--text-2);
+}
+
 /* The head and the Title box of the form of a part in Backlog (ticket subtickets). */
 .ticket-new .ticket-part-head {
   color: var(--muted);

@@ -37,6 +37,7 @@ import {
   goesStraight,
   handPlanRefusal,
   heldBy,
+  orderLines,
   keepTickets,
   LEVELS,
   levelLabel,
@@ -577,7 +578,29 @@ test("the order of the tickets: a ticket waits while a ticket before it is open 
     assert.deepEqual(heldBy(open[1], open), ["one"], `${status} holds it`);
   }
   assert.deepEqual(heldBy(after("x", "new", 1, ["gone", "one", "one"]), list), ["one"], "an unknown id and a double give nothing");
-  assert.ok(MAIN.includes("waits for ${held.join(\", \")}"), "the card names what it waits for");
+  assert.ok(MAIN.includes("Waits for: ${order.waitsFor.join(\", \")}"), "the card names what it waits for");
+});
+
+// Ticket i-need-a-more-prominent-display-of: the card shows the order on its own lines, from both ends.
+test("the card shows the order of the tickets", () => {
+  const named = (id: string, status: Status, before: string[] = [], note = "") => ({ id, status, title: `Title ${id}`, after: before, note });
+  const list = [named("a", "in-progress"), named("b", "new", ["a"]), named("c", "backlog", ["a", "x"]), named("d", "in-progress", ["a"])];
+  assert.deepEqual(orderLines(list[1], list), { waitsFor: ["Title a"], waitedBy: [] }, "held by an open ticket");
+  assert.deepEqual(orderLines(list[2], list).waitsFor, ["Title a"], "a Backlog ticket waits too; an unknown id holds nothing");
+  assert.deepEqual(orderLines(list[0], list).waitedBy, ["Title b", "Title c"], "a ticket in work is no longer waiting");
+  const failed = [named("a", "done", [], "failed"), ...list.slice(1)];
+  assert.deepEqual(orderLines(failed[1], failed).waitsFor, ["Title a (failed)"], "a failed ticket holds it");
+  assert.deepEqual(orderLines(failed[0], failed).waitedBy, ["Title b", "Title c"]);
+  for (const [status, note] of [["done", "done"], ["canceled", "canceled"]] as const) {
+    const freed = [named("a", status, [], note), ...list.slice(1)];
+    assert.deepEqual(orderLines(freed[1], freed), { waitsFor: [], waitedBy: [] }, `${status} frees it`);
+    assert.deepEqual(orderLines(freed[0], freed).waitedBy, [], `${status}: nothing waits for it`);
+  }
+  assert.deepEqual(orderLines({ id: "n", after: ["z"] }, [{ id: "z", status: "new", title: "" }]).waitsFor, ["z"], "no title: the id");
+  assert.ok(MAIN.includes("ticket-order waits") && MAIN.includes("ticket-order holds"), "the card has both lines");
+  assert.ok(MAIN.includes("Waiting for this: ${order.waitedBy.join(\", \")}"));
+  assert.ok(!MAIN.includes("· waits for ${held.join"), "the state line no longer names it");
+  assert.ok(CSS.includes(".ticket-order.waits {") && CSS.includes(".ticket-order.holds {"));
 });
 
 test("tickets start their plan: the line of the chat for a new ticket", () => {
