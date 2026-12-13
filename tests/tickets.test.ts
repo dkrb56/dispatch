@@ -220,7 +220,7 @@ test("Waiting for answer holds the In progress tickets whose task waits for a re
   assert.match(helper, /question[\s\S]*permission[\s\S]*repeat/);
   assert.match(helper, /inProgressView\(\{/, "the rule of inProgressView puts the wait before the plan phase");
   assert.match(helper, /queued: approvalQueued\(task\)/, "a queued approval stands in Working");
-  assert.match(MAIN, /const view = \(ticket: Ticket\) => taskBoardColumn\(taskByName\.get\(ticket\.task \|\| ticket\.id\)\)/);
+  assert.match(MAIN, /const taskView = \(ticket: Ticket\) => taskBoardColumn\(taskByName\.get\(ticket\.task \|\| ticket\.id\)\)/);
   assert.match(MAIN, /column\.status === "planning" \|\| column\.status === "waiting" \? \[\]/, "the Plan view takes each ticket once");
   assert.match(CSS, /grid-template-columns: repeat\(7, minmax\(180px, 1fr\)\);/);
 });
@@ -659,6 +659,27 @@ test("plan now: the refusal reasons, the button and the drop on Planning (ticket
   assert.match(dragBody, /if \(drop\?\.status === "planning"\) \{\n\s+void planTicketNow\(project, ticket\.id\);\n\s+\} else if \(drop && dropChanges\(/);
   // DROP_COLUMNS stays without Planning.
   assert.deepEqual([...DROP_COLUMNS], ["backlog", "new", "done", "canceled"]);
+});
+
+test("plan now: the card stands in Planning at once (ticket when-i-drag-task-from-scheduled-to)", () => {
+  const list = [
+    { id: "a", status: "new" as const, order: 1, created: 1, updated: 1, note: "" },
+    { id: "b", status: "new" as const, order: 2, created: 2, updated: 2, note: "" },
+    { id: "c", status: "new" as const, order: 3, created: 3, updated: 3, note: "" },
+  ];
+  const moved = movedTickets(list, "a", "in-progress", ["b", "c"], undefined, 99);
+  const one = moved.find((ticket) => ticket.id === "a");
+  assert.equal(one?.status, "in-progress");
+  assert.equal(one?.order, null);
+  assert.equal(moved.find((ticket) => ticket.id === "b")?.order, 1);
+  assert.equal(moved.find((ticket) => ticket.id === "c")?.order, 2);
+
+  const hand = MAIN.slice(MAIN.indexOf("async function planTicketNow("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
+  const first = hand.indexOf("await ");
+  assert.ok(hand.indexOf('movedTickets(before, id, "in-progress"') > 0 && hand.indexOf('movedTickets(before, id, "in-progress"') < first, "the move comes before the first await");
+  assert.match(hand, /setBoardTickets\(key, before\);/);
+  assert.ok(hand.indexOf("savingTickets.delete(mark);") < hand.indexOf('await readProjectTasks(record.host, record.cwd, "plan-ticket-now")'), "the mark goes before the read");
+  assert.match(MAIN, /const view = \(ticket: Ticket\) => \(planStartTickets\.has\(`\$\{key\}\\n\$\{ticket\.id\}`\) \? \("planning" as const\) : taskView\(ticket\)\)/);
 });
 
 test("tickets start their plan: no Setup switch, the Help and the README", () => {

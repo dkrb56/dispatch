@@ -4587,6 +4587,9 @@ ${id}`;
 /** The tickets whose drop still saves, as `<project key>\n<id>`: their card shows a spinner and does not drag. */
 const savingTickets = new Set<string>();
 
+/** The tickets whose hand plan start is in flight, as `<project key>\n<id>`: their card stands in Planning before the task exists (ticket when-i-drag-task-from-scheduled-to). */
+const planStartTickets = new Set<string>();
+
 /** The time of the last ticket move of each project (by its key): a task read that began before it keeps the tickets of the board. */
 const ticketsChangedAt = new Map<string, number>();
 
@@ -4805,6 +4808,11 @@ async function planTicketNow(key: string, id: string): Promise<void> {
   }
   planErrors.delete(mark);
   savingTickets.add(mark);
+  // The card stands in Planning at once; a failed start puts the tickets of before back (ticket when-i-drag-task-from-scheduled-to).
+  const before = projectTickets(key);
+  planStartTickets.add(mark);
+  setBoardTickets(key, movedTickets(before, id, "in-progress", queueIdsWithout(key, id)));
+  ticketsChangedAt.set(key, Date.now());
   renderTickets();
   const { cwd } = projectCwd(key);
   planStarts.set(key, null);
@@ -4815,6 +4823,7 @@ async function planTicketNow(key: string, id: string): Promise<void> {
       return null;
     });
     if (claimed === false) {
+      setBoardTickets(key, before);
       planErrors.set(mark, "another Dispatch window started this ticket");
       return;
     }
@@ -4826,15 +4835,19 @@ async function planTicketNow(key: string, id: string): Promise<void> {
       if (claimed) await call(record.host, "ticket_claim", { cwd, id, release: true }).catch(() => {});
       sentTickets.delete(mark);
       console.warn("the plan of the ticket did not start", error);
+      setBoardTickets(key, before);
       planErrors.set(mark, String(error));
       return;
     }
     tellTriage(key, `Ticket ${ticket.id}: ${ticket.title} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card.`);
-    // The ticket moves to In progress at the task read, from the state `planning`.
+    // The ticket moves to In progress at the task read, from the state `planning`; this read takes the new tickets.
+    ticketsChangedAt.set(key, Date.now());
+    savingTickets.delete(mark);
     await readProjectTasks(record.host, record.cwd, "plan-ticket-now").catch((error) => console.warn("task list read failed", error));
   } finally {
     if (started) planStarts.set(key, Date.now());
     else planStarts.delete(key);
+    planStartTickets.delete(mark);
     savingTickets.delete(mark);
     renderTickets();
   }
@@ -12764,7 +12777,9 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   };
   // Planning: an In progress ticket whose task is in its plan phase, until Approve (ticket ticket-board-update-update-to-columns).
   // Waiting for answer: its task waits for a reply of the user (ticket add-another-column-between-planning-and).
-  const view = (ticket: Ticket) => taskBoardColumn(taskByName.get(ticket.task || ticket.id));
+  const taskView = (ticket: Ticket) => taskBoardColumn(taskByName.get(ticket.task || ticket.id));
+  // A ticket whose hand plan start is in flight stands in Planning before its task exists (ticket when-i-drag-task-from-scheduled-to).
+  const view = (ticket: Ticket) => (planStartTickets.has(`${key}\n${ticket.id}`) ? ("planning" as const) : taskView(ticket));
   // A parent and its parts share one colour (ticket show-a-parent-ticket-and-its-parts-as): from all
   // tickets of the project, so a search does not change the colours.
   const groups = ticketGroups(tickets);
@@ -13146,7 +13161,7 @@ function ticketState(project: string, ticket: Ticket, queueIds: string[], record
   }
   if (ticket.status === "in-progress") {
     const task = record ? projectTaskList(record).find((one) => one.name === (ticket.task || ticket.id)) : undefined;
-    if (!task) return "Working";
+    if (!task) return planStartTickets.has(`${project}\n${ticket.id}`) ? "Plan run starts" : "Working";
     // A run whose worker the list does not show yet: the state file says that it starts.
     const status = taskStatus(task);
     const phase = taskPhase(task);
@@ -13165,7 +13180,7 @@ function ticketState(project: string, ticket: Ticket, queueIds: string[], record
 function ticketCard(project: string, ticket: Ticket, queueIds: string[], record: ProjectTasks | undefined, still = false): HTMLElement {
   const inFlight = projectPending(project).some((card) => card.entry === ticket.id);
   // A dropped card that still saves shows a spinner and does not drag (ticket moving-ticket-from-cancelled-to-done).
-  const saving = savingTickets.has(`${project}\n${ticket.id}`);
+  const saving = savingTickets.has(`${project}\n${ticket.id}`) || planStartTickets.has(`${project}\n${ticket.id}`);
   // An In progress ticket without a task (an old status line) drags and deletes: no task moves it. A board that still loads counts as with a task.
   const hasTask = ticket.status !== "in-progress" || !record || projectTaskList(record).some((one) => one.name === (ticket.task || ticket.id));
   const draggable = canDrag(ticket, inFlight, hasTask) && !saving && !still;
