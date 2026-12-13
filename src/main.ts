@@ -150,7 +150,7 @@ import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openSh
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { durationText, runTime } from "./duration";
-import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
+import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
 import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
@@ -2649,6 +2649,8 @@ interface TaskListReply {
   archive?: boolean;
   /** The daily move into the archive is due (ticket the-archive-runs-by-itself-with-the): the driver window calls `archive_daily`. Absent from an older host, which does not know the call. */
   archiveDue?: boolean;
+  /** The model and the effort of the options file of each run (ticket i-need-more-prominent-placing-of). Absent from an older host. */
+  workerFlags?: { plan: RunChoice; work: RunChoice } | null;
 }
 
 /** The repair notes of a task list reply go into one line of the triage chat of the project (ticket board-in-progress, user decision 4). */
@@ -2709,6 +2711,8 @@ interface ProjectTasks {
   archive: boolean;
   /** The daily move into the archive is due: the driver window calls `archive_daily` (`startArchiveRun`, ticket the-archive-runs-by-itself-with-the). */
   archiveDue: boolean;
+  /** The model and the effort of the lists above Workers per run, or null from an older host: a card fills an empty value of its task line from them (ticket i-need-more-prominent-placing-of). */
+  workerFlags: { plan: RunChoice; work: RunChoice } | null;
 }
 
 /** The record of a project of a host from a reply of `task_list`. */
@@ -2742,6 +2746,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     headDamaged: reply.headDamaged ?? false,
     archive: archiveButton(reply),
     archiveDue: reply.archiveDue ?? false,
+    workerFlags: reply.workerFlags ?? null,
   };
 }
 
@@ -5643,7 +5648,7 @@ function workerRun(task: Task, worker: Worker): "plan" | "work" | undefined {
   return (worker.startedAt ?? Infinity) > first ? "work" : "plan";
 }
 
-function workerRow(worker: Worker, run: "plan" | "work" | undefined, chip: RunChip, usage: RunUsage | undefined): HTMLElement {
+function workerRow(worker: Worker, run: "plan" | "work" | undefined, chip: RunChip, usage: RunUsage | undefined, own?: RunChoice | null, project?: RunChoice | null): HTMLElement {
   const models = usage?.models;
   const row = document.createElement("button");
   row.className = `chat worker ${worker.state ?? ""}`;
@@ -5678,15 +5683,24 @@ function workerRow(worker: Worker, run: "plan" | "work" | undefined, chip: RunCh
   const parts = rowParts(worker.waitingFor, time.textContent ? time : null, worker.agents, worker.agentsActive);
   parts.forEach((part, at) => details.append(...(at > 0 ? [" · ", part] : [part])));
   state.append(chipEl, details);
-  // The tokens of the run and its model stand on a second line across the row (ticket
-  // card-run-rows); the exact numbers per model stand in the tooltip (ticket run-tokens). The steps,
-  // the repeated steps and the context now come first (ticket cost-of-a-run-on-the-task-card).
+  // The second line across the row (ticket card-run-rows): the model and the effort of the run come
+  // first, so a narrow column cuts the numbers and not them (ticket i-need-more-prominent-placing-of);
+  // then the steps, the repeated steps and the context now (ticket cost-of-a-run-on-the-task-card),
+  // then the tokens. The exact numbers per model stand in the tooltip (ticket run-tokens).
+  const choiceText = run ? runChoiceText(own, project) : "";
   const stepsText = runStepsText(usage?.steps, usage?.repeats, usage?.context);
   const costText = [stepsText, runCostText(models)].filter(Boolean).join(" · ");
   const cost = document.createElement("span");
-  if (costText) {
+  if (choiceText || costText) {
     cost.className = "run-cost";
-    cost.textContent = costText;
+    if (run && choiceText) {
+      const choice = document.createElement("span");
+      choice.className = "run-choice";
+      choice.textContent = choiceText;
+      cost.append(choice);
+      row.title += `\n${runChoiceTitle(run, own, project)}`;
+    }
+    if (costText) cost.append(choiceText ? ` · ${costText}` : costText);
     if (stepsText) row.title += `\n${runStepsTitle(usage?.steps, usage?.repeats, usage?.context)}`;
     if (models?.length) row.title += `\n${runTokensTitle(models)}`;
   }
@@ -5697,7 +5711,7 @@ function workerRow(worker: Worker, run: "plan" | "work" | undefined, chip: RunCh
   }
   if (chip.title) row.title += `\n${chip.title}`;
   row.append(name, state);
-  if (costText) row.append(cost);
+  if (choiceText || costText) row.append(cost);
   row.addEventListener("click", () => void openWorker(worker));
   return row;
 }
@@ -13269,6 +13283,19 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
     card.style.setProperty("--flash-shift", `${-(Date.now() % 1600)}ms`);
   }
   meta.append(tag, levelTag);
+  // The model and the effort of the last run of the task (ticket i-need-more-prominent-placing-of,
+  // user decision 2: always, with the last run): the newest worker, else the run of the newest file.
+  if (ticketTask?.info) {
+    const last = ticketTask.workers.reduce<Worker | null>((best, worker) => (!best || (worker.startedAt ?? -Infinity) > (best.startedAt ?? -Infinity) ? worker : best), null);
+    const run = last ? workerRun(ticketTask, last) : ticketTask.info.report ? "work" : "plan";
+    if (run) {
+      const own = ticketTask.info.runModels?.[run];
+      const flags = record?.workerFlags?.[run];
+      const choiceTag = mapElement("span", "ticket-run-choice", `${run === "plan" ? "Plan" : "Work"} · ${runChoiceText(own, flags)}`);
+      choiceTag.title = runChoiceTitle(run, own, flags);
+      meta.append(choiceTag);
+    }
+  }
   // The Pipeline tag (ticket pipeline-tickets-a-mark-a-cap-and-the): in the colour of a wait when the cost line measures nothing.
   const pipelineTag = pipelineMark(ticket);
   if (pipelineTag) {
@@ -13681,7 +13708,10 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       const kind = workerRun(task, worker);
       const finished = kind === "plan" ? !!task.info?.plan : kind === "work" ? !!task.info?.report : !!(task.info?.plan || task.info?.report);
       const userStopped = task.info?.state === "stopped" && worker === newest;
-      return workerRow(worker, kind, runChip(worker.state, finished, userStopped), runTokens.find((run) => run.session === worker.sessionId));
+      // The model and the effort of the run: its task line, else the lists above Workers (ticket i-need-more-prominent-placing-of).
+      const own = kind ? task.info?.runModels?.[kind] : undefined;
+      const flags = kind ? task.project?.workerFlags?.[kind] : undefined;
+      return workerRow(worker, kind, runChip(worker.state, finished, userStopped), runTokens.find((run) => run.session === worker.sessionId), own, flags);
     });
     body.append(...workerRows);
     const info = task.info;

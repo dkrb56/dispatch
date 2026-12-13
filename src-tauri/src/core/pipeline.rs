@@ -9620,6 +9620,18 @@ pub struct TaskList {
     /// `archive_daily`. Only for a project with a ticket or a task, so the call makes no folder in a
     /// project without Dispatch. A host of an older version sends no such field.
     archive_due: bool,
+    /// The model and the effort of the options files of the plan run and of the work run (ticket
+    /// i-need-more-prominent-placing-of): the card shows them for a run whose task line has no
+    /// value, as the worker script does. A host of an older version sends no such field.
+    worker_flags: RunFlags,
+}
+
+/// The model and the effort of the options file of each run, without the agent limit and the
+/// setup state of `WorkerFlags`, so the read of the task list stays small.
+#[derive(Serialize)]
+pub struct RunFlags {
+    plan: Choice,
+    work: Choice,
 }
 
 /// What the list of a folder says about one file (ticket the-task-list-reads-only-the-task-files):
@@ -11081,6 +11093,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             head_damaged: head_damaged(project),
             archive: look.is_dir(&crate::core::archive::archive_dir(project)),
             archive_due,
+            worker_flags: RunFlags { plan: read_choice(&project.plan_flags()), work: read_choice(&project.work_flags()) },
         },
         moved,
     ))
@@ -22761,6 +22774,23 @@ the line of t-2");
         assert_eq!(models(), json!({"plan": null, "work": {"model": "opus", "effort": "high"}}));
         task_run_choice(cwd, "t-1".into(), "work".into(), String::new(), String::new()).unwrap();
         assert!(!project.models_file("t-1").exists());
+        clean(&project);
+    }
+
+    /// Ticket i-need-more-prominent-placing-of: the task list gives the model and the effort of the
+    /// options file of each run, so the card shows them for a run whose task line has no value.
+    #[test]
+    fn the_task_list_gives_the_worker_options() {
+        let project = scratch("task-list-worker-options");
+        apply(&project, &[0]).unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        let flags = || serde_json::to_value(task_list(cwd.clone()).unwrap()).unwrap()["workerFlags"].clone();
+        assert_eq!(flags(), json!({"plan": {"model": "fable", "effort": "xhigh"}, "work": {"model": "opus", "effort": "xhigh"}}));
+        set_worker_flags(cwd.clone(), choice("fable", "xhigh"), choice("sonnet", "low"), String::new()).unwrap();
+        assert_eq!(flags(), json!({"plan": {"model": "fable", "effort": "xhigh"}, "work": {"model": "sonnet", "effort": "low"}}));
+        // Empty lists give empty values: the default of Claude Code applies.
+        set_worker_flags(cwd.clone(), choice("", ""), choice("", ""), String::new()).unwrap();
+        assert_eq!(flags(), json!({"plan": {"model": "", "effort": ""}, "work": {"model": "", "effort": ""}}));
         clean(&project);
     }
 

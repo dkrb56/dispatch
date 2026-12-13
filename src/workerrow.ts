@@ -44,12 +44,42 @@ export function runModelText(models: RunModelUsage[] | undefined): string {
 }
 
 /**
- * The second line of a run row (ticket card-run-rows): the tokens of the run and its model, as
- * "2.1M tokens · opus". Empty without models, so the row keeps one line.
+ * The token part of the second line of a run row (ticket card-run-rows), as "2.1M tokens". Empty
+ * without models. The model of the run now stands first on the line (`runChoiceText`, ticket
+ * i-need-more-prominent-placing-of), so this text names it no more.
  */
 export function runCostText(models: RunModelUsage[] | undefined): string {
-  const tokens = runTokensText(models);
-  return tokens ? `${tokens} · ${runModelText(models)}` : "";
+  return runTokensText(models);
+}
+
+/** A model and an effort, as the task line (`runModels`) or the options file of a run gives them; empty: no value. */
+export interface RunChoice {
+  model: string;
+  effort: string;
+}
+
+/** Where a value of a run comes from, in the tooltip: the task line, the options file, or Claude Code. */
+function choiceSource(own: string | undefined, project: string | undefined): string {
+  if (own) return `${own} (this task)`;
+  if (project) return `${project} (the lists above Workers)`;
+  return "the default of Claude Code";
+}
+
+/**
+ * The model and the effort of a run (ticket i-need-more-prominent-placing-of), as "opus · xhigh":
+ * each value of the task line, else of the options file of the project, as the worker script takes
+ * them; "default model" or "default effort" when both are empty.
+ */
+export function runChoiceText(own: RunChoice | null | undefined, project: RunChoice | null | undefined): string {
+  const model = own?.model || project?.model || "default model";
+  const effort = own?.effort || project?.effort || "default effort";
+  return `${model} · ${effort}`;
+}
+
+/** The tooltip line of the model and the effort of a run: each value with where it comes from. */
+export function runChoiceTitle(run: "plan" | "work", own: RunChoice | null | undefined, project: RunChoice | null | undefined): string {
+  const name = run === "plan" ? "Plan run" : "Work run";
+  return `${name}: model ${choiceSource(own?.model, project?.model)}, effort ${choiceSource(own?.effort, project?.effort)}`;
 }
 
 /**

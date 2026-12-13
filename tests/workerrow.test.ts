@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { agentsText, fileRowTitle, reportChip, rowParts, runChip, runCostText, runModelText, runStepsText, runStepsTitle, runTokensText, replyTokens, runTokensTitle, stepRows, tokenText } from "../src/workerrow.ts";
+import { agentsText, fileRowTitle, reportChip, rowParts, runChip, runChoiceText, runChoiceTitle, runCostText, runModelText, runStepsText, runStepsTitle, runTokensText, replyTokens, runTokensTitle, stepRows, tokenText } from "../src/workerrow.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const HTML = read("../index.html");
@@ -154,16 +154,56 @@ test("the second line of a run row: the cards of the screenshot of the ticket", 
   // Card search-recent: the work run on opus, the plan run on fable.
   const searchWork = [{ model: "claude-opus-5-5", input: 17, cacheWrite: 387_400, cacheRead: 1_700_000, output: 8_100 }];
   const searchPlan = [{ model: "claude-fable-5-1", input: 290, cacheWrite: 136_300, cacheRead: 904_800, output: 17_400 }];
-  assert.equal(runCostText(searchWork), "2.1M tokens · opus");
-  assert.equal(runCostText(searchPlan), "1.1M tokens · fable");
+  // The model now stands first on the line (runChoiceText, ticket i-need-more-prominent-placing-of).
+  assert.equal(runCostText(searchWork), "2.1M tokens");
+  assert.equal(runCostText(searchPlan), "1.1M tokens");
   // Card continue-watched: the plan run on fable.
   const watchedPlan = [{ model: "claude-fable-5-1", input: 322, cacheWrite: 147_400, cacheRead: 978_000, output: 19_900 }];
-  assert.equal(runCostText(watchedPlan), "1.1M tokens · fable");
-  // Two models: the sum of both, the larger model by name.
-  assert.equal(runCostText([fable, opus]), "8.3M tokens · opus");
+  assert.equal(runCostText(watchedPlan), "1.1M tokens");
+  // Two models: the sum of both.
+  assert.equal(runCostText([fable, opus]), "8.3M tokens");
   // A run without tokens has no second line.
   assert.equal(runCostText(undefined), "");
   assert.equal(runCostText([]), "");
+});
+
+// Ticket i-need-more-prominent-placing-of: the model and the effort of a run, first on its second
+// line and as a tag on the ticket card. The task line wins, value by value, over the lists above
+// Workers, as the worker script takes them; both empty give "default".
+test("the model and the effort of a run: the task line, else the lists above Workers, else default", () => {
+  const project = { model: "opus", effort: "xhigh" };
+  assert.equal(runChoiceText({ model: "fable", effort: "high" }, project), "fable · high");
+  assert.equal(runChoiceText(null, project), "opus · xhigh");
+  assert.equal(runChoiceText(undefined, project), "opus · xhigh");
+  // An empty value of the task line takes the value of the lists.
+  assert.equal(runChoiceText({ model: "", effort: "low" }, project), "opus · low");
+  assert.equal(runChoiceText({ model: "sonnet", effort: "" }, project), "sonnet · xhigh");
+  // An older host sends no lists; empty lists leave the choice to Claude Code.
+  assert.equal(runChoiceText({ model: "sonnet", effort: "" }, null), "sonnet · default effort");
+  assert.equal(runChoiceText(null, { model: "", effort: "" }), "default model · default effort");
+  assert.equal(runChoiceText(undefined, undefined), "default model · default effort");
+});
+
+test("the tooltip of the model and the effort says where each value comes from", () => {
+  assert.equal(
+    runChoiceTitle("work", { model: "sonnet", effort: "" }, { model: "opus", effort: "xhigh" }),
+    "Work run: model sonnet (this task), effort xhigh (the lists above Workers)",
+  );
+  assert.equal(
+    runChoiceTitle("plan", null, { model: "fable", effort: "" }),
+    "Plan run: model fable (the lists above Workers), effort the default of Claude Code",
+  );
+  assert.equal(runChoiceTitle("plan", undefined, undefined), "Plan run: model the default of Claude Code, effort the default of Claude Code");
+});
+
+test("the model and the effort meet the page: first on the run row, a tag on the ticket card", () => {
+  assert.match(MAIN, /className = "run-choice"/);
+  assert.match(MAIN, /task\.project\?\.workerFlags\?\.\[kind\]/);
+  assert.match(MAIN, /"ticket-run-choice"/);
+  assert.match(CSS, /\.task \.chat \.run-choice \{/);
+  assert.match(CSS, /\.ticket-run-choice \{/);
+  assert.match(HTML, /The second line of a run row starts with the model and the effort of the run/);
+  assert.match(HTML, /A ticket card with a task shows the model and the effort of its last run as a tag/);
 });
 
 // Ticket cost-of-a-run-on-the-task-card: the steps, the repeated steps and the context now.
@@ -188,7 +228,7 @@ test("the steps of a run: the count, the repeated ones and the context now", () 
   assert.match(MAIN, /runStepsTitle\(usage\?\.steps, usage\?\.repeats, usage\?\.context\)/);
 });
 
-test("the run row meets the page: a second line with the tokens and the model; no token blocks and no command lines", () => {
+test("the run row meets the page: a second line with the model, the effort and the tokens; no token blocks and no command lines", () => {
   assert.doesNotMatch(MAIN, /function tokenText\(/);
   assert.match(MAIN, /rowParts\(worker\.waitingFor, time\.textContent \? time : null, worker\.agents, worker\.agentsActive\)/);
   assert.match(MAIN, /runCostText\(models\)/);
@@ -288,7 +328,7 @@ test("the other states of a run row stay as they are", () => {
 
 test("the ended chip meets the page: the run row takes its chip from runChip; the Help names Ended", () => {
   assert.match(MAIN, /import \{[^}]*runChip[^}]*\} from "\.\/workerrow"/);
-  assert.match(MAIN, /function workerRow\(worker: Worker, run: "plan" \| "work" \| undefined, chip: RunChip, usage: RunUsage \| undefined\)/);
+  assert.match(MAIN, /function workerRow\(worker: Worker, run: "plan" \| "work" \| undefined, chip: RunChip, usage: RunUsage \| undefined, own\?: RunChoice \| null, project\?: RunChoice \| null\)/);
   assert.match(MAIN, /chipEl\.className = `chip \$\{chip\.cls\}`;/);
   assert.match(MAIN, /chipEl\.textContent = chip\.text;/);
   assert.match(MAIN, /if \(chip\.title\) row\.title \+= /);

@@ -1143,6 +1143,12 @@ button.task-head:hover {
   font-size: calc(12px * var(--text-scale));
 }
 
+/* The model and the effort of a run, first on the second line (ticket i-need-more-prominent-placing-of). */
+.task .chat .run-choice {
+  color: var(--text);
+  font-weight: 600;
+}
+
 /* The cost of a task under its report row, and the week line of an Overview card (ticket
    cost-of-a-task-in-its-report-and-per): muted text like the cost of a run; the tooltip has the details. */
 .task .task-cost,
@@ -2830,6 +2836,18 @@ button.task-head:hover {
 
 button.ticket-level {
   cursor: pointer;
+}
+
+/* The model and the effort of the last run of a task (ticket i-need-more-prominent-placing-of): a tag
+   in the shape of the level tag, in the accent colour so it stands out. */
+.ticket-run-choice {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--accent);
+  white-space: nowrap;
 }
 
 /* The work folder of a working ticket (ticket show-the-work-folder-of-a-ticket-on-its). */
