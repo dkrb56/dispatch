@@ -326,3 +326,27 @@ test("the Help and the README explain more than one work folder (ticket setup-pi
   assert.ok(readme.includes('"Work folders"'));
   assert.ok(readme.includes("1 to 4"));
 });
+
+test("the limit of pipeline work runs: the card names the pipeline tasks, after all folders and before one folder (ticket pipeline-tickets-use-at-most-a-set)", () => {
+  const pipeline = { tasks: ["A"], limit: 1 };
+  const reason = waitReason({ editing: null, dirty: [], pipeline });
+  assert.ok(reason);
+  assert.equal(reason.short, "Waits for a pipeline slot: A uses the limit of 1.");
+  assert.ok(words(reason.short) <= 12, reason.short);
+  assert.ok(reason.full.startsWith("Its work run starts when a pipeline work run ends."), reason.full);
+  assert.ok(reason.full.includes("A uses it now") && reason.full.includes("Other tasks start in the free folders."), reason.full);
+  assert.equal(waitReason({ editing: null, dirty: [], pipeline: { tasks: ["A", "D"], limit: 2 } })?.short, "Waits for a pipeline slot: A and D use the limit of 2.");
+  assert.equal(waitReason({ editing: null, dirty: [], pipeline: { tasks: [], limit: 1 } }), null, "no holder: no wait");
+  assert.equal(waitReason({ editing: null, dirty: [], pipeline, folders: ["t-1", "t-2"] })?.short, "Waits for a work folder: t-1 and t-2 use them.", "all folders come first");
+  assert.equal(waitReason({ editing: null, dirty: [], pipeline, merging: "t-0" })?.short, "Waits for the merge of t-0.", "a merge comes first");
+  const after = waitReason({ editing: "x", dirty: [" M a.ts"], pipeline, folder: "t-3", checkout: { task: "t-4", branch: "task/t-4", base: "main", note: "" } });
+  assert.equal(after?.short, "Waits for a pipeline slot: A uses the limit of 1.", "before one folder, the work run, the checkout and changed files");
+  assert.equal(answerWait({ editing: null, dirty: [], pipeline }), null, "an answer does not wait for the limit");
+});
+
+test("the Setup box, the Help and the README name Pipeline work folders (ticket pipeline-tickets-use-at-most-a-set)", () => {
+  assert.match(HTML, /<input type="number" id="setup-pipeline-folders" min="0" max="4" step="1"/);
+  const help = HTML.slice(HTML.indexOf("<li><b>Work folder</b>"));
+  assert.ok(help.slice(0, help.indexOf("</li>")).includes('"Pipeline work folders"'));
+  assert.ok(read("../README.md").includes('"Pipeline work folders"'));
+});

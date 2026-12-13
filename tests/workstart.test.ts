@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -856,4 +856,66 @@ test("main.ts: each queue path writes the host marker, and every window adopts e
   const mark = MAIN.slice(MAIN.indexOf("function markApproval("), MAIN.indexOf("function markApproval(") + 800);
   assert.match(mark, /"task_approve_mark"/);
   assert.match(mark, /console\.warn\(/);
+});
+
+// Ticket pipeline-tickets-use-at-most-a-set: with 3 work folders and a limit of 1, while pipeline task
+// A runs, pipeline task B waits and product task C starts in a free folder.
+const CAP: PipelineCap = { limit: 1, tasks: ["A", "B"] };
+
+test("pipelineHolders: the running pipeline tasks hold a pipeline task at the limit, never a product task", () => {
+  assert.deepEqual(pipelineHolders(CAP, 3, [run("A")], "B"), ["A"]);
+  assert.deepEqual(pipelineHolders(CAP, 3, [run("A")], "C"), [], "a product task does not wait for the limit");
+  assert.deepEqual(pipelineHolders({ ...CAP, limit: 0 }, 3, [run("A")], "B"), [], "0 is no limit");
+  assert.deepEqual(pipelineHolders(undefined, 3, [run("A")], "B"), [], "no setting: no limit");
+  assert.deepEqual(pipelineHolders(CAP, 1, [run("A")], "B"), [], "one work folder: no limit");
+  assert.deepEqual(pipelineHolders(CAP, undefined, [run("A")], "B"), [], "without slots: no limit");
+  assert.deepEqual(pipelineHolders({ ...CAP, limit: 2 }, 3, [run("A")], "B"), [], "limit 2 with one pipeline run: B starts");
+  assert.deepEqual(pipelineHolders(CAP, 3, [run("B")], "B"), [], "the task itself is not counted");
+  assert.deepEqual(pipelineHolders(CAP, 3, [run("C")], "B"), [], "a product run does not use the limit");
+  assert.deepEqual(pipelineHolders({ limit: 2, tasks: ["A", "B", "D"] }, 4, [run("A"), run("C"), run("D")], "B"), ["A", "D"]);
+});
+
+test("chooseStart: a pipeline task over the limit waits and a product task starts in the free folder", () => {
+  const base: StartFacts = { merging: null, runs: [run("A")], slots: 3, leased: null, queued: null, auto: true, night: false, pipeline: CAP, tasks: [candidate("B"), candidate("C")] };
+  assert.deepEqual(chooseStart(base), { task: "C", kind: "auto" });
+  assert.deepEqual(chooseStart({ ...base, queued: "B" }), { task: "C", kind: "auto" }, "a capped queued approval counts as none");
+  assert.equal(chooseStart({ ...base, queued: "B", auto: false }), null, "the capped approval stays queued; nothing else is ready to start");
+  assert.deepEqual(chooseStart({ ...base, pipeline: { ...CAP, limit: 0 } }), { task: "B", kind: "auto" }, "0 is no limit");
+  assert.deepEqual(chooseStart({ ...base, pipeline: undefined }), { task: "B", kind: "auto" }, "no setting: as before");
+  assert.deepEqual(chooseStart({ ...base, runs: [] }), { task: "B", kind: "auto" }, "A ended: B starts");
+  assert.deepEqual(chooseStart({ ...base, runs: [], queued: "B" }), { task: "B", kind: "queued" }, "A ended: the queued approval of B starts");
+  assert.deepEqual(chooseStart({ ...base, slots: 1, runs: [] }), { task: "B", kind: "auto" }, "one work folder: as before");
+});
+
+test("nightPlan with the limit of pipeline work runs: it names the pipeline tasks, after all folders and a merge", () => {
+  const base: NightPlanFacts = { night: true, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  assert.deepEqual(nightPlan({ ...base, pipeline: { tasks: ["A"], limit: 1 } }), { approves: true, text: "night mode approves it when a pipeline work run ends (A uses the limit of 1)" });
+  assert.deepEqual(nightPlan({ ...base, pipeline: { tasks: ["A", "D"], limit: 2 } }), { approves: true, text: "night mode approves it when a pipeline work run ends (A, D use the limit of 2)" });
+  assert.deepEqual(nightPlan({ ...base, pipeline: { tasks: [], limit: 1 } }), { approves: true, text: "night mode approves it now" });
+  assert.deepEqual(nightPlan({ ...base, pipeline: { tasks: ["A"], limit: 1 }, folders: ["t-1", "t-2"] }), { approves: true, text: "night mode approves it when a work folder is free (t-1, t-2 use them)" });
+  assert.deepEqual(nightPlan({ ...base, pipeline: { tasks: ["A"], limit: 1 }, merging: "t-m" }), { approves: true, text: "night mode approves it after the merge of t-m" });
+});
+
+test("main.ts: the start, the queue, the card and night mode follow the limit of pipeline work runs", () => {
+  assert.match(MAIN, /pipelineFolders: reply\.pipelineFolders \?\? 0,/);
+  assert.match(MAIN, /workFolderCount: reply\.workFolderCount \?\? 1,\n\s*workFolderUsers: reply\.workFolderUsers \?\? \[\],/);
+  const cap = body("pipelineCap");
+  assert.match(cap, /project\.workFolders \? project\.pipelineFolders : 0/, "without Work folder: no limit");
+  assert.match(cap, /ticket\.fields\?\.pipeline === true/);
+  assert.match(cap, /ticket\.task \|\| ticket\.id/);
+  assert.match(body("pipelineWait"), /pipelineHolders\(pipelineCap\(project\), slotsOf\(project\), runs, task\.name\)/);
+  const poll = body("approvePlans");
+  const start = poll.slice(poll.indexOf("const choice = chooseStart({"));
+  assert.match(start.slice(0, start.indexOf("tasks: tasks.map(")), /pipeline: pipelineCap\(project\),/);
+  const queued = body("nextQueued");
+  assert.match(queued, /!busyTasks\.has\(task\.name\) && !startRefused\(task\) && taskLeftovers/);
+  assert.match(queued, /taskLeftovers\(project, task\.info\)\.length === 0 && pipelineWait\(task, runFacts\(project, tasks\)\.runs\)\.length === 0 && runWaitOf\(task\) === null\) return task;/);
+  const facts = body("waitFacts");
+  const several = facts.slice(facts.indexOf("const { runs } = runFacts(task.project, tasks);"));
+  assert.match(several, /pipeline: pipeline\.length > 0 \? \{ tasks: pipeline, limit: task\.project\.pipelineFolders \} : null,/);
+  assert.doesNotMatch(facts.slice(0, facts.indexOf("const { runs } = runFacts(task.project, tasks);")), /pipeline/, "one work folder: no limit");
+  assert.match(body("nightPlanOf"), /pipeline: \{ tasks: pipelineWait\(task, runs\), limit: project\.pipelineFolders \},/);
+  const wait = readFileSync(new URL("../src/waitreason.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const answer = wait.slice(wait.indexOf("export function answerWait("), wait.indexOf("\n}\n", wait.indexOf("export function answerWait(")));
+  assert.doesNotMatch(answer, /pipeline/, "replies, resumes and Run checks never wait for the limit");
 });

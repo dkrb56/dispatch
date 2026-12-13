@@ -25,6 +25,11 @@ export interface WaitFacts {
    * the-page-lets-more-than-one-work-run), or null.
    */
   folders?: readonly string[] | null;
+  /**
+   * The running pipeline tasks that use the limit of pipeline work runs, and the limit (ticket
+   * pipeline-tickets-use-at-most-a-set), or null. Only the start of a work run waits for it.
+   */
+  pipeline?: { tasks: readonly string[]; limit: number } | null;
   /** For an answer: the work folder where the session of this task runs and the other task that uses it now, or null. */
   sessionFolder?: { number: number; task: string } | null;
   /** The scheduled full run of every check runs in the project now (ticket scheduled-full-run-of-all-checks). */
@@ -54,7 +59,8 @@ export interface WaitReason {
 
 /**
  * The reason, or null when nothing holds the work run back. A merge comes first (it holds the main
- * checkout and runs its gate there), then all work folders in use (ticket the-page-lets-more-than-one-work-run), then the work folder that
+ * checkout and runs its gate there), then all work folders in use (ticket the-page-lets-more-than-one-work-run), then the limit of
+ * pipeline work runs (ticket pipeline-tickets-use-at-most-a-set), then the work folder that
  * another task uses (ticket work-run-in-the-work-folder), then the running work run.
  */
 export function waitReason(facts: WaitFacts): WaitReason | null {
@@ -69,6 +75,15 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
     return {
       short: `Waits for a work folder: ${names} use them.`,
       full: `Its work run starts when a work folder is free. All work folders of the project are in use: ${names}.`,
+    };
+  }
+  if (facts.pipeline && facts.pipeline.tasks.length > 0) {
+    const { tasks, limit } = facts.pipeline;
+    const names = joinNames(tasks);
+    const use = tasks.length === 1 ? "uses" : "use";
+    return {
+      short: `Waits for a pipeline slot: ${names} ${use} the limit of ${limit}.`,
+      full: `Its work run starts when a pipeline work run ends. Pipeline tickets may use ${limit} work ${limit === 1 ? "folder" : "folders"} at a time, and ${names} ${use} ${limit === 1 ? "it" : "them"} now. Other tasks start in the free folders.`,
     };
   }
   if (facts.folder) {

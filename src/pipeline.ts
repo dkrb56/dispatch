@@ -64,6 +64,8 @@ interface Options {
   workFolders: boolean;
   /** The number of work folders `.dispatch/work/1` to `.dispatch/work/<n>`, 1 to 4: up to that many tasks are in their work run at the same time (ticket up-to-4-work-folders-more-than-one-task). Absent from an older host: 1. */
   workFolderCount?: number;
+  /** How many work folders the work runs of pipeline tickets use at one time, 0 to 4; 0 is no limit (ticket pipeline-tickets-use-at-most-a-set). Absent from an older host. */
+  pipelineFolders?: number;
   /** The context size in tokens at which a work run compacts, 100000 to 1000000 (ticket context-limit-for-work-runs). Absent from an older host: 250000. */
   workContextLimit?: number;
   /** A finished task moves to the archive this many days after its last change, 0 to 365; 0 turns the archive off (ticket the-archive-runs-by-itself-with-the). Absent from an older host: 14. */
@@ -136,6 +138,8 @@ const gateEl = document.querySelector<HTMLTextAreaElement>("#setup-merge-gate")!
 const setupEl = document.querySelector<HTMLTextAreaElement>("#setup-work-setup")!;
 /** The number of work folders, under the switch "Work folder" (ticket up-to-4-work-folders-more-than-one-task). */
 const workCountEl = document.querySelector<HTMLInputElement>("#setup-work-count")!;
+/** The limit of pipeline work runs, under the number of work folders (ticket pipeline-tickets-use-at-most-a-set). */
+const pipelineFoldersEl = document.querySelector<HTMLInputElement>("#setup-pipeline-folders")!;
 /** The context limit of a work run in tokens (ticket context-limit-for-work-runs). */
 const contextLimitEl = document.querySelector<HTMLInputElement>("#setup-context-limit")!;
 /** The age of the archive in days, and the line about the last move under it (ticket the-archive-runs-by-itself-with-the). */
@@ -405,6 +409,11 @@ function currentOptions(): Options {
   options.fullChecksAfter = Number.isFinite(after) ? Math.min(999, Math.max(0, after)) : (shownOptions?.fullChecksAfter ?? 0);
   const count = Math.floor(Number(workCountEl.value));
   options.workFolderCount = Number.isFinite(count) && count > 0 ? Math.min(4, count) : (shownOptions?.workFolderCount ?? 1);
+  // An older host sends no limit of pipeline work runs: the page then sends none, and the box stays closed.
+  if (shownOptions?.pipelineFolders !== undefined) {
+    const pipeline = Math.floor(Number(pipelineFoldersEl.value));
+    options.pipelineFolders = pipelineFoldersEl.value.trim() !== "" && Number.isFinite(pipeline) ? Math.min(4, Math.max(0, pipeline)) : shownOptions.pipelineFolders;
+  }
   const limit = Math.floor(Number(contextLimitEl.value));
   options.workContextLimit = Number.isFinite(limit) && limit > 0 ? Math.min(1000000, Math.max(100000, limit)) : (shownOptions?.workContextLimit ?? 250000);
   // An older host sends no age: the page then sends none, and the box stays closed.
@@ -436,6 +445,8 @@ function show(plan: Plan): void {
   setupEl.disabled = !(plan.options.taskBranches && plan.options.workFolders);
   if (document.activeElement !== workCountEl) workCountEl.value = String(plan.options.workFolderCount ?? 1);
   workCountEl.disabled = !(plan.options.taskBranches && plan.options.workFolders);
+  if (document.activeElement !== pipelineFoldersEl) pipelineFoldersEl.value = String(plan.options.pipelineFolders ?? 0);
+  pipelineFoldersEl.disabled = workCountEl.disabled || plan.options.pipelineFolders === undefined;
   // The size line shows only with both switches on; the walk starts once per open, in the background.
   workSizeEl.hidden = workCountEl.disabled;
   if (!workCountEl.disabled && !sizeAsked && folder) {
@@ -553,6 +564,10 @@ export function initPipeline(
   workCountEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
   });
+  // The limit of pipeline work runs saves the same way (ticket pipeline-tickets-use-at-most-a-set).
+  pipelineFoldersEl.addEventListener("change", () => {
+    if (folder) void run("set_project_options", currentOptions());
+  });
   // The context limit of a work run saves the same way (ticket context-limit-for-work-runs).
   contextLimitEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
@@ -660,6 +675,8 @@ function open(host: HostId, target: string | null): void {
   setupEl.disabled = true;
   workCountEl.value = "";
   workCountEl.disabled = true;
+  pipelineFoldersEl.value = "";
+  pipelineFoldersEl.disabled = true;
   contextLimitEl.value = "";
   contextLimitEl.disabled = true;
   archiveAgeEl.value = "";

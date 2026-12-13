@@ -98,6 +98,28 @@ export function projectBusy(facts: BusyFacts): boolean {
   return facts.merging !== null || facts.leased !== null || facts.runs.length >= slotCount(facts);
 }
 
+/**
+ * The limit of pipeline work runs of a project (ticket pipeline-tickets-use-at-most-a-set): the
+ * setting "Pipeline work folders" (0: no limit) and the tasks whose tickets have the mark pipeline.
+ */
+export interface PipelineCap {
+  limit: number;
+  tasks: readonly string[];
+}
+
+/**
+ * The running pipeline tasks that hold the start of `task` (ticket pipeline-tickets-use-at-most-a-set),
+ * or an empty list. They hold it only when `task` is a pipeline task, the limit is 1 or more, the
+ * project has 2 or more work folders and that many other pipeline tasks run. Only running work runs
+ * count (user decision 2).
+ */
+export function pipelineHolders(cap: PipelineCap | undefined, slots: number | undefined, runs: readonly WorkRun[], task: string): string[] {
+  if (!cap || cap.limit < 1 || !cap.tasks.includes(task)) return [];
+  if (slotCount({ merging: null, leased: null, runs, slots }) < 2) return [];
+  const running = runs.map((run) => run.task).filter((name) => name !== task && cap.tasks.includes(name));
+  return running.length >= cap.limit ? running : [];
+}
+
 /** The facts of `ticketFolder` for one task. */
 export interface TicketFolderFacts {
   /** Work folder is on in the project. */
@@ -285,6 +307,8 @@ export interface StartFacts extends BusyFacts {
   checkout?: string | null;
   /** The tasks in the order of the task list. */
   tasks: StartCandidate[];
+  /** The limit of pipeline work runs (ticket pipeline-tickets-use-at-most-a-set); absent = no limit. */
+  pipeline?: PipelineCap;
 }
 
 /**
@@ -301,17 +325,20 @@ export type StartKind = "queued" | "night" | "auto" | "plain";
  * the setting "Start plans without decisions" (ticket simpler-process). A blocked task is skipped, and
  * the next one can start (ticket leftover-files-block-tasks). A plain plan with that setting gets the
  * kind "plain", also in night mode, so the triage line names why it started. Tasks whose plans name
- * the same file start at the same time (ticket two-tasks-on-the-same-files-run-together).
+ * the same file start at the same time (ticket two-tasks-on-the-same-files-run-together). A pipeline
+ * task over the limit of pipeline work runs waits, also as the queued approval, and the next task can
+ * start (ticket pipeline-tickets-use-at-most-a-set).
  */
 export function chooseStart(facts: StartFacts): { task: string; kind: StartKind } | null {
   if (projectBusy(facts)) return null;
   // The checkout stays on the branch of another task until Dispatch switches it back; the script refuses a start then.
   const held = (name: string) => !!facts.checkout && facts.checkout !== name;
-  if (facts.queued) return held(facts.queued) ? null : { task: facts.queued, kind: "queued" };
+  const capped = (name: string) => pipelineHolders(facts.pipeline, facts.slots, facts.runs, name).length > 0;
+  if (facts.queued && !capped(facts.queued)) return held(facts.queued) ? null : { task: facts.queued, kind: "queued" };
   const plain = (task: StartCandidate) => !!facts.plain && !!task.plain;
   // A part without the night box does not start by night mode; the other ways start it as by day (ticket subtickets).
   const night = (task: StartCandidate) => facts.night && !task.nightHold;
-  const task = facts.tasks.find((task) => !held(task.name) && task.ready && !task.hold && !task.busy && !task.blocked && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
+  const task = facts.tasks.find((task) => !held(task.name) && task.ready && !task.hold && !task.busy && !task.blocked && !capped(task.name) && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
   if (!task) return null;
   return { task: task.name, kind: plain(task) ? "plain" : night(task) ? "night" : "auto" };
 }
@@ -376,6 +403,11 @@ export interface NightPlanFacts {
    */
   folders?: readonly string[];
   /**
+   * The running pipeline tasks that use the limit of pipeline work runs, and the limit (ticket
+   * pipeline-tickets-use-at-most-a-set); absent or with no tasks while the plan is not held by it.
+   */
+  pipeline?: { tasks: readonly string[]; limit: number };
+  /**
    * The other task that holds this plan, or null: the work run or the start lease with one work
    * folder.
    */
@@ -398,6 +430,10 @@ export function nightPlan(facts: NightPlanFacts): { approves: true; text: string
   if (facts.tried) return { approves: false, why: "night mode does not try this plan again" };
   if (facts.merging) return { approves: true, text: `night mode approves it after the merge of ${facts.merging}` };
   if (facts.folders && facts.folders.length > 0) return { approves: true, text: `night mode approves it when a work folder is free (${facts.folders.join(", ")} ${facts.folders.length === 1 ? "uses one" : "use them"})` };
+  if (facts.pipeline && facts.pipeline.tasks.length > 0) {
+    const { tasks, limit } = facts.pipeline;
+    return { approves: true, text: `night mode approves it when a pipeline work run ends (${tasks.join(", ")} ${tasks.length === 1 ? "uses" : "use"} the limit of ${limit})` };
+  }
   if (facts.running) return { approves: true, text: `night mode approves it after ${facts.running}'s work run` };
   if (facts.checkout) return { approves: true, text: `night mode approves it after the checkout leaves ${facts.checkout}'s branch` };
   return { approves: true, text: "night mode approves it now" };

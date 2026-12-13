@@ -167,7 +167,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
@@ -2632,6 +2632,8 @@ interface TaskListReply {
   workFolderUser?: string | null;
   /** The number of work folders, 1 to 4 (ticket up-to-4-work-folders-more-than-one-task). Absent from an older host. */
   workFolderCount?: number;
+  /** How many work folders the work runs of pipeline tickets use at one time, 0 to 4; 0 is no limit (ticket pipeline-tickets-use-at-most-a-set). Absent from an older host. */
+  pipelineFolders?: number;
   /** The task that the record of each work folder 1 to `workFolderCount` names, or null; a record can be stale. Absent from an older host. */
   workFolderUsers?: (string | null)[];
   /** The gate command of the merge step; empty without one. Absent from an older host. */
@@ -2692,6 +2694,8 @@ interface ProjectTasks {
   workFolderUser: string | null;
   /** The number of work folders: up to this many work runs run at the same time (ticket the-page-lets-more-than-one-work-run). */
   workFolderCount: number;
+  /** How many work folders the work runs of pipeline tickets use at one time; 0 is no limit (ticket pipeline-tickets-use-at-most-a-set). */
+  pipelineFolders: number;
   /** The task that the record of each work folder names, from folder 1, or null; a record can be stale. */
   workFolderUsers: (string | null)[];
   /** The gate command of the merge step; empty without one. */
@@ -2731,6 +2735,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     workFolderUser: reply.workFolderUser ?? null,
     workFolderCount: reply.workFolderCount ?? 1,
     workFolderUsers: reply.workFolderUsers ?? [],
+    pipelineFolders: reply.pipelineFolders ?? 0,
     gate: reply.gate ?? "",
     actions: reply.actions ?? EMPTY_ACTIONS,
     headDamaged: reply.headDamaged ?? false,
@@ -3377,6 +3382,7 @@ function approvePlans(): void {
       auto: project.autoApprove,
       night,
       plain: project.startPlain,
+      pipeline: pipelineCap(project),
       tasks: tasks.map((task) => ({
         name: task.name,
         ready: planReady(task),
@@ -3675,7 +3681,7 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
     // A change in a file of the task keeps it queued; the next one can start (ticket leftover-files-block-tasks).
     // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
     // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
-    if (planTime === modified && (planReady(task) || awayPlan(task)) && !busyTasks.has(task.name) && !startRefused(task) && taskLeftovers(project, task.info).length === 0 && runWaitOf(task) === null) return task;
+    if (planTime === modified && (planReady(task) || awayPlan(task)) && !busyTasks.has(task.name) && !startRefused(task) && taskLeftovers(project, task.info).length === 0 && pipelineWait(task, runFacts(project, tasks).runs).length === 0 && runWaitOf(task) === null) return task;
   }
   return undefined;
 }
@@ -5785,6 +5791,21 @@ function runFacts(project: ProjectTasks, tasks: Task[]): { runs: WorkRun[]; slot
 }
 
 /**
+ * The limit of pipeline work runs of a project (ticket pipeline-tickets-use-at-most-a-set): the
+ * setting with Work folder on, else none, and the tasks whose tickets have the mark pipeline.
+ */
+function pipelineCap(project: ProjectTasks): PipelineCap {
+  const limit = project.workFolders ? project.pipelineFolders : 0;
+  return { limit, tasks: limit > 0 ? project.tickets.filter((ticket) => ticket.fields?.pipeline === true).map((ticket) => ticket.task || ticket.id) : [] };
+}
+
+/** The running pipeline tasks that hold the start of a task by the limit of pipeline work runs, or an empty list. */
+function pipelineWait(task: Task, runs: readonly WorkRun[]): string[] {
+  const project = task.project;
+  return project ? pipelineHolders(pipelineCap(project), slotsOf(project), runs, task.name) : [];
+}
+
+/**
  * The work folder where the session of the work run of a task runs (ticket
  * the-page-lets-more-than-one-work-run), as the worker script finds it: the number in the folder of
  * its newest worker `<ticket> [work]`, else the folder whose record names the task, else null.
@@ -6686,6 +6707,7 @@ function nightPlanOf(task: Task) {
     tried: autoApproved.get(task.name) === plan.modified,
     merging: project.merging ?? null,
     folders: several ? folderHolders(task, runs) : [],
+    pipeline: { tasks: pipelineWait(task, runs), limit: project.pipelineFolders },
     running: editing && editing !== task.name ? editing : null,
     checkout: otherCheckout(tasks, task.name)?.task ?? null,
   });
@@ -6742,10 +6764,13 @@ function waitFacts(task: Task): WaitFacts {
   // start in flight holds every start, one per poll.
   const { runs } = runFacts(task.project, tasks);
   const holders = folderHolders(task, runs);
+  // The limit of pipeline work runs holds only the start of a pipeline task (ticket pipeline-tickets-use-at-most-a-set).
+  const pipeline = pipelineWait(task, runs);
   return {
     editing: leased && leased !== task.name ? leased : null,
     folder: holders.length === 1 ? holders[0] : null,
     folders: holders.length > 1 ? holders : null,
+    pipeline: pipeline.length > 0 ? { tasks: pipeline, limit: task.project.pipelineFolders } : null,
     sessionFolder: replyFolderHolder(task),
     dirty,
     merging,

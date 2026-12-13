@@ -216,6 +216,11 @@ pub struct Options {
     /// the same time. 1 to 4; 1 at the start, and a settings file without the field has 1 (the
     /// default of the struct).
     work_folder_count: u8,
+    /// How many work folders the work runs of pipeline tickets use at one time (ticket
+    /// pipeline-tickets-use-at-most-a-set): the page holds a further pipeline task while that many
+    /// run, and other tasks start in the free folders. 0 to `MAX_WORK_FOLDERS`; 0 is no limit, at the
+    /// start and in a settings file without the field (the default of the struct).
+    pipeline_folders: u8,
     /// The context size in tokens at which a work run compacts its context (ticket
     /// context-limit-for-work-runs): `work-flags.txt` gets `--autocompact <tokens>`, so approve, reply
     /// and resume use it. `WORK_CONTEXT_MIN` to `WORK_CONTEXT_MAX`; 250000 at the start, and a settings
@@ -232,7 +237,7 @@ pub struct Options {
 // field it does not know, so such a file reads without an error.
 impl Default for Options {
     fn default() -> Self {
-        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
+        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
     }
 }
 
@@ -9563,6 +9568,9 @@ pub struct TaskList {
     work_folder_user: Option<String>,
     /// The number of work folders, 1 to 4 (ticket up-to-4-work-folders-more-than-one-task).
     work_folder_count: u8,
+    /// How many work folders the work runs of pipeline tickets use at one time, 0 to 4; 0 is no limit
+    /// (ticket pipeline-tickets-use-at-most-a-set).
+    pipeline_folders: u8,
     /// The ticket of the record of each work folder 1 to `work_folder_count`, in that order; none for
     /// a folder without a record. A record can be stale, as for `work_folder_user`.
     work_folder_users: Vec<Option<String>>,
@@ -11035,6 +11043,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             work_folders: project.work_folders_with(&options),
             work_folder_user: records[0].as_deref().and_then(record_ticket),
             work_folder_count: work_folder_count_of(&options),
+            pipeline_folders: options.pipeline_folders.min(MAX_WORK_FOLDERS),
             work_folder_users: records[..usize::from(work_folder_count_of(&options))].iter().map(|text| text.as_deref().and_then(record_ticket)).collect(),
             gate,
             actions,
@@ -13545,6 +13554,8 @@ pub fn set_project_options(cwd: String, options: Options) -> Result<Plan, String
     // archive (ticket the-archive-runs-by-itself-with-the): 0 is off, else 1 to 365 days.
     let options = Options {
         work_folder_count: options.work_folder_count.clamp(1, MAX_WORK_FOLDERS),
+        // The limit of pipeline work runs (ticket pipeline-tickets-use-at-most-a-set): 0 is no limit.
+        pipeline_folders: options.pipeline_folders.min(MAX_WORK_FOLDERS),
         work_context_limit: options.work_context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX),
         archive_age_days: options.archive_age_days.min(ARCHIVE_AGE_MAX_DAYS),
         ..options
@@ -22274,6 +22285,42 @@ the line of t-2");
             assert!(body.contains("- Triage runs at most 3 workers, and at most 2 in their work run, one per work folder."), "{body}");
             let detail = step(&project);
             assert!(detail.contains(".dispatch/work/1 to .dispatch/work/2") && detail.contains("one first build") && detail.contains("A folder above the number stays on the disk"), "{detail}");
+            clean(&project);
+        }
+
+        /// Ticket pipeline-tickets-use-at-most-a-set: a settings file without the limit of pipeline
+        /// work runs has no limit (user decision 1); the saved limit goes to the page in the task list
+        /// and stays between 0 and 4.
+        #[test]
+        fn pipeline_folders_go_through_the_settings_file_and_the_task_list() {
+            let project = git_scratch("pipeline-folders");
+            let cwd = project.root.to_string_lossy().into_owned();
+            apply(&project, &[]).unwrap();
+            write_file(&project.options_file(), "{
+  \"shortReports\": true,
+  \"taskBranches\": true,
+  \"noTriage\": true,
+  \"workFolders\": true,
+  \"workFolderCount\": 3
+}
+").unwrap();
+            assert_eq!(project.options().pipeline_folders, 0);
+            assert_eq!(Options::default().pipeline_folders, 0);
+            let value = serde_json::to_value(&task_list(cwd.clone()).unwrap()).unwrap();
+            assert_eq!(value["pipelineFolders"], json!(0));
+
+            set_project_options(cwd.clone(), Options { pipeline_folders: 2, ..project.options() }).unwrap();
+            assert_eq!(project.options().pipeline_folders, 2);
+            assert!(std::fs::read_to_string(project.options_file()).unwrap().contains("\"pipelineFolders\": 2"));
+            let shown = serde_json::to_value(&plan(&project).unwrap().options).unwrap();
+            assert_eq!(shown["pipelineFolders"], json!(2));
+            let list = task_list(cwd.clone()).unwrap();
+            assert_eq!((list.work_folder_count, list.pipeline_folders), (3, 2));
+            let value = serde_json::to_value(&list).unwrap();
+            assert_eq!(value["pipelineFolders"], json!(2));
+
+            set_project_options(cwd.clone(), Options { pipeline_folders: 9, ..project.options() }).unwrap();
+            assert_eq!(project.options().pipeline_folders, 4);
             clean(&project);
         }
     }
