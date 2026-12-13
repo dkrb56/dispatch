@@ -17,6 +17,9 @@
 //! - `terminal`: the lines that start Claude Code in a terminal of the backend (`start_line`).
 //! - The window file `src/claude.ts`: the lines that the window types into a terminal and the
 //!   update line of the bar.
+//! - `check`: the compatibility check of `dispatch-host --check-claude` (ticket
+//!   compatibility-test-for-a-new-claude-code): a plan run, a work run, a reply, a resume and the
+//!   transcript reads on a small test project, with PASS or FAIL per step.
 //!
 //! Each flag of `flags`, `terminal` and `src/claude.ts` stands in `FLAGS`. No code line outside
 //! these places passes a flag of `FLAGS` as a literal; the test `no_flag_literal_outside_the_module`
@@ -44,6 +47,7 @@
 //! readers on the samples.
 
 pub mod chats;
+pub mod check;
 pub(crate) mod cli;
 #[cfg(test)]
 mod fields;

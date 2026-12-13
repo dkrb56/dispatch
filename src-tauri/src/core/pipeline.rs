@@ -11729,7 +11729,7 @@ pub(crate) fn plan_lock(root: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
 
 /// Does the steps that are not done. `rules` gives the positions in `RULES` of the checked
 /// working rules. With no checked rule, the step "Working rules" adds nothing.
-fn apply(project: &Project, rules: &[usize]) -> Result<(), String> {
+pub(crate) fn apply(project: &Project, rules: &[usize]) -> Result<(), String> {
     let before = plan(project)?;
     // A step that waits (ticket five-problems-seen-today-in-setup) counts as done here: Apply skips it.
     let done = |index: usize| before.steps[index].done || before.steps[index].blocked.is_some();

@@ -3,6 +3,8 @@
 //! Tailscale address of this computer and on `127.0.0.1`. It never listens on all addresses.
 //!
 //! dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]
+//! dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]: the compatibility check of
+//! Claude Code (ticket compatibility-test-for-a-new-claude-code), one line per step; no host starts.
 
 mod calls;
 mod clients;
@@ -35,22 +37,28 @@ const DEFAULT_PORT: u16 = 7470;
 /// rules switches and the pasted images are the same in both modes.
 const IDENTIFIER: &str = "com.dkrb56.dispatch";
 const KEY_FILE: &str = "host-key.txt";
-const USAGE: &str = "dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]";
+const USAGE: &str = "dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]\n       dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]";
 
 struct Flags {
     port: u16,
     address: Option<IpAddr>,
     data_dir: Option<PathBuf>,
+    /// `--check-claude`: run the compatibility check of Claude Code and end.
+    check_claude: bool,
+    /// `--folder`: the test project of the check; default `<data folder>\claude-check\project`.
+    folder: Option<PathBuf>,
 }
 
 fn parse_flags(mut args: impl Iterator<Item = String>) -> Result<Flags, String> {
-    let mut flags = Flags { port: DEFAULT_PORT, address: None, data_dir: None };
+    let mut flags = Flags { port: DEFAULT_PORT, address: None, data_dir: None, check_claude: false, folder: None };
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--port" => flags.port = value()?.parse().map_err(|_| "--port needs a number from 1 to 65535".to_string())?,
             "--address" => flags.address = Some(value()?.parse().map_err(|_| "--address needs an IP address".to_string())?),
             "--data-dir" => flags.data_dir = Some(PathBuf::from(value()?)),
+            "--check-claude" => flags.check_claude = true,
+            "--folder" => flags.folder = Some(PathBuf::from(value()?)),
             // Older sign-in entries pass this flag. The host no longer waits for Tailscale before it
             // listens on 127.0.0.1, so the value has no effect.
             "--wait-address" => {
@@ -141,6 +149,22 @@ fn main() {
         .or_else(|| dirs::data_dir().map(|dir| dir.join(IDENTIFIER)))
         .unwrap_or_else(|| fail("no data folder of the user; name one with --data-dir"));
     fs::create_dir_all(&data_dir).unwrap_or_else(|e| fail(&format!("cannot make {}: {e}", data_dir.display())));
+    // The check runs before the check of a running host: the installed host may run at the same time.
+    if flags.check_claude {
+        // A Claude session that starts the check passes its variables on; a run would join it.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().to_ascii_uppercase().starts_with("CLAUDE") || name.eq_ignore_ascii_case("NO_COLOR") {
+                // SAFETY: no other thread runs at this time.
+                unsafe { std::env::remove_var(&name) };
+            }
+        }
+        let folder = flags.folder.unwrap_or_else(|| data_dir.join("claude-check").join("project"));
+        let passed = dispatch_lib::core::claude::check::check_claude(&folder, &data_dir, &mut |line| println!("{line}"));
+        std::process::exit(if passed { 0 } else { 1 });
+    }
+    if flags.folder.is_some() {
+        fail(&format!("--folder needs --check-claude\nusage: {USAGE}"));
+    }
     // One host per data folder: the window starts and stops it through host.json.
     if let Some(pid) = hostrun::running_host(&data_dir).filter(|&pid| pid != std::process::id()) {
         fail(&format!("a host already runs (process {pid}); stop it first"));
