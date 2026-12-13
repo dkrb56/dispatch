@@ -738,6 +738,20 @@ test("the page has the fold button, hides all but the head of a folded card and 
   assert.match(help, /<b>–<\/b> button/);
 });
 
+test("the head of a card gives the name its own line; the bar and the status stand on a second line", () => {
+  const start = MAIN.indexOf("function overviewCard(");
+  const text = MAIN.slice(start, MAIN.indexOf("\n}\n", start));
+  assert.match(text, /overview-status/);
+  assert.match(text, /statusEl\.append\(folderBar\(key\), countEl\)/);
+  const headAppend = /head\.append\(([^)]*\)?[^)]*)\);/.exec(text)?.[0] ?? "";
+  assert.ok(headAppend.includes("statusEl") && !headAppend.includes("folderBar(key)"), "the head holds the status line, not the bar");
+  const all = rules(CSS);
+  const has = (selector: string, name: string, want: string) =>
+    all.some((rule) => rule.selectors.includes(selector) && rule.declarations.some(([n, v]) => n === name && v === want));
+  assert.ok(has(".overview-head", "flex-wrap", "wrap"));
+  assert.ok(has(".overview-status", "flex-basis", "100%"));
+});
+
 // ---- Decision counts (ticket count-how-often-the-user-changes-a) ---------------------------------
 
 const COUNTS: DecisionCounts = { plans: 50, answeredPlans: 45, decisions: 120, recommended: 80, other: 30, own: 10, unclear: 0, perPlan: [] };

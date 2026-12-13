@@ -18076,7 +18076,10 @@ function overviewCard(ref: ProjectRef): OverviewCard {
     calmSetup(key);
     showSetup(ref.host, ref.root);
   });
-  head.append(grip, dotEl, name, ticketSign(ref), folderBar(key), countEl, setupEl, foldEl, expandEl);
+  // The bar and the status text stand on a second line, so the name keeps the first line.
+  const statusEl = mapElement("div", "overview-status");
+  statusEl.append(folderBar(key), countEl);
+  head.append(grip, dotEl, name, ticketSign(ref), setupEl, foldEl, expandEl, statusEl);
   markSetupButton(setupEl, key, projectName(ref));
   setupEl.hidden = !setupStates.get(key)?.stamp;
   const tasksEl = mapElement("div", "overview-tasks");

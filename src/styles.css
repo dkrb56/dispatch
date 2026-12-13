@@ -11043,12 +11043,29 @@ svg.links {
 .overview-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 4px;
   min-width: 0;
   padding: 0 16px 10px;
   cursor: grab;
   touch-action: none;
   user-select: none;
+}
+
+/* The second line of the head: the bar of the work folders and the status text. */
+.overview-status {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* The count no longer pushes the buttons to the right end; the Setup or the fold button does. */
+.overview-head > .overview-setup,
+.overview-head > .overview-setup[hidden] + .overview-fold {
+  margin-left: auto;
 }
 
 .overview-name {
