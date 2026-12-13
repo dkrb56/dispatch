@@ -153,7 +153,7 @@ export function moveUp(focus: readonly string[], key: string): string[] | null {
 }
 
 /** The actions of the right-click menus. */
-export type RailAction = "go" | "minimize" | "up" | "open" | "remove-focus" | "add" | "remove-project";
+export type RailAction = "go" | "minimize" | "only" | "up" | "open" | "remove-focus" | "add" | "remove-project";
 
 /** One item of a right-click menu. */
 export interface RailMenuItem {
@@ -170,11 +170,15 @@ export interface RailMenuFacts {
   first: boolean;
   /** The folder is on this PC, so Open folder can open it. */
   local: boolean;
+  /** This project shows alone in Focus (the other columns are hidden). */
+  alone: boolean;
+  /** Focus has another project. */
+  others: boolean;
 }
 
 /**
- * The items of the right-click menu of a square. Focus: Go to column, Minimize column, Move up, Open
- * folder, Remove from Focus. Other: Add to Focus, Open folder, Remove project.
+ * The items of the right-click menu of a square. Focus: Go to column, Minimize column, Show only this
+ * project (or Show all projects), Move up, Open folder, Remove from Focus. Other: Add to Focus, Open folder, Remove project.
  */
 export function railMenu(group: RailGroup, facts: RailMenuFacts): RailMenuItem[] {
   const open: RailMenuItem = { action: "open", label: "Open folder", enabled: facts.local };
@@ -184,6 +188,7 @@ export function railMenu(group: RailGroup, facts: RailMenuFacts): RailMenuItem[]
   return [
     { action: "go", label: "Go to column", enabled: true },
     { action: "minimize", label: "Minimize column", enabled: facts.mayMinimize },
+    { action: "only", label: facts.alone ? "Show all projects" : "Show only this project", enabled: facts.others },
     { action: "up", label: "Move up", enabled: !facts.first },
     open,
     { action: "remove-focus", label: "Remove from Focus", enabled: true },

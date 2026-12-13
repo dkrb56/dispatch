@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyAction, type ColumnChoices, columnStates, columnTabs, dragPartner, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
+import { applyAction, type ColumnChoices, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
 
 const KEYS = ["a", "b", "c"];
 
@@ -147,6 +147,23 @@ test("a click on the project name: strip, restore, or nothing", () => {
   assert.equal(titleAction("max", true), "restore");
 });
 
+test("show only: the others hide fully, a second click or a restore gives the layout back", () => {
+  const only = applyAction(KEYS, {}, "b", "only");
+  assert.deepEqual(shown(only.choices), ["min", "max", "min"]);
+  assert.deepEqual(hiddenKeys(KEYS, only.choices), ["a", "c"]);
+  assert.deepEqual(hiddenKeys(KEYS, applyAction(KEYS, {}, "b", "maximize").choices), []);
+  assert.deepEqual(shown(applyAction(KEYS, only.choices, "b", "only").choices), ["normal", "normal", "normal"]);
+  const moved = applyAction(KEYS, only.choices, "c", "only");
+  assert.deepEqual(hiddenKeys(KEYS, moved.choices), ["a", "b"]);
+  assert.deepEqual(moved.changed, ["b", "c"]);
+  for (const [key, action] of [["b", "maximize"], ["b", "restore"], ["a", "restore"]] as const) {
+    const back = applyAction(KEYS, only.choices, key, action).choices;
+    assert.deepEqual(shown(back), ["normal", "normal", "normal"]);
+    assert.deepEqual(hiddenKeys(KEYS, back), []);
+  }
+  assert.equal(parseChoice("only"), "only");
+});
+
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 test("the page: a strip hides the body, main.ts uses the rule, the Help names both controls", () => {
@@ -160,11 +177,14 @@ test("the page: a strip hides the body, main.ts uses the rule, the Help names bo
   assert.match(main, /from "\.\/focuslayout"/);
   assert.match(main, /columnStates\(/);
   assert.match(main, /dragPartner\(/);
+  assert.match(css, /\.focus-col\.gone\s*\{[^}]*display:\s*none/);
+  assert.match(main, /hiddenKeys\(/);
   const html = read("../index.html");
   assert.match(html, /<b>–<\/b>[^<]*narrow strip/);
   assert.match(html, /<b>⤢<\/b>[^<]*whole width/);
   assert.match(main, /titleAction\(/);
   assert.match(html, /<b>–<\/b>[\s\S]*?A click on the name of the project/);
+  assert.match(html, /<b>Show only this project<\/b>: the other columns hide/);
 });
 
 test("the page: the stacked layout has its rules, its button and its Help item", () => {

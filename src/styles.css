@@ -9577,6 +9577,12 @@ body:not(.map-mode):not(.overview-mode) #stale-alert {
   cursor: pointer;
 }
 
+/* Show only this project (ticket currently-i-can-minimize-and-maximise): a hidden column leaves the
+   screen fully; its square stays in the rail. */
+#focus > .focus-col.gone {
+  display: none;
+}
+
 .focus-col.min:hover {
   background: var(--card);
 }

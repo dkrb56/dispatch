@@ -30,7 +30,7 @@ import { Terminal } from "@xterm/xterm";
 import { onReturn } from "./chatend";
 import { barHost, markedProject, showMark, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
-import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnStates, columnTabs, dragPartner, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
+import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
 import { chatSlotStep, type FoldPart, type Folds, foldOpen, parseFolds, setFold, splitNewest } from "./focuslists";
 import {
   arrowDiff,
@@ -15919,6 +15919,7 @@ function applyFocusLayout(): void {
   const stacked = focusSplit === "rows";
   const place = stacked ? "row" : "column";
   const thin = stacked ? "thin bar" : "narrow strip";
+  const gone = hiddenKeys(keys, choices);
   for (const key of keys) {
     const column = focusColumns.get(key);
     if (!column) continue;
@@ -15927,6 +15928,8 @@ function applyFocusLayout(): void {
     const wasMin = column.el.classList.contains("min");
     column.el.classList.toggle("min", state === "min");
     column.el.classList.toggle("max", state === "max");
+    // Show only this project (ticket currently-i-can-minimize-and-maximise): the hidden columns keep the state min.
+    column.el.classList.toggle("gone", gone.includes(key));
     if (state === "min") column.el.style.flexGrow = "0";
     else if (wasMin) column.el.style.flexGrow = String(focusSizes()[key]?.[shareField(focusSplit)] ?? 1);
     column.el.title = state === "min" ? `Click to bring back the ${place} of ${name}` : "";
@@ -16184,6 +16187,26 @@ function focusColumn(ref: ProjectRef): FocusColumn {
     const choices = focusChoices();
     const action = titleAction(columnStates(keys, choices)[key] ?? "normal", mayMinimize(keys, choices, key));
     if (action) setColumnSize(key, action);
+  });
+  // Right-click on the name: Show only this project, or Show all projects when it shows alone.
+  name.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    closeBoardMenu();
+    const keys = focusProjects.map(refKey);
+    const alone = hiddenKeys(keys, focusChoices()).length > 0 && columnStates(keys, focusChoices())[key] === "max";
+    const menu = mapElement("div", "ticket-menu");
+    menu.setAttribute("role", "menu");
+    const item = mapElement("button", "", alone ? "Show all projects" : "Show only this project");
+    item.type = "button";
+    item.disabled = keys.length < 2;
+    item.setAttribute("role", "menuitem");
+    item.addEventListener("click", () => {
+      closeBoardMenu();
+      setColumnSize(key, "only");
+    });
+    menu.append(item);
+    showMenu(menu, event, null);
   });
   const pathEl = document.createElement("span");
   pathEl.className = "focus-path";
@@ -17138,7 +17161,7 @@ function openRailMenu(event: MouseEvent, key: string): void {
   hideRailCard();
   const keys = focusProjects.map(refKey);
   const group: RailGroup = keys.includes(key) ? "focus" : "other";
-  const items = railMenu(group, { mayMinimize: mayMinimize(keys, focusChoices(), key), first: keys[0] === key, local: ref.host === LOCAL });
+  const items = railMenu(group, { mayMinimize: mayMinimize(keys, focusChoices(), key), first: keys[0] === key, local: ref.host === LOCAL, alone: hiddenKeys(keys, focusChoices()).length > 0 && columnStates(keys, focusChoices())[key] === "max", others: keys.length > 1 });
   const menu = mapElement("div", "ticket-menu");
   menu.setAttribute("role", "menu");
   for (const item of items) {
@@ -17161,6 +17184,7 @@ function railAction(action: ReturnType<typeof railMenu>[number]["action"], ref: 
   const key = refKey(ref);
   if (action === "go") railGo(key);
   else if (action === "minimize") setColumnSize(key, "minimize");
+  else if (action === "only") setColumnSize(key, "only");
   else if (action === "up") {
     const order = moveUp(focusProjects.map(refKey), key);
     if (order) setFocusOrder(order);

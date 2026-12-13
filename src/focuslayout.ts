@@ -3,21 +3,25 @@
 // load this file with Node (tests/focuslayout.test.ts). main.ts keeps the choice of each project in
 // the record `focus-sizes` and draws the states that this file gives.
 
-/** The stored choice of a project: minimized or maximized. A project without a choice is normal. */
-export type ColumnChoice = "min" | "max";
+/**
+ * The stored choice of a project: minimized, maximized, or shown alone (ticket
+ * currently-i-can-minimize-and-maximise: `only` is `max` and the other columns hide fully). A project
+ * without a choice is normal.
+ */
+export type ColumnChoice = "min" | "max" | "only";
 
 /** The state that a column shows. */
 export type ColumnState = "normal" | "min" | "max";
 
 /** A click on a control of a column: its minimize button, its maximize button, or its strip. */
-export type ColumnAction = "minimize" | "maximize" | "restore";
+export type ColumnAction = "minimize" | "maximize" | "restore" | "only";
 
 /** The choices of the projects, by project key. A key without a value is normal. */
 export type ColumnChoices = Readonly<Record<string, ColumnChoice | undefined>>;
 
-/** The choice in a stored value: `min`, `max`, or none for every other value. */
+/** The choice in a stored value: `min`, `max`, `only`, or none for every other value. */
 export function parseChoice(value: unknown): ColumnChoice | undefined {
-  return value === "min" || value === "max" ? value : undefined;
+  return value === "min" || value === "max" || value === "only" ? value : undefined;
 }
 
 /** How Focus mode arranges its projects: side by side, or as full-width rows one above the other. */
@@ -85,7 +89,7 @@ export function liftShares(shares: Readonly<Record<string, number>>): Record<str
 
 /** The states without the rule that one column always shows its contents. */
 function rawStates(keys: readonly string[], choices: ColumnChoices): Record<string, ColumnState> {
-  const maximized = keys.find((key) => choices[key] === "max");
+  const maximized = keys.find((key) => choices[key] === "max" || choices[key] === "only");
   const states: Record<string, ColumnState> = {};
   for (const key of keys) {
     if (maximized !== undefined) states[key] = key === maximized ? "max" : "min";
@@ -107,8 +111,9 @@ export function columnStates(keys: readonly string[], choices: ColumnChoices): R
 
 /**
  * Applies a click on a column. Minimize gives the key the choice `min`. Maximize gives it `max` and
- * takes `max` from every other key; on the maximized key it restores. Restore takes the choice of the
- * key away, and also the `max` of another key, so the strip comes back with the layout. The result
+ * takes `max` and `only` from every other key; on the maximized key it restores. Only does the same
+ * with `only`; on the key that shows alone it restores. Restore takes the choice of the key away, and
+ * also the `max` or `only` of another key, so the strip comes back with the layout. The result
  * names the keys whose choice changed, so main.ts saves each of them.
  */
 export function applyAction(
@@ -119,17 +124,28 @@ export function applyAction(
 ): { choices: Record<string, ColumnChoice | undefined>; changed: string[] } {
   const next: Record<string, ColumnChoice | undefined> = {};
   for (const known of keys) next[known] = parseChoice(choices[known]);
-  if (action === "maximize" && next[key] === "max") action = "restore";
+  const wide = (known: string): boolean => next[known] === "max" || next[known] === "only";
+  if ((action === "maximize" || action === "only") && wide(key) && (action === "only" ? next[key] === "only" : true)) action = "restore";
   if (action === "minimize") next[key] = "min";
-  else if (action === "maximize") {
-    for (const known of keys) if (next[known] === "max") next[known] = undefined;
-    next[key] = "max";
+  else if (action === "maximize" || action === "only") {
+    for (const known of keys) if (wide(known)) next[known] = undefined;
+    next[key] = action === "only" ? "only" : "max";
   } else {
     next[key] = undefined;
-    for (const known of keys) if (next[known] === "max") next[known] = undefined;
+    for (const known of keys) if (wide(known)) next[known] = undefined;
   }
   const changed = keys.filter((known) => parseChoice(choices[known]) !== next[known]);
   return { choices: next, changed };
+}
+
+/**
+ * The keys that hide fully (ticket currently-i-can-minimize-and-maximise): every other key when the
+ * wide column has the choice `only`, else none. They keep the state `min`, so each restore path works.
+ */
+export function hiddenKeys(keys: readonly string[], choices: ColumnChoices): string[] {
+  const alone = keys.find((key) => choices[key] === "max" || choices[key] === "only");
+  if (alone === undefined || choices[alone] !== "only") return [];
+  return keys.filter((key) => key !== alone);
 }
 
 /** A column may be minimized only when another column still shows its contents after the click. */

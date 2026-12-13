@@ -107,11 +107,15 @@ test("Move up swaps with the square above; the first has no Move up", () => {
 });
 
 test("the menu of a Focus square: its five items and when each is enabled", () => {
-  const items = railMenu("focus", { mayMinimize: true, first: false, local: true });
-  assert.deepEqual(items.map((item) => item.label), ["Go to column", "Minimize column", "Move up", "Open folder", "Remove from Focus"]);
+  const items = railMenu("focus", { mayMinimize: true, first: false, local: true, alone: false, others: true });
+  assert.deepEqual(items.map((item) => item.label), ["Go to column", "Minimize column", "Show only this project", "Move up", "Open folder", "Remove from Focus"]);
   assert.ok(items.every((item) => item.enabled));
-  const first = railMenu("focus", { mayMinimize: false, first: true, local: false });
-  assert.deepEqual(first.map((item) => [item.action, item.enabled]), [["go", true], ["minimize", false], ["up", false], ["open", false], ["remove-focus", true]]);
+  const first = railMenu("focus", { mayMinimize: false, first: true, local: false, alone: false, others: true });
+  assert.deepEqual(first.map((item) => [item.action, item.enabled]), [["go", true], ["minimize", false], ["only", true], ["up", false], ["open", false], ["remove-focus", true]]);
+  const alone = railMenu("focus", { mayMinimize: true, first: false, local: true, alone: true, others: true });
+  assert.equal(alone[2].label, "Show all projects");
+  const single = railMenu("focus", { mayMinimize: false, first: true, local: true, alone: false, others: false });
+  assert.equal(single[2].enabled, false);
 });
 
 test("the menu of an Other square: Add to Focus, Open folder, Remove project", () => {
