@@ -12,23 +12,33 @@
 //!   one-block-of-worker-ps1-owns-every-call): each start of `claude` by the script, the read of the
 //!   job file and the start arguments of a run. The test `the_worker_script_calls_claude_only_in_its_block`
 //!   holds it, and checks each flag of the block against `FLAGS`.
+//! - `flags`: the flags of the plan and work option files and the model and effort options of a
+//!   session (`session_flags`), ticket the-option-files-and-the-terminal-start.
+//! - `terminal`: the lines that start Claude Code in a terminal of the backend (`start_line`).
+//! - The window file `src/claude.ts`: the lines that the window types into a terminal and the
+//!   update line of the bar.
 //!
-//! The later parts of the ticket bring the rest here: the flags of the plan and work option files,
-//! the lines that start Claude Code in a terminal, and the reads of the session files, job files and
+//! Each flag of `flags`, `terminal` and `src/claude.ts` stands in `FLAGS`. No code line outside
+//! these places passes a flag of `FLAGS` as a literal; the test `no_flag_literal_outside_the_module`
+//! holds it.
+//!
+//! The later parts of the ticket bring the rest here: the reads of the session files, job files and
 //! transcripts.
 
 pub(crate) mod cli;
+pub(crate) mod flags;
+pub(crate) mod terminal;
 
 /// The commands of Claude Code that Dispatch uses: the word, then where Dispatch uses it and what
 /// it needs from it.
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("agents", "cli::agents, with --json and --all: the list of the background sessions, also the ended ones, as JSON (the Workers list, the work run guard, the cleanup of archived tasks). Claude-Agents of the worker script block, the same. The window also types `claude agents --cwd` for the agent view."),
+    ("agents", "cli::agents, with --json and --all: the list of the background sessions, also the ended ones, as JSON (the Workers list, the work run guard, the cleanup of archived tasks). Claude-Agents of the worker script block, the same. terminal::start_line and agentViewLine of src/claude.ts: the agent view of a terminal, with --cwd."),
     ("stop", "cli::stop: ends one background session (End button of the old sessions). Claude-Stop of the worker script block: the verb stop."),
     ("rm", "cli::remove: takes one ended session out of the list of Claude Code (archived tasks)."),
     ("logs", "cli::logs: the output of one background session; Dispatch reads its tail for a permission prompt."),
     ("auth status", "cli::AUTH_STATUS: JSON with the login state and the email (the bar). Ends with code 1 when nobody is signed in, and still writes the JSON."),
-    ("attach", "The terminal line that opens a running worker, and the refusal texts of the worker script."),
-    ("update", "The line that the window gives the user to update Claude Code."),
+    ("attach", "terminal::start_line: the terminal line that opens a running worker; the window gives the attach id to it (src/claude.ts names no attach line). The refusal texts of the worker script."),
+    ("update", "CLAUDE_UPDATE_COMMAND of src/claude.ts: the line that the window gives the user to update Claude Code."),
     ("/context", "cli::context, in print mode: the context table of a session, as the result text of the JSON reply."),
     ("/usage", "cli::usage_args, in print mode: the weekly usage lines, as the result text of the JSON reply (the bar)."),
 ];
@@ -40,23 +50,23 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--version", "cli::VERSION: the version of Claude Code (the bar); a missing program ends with an error code."),
     ("--json", "cli::agents, Claude-Agents of the worker script block: the list of the sessions as JSON."),
     ("--all", "cli::agents, Claude-Agents of the worker script block: the list also holds the ended sessions."),
-    ("--resume", "cli::context: the session to read. Claude-Args of the worker script block resumes a run with it; a worker may not use it."),
+    ("--resume", "cli::context: the session to read. Claude-Args of the worker script block resumes a run with it; a worker may not use it. The terminal lines: terminal::start_line and triageLine of src/claude.ts continue a chat with it."),
     ("--fork-session", "cli::context: the read of /context does not change the session of the user."),
     ("--no-session-persistence", "cli::context, cli::print, cli::usage_args: no saved chat for the call."),
     ("--strict-mcp-config", "cli::context, cli::print, cli::usage_args: no MCP server starts for the call."),
     ("--output-format", "cli::context, cli::print, cli::usage_args: with json, one JSON reply with the result text and the turn count."),
-    ("--settings", "cli::context, cli::print, cli::usage_args: a settings file that turns the hooks off."),
-    ("--model", "cli::context, cli::print (the Rules popup, the commit message), cli::usage_args (haiku); the option files and the terminal lines."),
-    ("--effort", "cli::print (the Rules popup, the pick of the checks); the option files and the terminal lines."),
-    ("--tools", "cli::print: an empty value, so no tool runs. The option files: the tools of a plan run and a work run."),
+    ("--settings", "cli::context, cli::print, cli::usage_args: a settings file that turns the hooks off. flags::SETTINGS: the option files name the settings file of the workers."),
+    ("--model", "cli::context, cli::print (the Rules popup, the commit message), cli::usage_args (haiku). flags::MODEL and flags::session_flags: the option files, the Rules popup and the terminal lines of terminal::start_line. choiceFlags of src/claude.ts: the terminal lines of the window."),
+    ("--effort", "cli::print (the Rules popup, the pick of the checks). flags::EFFORT and flags::session_flags: the option files and the terminal lines of terminal::start_line. choiceFlags of src/claude.ts: the terminal lines of the window."),
+    ("--tools", "cli::print: an empty value, so no tool runs. flags::TOOLS: the tools of a plan run and a work run in the option files."),
     ("--bg", "Claude-Args of the worker script block: starts a run as a background session and prints its job id. A worker may not use it."),
-    ("--name", "Claude-Args of the worker script block: the name of the run in the list of the sessions; Dispatch finds the run of a ticket by it."),
-    ("--permission-mode", "Option files: the permission mode of a plan run and a work run."),
-    ("--allowedTools", "Option files: the allowed tool rules of a plan run."),
-    ("--disallowedTools", "Option files: the refused tools of a plan run and a work run."),
-    ("--autocompact", "Option files: the context size at which a work run compacts. Run-Claude of the worker script block starts claude without CLAUDE_CODE_AUTO_COMPACT_WINDOW when the flag is there."),
-    ("--append-system-prompt-file", "Terminal lines: the triage role file of a terminal."),
-    ("--cwd", "Terminal lines: the folder of the agent view (claude agents --cwd)."),
+    ("--name", "Claude-Args of the worker script block: the name of the run in the list of the sessions; Dispatch finds the run of a ticket by it. The terminal lines: terminal::start_line and triageLine of src/claude.ts name a new triage chat Triage."),
+    ("--permission-mode", "flags::PERMISSION_MODE, option files: the permission mode of a plan run and a work run."),
+    ("--allowedTools", "flags::ALLOWED_TOOLS, option files: the allowed tool rules of a plan run."),
+    ("--disallowedTools", "flags::DISALLOWED_TOOLS, option files: the refused tools of a plan run and a work run."),
+    ("--autocompact", "flags::AUTOCOMPACT, option files: the context size at which a work run compacts. Run-Claude of the worker script block starts claude without CLAUDE_CODE_AUTO_COMPACT_WINDOW when the flag is there."),
+    ("--append-system-prompt-file", "Terminal lines: terminal::start_line and triageLine of src/claude.ts give the triage role file to a terminal."),
+    ("--cwd", "Terminal lines: terminal::start_line and agentViewLine of src/claude.ts, the folder of the agent view (claude agents --cwd)."),
     ("--continue", "Refused in a worker: a worker starts and resumes no session."),
     ("-r", "Refused in a worker: the short form of --resume."),
     ("-c", "Refused in a worker: the short form of --continue."),
@@ -80,12 +90,24 @@ mod tests {
         words
     }
 
+    /// The window file of the module: the lines that the window types into a terminal.
+    fn window_file() -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("src").join("claude.ts");
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+    }
+
     #[test]
     fn the_list_names_each_flag_of_the_calls() {
         let words = flag_words(include_str!("cli.rs"));
         assert!(words.contains(&"--json".to_string()) && words.contains(&"-p".to_string()), "the search finds no flag: {words:?}");
-        let missing: Vec<&String> = words.iter().filter(|word| !FLAGS.iter().any(|(flag, _)| flag == word)).collect();
-        assert!(missing.is_empty(), "cli.rs uses flags that FLAGS lacks: {missing:?}");
+        let window = window_file();
+        let files = [("cli.rs", include_str!("cli.rs")), ("flags.rs", include_str!("flags.rs")), ("terminal.rs", include_str!("terminal.rs")), ("src/claude.ts", window.as_str())];
+        for (name, text) in files {
+            let words = flag_words(text);
+            assert!(words.contains(&"--model".to_string()) || name == "cli.rs", "the search finds no flag in {name}: {words:?}");
+            let missing: Vec<&String> = words.iter().filter(|word| !FLAGS.iter().any(|(flag, _)| flag == word)).collect();
+            assert!(missing.is_empty(), "{name} uses flags that FLAGS lacks: {missing:?}");
+        }
         for (word, use_) in FLAGS.iter().chain(COMMANDS) {
             assert!(!word.is_empty() && !use_.is_empty(), "an empty entry in the list: {word:?}");
         }
@@ -121,6 +143,116 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "code outside core/claude starts claude:\n{}", found.join("\n"));
+    }
+
+    /// Words of `FLAGS` that git, the shell and yarn also use. A literal that is only one of these
+    /// words is no hit (decision 1 of the plan of ticket the-option-files-and-the-terminal-start):
+    /// the backend passes them to other programs in five files.
+    const SHARED_WORDS: [&str; 5] = ["-p", "-r", "-c", "--all", "--cwd"];
+
+    /// True when `flag` stands at byte `at` of `text` as a whole word: no letter, digit or `-` follows.
+    fn whole_word_at(text: &str, at: usize, flag: &str) -> bool {
+        text[at..].starts_with(flag) && !text[at + flag.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '-')
+    }
+
+    /// The flags of `FLAGS` that a code line passes as a literal. (a) Rust only: the literal is the
+    /// flag alone. (b) A quote, one space, the flag. (c) A literal that starts with `claude ` and holds
+    /// the flag later. A Rust literal opens with a double quote; a window literal also with a single
+    /// quote or a backtick.
+    fn flag_literals(text: &str, rust: bool) -> Vec<String> {
+        let quotes: &[char] = if rust { &['"'] } else { &['"', '\'', '`'] };
+        let mut hits = Vec::new();
+        for (flag, _) in FLAGS {
+            let alone = rust && !SHARED_WORDS.contains(flag) && text.contains(&format!("\"{flag}\""));
+            let in_literal = quotes.iter().any(|quote| {
+                let open = format!("{quote} {flag}");
+                let after_quote = text.match_indices(&open).any(|(at, _)| whole_word_at(text, at + 2, flag));
+                let after_claude = text.match_indices(&format!("{quote}claude ")).any(|(at, _)| {
+                    let body = &text[at + 1..];
+                    let body = body.find(*quote).map_or(body, |end| &body[..end]);
+                    body.match_indices(&format!(" {flag}")).any(|(at, _)| whole_word_at(body, at + 1, flag))
+                });
+                after_quote || after_claude
+            });
+            if alone || in_literal {
+                hits.push(flag.to_string());
+            }
+        }
+        hits
+    }
+
+    /// The code lines of a source file with their numbers from 1. A Rust file loses its comment
+    /// lines, the worker script (its own test checks it) and the tests module at its end; a window
+    /// file loses its comment lines.
+    fn code_lines(text: &str, rust: bool) -> Vec<(usize, &str)> {
+        let mut lines = Vec::new();
+        let mut in_script = false;
+        for (number, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if rust && trimmed.ends_with("mod tests {") {
+                break;
+            }
+            if rust && trimmed.starts_with("pub(crate) const WORKER_SCRIPT") {
+                in_script = true;
+            }
+            if in_script {
+                in_script = trimmed != "\"##;";
+                continue;
+            }
+            let comment = trimmed.starts_with("//") || (!rust && (trimmed.starts_with("/*") || trimmed.starts_with('*')));
+            if !comment {
+                lines.push((number + 1, line));
+            }
+        }
+        lines
+    }
+
+    /// Each `.ts` file below `dir`, also in sub folders.
+    fn window_files(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                window_files(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "ts") {
+                files.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn no_flag_literal_outside_the_module() {
+        // The search finds the fail case: these lines pass a flag; the others do not.
+        let hit = |line: &str, rust: bool| code_lines(line, rust).iter().flat_map(|(_, line)| flag_literals(line, rust)).collect::<Vec<String>>();
+        assert_eq!(hit(r#"cmd.args(["--model", m]);"#, true), ["--model"]);
+        assert_eq!(hit(r#"let name = " --name Triage";"#, true), ["--name"]);
+        assert_eq!(hit(r#"format!("claude --resume {id}")"#, true), ["--resume"]);
+        assert_eq!(hit("const line = `claude agents --cwd ${folder}`;", false), ["--cwd"]);
+        assert!(hit(r#"git(root, &["log", "--all", "-p"]);"#, true).is_empty());
+        assert!(hit(r#"// cmd.args(["--model", m]);"#, true).is_empty());
+        assert!(hit(r#"  * `claude --resume ${id}` continues the chat."#, false).is_empty());
+        assert!(hit(r#""Bash(claude agents --json --all)".to_string(),"#, true).is_empty());
+        assert!(hit(r#"root.style.setProperty("--bg", color);"#, false).is_empty());
+        // The source files outside the module.
+        let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("src");
+        let (own, own_window) = (backend.join("core").join("claude"), window.join("claude.ts"));
+        let mut files = Vec::new();
+        rust_files(&backend, &mut files);
+        let rust_count = files.len();
+        window_files(&window, &mut files);
+        assert!(rust_count > 10 && files.len() > rust_count + 10, "the search finds no source files below {} and {}", backend.display(), window.display());
+        let mut found = Vec::new();
+        for (index, file) in files.iter().enumerate().filter(|(_, file)| !file.starts_with(&own) && **file != own_window) {
+            let rust = index < rust_count;
+            let text = std::fs::read_to_string(file).unwrap();
+            for (number, line) in code_lines(&text, rust) {
+                let flags = flag_literals(line, rust);
+                if !flags.is_empty() {
+                    found.push(format!("{}:{number}: {}: {}", file.display(), flags.join(" "), line.trim()));
+                }
+            }
+        }
+        assert!(found.is_empty(), "code outside core/claude and src/claude.ts passes a flag of FLAGS as a literal:\n{}", found.join("\n"));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::core::claude::cli;
+use crate::core::claude::{cli, flags};
 #[cfg(windows)]
 use crate::core::info::NoWindow;
 use crate::core::pipeline::Project;
@@ -74,7 +74,7 @@ impl Options {
         if !(LIMIT_MIN..=LIMIT_MAX).contains(&limit) {
             return Err(format!("The time limit of the check must be between {} and {} minutes.", LIMIT_MIN / 60, LIMIT_MAX / 60));
         }
-        let args = crate::core::pty::session_flags(Some(model), Some(effort))?.split_whitespace().map(str::to_string).collect();
+        let args = flags::session_flags(Some(model), Some(effort))?.split_whitespace().map(str::to_string).collect();
         Ok(Options { limit: Duration::from_secs(limit), model: model.to_string(), args })
     }
 }
@@ -307,7 +307,7 @@ pub(crate) fn ask(root: &std::path::Path, prompt: &str, model: &str, effort: &st
 /// Asks Claude (haiku, default effort, 45 s) in `root` for a commit message from `prompt`. Built
 /// here without `Options::new`, which refuses a limit under one minute.
 pub(crate) fn commit_message(root: &std::path::Path, prompt: &str) -> Result<String, String> {
-    let options = Options { limit: Duration::from_secs(COMMIT_MESSAGE_LIMIT), model: "haiku".to_string(), args: vec!["--model".to_string(), "haiku".to_string()] };
+    let options = Options { limit: Duration::from_secs(COMMIT_MESSAGE_LIMIT), model: "haiku".to_string(), args: vec![flags::MODEL.to_string(), "haiku".to_string()] };
     ask_with(root, prompt, &options, "commit-message")
 }
 

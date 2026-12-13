@@ -18,7 +18,7 @@ use crate::core::gitfiles;
 use crate::core::shared;
 use crate::core::info::{file_entry, git, FileEntry, NoWindow};
 use crate::core::testfind::find_tests;
-use crate::core::{err, pty::session_flags};
+use crate::core::{claude::flags::{self, session_flags}, err};
 
 /// The start of the heading of the section that the setup adds to `CLAUDE.md`.
 const SECTION_HEADING: &str = "## Background workers";
@@ -6203,13 +6203,13 @@ fn plan_fixed_lines(project: &Project) -> Result<Vec<String>, String> {
         (format!("WebFetch,{plans}"), format!("{briefs},{}", script_rules("*")))
     };
     let mut lines = vec![
-        "--permission-mode".to_string(),
+        flags::PERMISSION_MODE.to_string(),
         "dontAsk".to_string(),
-        "--tools".to_string(),
+        flags::TOOLS.to_string(),
         "Read,Grep,Glob,Bash,WebFetch,Write".to_string(),
-        "--allowedTools".to_string(),
+        flags::ALLOWED_TOOLS.to_string(),
         allowed,
-        "--disallowedTools".to_string(),
+        flags::DISALLOWED_TOOLS.to_string(),
         denied,
     ];
     lines.extend(settings_lines());
@@ -6258,7 +6258,7 @@ fn worker_settings_current(project: &Project) -> bool {
 
 /// The two lines that name the settings file of the workers.
 fn settings_lines() -> [String; 2] {
-    ["--settings".to_string(), worker_settings_text()]
+    [flags::SETTINGS.to_string(), worker_settings_text()]
 }
 
 /// Reads the agent limit from the settings file of the workers.
@@ -6321,7 +6321,7 @@ const WORK_CONTEXT_MAX: u32 = 1_000_000;
 fn work_fixed_lines(agents: &str, context_limit: u32) -> Vec<String> {
     let tools = if agents == "0" { WORK_TOOLS.to_string() } else { format!("{WORK_TOOLS},{AGENT_TOOL}") };
     let limit = context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX).to_string();
-    ["--permission-mode", WORK_PERMISSION_MODE, "--tools", &tools, "--disallowedTools", "AskUserQuestion,SendMessage", "--autocompact", &limit].map(str::to_string).to_vec()
+    [flags::PERMISSION_MODE, WORK_PERMISSION_MODE, flags::TOOLS, &tools, flags::DISALLOWED_TOOLS, "AskUserQuestion,SendMessage", flags::AUTOCOMPACT, &limit].map(str::to_string).to_vec()
 }
 
 /// The settings file of the workers as `work-flags.txt` names it: relative to the project, so the
@@ -6340,10 +6340,10 @@ fn work_flags_current(project: &Project) -> bool {
     let settings = worker_settings_text();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     // The same reading as `read_worker_flags`: the limit counts only when the file names the settings.
-    let agents = if lines.contains(&"--settings") { read_agent_limit(&project.worker_settings()) } else { String::new() };
+    let agents = if lines.contains(&flags::SETTINGS) { read_agent_limit(&project.worker_settings()) } else { String::new() };
     let fixed = work_fixed_lines(&agents, project.options().work_context_limit).join("\n");
     // The settings file is always named (it keeps the claude.ai connectors out) and holds the setting.
-    let settings_here = lines.iter().position(|line| *line == "--settings").is_some_and(|at| lines.get(at + 1) == Some(&settings.as_str()));
+    let settings_here = lines.iter().position(|line| *line == flags::SETTINGS).is_some_and(|at| lines.get(at + 1) == Some(&settings.as_str()));
     text.contains(&fixed) && settings_here && worker_settings_current(project)
 }
 
@@ -6405,13 +6405,13 @@ fn read_choice(path: &Path) -> Choice {
         let at = lines.iter().position(|line| *line == option);
         at.and_then(|at| lines.get(at + 1)).map(|value| value.to_string()).unwrap_or_default()
     };
-    Choice { model: value("--model"), effort: value("--effort") }
+    Choice { model: value(flags::MODEL), effort: value(flags::EFFORT) }
 }
 
 fn read_worker_flags(project: &Project) -> WorkerFlags {
     let work_text = fs::read_to_string(project.work_flags()).unwrap_or_default();
     // The limit applies only when the work options name the settings file.
-    let has_settings = work_text.lines().any(|line| line.trim() == "--settings");
+    let has_settings = work_text.lines().any(|line| line.trim() == flags::SETTINGS);
     let agents = if has_settings { read_agent_limit(&project.worker_settings()) } else { String::new() };
     let ready = fs::read_to_string(project.instructions()).is_ok_and(|text| text.contains(SCRIPT_NAME));
     WorkerFlags { plan: read_choice(&project.plan_flags()), work: read_choice(&project.work_flags()), agents, ready }

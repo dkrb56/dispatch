@@ -1,5 +1,6 @@
-// The texts of the bar at the bottom of the window, the weekly usage among them. No imports, so a test can load this file
-// without a browser (tests/status.test.ts). `src/statusbar.ts` writes them into the page.
+// The texts of the bar at the bottom of the window, the weekly usage among them. One import, which has no imports either, so
+// a test can load this file without a browser (tests/status.test.ts). `src/statusbar.ts` writes them into the page.
+import { CLAUDE_UPDATE_COMMAND } from "./claude.ts";
 
 /** The reply of the `status_info` command. */
 export interface StatusInfo {
@@ -24,7 +25,7 @@ export const ACCOUNT_LABEL = "Claude account: ";
 const CLAUDE_TITLE = "The version of Claude Code that is installed (claude --version)";
 /** The oldest Claude Code that the worker options need: the built-in compaction limit holds from 2.1.334; `--autocompact` needs 2.1.221 (ticket context-limit-for-work-runs). */
 export const CLAUDE_MIN_VERSION = "2.1.334";
-export const CLAUDE_UPDATE_COMMAND = "claude update";
+export { CLAUDE_UPDATE_COMMAND };
 const DISPATCH_TITLE = "The version of Dispatch that runs";
 
 /** True when `version` is older than `minimum` (first three dot numbers; a suffix after `-` is ignored). A version that cannot be read gives false. */

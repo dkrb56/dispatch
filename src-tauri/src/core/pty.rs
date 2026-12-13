@@ -17,6 +17,7 @@ use base64::Engine;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde_json::{json, Value};
 
+use crate::core::claude::terminal;
 use crate::core::{err, info, Core, EventSink, PTY_EXIT, PTY_OUTPUT};
 
 /// The cmd prompt reports the current folder with OSC 9;9 before the usual `path>` text.
@@ -212,28 +213,6 @@ fn pump_output(mut reader: Box<dyn Read + Send>, sink: Arc<dyn EventSink>, id: S
     }
 }
 
-/// The effort levels that Claude Code accepts.
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-
-/// The `--model` and `--effort` options of Claude Code for a model and an effort.
-/// An empty value or no value gives no option: Claude Code then uses the settings of the user.
-pub(crate) fn session_flags(model: Option<&str>, effort: Option<&str>) -> Result<String, String> {
-    let mut flags = String::new();
-    if let Some(model) = model.filter(|model| !model.is_empty()) {
-        if !model.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c)) {
-            return Err(format!("invalid model: {model}"));
-        }
-        flags.push_str(&format!(" --model {model}"));
-    }
-    if let Some(effort) = effort.filter(|effort| !effort.is_empty()) {
-        if !EFFORTS.contains(&effort) {
-            return Err(format!("invalid effort: {effort}"));
-        }
-        flags.push_str(&format!(" --effort {effort}"));
-    }
-    Ok(flags)
-}
-
 pub fn pty_spawn(
     core: &Core,
     id: String,
@@ -249,43 +228,8 @@ pub fn pty_spawn(
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), String> {
-    // `resume` is the id of a Claude Code chat. The shell then starts Claude Code with that chat.
-    // `attach` is the id of a background session. The shell then opens that session.
-    // `run` is one of two fixed commands: a new session, or the agent view.
-    let start = match (resume, attach) {
-        (None, None) => match run.as_deref() {
-            None => String::new(),
-            Some(command @ ("claude" | "claude agents")) => command.to_string(),
-            Some(other) => return Err(format!("unknown start command: {other}")),
-        },
-        (Some(id), _) | (None, Some(id))
-            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
-        {
-            return Err(format!("invalid chat id: {id}"));
-        }
-        (Some(id), _) => format!("claude --resume {id}"),
-        (None, Some(id)) => format!("claude attach {id}"),
-    };
-    // The other parameters are for a new session and for a chat that continues.
-    let mut start = start;
-    if start == "claude" || start.starts_with("claude --resume ") {
-        // `named` gives a new session the name that the chat list shows for triage.
-        let name = if start == "claude" && named == Some(true) { " --name Triage" } else { "" };
-        start.push_str(&session_flags(model.as_deref(), effort.as_deref())?);
-        start.push_str(name);
-        // `triage` gives the session the triage role from a file of the project.
-        if triage == Some(true) {
-            start.push_str(" --append-system-prompt-file .claude/triage.md");
-        }
-    }
-    // The agent view lists the background sessions of all projects. With the folder of the
-    // terminal, it lists only the sessions that started in that folder or below it.
-    if start == "claude agents" {
-        if let Some(dir) = cwd.as_deref().filter(|dir| std::path::Path::new(dir).is_dir()) {
-            let quoted = if shell == "cmd" { format!("\"{dir}\"") } else { format!("'{}'", dir.replace('\'', "''")) };
-            start.push_str(&format!(" --cwd {quoted}"));
-        }
-    }
+    // The start line of the terminal: a plain shell, a chat of Claude Code or the agent view.
+    let start = terminal::start_line(&shell, cwd.as_deref(), resume, attach, run, triage, named, model, effort)?;
     // Outside Windows both shell names of the frontend start the login shell of the user.
     #[cfg(not(windows))]
     let mut cmd = match shell.as_str() {

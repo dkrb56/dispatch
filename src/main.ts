@@ -146,6 +146,7 @@ import { registerOsc52 } from "./osc52";
 import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurecord";
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
 import { getVersion } from "@tauri-apps/api/app";
+import { agentViewLine, choiceFlags, triageLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
@@ -1380,11 +1381,6 @@ function limitText(limit: number): string {
   return limit === 0 ? "no new chat" : `new chat at ${limit / 1000}k`;
 }
 
-/** The options of Claude Code for a choice. */
-function choiceFlags(choice: Choice): string {
-  return (choice.model ? ` --model ${choice.model}` : "") + (choice.effort ? ` --effort ${choice.effort}` : "");
-}
-
 type TriageView = "chat" | "terminal";
 
 /** Shows the chat view or the terminal of a triage pane. */
@@ -1764,11 +1760,7 @@ async function restoredStarts(layout: SavedNode): Promise<{ layout: SavedNode | 
  * starts a new chat when there is none, or when that chat runs in a different pane.
  */
 function triageCommand(info: ProjectRoot, flags: string, chat: Chat | undefined): string {
-  // Claude Code reads the triage role from this file when the session starts.
-  const role = info.triagePrompt ? " --append-system-prompt-file .claude/triage.md" : "";
-  // A setting of the project gives a new triage chat a fixed name.
-  const name = info.triageName ? " --name Triage" : "";
-  return (chat && !chat.pane ? `claude --resume ${chat.id}${flags}` : `claude${flags}${name}`) + role;
+  return triageLine(chat && !chat.pane ? chat.id : null, flags, Boolean(info.triageName), Boolean(info.triagePrompt));
 }
 
 /** Opens triage and the agent view of the project of a folder of a host, side by side. */
@@ -1804,8 +1796,7 @@ async function openWorkspace(host: HostId, cwd: string | null | undefined): Prom
       if (pane.role === "triage" && action.kind === "note") continue;
       const triage = triageCommand(info, flags, chat);
       // The agent view shows only the background sessions of the project.
-      const folder = pane.shell === "cmd" ? `"${project}"` : `'${project.replace(/'/g, "''")}'`;
-      const command = pane.role === "agents" ? `claude agents --cwd ${folder}` : triage;
+      const command = pane.role === "agents" ? agentViewLine(project, pane.shell) : triage;
       await call(pane.host, "pty_write", { id: pane.id, data: `${command}\r` });
       if (pane.role === "triage") {
         pane.startedWith = flags;
