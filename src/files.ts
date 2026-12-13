@@ -4,7 +4,7 @@ import { call, type HostId, LOCAL } from "./backend";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { linkBase, linkPath, reportFiles } from "./filelinks";
+import { linkBase, linkPath, reportFiles, viewKind } from "./filelinks";
 
 /** A file as the backend gives it (`file_stat`, `pane_info`, `night_morning`). */
 export interface FileInfo {
@@ -299,7 +299,7 @@ export async function openViewer(entry: FileEntry, list: FileEntry[] = []): Prom
   let content: HTMLElement;
   try {
     const bytes = await readFile(entry.host, entry.path);
-    content = await renderContent(entry.kind, entry.path, bytes);
+    content = await renderContent(viewKind(entry.kind, entry.path), entry.path, bytes);
   } catch (error) {
     content = document.createElement("p");
     content.textContent = `Could not show the file: ${error}`;

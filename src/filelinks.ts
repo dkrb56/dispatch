@@ -73,6 +73,14 @@ export function linkPath(code: string): string | null {
 }
 
 /**
+ * The view of a file in the viewer (ticket i-need-a-html-to-be-rendered-instead-of): an `.html` or
+ * `.htm` file of kind other or text shows as a page; every other kind stays.
+ */
+export function viewKind(kind: string, path: string): string {
+  return (kind === "other" || kind === "text") && /\.html?$/i.test(path) ? "html" : kind;
+}
+
+/**
  * The folder that a relative path in a file counts from: the project for a file in its `.dispatch`
  * folder (a report, a plan, a brief), else the folder of the file.
  */

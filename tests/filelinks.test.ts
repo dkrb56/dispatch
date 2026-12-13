@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { findingOpen, linkBase, linkPath, reportFiles } from "../src/filelinks.ts";
+import { findingOpen, linkBase, linkPath, reportFiles, viewKind } from "../src/filelinks.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -91,4 +91,14 @@ test("the pages use the module: viewer dialog, editor button, finding link, capa
   assert.match(html, /a file name in code in the text of a report or a plan is a link/);
   assert.match(read("../src/rulecheck.ts"), /findingOpen\(finding\)/);
   assert.match(read("../src-tauri/capabilities/default.json"), /opener:allow-open-path/);
+});
+
+test("the view of a file: an html or htm file shows as a page, other kinds stay", () => {
+  assert.equal(viewKind("other", "D:\\x\\report.html"), "html");
+  assert.equal(viewKind("other", "a.HTM"), "html");
+  assert.equal(viewKind("text", "page.html"), "html");
+  assert.equal(viewKind("markdown", "notes.md"), "markdown");
+  assert.equal(viewKind("image", "a.svg"), "image");
+  assert.equal(viewKind("other", "data.json"), "other");
+  assert.equal(viewKind("other", "report.html.bak"), "other");
 });
