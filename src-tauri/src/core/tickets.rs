@@ -78,24 +78,43 @@ pub struct TicketFields {
     pub(crate) context: String,
     pub(crate) see: String,
     pub(crate) expect: String,
+    /// The line Cost removed of a pipeline ticket (ticket pipeline-tickets-a-mark-a-cap-and-the): the
+    /// measured tokens, hours or failed gates that the work removes. Kept only with the mark.
+    pub(crate) cost: String,
+    /// The mark pipeline: work on the tools, rules and tests of the project, not on its product.
+    pub(crate) pipeline: bool,
 }
 
 impl TicketFields {
-    /// The fields with their keys of the file, in the order of the form.
-    fn entries(&self) -> [(&'static str, &String); 6] {
-        [("why", &self.why), ("done", &self.done), ("keep", &self.keep), ("context", &self.context), ("see", &self.see), ("expect", &self.expect)]
+    /// The text fields with their keys of the file, in the order of the form.
+    fn entries(&self) -> [(&'static str, &String); 7] {
+        [("why", &self.why), ("done", &self.done), ("keep", &self.keep), ("context", &self.context), ("see", &self.see), ("expect", &self.expect), ("cost", &self.cost)]
     }
 
-    /// The fields of a `fields` object of the file: unknown keys skipped, values trimmed.
+    /// The fields of a `fields` object of the file: unknown keys skipped, values trimmed; no mark: false.
     fn of(value: Option<&Value>) -> TicketFields {
         let Some(Value::Object(object)) = value else { return TicketFields::default() };
         let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
-        TicketFields { why: text("why"), done: text("done"), keep: text("keep"), context: text("context"), see: text("see"), expect: text("expect") }
+        TicketFields {
+            why: text("why"),
+            done: text("done"),
+            keep: text("keep"),
+            context: text("context"),
+            see: text("see"),
+            expect: text("expect"),
+            cost: text("cost"),
+            pipeline: object.get("pipeline").and_then(Value::as_bool).unwrap_or(false),
+        }
     }
 
-    /// The object of the filled fields for the file; no key for an empty field.
+    /// The object of the filled fields for the file; no key for an empty field, `pipeline` only when on.
     fn filled(&self) -> Map<String, Value> {
-        self.entries().into_iter().filter(|(_, text)| !text.trim().is_empty()).map(|(key, text)| (key.to_string(), json!(text.trim()))).collect()
+        let mut filled: Map<String, Value> =
+            self.entries().into_iter().filter(|(_, text)| !text.trim().is_empty()).map(|(key, text)| (key.to_string(), json!(text.trim()))).collect();
+        if self.pipeline {
+            filled.insert("pipeline".into(), json!(true));
+        }
+        filled
     }
 }
 
@@ -1387,6 +1406,8 @@ pub fn ticket_add_in(
             context: keep(&fields.context, true),
             see: keep(&fields.see, fix),
             expect: keep(&fields.expect, fix),
+            cost: keep(&fields.cost, fields.pipeline),
+            pipeline: fields.pipeline,
         };
     }
     append(&project, &[open_event(&ticket)])?;
@@ -1804,7 +1825,8 @@ pub fn plan_confirm(cwd: String, arrows: Vec<PlanAfter>, queue: Vec<String>, add
     Ok(read(&project))
 }
 
-/// The fields of a part: trimmed, and What I see and What I expect only on a fix (as `ticket_add`).
+/// The fields of a part: trimmed, What I see and What I expect only on a fix (as `ticket_add`), and
+/// Cost removed only with the mark pipeline.
 fn part_fields(fields: &TicketFields, kind: &str) -> TicketFields {
     let fix = kind == "fix";
     let keep = |text: &str, on: bool| if on { text.trim().to_string() } else { String::new() };
@@ -1815,6 +1837,8 @@ fn part_fields(fields: &TicketFields, kind: &str) -> TicketFields {
         context: keep(&fields.context, true),
         see: keep(&fields.see, fix),
         expect: keep(&fields.expect, fix),
+        cost: keep(&fields.cost, fields.pipeline),
+        pipeline: fields.pipeline,
     }
 }
 
@@ -2151,6 +2175,7 @@ mod tests {
             context: "Since the update.".into(),
             see: "3 o'clock.".into(),
             expect: "4 o'clock.".into(),
+            ..Default::default()
         };
         assert_eq!(fix.fields, fields);
         assert!(fix.parent.is_empty() && fix.part == 0 && !fix.renamed);
@@ -2159,6 +2184,40 @@ mod tests {
         assert_eq!(map.fields, TicketFields::default(), "What I see only on a fix");
         assert!(!dir.exists(), "the file, its claim and the folder go");
         assert_eq!(list(&project).len(), 3, "a second read takes nothing");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pipeline_mark_of_a_new_tickets_file_goes_into_the_ticket_and_its_open_line() {
+        let (project, base) = scratch("pipeline-mark-file");
+        let text = "1. Faster gates\n- Type: refactor\n- Goal: The gates run once.\n- Mark: pipeline\n- Cost removed: 2 h of gate runs a week\n\n2. A dark map\n- Goal: A dark map.\n\n3. A cost alone\n- Goal: No mark here.\n- Cost removed: 5 failed gates\n";
+        write_file(&project.new_tickets_dir().join("a.md"), text).unwrap();
+        let tickets = list(&project);
+        assert_eq!(tickets.len(), 3);
+        assert_eq!(tickets[0].fields, TicketFields { cost: "2 h of gate runs a week".into(), pipeline: true, ..Default::default() });
+        assert_eq!(tickets[1].fields, TicketFields::default(), "no lines: no mark and no cost");
+        assert_eq!(tickets[2].fields, TicketFields::default(), "a cost without the mark is not kept");
+        let file = fs::read_to_string(project.tickets_file()).unwrap();
+        let first = file.lines().next().unwrap();
+        assert!(first.contains("\"pipeline\":true") && first.contains("\"cost\":\"2 h of gate runs a week\""), "{first}");
+        assert!(first.contains("\"fields\":{"), "{first}");
+        assert!(!file.lines().nth(1).unwrap().contains("\"fields\""), "{file}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn pipeline_mark_is_kept_by_add_and_removed_by_edit() {
+        let (project, base) = scratch("pipeline-mark-edit");
+        let fields = TicketFields { cost: " 3 failed gates a day ".into(), pipeline: true, ..Default::default() };
+        let added = ticket_add(cwd(&project), "Make the gates stable".into(), None, None, Some(fields)).unwrap();
+        assert_eq!(added.fields, TicketFields { cost: "3 failed gates a day".into(), pipeline: true, ..Default::default() });
+        assert_eq!(find(&read(&project), &added.id).unwrap().fields, added.fields, "the file keeps both");
+        // The mark off removes the mark and the cost.
+        let off = TicketFields { cost: "3 failed gates a day".into(), ..Default::default() };
+        let edited = ticket_edit(cwd(&project), added.id.clone(), None, None, None, None, Some(off)).unwrap();
+        assert_eq!(edited.fields, TicketFields::default());
+        let last = fs::read_to_string(project.tickets_file()).unwrap().lines().last().unwrap().to_string();
+        assert!(last.contains("\"fields\":{}") && !last.contains("pipeline"), "{last}");
         let _ = fs::remove_dir_all(base);
     }
 
@@ -2880,6 +2939,7 @@ mod tests {
             context: "   ".into(),
             see: "A white screen".into(),
             expect: "The list".into(),
+            ..Default::default()
         };
         // Only the Goal: Medium, the guessed type, no fields, and the open line has no `fields` key.
         let plain = ticket_add(cwd(&project), "Make the board faster".into(), None, None, None).unwrap();

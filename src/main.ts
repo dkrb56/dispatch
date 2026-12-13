@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -10237,7 +10237,7 @@ interface TicketDraft {
 }
 
 function emptyTicketDraft(): TicketDraft {
-  return { text: "", kind: "", level: "medium", more: false, fields: { why: "", done: "", keep: "", context: "", see: "", expect: "" } };
+  return { text: "", kind: "", level: "medium", more: false, fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "", pipeline: false } };
 }
 
 /**
@@ -10780,20 +10780,34 @@ function addTicketForm(draft: TicketDraft, edit: TicketEdit | null = null): HTML
     kind.append(option);
   }
   kind.value = draft.kind;
+  // The mark pipeline (ticket pipeline-tickets-a-mark-a-cap-and-the): the box Cost removed shows only while it is ticked.
+  const pipeline = mapElement("input");
+  pipeline.type = "checkbox";
+  pipeline.checked = draft.fields.pipeline === true;
+  pipeline.title = "Work on the tools, rules and tests of the project, not on its product. Cost removed names the measured tokens, hours or failed gates that it removes.";
   const row = mapElement("div", "ticket-add-row");
-  row.append(labelled("Plan level", level, "ticket-add-level"), labelled("Type", kind, "ticket-add-type"));
+  row.append(labelled("Plan level", level, "ticket-add-level"), labelled("Type", kind, "ticket-add-type"), labelled("Pipeline ticket", pipeline, "ticket-add-pipeline"));
   const fixFields: HTMLElement[] = [];
+  const pipelineFields: HTMLElement[] = [];
   const extra = FIELDS.map((field) => {
     const area = mapElement("textarea");
     area.rows = 3;
-    area.value = draft.fields[field.key];
+    area.value = draft.fields[field.key] ?? "";
     area.addEventListener("input", () => (draft.fields[field.key] = area.value));
     const one = labelled(`${field.label} (optional)`, area, `ticket-add-${field.key}`);
     if (field.fix) {
       one.hidden = draft.kind !== "fix";
       fixFields.push(one);
     }
+    if (field.pipeline) {
+      one.hidden = draft.fields.pipeline !== true;
+      pipelineFields.push(one);
+    }
     return one;
+  });
+  pipeline.addEventListener("change", () => {
+    draft.fields.pipeline = pipeline.checked;
+    for (const one of pipelineFields) one.hidden = !pipeline.checked;
   });
   kind.addEventListener("change", () => {
     draft.kind = kind.value;
@@ -10838,9 +10852,11 @@ async function saveAddTicket(): Promise<void> {
     return;
   }
   const fix = draft.kind === "fix";
-  const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "" };
-  for (const field of FIELDS) if (!field.fix || fix) fields[field.key] = draft.fields[field.key].trim();
-  const filled = Object.values(fields).some((value) => value !== "");
+  const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "", pipeline: draft.fields.pipeline === true };
+  for (const field of FIELDS) if (!field.fix || fix) fields[field.key] = (draft.fields[field.key] ?? "").trim();
+  // The cost line goes only with the mark pipeline; the mark alone counts as filled.
+  if (!fields.pipeline) fields.cost = "";
+  const filled = fields.pipeline || FIELDS.some((field) => fields[field.key] !== "");
   setAddTicketBusy(true);
   if (edit) {
     // The edit keeps the column and the place of the ticket; a failed save keeps the window and shows the error.
@@ -12975,9 +12991,10 @@ function newTicketForm(project: string, part: PartForm): HTMLElement {
     const text = draft.text.trim();
     if (text === "") return close();
     const fix = draft.kind === "fix";
-    const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "" };
-    for (const field of FIELDS) if (!field.fix || fix) fields[field.key] = draft.fields[field.key].trim();
-    const filled = Object.values(fields).some((value) => value !== "");
+    const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "", pipeline: draft.fields.pipeline === true };
+    for (const field of FIELDS) if (!field.fix || fix) fields[field.key] = (draft.fields[field.key] ?? "").trim();
+    if (!fields.pipeline) fields.cost = "";
+    const filled = fields.pipeline || FIELDS.some((field) => fields[field.key] !== "");
     // The edit of a waiting part, or a new part at the end of its chain (ticket subtickets).
     partForm = null;
     (document.activeElement as HTMLElement | null)?.blur();
@@ -13016,11 +13033,20 @@ function newTicketForm(project: string, part: PartForm): HTMLElement {
     draft.kind = FORM_TYPES[(FORM_TYPES.indexOf(draft.kind) + 1) % FORM_TYPES.length];
     renderTickets();
   });
+  // The mark pipeline (ticket pipeline-tickets-a-mark-a-cap-and-the): Cost removed shows under More only while it is on.
+  const pipeline = ticketButton(
+    `Pipeline: ${draft.fields.pipeline === true ? "on" : "off"}`,
+    "A pipeline ticket works on the tools, rules and tests of the project, not on its product. On shows Cost removed under More. Click to switch.",
+    () => {
+      draft.fields.pipeline = draft.fields.pipeline !== true;
+      renderTickets();
+    },
+  );
   const more = ticketButton(draft.more ? "Less ▴" : "More ▾", draft.more ? "Close the optional fields" : "Open the optional fields: Why, Done when, Do not change, Context", () => {
     draft.more = !draft.more;
     renderTickets();
   });
-  options.append(level, kind, more);
+  options.append(level, kind, pipeline, more);
   const title = mapElement("input", "ticket-part-title");
   title.value = part.title;
   title.placeholder = part.mode === "edit" ? "Title" : "Title (empty: from the goal)";
@@ -13033,10 +13059,11 @@ function newTicketForm(project: string, part: PartForm): HTMLElement {
   if (draft.more) {
     for (const field of FIELDS) {
       if (field.fix && draft.kind !== "fix") continue;
+      if (field.pipeline && draft.fields.pipeline !== true) continue;
       const label = mapElement("label", "ticket-field");
       const area = mapElement("textarea");
       area.rows = 2;
-      area.value = draft.fields[field.key];
+      area.value = draft.fields[field.key] ?? "";
       area.addEventListener("input", () => (draft.fields[field.key] = area.value));
       area.addEventListener("keydown", keys(false));
       label.append(mapElement("span", "", field.label), area);
@@ -13204,7 +13231,15 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
     // The board builds new cards at each poll: the clock keeps the flash in the same phase.
     card.style.setProperty("--flash-shift", `${-(Date.now() % 1600)}ms`);
   }
-  meta.append(tag, levelTag, mapElement("span", "ticket-date", chatTime(ticket.created)));
+  meta.append(tag, levelTag);
+  // The Pipeline tag (ticket pipeline-tickets-a-mark-a-cap-and-the): in the colour of a wait when the cost line measures nothing.
+  const pipelineTag = pipelineMark(ticket);
+  if (pipelineTag) {
+    const mark = mapElement("span", `ticket-pipeline${pipelineTag.missing ? " missing" : ""}`, pipelineTag.label);
+    mark.title = pipelineTag.title;
+    meta.append(mark);
+  }
+  meta.append(mapElement("span", "ticket-date", chatTime(ticket.created)));
   const folderTag = folderLabel(ticketTask);
   if (folderTag) meta.append(folderTag);
   // An In progress ticket with a task shows the task card instead of the state line (ticket tasks-column-on-the-left-is-redundant).

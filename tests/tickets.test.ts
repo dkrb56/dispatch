@@ -30,6 +30,7 @@ import {
   endFailed,
   endWord,
   FIELDS,
+  pipelineMark,
   fitBoardSize,
   fitWindowPlace,
   goalHint,
@@ -903,9 +904,43 @@ test("an old ticket has the level Medium; each level has its label, its next lev
   assert.equal(goalHint("medium", [{ level: "medium", model: "fable", effort: "high" }]), "Say the result, do not list steps.");
   assert.deepEqual(
     FIELDS.map((field) => field.label),
-    ["Why", "Done when", "Do not change", "Context", "What I see", "What I expect"],
+    ["Why", "Done when", "Do not change", "Context", "What I see", "What I expect", "Cost removed"],
   );
   assert.deepEqual(FIELDS.filter((field) => field.fix).map((field) => field.key), ["see", "expect"]);
+  assert.deepEqual(FIELDS.filter((field) => field.pipeline).map((field) => field.key), ["cost"]);
+});
+
+test("a pipeline ticket has the Pipeline tag, flagged without a measured cost, and the Mark block for triage", () => {
+  const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "" };
+  assert.equal(pipelineMark({}), null, "no fields: no mark");
+  assert.equal(pipelineMark({ fields }), null, "no mark");
+  assert.equal(pipelineMark({ fields: { ...fields, cost: "2 h a week", pipeline: false } }), null, "the mark off");
+  const measured = pipelineMark({ fields: { ...fields, cost: "2 h of gate runs a week", pipeline: true } });
+  assert.equal(measured?.label, "Pipeline");
+  assert.equal(measured?.missing, false);
+  assert.match(measured?.title ?? "", /Cost removed: 2 h of gate runs a week/);
+  const empty = pipelineMark({ fields: { ...fields, cost: "  ", pipeline: true } });
+  assert.equal(empty?.missing, true, "an empty cost line");
+  assert.match(empty?.title ?? "", /Cost removed is missing/);
+  assert.equal(pipelineMark({ fields: { ...fields, cost: "faster gates", pipeline: true } })?.missing, true, "a cost line without a number");
+  // An older host sends no cost: flagged, no error.
+  assert.equal(pipelineMark({ fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", pipeline: true } as never })?.missing, true);
+  // The message to triage names the mark before the fields, and the cost after the other fields.
+  const goal = { id: "x", title: "X", summary: "make the gates fast" };
+  assert.equal(
+    ticketMessage({ ...goal, fields: { ...fields, why: "They stall.", cost: "40000 tokens a day", pipeline: true } }),
+    "Ticket x: X\n\nmake the gates fast\n\nMark: pipeline\n\nWhy: They stall.\n\nCost removed: 40000 tokens a day",
+  );
+  assert.equal(ticketMessage({ ...goal, fields: { ...fields, pipeline: false } }), ticketMessage(goal), "no mark: the message of before");
+});
+
+test("the forms set the mark and the card shows the Pipeline tag", () => {
+  assert.match(MAIN, /labelled\("Pipeline ticket", pipeline, "ticket-add-pipeline"\)/);
+  assert.match(MAIN, /`Pipeline: \$\{draft\.fields\.pipeline === true \? "on" : "off"\}`/);
+  assert.match(MAIN, /ticket-pipeline\$\{pipelineTag\.missing \? " missing" : ""\}/);
+  assert.equal((MAIN.match(/if \(!fields\.pipeline\) fields\.cost = "";/g) ?? []).length, 2, "both saves drop the cost without the mark");
+  assert.match(CSS, /\.ticket-pipeline\.missing \{\s*border-color: var\(--wait-line\);\s*color: var\(--wait\);/);
+  assert.ok(HTML.includes("Tick <b>Pipeline ticket</b>"));
 });
 
 test("the message to triage has each filled field once, in order, and nothing for an empty field", () => {

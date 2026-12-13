@@ -2829,6 +2829,21 @@ button.ticket-level {
   color: var(--accent);
 }
 
+/* The Pipeline tag of a ticket (ticket pipeline-tickets-a-mark-a-cap-and-the); orange as a wait without a measured cost. */
+.ticket-pipeline {
+  padding: 0 7px;
+  border: 1px solid var(--work-line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--work);
+  font: inherit;
+}
+
+.ticket-pipeline.missing {
+  border-color: var(--wait-line);
+  color: var(--wait);
+}
+
 .ticket-state {
   min-width: 0;
   overflow-wrap: anywhere;

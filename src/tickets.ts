@@ -61,7 +61,14 @@ export interface TicketFields {
   context: string;
   see: string;
   expect: string;
+  /** The line Cost removed of a pipeline ticket (ticket pipeline-tickets-a-mark-a-cap-and-the); an older host does not send it. */
+  cost: string;
+  /** The mark pipeline: work on the tools, rules and tests of the project, not on its product. Absent: no mark. */
+  pipeline?: boolean;
 }
+
+/** The keys of the text fields of a ticket: all but the mark. */
+export type TicketTextField = Exclude<keyof TicketFields, "pipeline">;
 
 /** The levels of a ticket with the model and the effort of its plan run (`LEVELS` in tickets.rs). Medium is the default. */
 export const LEVELS: readonly { level: string; name: string; model: string; effort: string }[] = [
@@ -113,15 +120,41 @@ export function goalHint(level: string, choices?: readonly LevelChoice[]): strin
   return levelEntry(level, choices).model.includes("fable") ? "Say the result, do not list steps." : "Name the screen or the button.";
 }
 
-/** The optional fields of the form in the order of the user; `fix`: only on a ticket of the type fix. */
-export const FIELDS: readonly { key: keyof TicketFields; label: string; fix: boolean }[] = [
+/**
+ * The optional fields of the form in the order of the user; `fix`: only on a ticket of the type fix;
+ * `pipeline`: only on a ticket with the mark pipeline.
+ */
+export const FIELDS: readonly { key: TicketTextField; label: string; fix: boolean; pipeline?: boolean }[] = [
   { key: "why", label: "Why", fix: false },
   { key: "done", label: "Done when", fix: false },
   { key: "keep", label: "Do not change", fix: false },
   { key: "context", label: "Context", fix: false },
   { key: "see", label: "What I see", fix: true },
   { key: "expect", label: "What I expect", fix: true },
+  { key: "cost", label: "Cost removed", fix: false, pipeline: true },
 ];
+
+/** The Pipeline tag of a card: its label, its tooltip and `missing` when the cost line measures nothing. */
+export interface PipelineMark {
+  label: string;
+  title: string;
+  missing: boolean;
+}
+
+/**
+ * The Pipeline tag of a ticket (ticket pipeline-tickets-a-mark-a-cap-and-the): null without the mark.
+ * The tag is flagged (`missing`) when the line Cost removed is empty or has no number in it (user
+ * decision 2): a measured cost names tokens, hours or failed gates.
+ */
+export function pipelineMark(ticket: Pick<Ticket, "fields">): PipelineMark | null {
+  if (ticket.fields?.pipeline !== true) return null;
+  const cost = (ticket.fields.cost ?? "").trim();
+  const missing = !/[0-9]/.test(cost);
+  const title = missing
+    ? `A pipeline ticket: work on the tools, rules and tests, not on the product. ${cost === "" ? "The line Cost removed is missing" : `The line Cost removed has no number: ${cost}`}; give the measured tokens, hours or failed gates.`
+    : `A pipeline ticket: work on the tools, rules and tests, not on the product. Cost removed: ${cost}`;
+  return { label: "Pipeline", title, missing };
+}
 
 /**
  * The seven columns of the board, in their order: Backlog first (ticket tickets-backlog, user decision 6),
@@ -533,6 +566,7 @@ export function ticketMessage(ticket: Pick<Ticket, "id" | "title" | "summary" | 
   const quoted = paths.map((path) => (path.includes(" ") ? `"${path}"` : path));
   const blocks = [`Ticket ${ticket.id}: ${ticket.title}`];
   if (words !== "") blocks.push(words);
+  if (ticket.fields?.pipeline === true) blocks.push("Mark: pipeline");
   for (const field of FIELDS) {
     const text = (ticket.fields?.[field.key] ?? "").trim();
     if (text !== "") blocks.push(`${field.label}: ${text}`);
