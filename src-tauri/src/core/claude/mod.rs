@@ -22,11 +22,26 @@
 //! these places passes a flag of `FLAGS` as a literal; the test `no_flag_literal_outside_the_module`
 //! holds it.
 //!
-//! The later parts of the ticket bring the rest here: the reads of the session files, job files and
-//! transcripts.
+//! The reads of the files of Claude Code stand here too (ticket the-files-of-claude-code-are-read-only):
+//!
+//! - `files`: the folders `.claude`, `.claude/projects` and `.claude/jobs` of a home folder, the
+//!   folder name of a project in `projects`, and the list of the chat transcripts of a project.
+//! - `session`: the session files `.claude/sessions/<pid>.json` and the transcript read of the side
+//!   panel.
+//! - `flow`: the transcripts `<session id>.jsonl`, the agent files `subagents/agent-<id>.jsonl` and
+//!   their `.meta.json`, with the caches of the reads.
+//! - `chats`: the chat list and chat view, and the worker list from the job files
+//!   `.claude/jobs/<id>/state.json` and `timeline.jsonl`, the transcripts and the reports of Dispatch.
+//!
+//! No code line outside this module names one of these folders or files; the test
+//! `the_files_of_claude_code_are_named_only_in_the_module` holds it.
 
+pub mod chats;
 pub(crate) mod cli;
+pub(crate) mod files;
 pub(crate) mod flags;
+pub mod flow;
+pub(crate) mod session;
 pub(crate) mod terminal;
 
 /// The commands of Claude Code that Dispatch uses: the word, then where Dispatch uses it and what
@@ -143,6 +158,58 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "code outside core/claude starts claude:\n{}", found.join("\n"));
+    }
+
+    /// The rule that a code line breaks when it names a file or folder of Claude Code, or `None`.
+    /// Rule 1: a folder name as a literal. Rule 2: a path text into a folder. Rule 3: a name in a
+    /// transcript or job folder. Rule 4: a transcript file, unless the line names a `.jsonl` file of
+    /// Dispatch.
+    fn claude_file_rule(line: &str) -> Option<u8> {
+        let folders = ["projects", "sessions", "jobs"];
+        if folders.iter().any(|folder| line.contains(&format!("\"{folder}\""))) {
+            return Some(1);
+        }
+        if folders.iter().any(|folder| line.contains(&format!(".claude/{folder}")) || line.contains(&format!(".claude\\\\{folder}"))) {
+            return Some(2);
+        }
+        if ["\"subagents\"", "\"agent-", "timeline.jsonl", "meta.json"].iter().any(|name| line.contains(name)) {
+            return Some(3);
+        }
+        let own = ["tickets.jsonl", "archive/tickets/", "usage-history.jsonl", "months_dir("];
+        if line.contains("jsonl") && !own.iter().any(|name| line.contains(name)) {
+            return Some(4);
+        }
+        None
+    }
+
+    #[test]
+    fn the_files_of_claude_code_are_named_only_in_the_module() {
+        // The search finds the fail case: these lines name a file of Claude Code; the others do not.
+        let hit = |line: &str| code_lines(line, true).iter().find_map(|(_, line)| claude_file_rule(line));
+        assert_eq!(hit(r#"let dir = home.join(".claude").join("projects");"#), Some(1));
+        assert_eq!(hit(r#"let jobs = format!("{home}/.claude/jobs/{id}");"#), Some(2));
+        assert_eq!(hit(r#"let agents = folder.join(session).join("subagents");"#), Some(3));
+        assert_eq!(hit(r#"let path = dir.join(format!("{session_id}.jsonl"));"#), Some(4));
+        assert_eq!(hit(r#"if path.extension().is_none_or(|ext| ext != "jsonl") {"#), Some(4));
+        assert_eq!(hit(r#"let tickets = root.join(".dispatch").join("tickets.jsonl");"#), None);
+        assert_eq!(hit(r#"let file = months_dir(&root).join(format!("{month}.jsonl"));"#), None);
+        assert_eq!(hit(r#"// home.join(".claude").join("projects") holds the transcripts."#), None);
+        // The source files outside the module.
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let own = src.join("core").join("claude");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(files.len() > 10, "the search finds no source files below {}", src.display());
+        let mut found = Vec::new();
+        for file in files.iter().filter(|file| !file.starts_with(&own)) {
+            let text = std::fs::read_to_string(file).unwrap();
+            for (number, line) in code_lines(&text, true) {
+                if let Some(rule) = claude_file_rule(line) {
+                    found.push(format!("{}:{number}: rule {rule}: {}", file.display(), line.trim()));
+                }
+            }
+        }
+        assert!(found.is_empty(), "code outside core/claude names a file or folder of Claude Code:\n{}", found.join("\n"));
     }
 
     /// Words of `FLAGS` that git, the shell and yarn also use. A literal that is only one of these

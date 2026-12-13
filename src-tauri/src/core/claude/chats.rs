@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::claude::cli;
-use crate::core::info::{find_claude_session, is_descendant, parent_pids, running_sessions};
+use crate::core::claude::session::{find_claude_session, running_sessions};
+use crate::core::info::{is_descendant, parent_pids};
 use crate::core::{err, Core};
 
 /// The list reads only this many bytes from the start and from the end of a transcript.

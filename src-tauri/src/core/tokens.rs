@@ -2,7 +2,7 @@
 //! model from the transcripts that the task card reads, the events of the project for the line of
 //! the weekly allowance, and the history of the weekly percent of `/usage` with its trend.
 //!
-//! The report reads the transcripts through the cache of `flow.rs`, so a second open reads only what
+//! The report reads the transcripts through the cache of `claude/flow.rs`, so a second open reads only what
 //! grew. It runs only when the window asks; the 5 s task poll does not call it.
 //!
 //! Privacy: the history file `usage-history.jsonl` of the data folder holds per reading only the
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::claude::files::project_chats;
 use crate::core::flow::{modified_millis, session_replies};
 use crate::core::pipeline::{claude_projects_dir, files_with, read_session_runs, Project};
 use crate::core::Core;
@@ -125,12 +126,6 @@ pub(crate) fn parse_time(text: &str) -> Option<u64> {
     u64::try_from(total).ok()
 }
 
-/// The folder name that Claude Code makes from a start folder: each character that is no letter or
-/// digit becomes `-` (the rule of `chats::is_project_of`).
-fn folder_name(root: &Path) -> String {
-    root.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
 /// The sums of the report while it grows: (hour, consumer, kind, model) to the four counts.
 type Sums = BTreeMap<(u64, String, &'static str, String), [u64; 4]>;
 
@@ -177,25 +172,7 @@ fn report_in(project: &Project, projects: &Path, since: u64) -> TokenReport {
         }
     }
     // The chats of the project folder (user decision 1); their agents count as triage (user decision 5).
-    let folder = folder_name(&project.root);
-    let mut chats: Vec<(String, Option<u64>)> = Vec::new();
-    for dir in fs::read_dir(projects).into_iter().flatten().flatten() {
-        if !dir.file_name().to_string_lossy().eq_ignore_ascii_case(&folder) {
-            continue;
-        }
-        for file in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
-            let path = file.path();
-            if path.extension().is_none_or(|ext| ext != "jsonl") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string) else { continue };
-            if known.contains(&id) || chats.iter().any(|(known, _)| known == &id) || modified_millis(&path).is_some_and(|modified| modified < since) {
-                continue;
-            }
-            let created = fs::metadata(&path).and_then(|meta| meta.created()).ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_millis() as u64);
-            chats.push((id, created));
-        }
-    }
+    let mut chats = project_chats(projects, &project.root, since, &known);
     chats.sort();
     for (id, created) in chats {
         if add_session(projects, &id, since, &id, |_| "triage", &mut seen, &mut sums) {
@@ -413,6 +390,7 @@ pub fn usage_history(core: &Core) -> UsageHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::claude::files::folder_name;
 
     fn scratch(name: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

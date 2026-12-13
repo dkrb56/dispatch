@@ -8,11 +8,9 @@
 pub mod actions;
 pub mod archive;
 pub mod builds;
-pub mod chats;
 pub mod claude;
 pub mod context;
 pub mod endlog;
-pub mod flow;
 pub mod gitfiles;
 pub mod hostrun;
 pub mod phonepin;
@@ -34,6 +32,7 @@ pub mod decisioncount;
 pub mod tokens;
 pub mod update;
 pub mod voice;
+pub use claude::{chats, flow};
 
 use std::fs;
 use std::path::PathBuf;
@@ -59,7 +58,7 @@ pub(crate) fn err(e: impl std::fmt::Display) -> String {
 /// The state of the work: the terminals, the three caches, the folders and the version.
 pub struct Core {
     pub(crate) sessions: Arc<pty::Sessions>,
-    pub(crate) transcripts: info::Transcripts,
+    pub(crate) transcripts: claude::session::Transcripts,
     pub(crate) git_cache: info::GitCache,
     pub(crate) chat_cache: chats::ChatCache,
     /// The data folder of the program, or why it is not known.
@@ -85,7 +84,7 @@ impl Core {
         }
         let core = Core {
             sessions: Arc::default(),
-            transcripts: info::Transcripts::default(),
+            transcripts: claude::session::Transcripts::default(),
             git_cache: info::GitCache::default(),
             chat_cache: chats::ChatCache::default(),
             data_dir,

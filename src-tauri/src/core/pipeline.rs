@@ -1276,7 +1276,7 @@ impl Project {
         // The home folder: USERPROFILE on Windows, HOME on a Mac (ticket mac-worker-pipeline).
         let home = if cfg!(windows) { std::env::var("USERPROFILE") } else { std::env::var("HOME") };
         let mut dirs: Vec<String> = home
-            .map(|home| vec![Path::new(&home).join(".claude").join("jobs").to_string_lossy().into_owned()])
+            .map(|home| vec![crate::core::claude::files::jobs_dir(Path::new(&home)).to_string_lossy().into_owned()])
             .unwrap_or_default();
         if let Some(pasted) = PASTED_DIR.get() {
             dirs.push(pasted.to_string_lossy().into_owned());
@@ -8809,8 +8809,7 @@ pub(crate) fn claude_projects_dir() -> Option<PathBuf> {
     if let Some(folder) = tests::chat_folder() {
         return Some(folder);
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(PathBuf::from(home).join(".claude").join("projects"))
+    crate::core::claude::files::home_projects_dir()
 }
 
 /// The modification time of a file.
