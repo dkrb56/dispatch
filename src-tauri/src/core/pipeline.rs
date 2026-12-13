@@ -1865,7 +1865,7 @@ fn list_limit(path: &Path, default: u32) -> u32 {
 /// The worker script. Setup writes it into the reports folder; triage runs it with PowerShell.
 /// The prompt is the first argument of each `claude` command, because `--tools` and
 /// `--allowedTools` take a list and would take a prompt that follows them as a list item.
-const WORKER_SCRIPT: &str = r##"<#
+pub(crate) const WORKER_SCRIPT: &str = r##"<#
 Dispatch worker script. Triage starts and resumes a worker only through this file.
   plan <ticket-id>              start the plan run (plan-flags.txt); state: planning
   approve <ticket-id>           start the work run as a new session (work-flags.txt) that reads the brief and the plan; state: working
@@ -2564,12 +2564,86 @@ function Set-State([string]$State) {
   [IO.File]::WriteAllText((State-Path), "$State`n")
 }
 
+#region Claude Code calls
+# Each call of Claude Code by this script stands in this block (ticket
+# one-block-of-worker-ps1-owns-every-call): the starts of claude, the read of the job file and the
+# start arguments of a run. A change of Claude Code is checked here; core/claude of Dispatch lists
+# the commands and flags. A test of Dispatch holds the block.
+
 # The background sessions, as `claude agents --json --all` gives them.
 function Get-Workers {
-  $text = (& claude agents --json --all) -join "`n"
+  $text = Claude-Agents
   if ($LASTEXITCODE -ne 0) { Refuse "claude agents failed with exit code $LASTEXITCODE" }
   @($text | ConvertFrom-Json)
 }
+
+# The list of the background sessions as JSON text, also the ended ones. The caller reads
+# $LASTEXITCODE after it and handles a failure itself.
+function Claude-Agents { (& claude agents --json --all) -join "`n" }
+
+# True when ~\.claude\jobs\<id>\state.json of the worker says inFlight.tasks or inFlight.queued above 0:
+# background work can still go on by itself. A missing or bad file counts as nothing in flight.
+function Job-InFlight($Worker) {
+  $jobId = "$($Worker.id)"
+  # The home folder: USERPROFILE on Windows, HOME on a Mac.
+  $userHome = if ($OnWindows) { $env:USERPROFILE } else { $env:HOME }
+  if ($jobId -notmatch '^[A-Za-z0-9-]+$' -or -not $userHome) { return $false }
+  $file = [IO.Path]::Combine($userHome, '.claude', 'jobs', $jobId, 'state.json')
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+  try { $job = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { return $false }
+  $flight = $job.inFlight
+  if ($null -eq $flight) { return $false }
+  try { ([int64]"0$($flight.tasks)" -gt 0) -or ([int64]"0$($flight.queued)" -gt 0) } catch { $false }
+}
+
+# The arguments of a start of claude: the prompt first (--tools and --allowedTools take a list and
+# would take a prompt after them as a list item), then --resume and $Session when $Session is not
+# empty, then --bg and --name with the run name, then $Flags.
+function Claude-Args($Prompt, $Session, [string]$Run, $Flags) {
+  $arguments = @($Prompt)
+  if ($Session) { $arguments += @('--resume', $Session) }
+  $arguments += @('--bg', '--name', (Run-Name $Run))
+  ,($arguments + $Flags)
+}
+
+# Runs claude in the project folder: a worker reads the settings and the allow rules of the folder
+# it starts in, not of the folder the caller is in. A failure sets the state back to $StateOnFailure
+# when one is given, so the task card of Dispatch comes back with the error, and ends the script
+# with the exit code of claude; a claude that is not found counts as exit code 1. A failure also
+# checks out $BranchOnFailure again when one is given: the branch before the task branch. Gives the
+# lines that claude printed (claude --bg prints the job id) and writes them on to the caller.
+# $RunIn, when given, is the folder of the run in place of the project folder (the work folder); the
+# variable DISPATCH_WORK_FOLDER then holds its number while claude starts (ticket
+# up-to-4-work-folders-more-than-one-task).
+function Run-Claude([string[]]$Arguments, [string]$StateOnFailure, [string]$BranchOnFailure, [string]$RunIn) {
+  Push-Location -LiteralPath $(if ($RunIn) { $RunIn } else { $Project })
+  if ($RunIn) { $env:DISPATCH_WORK_FOLDER = "$script:FolderNo" }
+  # A work run compacts at the limit of work-flags.txt (ticket context-limit-for-work-runs): the
+  # variable CLAUDE_CODE_AUTO_COMPACT_WINDOW takes precedence over --autocompact, so the call runs
+  # without it and the old value comes back after it.
+  $compactWindow = $null
+  if ($Arguments -contains '--autocompact' -and (Test-Path Env:CLAUDE_CODE_AUTO_COMPACT_WINDOW)) {
+    $compactWindow = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    Remove-Item Env:CLAUDE_CODE_AUTO_COMPACT_WINDOW -ErrorAction SilentlyContinue
+  }
+  $global:LASTEXITCODE = 0
+  $printed = @(& claude @Arguments)
+  $ok = $?
+  $code = $LASTEXITCODE
+  if ($null -ne $compactWindow) { $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $compactWindow }
+  if ($RunIn) { Remove-Item Env:DISPATCH_WORK_FOLDER -ErrorAction SilentlyContinue }
+  Pop-Location
+  foreach ($line in $printed) { [Console]::Out.WriteLine("$line") }
+  if ($ok -and $code -eq 0) { return ,$printed }
+  if ($code -eq 0) { $code = 1 }
+  if ($StateOnFailure) { Set-State $StateOnFailure }
+  if ($BranchOnFailure) { Invoke-Git @('checkout', '-q', $BranchOnFailure) | Out-Null }
+  exit $code
+}
+
+# Ends the background session $JobId. The caller reads $LASTEXITCODE after it.
+function Claude-Stop($JobId) { & claude stop $JobId }
+#endregion Claude Code calls
 
 # Claude Code marks a session that ended its turn with a question as blocked, like a session at a
 # permission prompt. Only the prompt waits (status waiting); the question is in the report, and
@@ -2592,21 +2666,6 @@ function Worker-State($Worker) {
     if (-not (Job-InFlight $Worker)) { return 'idle' }
   }
   $state
-}
-
-# True when ~\.claude\jobs\<id>\state.json of the worker says inFlight.tasks or inFlight.queued above 0:
-# background work can still go on by itself. A missing or bad file counts as nothing in flight.
-function Job-InFlight($Worker) {
-  $jobId = "$($Worker.id)"
-  # The home folder: USERPROFILE on Windows, HOME on a Mac.
-  $userHome = if ($OnWindows) { $env:USERPROFILE } else { $env:HOME }
-  if ($jobId -notmatch '^[A-Za-z0-9-]+$' -or -not $userHome) { return $false }
-  $file = [IO.Path]::Combine($userHome, '.claude', 'jobs', $jobId, 'state.json')
-  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
-  try { $job = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { return $false }
-  $flight = $job.inFlight
-  if ($null -eq $flight) { return $false }
-  try { ([int64]"0$($flight.tasks)" -gt 0) -or ([int64]"0$($flight.queued)" -gt 0) } catch { $false }
 }
 
 # The session names of a ticket: the plan run is "<ticket> [plan]", the work run "<ticket> [work]",
@@ -2659,41 +2718,6 @@ function Resume-Target([string]$Run) {
   $worker
 }
 
-# Runs claude in the project folder: a worker reads the settings and the allow rules of the folder
-# it starts in, not of the folder the caller is in. A failure sets the state back to $StateOnFailure
-# when one is given, so the task card of Dispatch comes back with the error, and ends the script
-# with the exit code of claude; a claude that is not found counts as exit code 1. A failure also
-# checks out $BranchOnFailure again when one is given: the branch before the task branch. Gives the
-# lines that claude printed (claude --bg prints the job id) and writes them on to the caller.
-# $RunIn, when given, is the folder of the run in place of the project folder (the work folder); the
-# variable DISPATCH_WORK_FOLDER then holds its number while claude starts (ticket
-# up-to-4-work-folders-more-than-one-task).
-function Run-Claude([string[]]$Arguments, [string]$StateOnFailure, [string]$BranchOnFailure, [string]$RunIn) {
-  Push-Location -LiteralPath $(if ($RunIn) { $RunIn } else { $Project })
-  if ($RunIn) { $env:DISPATCH_WORK_FOLDER = "$script:FolderNo" }
-  # A work run compacts at the limit of work-flags.txt (ticket context-limit-for-work-runs): the
-  # variable CLAUDE_CODE_AUTO_COMPACT_WINDOW takes precedence over --autocompact, so the call runs
-  # without it and the old value comes back after it.
-  $compactWindow = $null
-  if ($Arguments -contains '--autocompact' -and (Test-Path Env:CLAUDE_CODE_AUTO_COMPACT_WINDOW)) {
-    $compactWindow = $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW
-    Remove-Item Env:CLAUDE_CODE_AUTO_COMPACT_WINDOW -ErrorAction SilentlyContinue
-  }
-  $global:LASTEXITCODE = 0
-  $printed = @(& claude @Arguments)
-  $ok = $?
-  $code = $LASTEXITCODE
-  if ($null -ne $compactWindow) { $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $compactWindow }
-  if ($RunIn) { Remove-Item Env:DISPATCH_WORK_FOLDER -ErrorAction SilentlyContinue }
-  Pop-Location
-  foreach ($line in $printed) { [Console]::Out.WriteLine("$line") }
-  if ($ok -and $code -eq 0) { return ,$printed }
-  if ($code -eq 0) { $code = 1 }
-  if ($StateOnFailure) { Set-State $StateOnFailure }
-  if ($BranchOnFailure) { Invoke-Git @('checkout', '-q', $BranchOnFailure) | Out-Null }
-  exit $code
-}
-
 # The session file of a ticket (ticket task-tokens): one line "<run> <session id>" per Claude session
 # of the task, in order. Dispatch sums the tokens of these sessions for the task card. The worker of
 # the job id that claude printed gives the session id; without it, the newest worker of the run name.
@@ -2708,7 +2732,7 @@ function Save-Session([string]$Run, [string[]]$Printed) {
   # Work-Job reads it; a failed list leaves none, and Work-Job lists again.
   $script:ListedOk = $false
   try {
-    $text = (& claude agents --json --all) -join "`n"
+    $text = Claude-Agents
     if ($LASTEXITCODE -eq 0) {
       $workers = @($text | ConvertFrom-Json | ForEach-Object { $_ })
       $script:Listed = $workers
@@ -3292,7 +3316,7 @@ function Work-Job {
   if ($script:ListedOk) { $workers = @($script:Listed) }
   else {
     try {
-      $text = (& claude agents --json --all) -join "`n"
+      $text = Claude-Agents
       if ($LASTEXITCODE -eq 0) { $workers = @($text | ConvertFrom-Json | ForEach-Object { $_ }) }
     } catch { }
   }
@@ -4813,9 +4837,9 @@ function Resume-Run([string]$Run, $Worker, [string]$Text, [string]$State, [strin
       $info = Read-BranchFile $Id
       $prompt = (Work-Prompt) + " This work run started in the project folder before Work folder was on, and its session cannot go on in the work folder, so this new session takes it over. Its work so far is committed on the branch $($info.branch). Read its report $(Join-Path $Reports "$Id.md") too: it holds its questions and what it did. The user's words to that session: $Text"
       $prompt += (Folder-Sentence) + $note
-      $printed = Run-Claude (@($prompt, '--bg', '--name', (Run-Name $Run)) + $flags) $StateOnFailure '' (Work-Folder)
+      $printed = Run-Claude (Claude-Args $prompt '' $Run $flags) $StateOnFailure '' (Work-Folder)
     } else {
-      $printed = Run-Claude (@(($Text + $note), '--resume', $Worker.sessionId, '--bg', '--name', (Run-Name $Run)) + $flags) $StateOnFailure '' (Work-Folder)
+      $printed = Run-Claude (Claude-Args ($Text + $note) $Worker.sessionId $Run $flags) $StateOnFailure '' (Work-Folder)
     }
     Save-Session $Run $printed
     Write-Record 'work' (Work-Job)
@@ -4851,7 +4875,7 @@ function Resume-Run([string]$Run, $Worker, [string]$Text, [string]$State, [strin
     $Text += Sync-Note
     Set-State (Get-State)
   }
-  $printed = Run-Claude (@($Text, '--resume', $Worker.sessionId, '--bg', '--name', (Run-Name $Run)) + $flags) $StateOnFailure $back
+  $printed = Run-Claude (Claude-Args $Text $Worker.sessionId $Run $flags) $StateOnFailure $back
   Save-Session $Run $printed
 }
 
@@ -4879,7 +4903,7 @@ function Start-Plan([string]$Extra) {
   if (Test-Path -LiteralPath $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
   if (Measure-On) { $prompt += " Measure before the plan is on: first run the listed measuring commands as the section Background workers says, and write the section Measured. Run each listed command as its own Bash call, one call per command, nothing joined." }
   Set-State 'planning'
-  $printed = Run-Claude (@($prompt, '--bg', '--name', (Run-Name 'plan')) + $flags)
+  $printed = Run-Claude (Claude-Args $prompt '' 'plan' $flags)
   Save-Session 'plan' $printed
 }
 
@@ -4941,7 +4965,7 @@ switch ($Verb) {
     # and nothing of the context of the plan run (ticket work-fresh-session); the model switch stays.
     # The name keeps the session with the task and marks it as the work run: Dispatch and this script
     # find a worker by its name.
-    $printed = Run-Claude (@($prompt, '--bg', '--name', (Run-Name 'work')) + $flags) 'planning' $back $folder
+    $printed = Run-Claude (Claude-Args $prompt '' 'work' $flags) 'planning' $back $folder
     Set-State 'working'
     Save-Session 'work' $printed
     if ($folder) { Write-Record 'work' (Work-Job) }
@@ -5208,7 +5232,7 @@ switch ($Verb) {
     if ($null -eq $worker) {
       if ((Get-State) -ne 'planning') { Refuse "no worker named $Id" }
     } else {
-      & claude stop $worker.id
+      Claude-Stop $worker.id
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
     Set-State 'stopped'

@@ -8,18 +8,22 @@
 //! - `COMMANDS` and `FLAGS`: the one list of the commands and flags of Claude Code that Dispatch
 //!   uses, with where Dispatch uses each and what it needs from it. Each flag of `cli` stands in the
 //!   list; the test `the_list_names_each_flag_of_the_calls` holds it.
+//! - The block `#region Claude Code calls` of the worker script (`pipeline::WORKER_SCRIPT`, ticket
+//!   one-block-of-worker-ps1-owns-every-call): each start of `claude` by the script, the read of the
+//!   job file and the start arguments of a run. The test `the_worker_script_calls_claude_only_in_its_block`
+//!   holds it, and checks each flag of the block against `FLAGS`.
 //!
-//! The later parts of the ticket bring the rest here: the block of the worker script that starts
-//! and resumes the runs, the flags of the plan and work option files, the lines that start Claude
-//! Code in a terminal, and the reads of the session files, job files and transcripts.
+//! The later parts of the ticket bring the rest here: the flags of the plan and work option files,
+//! the lines that start Claude Code in a terminal, and the reads of the session files, job files and
+//! transcripts.
 
 pub(crate) mod cli;
 
 /// The commands of Claude Code that Dispatch uses: the word, then where Dispatch uses it and what
 /// it needs from it.
 pub const COMMANDS: &[(&str, &str)] = &[
-    ("agents", "cli::agents, with --json and --all: the list of the background sessions, also the ended ones, as JSON (the Workers list, the work run guard, the cleanup of archived tasks). The window also types `claude agents --cwd` for the agent view."),
-    ("stop", "cli::stop: ends one background session (End button of the old sessions)."),
+    ("agents", "cli::agents, with --json and --all: the list of the background sessions, also the ended ones, as JSON (the Workers list, the work run guard, the cleanup of archived tasks). Claude-Agents of the worker script block, the same. The window also types `claude agents --cwd` for the agent view."),
+    ("stop", "cli::stop: ends one background session (End button of the old sessions). Claude-Stop of the worker script block: the verb stop."),
     ("rm", "cli::remove: takes one ended session out of the list of Claude Code (archived tasks)."),
     ("logs", "cli::logs: the output of one background session; Dispatch reads its tail for a permission prompt."),
     ("auth status", "cli::AUTH_STATUS: JSON with the login state and the email (the bar). Ends with code 1 when nobody is signed in, and still writes the JSON."),
@@ -34,9 +38,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
 pub const FLAGS: &[(&str, &str)] = &[
     ("-p", "cli::context, cli::print, cli::usage_args: print mode, one answer and then the end of the process."),
     ("--version", "cli::VERSION: the version of Claude Code (the bar); a missing program ends with an error code."),
-    ("--json", "cli::agents: the list of the sessions as JSON."),
-    ("--all", "cli::agents: the list also holds the ended sessions."),
-    ("--resume", "cli::context: the session to read. The worker script resumes a run with it; a worker may not use it."),
+    ("--json", "cli::agents, Claude-Agents of the worker script block: the list of the sessions as JSON."),
+    ("--all", "cli::agents, Claude-Agents of the worker script block: the list also holds the ended sessions."),
+    ("--resume", "cli::context: the session to read. Claude-Args of the worker script block resumes a run with it; a worker may not use it."),
     ("--fork-session", "cli::context: the read of /context does not change the session of the user."),
     ("--no-session-persistence", "cli::context, cli::print, cli::usage_args: no saved chat for the call."),
     ("--strict-mcp-config", "cli::context, cli::print, cli::usage_args: no MCP server starts for the call."),
@@ -45,12 +49,12 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--model", "cli::context, cli::print (the Rules popup, the commit message), cli::usage_args (haiku); the option files and the terminal lines."),
     ("--effort", "cli::print (the Rules popup, the pick of the checks); the option files and the terminal lines."),
     ("--tools", "cli::print: an empty value, so no tool runs. The option files: the tools of a plan run and a work run."),
-    ("--bg", "Worker script: starts a run as a background session and prints its job id. A worker may not use it."),
-    ("--name", "Worker script: the name of the run in the list of the sessions; Dispatch finds the run of a ticket by it."),
+    ("--bg", "Claude-Args of the worker script block: starts a run as a background session and prints its job id. A worker may not use it."),
+    ("--name", "Claude-Args of the worker script block: the name of the run in the list of the sessions; Dispatch finds the run of a ticket by it."),
     ("--permission-mode", "Option files: the permission mode of a plan run and a work run."),
     ("--allowedTools", "Option files: the allowed tool rules of a plan run."),
     ("--disallowedTools", "Option files: the refused tools of a plan run and a work run."),
-    ("--autocompact", "Option files: the context size at which a work run compacts."),
+    ("--autocompact", "Option files: the context size at which a work run compacts. Run-Claude of the worker script block starts claude without CLAUDE_CODE_AUTO_COMPACT_WINDOW when the flag is there."),
     ("--append-system-prompt-file", "Terminal lines: the triage role file of a terminal."),
     ("--cwd", "Terminal lines: the folder of the agent view (claude agents --cwd)."),
     ("--continue", "Refused in a worker: a worker starts and resumes no session."),
@@ -117,5 +121,32 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "code outside core/claude starts claude:\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn the_worker_script_calls_claude_only_in_its_block() {
+        let script = crate::core::pipeline::WORKER_SCRIPT;
+        let lines: Vec<&str> = script.lines().collect();
+        let marks = |mark: &str| lines.iter().enumerate().filter(|(_, line)| line.trim() == mark).map(|(number, _)| number).collect::<Vec<usize>>();
+        let (begins, ends) = (marks("#region Claude Code calls"), marks("#endregion Claude Code calls"));
+        assert!(begins.len() == 1 && ends.len() == 1, "the worker script needs each mark of the block once: begin at {begins:?}, end at {ends:?}");
+        let (begin, end) = (begins[0], ends[0]);
+        assert!(begin < end, "the mark #region Claude Code calls stands after its #endregion");
+        let patterns = ["& claude", "'jobs'", "state.json"];
+        let outside: Vec<String> = lines
+            .iter()
+            .enumerate()
+            .filter(|(number, line)| (*number < begin || *number > end) && patterns.iter().any(|pattern| line.contains(pattern)))
+            .map(|(number, line)| format!("script line {}: {}", number + 1, line.trim()))
+            .collect();
+        assert!(outside.is_empty(), "the worker script calls claude or reads the job file outside its block #region Claude Code calls:\n{}", outside.join("\n"));
+        let block = lines[begin..=end].join("\n");
+        let calls = block.matches("& claude").count();
+        assert!(calls >= 3, "the block holds {calls} calls `& claude`, fewer than 3: the search finds not every call");
+        assert!(block.contains("'jobs'"), "the block holds no read of the job file ('jobs')");
+        let words = flag_words(&block);
+        assert!(words.contains(&"--bg".to_string()) && words.contains(&"--resume".to_string()), "the search finds no flag in the block: {words:?}");
+        let missing: Vec<&String> = words.iter().filter(|word| !FLAGS.iter().any(|(flag, _)| flag == word)).collect();
+        assert!(missing.is_empty(), "the block of the worker script uses flags that FLAGS lacks: {missing:?}");
     }
 }
