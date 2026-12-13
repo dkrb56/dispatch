@@ -1014,9 +1014,8 @@ test("the Add ticket window adds to New without the board", () => {
     assert.ok(HTML.includes(`id="${id}"`), id);
   }
   const tools = MAIN.slice(MAIN.indexOf("function projectTools("), MAIN.indexOf("showOldButton(oldEl, key);"));
-  assert.match(tools, /tool\("\+ Ticket", `Add a ticket to Scheduled of \$\{name\}; the board stays closed`, \(\) => openAddTicket\(ref\)\)/);
-  assert.match(tools, /addTicket\.classList\.add\("project-add-ticket"\)/);
-  assert.match(tools, /el\.append\(tickets, addTicket, /);
+  assert.ok(!tools.includes('tool("+ Ticket"'), "no + Ticket button in the head of a column");
+  assert.ok(!tools.includes('tool("Tickets"'), "no Tickets button in the head of a column");
   const line = MAIN.slice(MAIN.indexOf("function ticketsLine("), MAIN.indexOf("/** Shows or hides the Overview."));
   assert.match(line, /openAddTicket\(\{ host, root \}\)/);
   const window = MAIN.slice(MAIN.indexOf("// ---- The Add ticket window"), MAIN.indexOf("// ---- The Actions panel"));
@@ -1031,8 +1030,8 @@ test("the Add ticket window adds to New without the board", () => {
   assert.match(MAIN, /initTickets\(\);\n  initAddTicket\(\);/);
   assert.match(CSS, /#ticket-add \{/);
   assert.ok(!CSS.includes("#ticket-add::backdrop"), "the window leaves the app usable: no dark layer");
-  assert.ok(HTML.includes("<li><b>+ Ticket</b> next to Tickets in the buttons of a project, and on each Overview card, opens the window New ticket without the board."));
-  assert.ok(read("../README.md").includes('The button "+ Ticket" next to Tickets, and on each Overview card, opens the window New ticket without the board'));
+  assert.ok(HTML.includes("<li><b>+ Ticket</b> on each Overview card opens the window New ticket without the board."));
+  assert.ok(read("../README.md").includes('The button "+ Ticket" on each Overview card opens the window New ticket without the board'));
 });
 
 test("the place of the ticket window reads back and stays inside the app window", () => {

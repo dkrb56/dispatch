@@ -47,7 +47,7 @@ test("main.ts: setPaused writes the setting, tells triage, and at Resume starts 
   assert.match(head, /tellTriage\(key, pauseLine\(on\)\)/);
   assert.match(head, /if \(!on\) \{\s*approvePlans\(\);\s*void dispatchTickets\(\);/);
   assert.doesNotMatch(MAIN, /project-pause/);
-  assert.match(MAIN, /el\.append\(tickets, addTicket, tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);
+  assert.match(MAIN, /el\.append\(tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);
   assert.match(MAIN, /setAttribute\("aria-checked", String\(look\.on\)\)/);
   assert.match(CSS, /\.project-tool\[aria-pressed="true"\]/);
   assert.match(PIPELINE, /paused: boolean;/);

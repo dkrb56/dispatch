@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -12464,14 +12464,8 @@ function initTokens(): void {
   });
 }
 
-/** The text of the Tickets button of a project: the tickets in New, which wait for triage. */
+/** Refreshes the Pause and Actions buttons of the projects. */
 function showTicketButtons(): void {
-  for (const button of document.querySelectorAll<HTMLButtonElement>(".project-tickets")) {
-    const tickets = projectTickets(button.dataset.project ?? "");
-    const { waiting } = ticketCounts(tickets);
-    button.textContent = waiting > 0 ? `Tickets ${waiting}` : "Tickets";
-    button.title = `The tickets board of this project: ${countText(tickets)}. Dispatch sends the Scheduled tickets to triage one at a time, in their order.`;
-  }
   showPauseButtons();
   showActionButtons();
 }
@@ -15621,7 +15615,7 @@ const FOLDER_ICON =
   '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" /></svg>';
 
 /**
- * The buttons of one project (topbar-projects): Tickets (ticket tickets), Tokens (ticket token-usage), Actions (ticket project-actions), Rules, Setup, Git state (ticket add-git-state-button-to-the-project), "N old" and the folder button. They
+ * The buttons of one project (topbar-projects): Tokens (ticket token-usage), Actions (ticket project-actions), Rules, Setup, Git state (ticket add-git-state-button-to-the-project), "N old" and the folder button. They
  * stand in the head of the column in Focus. Each acts on
  * this project, not on the focused terminal. "N old" is hidden while the project has no old session.
  */
@@ -15645,12 +15639,6 @@ function projectTools(ref: ProjectRef): { el: HTMLElement; oldEl: HTMLButtonElem
     });
     return button;
   };
-  const tickets = tool("Tickets", `The tickets board of ${name}`, () => openTickets(ref));
-  tickets.classList.add("project-tickets");
-  tickets.dataset.project = key;
-  // A new ticket in its own window, without the board (ticket give-the-app-an-add-ticket-button-that-i).
-  const addTicket = tool("+ Ticket", `Add a ticket to Scheduled of ${name}; the board stays closed`, () => openAddTicket(ref));
-  addTicket.classList.add("project-add-ticket");
   // The window Token usage (ticket token-usage) of this project.
   const tokensButton = tool("Tokens", `How many tokens ${name} used, when and by whom: the window Token usage`, () => openTokens(ref));
   tokensButton.classList.add("project-tokens");
@@ -15683,7 +15671,7 @@ function projectTools(ref: ProjectRef): { el: HTMLElement; oldEl: HTMLButtonElem
   // The Git state window (ticket add-git-state-button-to-the-project): history, branch and uncommitted files; it changes nothing.
   const gitState = tool("Git state", `See the commit history and the uncommitted files of ${name}; the window changes nothing`, () => openGitState(ref));
   gitState.classList.add("project-git-state");
-  el.append(tickets, addTicket, tokensButton, actions, rules, setup, gitState, oldEl, folder);
+  el.append(tokensButton, actions, rules, setup, gitState, oldEl, folder);
   showOldButton(oldEl, key);
   showTicketButtons();
   markSetupButton(setup, key, name);
@@ -16143,22 +16131,12 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   close.textContent = "×";
   close.title = "Remove this project from focus mode; it stays below the line of the rail";
   close.setAttribute("aria-label", `Remove ${projectName(ref)} from focus mode`);
-  // The Map of this project: who works on what, and the worker view of each run.
-  const mapButton = document.createElement("button");
-  mapButton.className = "focus-workers-button";
-  mapButton.textContent = "Map";
-  mapButton.title = "Show this project on the Map: its tasks, runs and agents, and what each worker does";
-  mapButton.addEventListener("click", () => {
-    void setView("map").then(() => {
-      mapEl.querySelector<HTMLElement>(`.map-project[data-project="${CSS.escape(key)}"]`)?.scrollIntoView({ block: "start" });
-    });
-  });
   // The morning list of night mode (the `nightmode` skill): the defaults it took, with their options.
   const morningEl = document.createElement("button");
   morningEl.className = "focus-workers-button";
   morningEl.textContent = "Morning";
   morningEl.hidden = true;
-  // The buttons of this project (topbar-projects), then a divider before Map and ×.
+  // The buttons of this project (topbar-projects), then a divider before – ⤢ and ×.
   const tools = projectTools(ref);
   const divider = document.createElement("span");
   divider.className = "project-divider";
@@ -16185,7 +16163,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   restoreEl.addEventListener("click", () => setColumnSize(key, "restore"));
   // The sign of waiting tickets that do not go (ticket auto-todo); `showTicketSigns` keeps it current.
   const signEl = ticketSign(ref);
-  head.append(dotEl, name, signEl, folderBar(key), stateEl, pathEl, spacer, morningEl, tools.el, divider, mapButton, minEl, maxEl, close, restoreEl);
+  head.append(dotEl, name, signEl, folderBar(key), stateEl, pathEl, spacer, morningEl, tools.el, divider, minEl, maxEl, close, restoreEl);
   const body = document.createElement("div");
   body.className = "focus-body";
   const sideEl = document.createElement("aside");

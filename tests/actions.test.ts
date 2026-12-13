@@ -155,7 +155,7 @@ test("the example Release: a release task approved by itself, then the tag and t
 test("main.ts: the button, the panel, the driver and the approval of an action", () => {
   assert.equal(MAIN.match(/tool\("Actions"/g)?.length, 1);
   assert.match(MAIN, /actions\.classList\.add\("project-actions"\)/);
-  assert.match(MAIN, /el\.append\(tickets, addTicket, tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);
+  assert.match(MAIN, /el\.append\(tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);
   assert.match(MAIN, /initActions\(\);/);
   assert.match(MAIN, /showActionButtons\(\);/);
   for (const command of ["action_save", "action_delete", "action_run"]) assert.match(MAIN, new RegExp(`actionCall\\(key, "${command}"`));
@@ -195,7 +195,7 @@ test("index.html and styles.css: the dialog, the Help section and the look of th
   assert.equal(HTML.match(/<h3>Actions<\/h3>/g)?.length, 1);
   const help = HTML.slice(HTML.indexOf("<h3>Actions</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
   for (const part of ['class="tldr"', "New action", "Approve the plan by itself", "HOLD", "stops at the first step that fails", "help-more", "actions.json", "{next}", "{commits}", "Pause", "Release example"]) assert.ok(help.includes(part), part);
-  assert.match(HTML, /<b>Tickets<\/b>, <b>Actions<\/b>, <b>Rules<\/b>/);
+  assert.match(HTML, /<b>Actions<\/b>, <b>Rules<\/b>/);
   assert.match(CSS, /#actions \{/);
   assert.match(CSS, /\.action-output \{[^}]*max-height: 240px/);
   assert.match(CSS, /\.action-chip\.fail \{/);
