@@ -2,7 +2,7 @@
 // decisions-tldr). Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contextBlocks, formatLines, tldrBlock } from "../src/decisions-context.ts";
+import { contextBlocks, formatLines, sourceLine, tldrBlock } from "../src/decisions-context.ts";
 
 test("formatLines sorts each line into its kind", () => {
   const parts = formatLines(["Goal:", "Level: hard", "", "1. Project rail", "2) Second", "- a bullet: not a field", "• dot", "plain words"]);
@@ -67,4 +67,15 @@ test("no task info gives no block", () => {
   assert.deepEqual(allBlocks(undefined), []);
   assert.deepEqual(allBlocks(null), []);
   assert.deepEqual(allBlocks({}), []);
+});
+
+test("sourceLine says where the recommended option comes from (ticket a-recommended-option-shows-where-it)", () => {
+  assert.deepEqual(sourceLine({ source: "measurement", sourceNote: "50 of 66 work runs are above 5 files" }), { text: "From a measurement: 50 of 66 work runs are above 5 files", guess: false });
+  assert.deepEqual(sourceLine({ source: "reference", sourceNote: "the board" }), { text: "From what the project copies: the board", guess: false });
+  assert.deepEqual(sourceLine({ source: "ticket", sourceNote: "night waits" }), { text: "From your words in the ticket: night waits", guess: false });
+  assert.deepEqual(sourceLine({ source: "ticket", sourceNote: "" }), { text: "From your words in the ticket", guess: false }, "no note: no colon");
+  assert.deepEqual(sourceLine({ source: "guess", sourceNote: "" }), { text: "A guess of the planner. Night mode waits for your click.", guess: true });
+  assert.deepEqual(sourceLine({ source: "", sourceNote: "" }), { text: "The plan does not say where this comes from. Night mode waits for your click.", guess: true });
+  assert.deepEqual(sourceLine({}), { text: "", guess: false }, "an older host: no line");
+  assert.deepEqual(sourceLine(undefined), { text: "", guess: false });
 });

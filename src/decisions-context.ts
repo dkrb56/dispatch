@@ -62,3 +62,27 @@ export function tldrBlock(info: ContextSource | null | undefined): ContextBlock 
   const lines = info?.tldr ?? [];
   return lines.length > 0 ? { label: TLDR_LABEL, lines } : null;
 }
+
+/**
+ * The line under the options of a decision that says where its recommended option comes from
+ * (ticket a-recommended-option-shows-where-it, user decision 3). `guess` is on when night mode waits
+ * for it. An option without the field (an older host) gives the empty text: no line.
+ */
+export function sourceLine(option: { source?: string; sourceNote?: string } | undefined): { text: string; guess: boolean } {
+  const source = option?.source;
+  if (source === undefined) return { text: "", guess: false };
+  const note = option?.sourceNote?.trim() ?? "";
+  const from = (label: string) => ({ text: note ? `${label}: ${note}` : label, guess: false });
+  switch (source) {
+    case "measurement":
+      return from("From a measurement");
+    case "reference":
+      return from("From what the project copies");
+    case "ticket":
+      return from("From your words in the ticket");
+    case "guess":
+      return { text: "A guess of the planner. Night mode waits for your click.", guess: true };
+    default:
+      return { text: "The plan does not say where this comes from. Night mode waits for your click.", guess: true };
+  }
+}

@@ -291,6 +291,8 @@ export interface StartCandidate {
   plain?: boolean;
   /** A part of a chain whose parent did not tick the night box (ticket subtickets): night mode does not start it. */
   nightHold?: boolean;
+  /** A decision takes a recommended option that the planner guessed (ticket a-recommended-option-shows-where-it): night mode does not start it. */
+  guess?: boolean;
 }
 
 /** The facts of one project at one poll. */
@@ -337,7 +339,8 @@ export function chooseStart(facts: StartFacts): { task: string; kind: StartKind 
   if (facts.queued && !capped(facts.queued)) return held(facts.queued) ? null : { task: facts.queued, kind: "queued" };
   const plain = (task: StartCandidate) => !!facts.plain && !!task.plain;
   // A part without the night box does not start by night mode; the other ways start it as by day (ticket subtickets).
-  const night = (task: StartCandidate) => facts.night && !task.nightHold;
+  // Nor a plan with a guessed recommended option; the other ways start it (ticket a-recommended-option-shows-where-it, user decision 2).
+  const night = (task: StartCandidate) => facts.night && !task.nightHold && !task.guess;
   const task = facts.tasks.find((task) => !held(task.name) && task.ready && !task.hold && !task.busy && !task.blocked && !capped(task.name) && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
   if (!task) return null;
   return { task: task.name, kind: plain(task) ? "plain" : night(task) ? "night" : "auto" };
@@ -391,6 +394,8 @@ export interface NightPlanFacts {
   hold: boolean;
   /** The part has no night box (`StartCandidate.nightHold`). */
   nightHold: boolean;
+  /** A decision takes a guessed recommended option (`StartCandidate.guess`). */
+  guess: boolean;
   /** An uncommitted change touches a file of the task (`StartCandidate.blocked`). */
   blocked: boolean;
   /** An automatic try was made for the same plan file (`StartCandidate.tried`). */
@@ -425,6 +430,7 @@ export interface NightPlanFacts {
 export function nightPlan(facts: NightPlanFacts): { approves: true; text: string } | { approves: false; why: string } | null {
   if (!facts.night) return null;
   if (facts.hold) return { approves: false, why: "a HOLD decision" };
+  if (facts.guess) return { approves: false, why: "a recommended option that the planner guessed" };
   if (facts.nightHold) return { approves: false, why: "night mode may not start this part" };
   if (facts.blocked) return { approves: false, why: "changed files of this task" };
   if (facts.tried) return { approves: false, why: "night mode does not try this plan again" };
@@ -437,6 +443,15 @@ export function nightPlan(facts: NightPlanFacts): { approves: true; text: string
   if (facts.running) return { approves: true, text: `night mode approves it after ${facts.running}'s work run` };
   if (facts.checkout) return { approves: true, text: `night mode approves it after the checkout leaves ${facts.checkout}'s branch` };
   return { approves: true, text: "night mode approves it now" };
+}
+
+/**
+ * The numbers of the decisions whose recommended option the planner guessed (ticket
+ * a-recommended-option-shows-where-it): not HOLD, and the first option has the source `guess` or
+ * none (`""`, user decision 1). An option without the field (an older host) does not count.
+ */
+export function guessedDefaults(decisions: readonly { number: number; hold: boolean; options: readonly { source?: string }[] }[]): number[] {
+  return decisions.filter((decision) => !decision.hold && (decision.options[0]?.source === "guess" || decision.options[0]?.source === "")).map((decision) => decision.number);
 }
 
 /** A task of the project as the night merge sees it (ticket task-branches-blocked-work). */

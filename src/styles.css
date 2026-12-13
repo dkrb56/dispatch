@@ -7548,6 +7548,17 @@ button.ticket-level {
   line-height: 1.45;
 }
 
+/* Where the recommended option comes from (ticket a-recommended-option-shows-where-it). */
+.decision-source {
+  margin: 4px 0 6px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+
+.decision-source.guess {
+  color: var(--wait);
+}
+
 .decision-other {
   box-sizing: border-box;
   width: 100%;

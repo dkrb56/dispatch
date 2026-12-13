@@ -1361,7 +1361,7 @@ impl Project {
         format!(
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
 {archive}{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
-- Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
+- Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. The reason of `- Default:` ends with its source: `Source: measurement` with the number and how it was measured, `Source: reference` with what the project copies, `Source: ticket` with the user's words, or `Source: guess`; night mode takes no default whose source is a guess or missing. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
 - Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Outcome:` (what a user of the product can do when the ticket is done), `Mark: pipeline` (work on the tools, rules and tests of the project, not on its product) and `Cost removed:` (the measured tokens, hours or failed gates that the work removes).
 {checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. {tasks_git}
 {plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, and leaves every other change as it is. The user decides the push.
@@ -7517,6 +7517,12 @@ pub struct DecisionOption {
     pub(crate) choice: String,
     /// The reason that follows the choice: `Recommended: …` or `Not recommended: …`.
     pub(crate) reason: String,
+    /// Where the option comes from (ticket a-recommended-option-shows-where-it): `measurement`,
+    /// `reference`, `ticket` or `guess` after the mark `Source:`, or empty without a known one.
+    pub(crate) source: String,
+    /// The words after the kind of the source: the number, the reference or the user's words.
+    #[serde(rename = "sourceNote")]
+    pub(crate) source_note: String,
 }
 
 /// Reads the decisions of a plan. A line with more indent than its item continues the item or
@@ -7558,7 +7564,7 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
                 ("other", item.strip_prefix("Other:").unwrap_or(item))
             };
             decision.hold |= kind == "hold";
-            decision.options.push(DecisionOption { kind: kind.to_string(), choice: rest.trim().to_string(), reason: String::new() });
+            decision.options.push(DecisionOption { kind: kind.to_string(), choice: rest.trim().to_string(), reason: String::new(), source: String::new(), source_note: String::new() });
             continue;
         }
         if !indented {
@@ -7584,7 +7590,7 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
         let (choice, reason) = first_sentence(decision.title[at + mark.len()..].trim());
         decision.title = decision.title[..at].trim().to_string();
         decision.hold |= kind == "hold";
-        decision.options.push(DecisionOption { kind: kind.to_string(), choice, reason });
+        decision.options.push(DecisionOption { kind: kind.to_string(), choice, reason, source: String::new(), source_note: String::new() });
     }
     // An alternative named inside a reason (CAP-003, 2026-11-09: "*Other option:* send the 8-byte
     // config …; not chosen, because …") is an option of its own: a button in Dispatch.
@@ -7606,7 +7612,35 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
         }
         option.choice = option.choice.trim().trim_end_matches('.').to_string();
     }
+    // The source of an option (ticket a-recommended-option-shows-where-it): `Source: <kind> <note>`
+    // leaves the reason, else the choice, so the answer that Dispatch writes holds no source.
+    for option in decisions.iter_mut().flat_map(|decision| decision.options.iter_mut()) {
+        if let Some((source, note)) = take_source(&mut option.reason) {
+            (option.source, option.source_note) = (source, note);
+        } else if let Some((source, note)) = take_source(&mut option.choice) {
+            option.choice = option.choice.trim_end_matches('.').trim_end().to_string();
+            (option.source, option.source_note) = (source, note);
+        }
+    }
     decisions
+}
+
+/// Takes the mark `Source: <kind> <note>` out of a text: at its start or after a space, with a
+/// kind of `measurement`, `reference`, `ticket` or `guess`. Gives the kind and the note, or None
+/// and leaves the text as it is.
+fn take_source(text: &mut String) -> Option<(String, String)> {
+    const MARK: &str = "Source:";
+    let at = text.match_indices(MARK).map(|(at, _)| at).find(|&at| text[..at].chars().next_back().is_none_or(char::is_whitespace))?;
+    let after = text[at + MARK.len()..].trim_start();
+    let (word, rest) = after.split_once(char::is_whitespace).unwrap_or((after, ""));
+    let kind = word.trim_end_matches([':', ',', '.', ';', '-', '–', '—']).to_lowercase();
+    if !["measurement", "reference", "ticket", "guess"].contains(&kind.as_str()) {
+        return None;
+    }
+    let note = rest.trim().trim_start_matches([':', '-', '–', '—']).trim().trim_end_matches('.').trim_end().to_string();
+    text.truncate(at);
+    *text = text.trim_end().to_string();
+    Some((kind, note))
 }
 
 /// Takes the alternatives that a reason names, `Other option: …` (also in `*…*` or `_…_`), out of
@@ -7634,7 +7668,7 @@ fn split_other_options(text: &str) -> (String, Vec<DecisionOption>) {
             None => first_sentence(tail),
         };
         let (why, after_why) = if remainder.starts_with("not chosen") { first_sentence(&remainder) } else { (String::new(), remainder) };
-        others.push(DecisionOption { kind: "other".to_string(), choice: choice.trim_end_matches('.').to_string(), reason: why });
+        others.push(DecisionOption { kind: "other".to_string(), choice: choice.trim_end_matches('.').to_string(), reason: why, source: String::new(), source_note: String::new() });
         rest = [before, after_why].iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" ");
     }
     (rest, others)
@@ -13613,7 +13647,7 @@ pub(crate) mod tests {
         assert!(body.contains("A question has 20 words maximum, an option 15, its reason not counted."), "{body}");
         assert!(body.contains("For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`."), "{body}");
         assert!(body.contains("Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions."), "{body}");
-        for marker in ["`- Default:`", "`- HOLD:`", "`- Other:`", "`Recommended: …`", "`Not recommended: …`"] {
+        for marker in ["`- Default:`", "`- HOLD:`", "`- Other:`", "`Recommended: …`", "`Not recommended: …`", "`Source: measurement`", "`Source: reference`", "`Source: ticket`", "`Source: guess`"] {
             assert!(body.contains(marker), "{marker}");
         }
     }
@@ -13674,7 +13708,10 @@ pub(crate) mod tests {
         // Ticket ticket-line-for-what-the-user-of-the: each limit also grows by the words on the line
         // `Outcome:` of the Parts line, 72 characters (user decision 2).
         const OUTCOME_LINE: usize = 72;
-        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE;
+        // Ticket a-recommended-option-shows-where-it: each limit also grows by the sentence on the
+        // four sources of a `- Default:` line in the Decisions line, 286 characters (user decision 4).
+        const SOURCE_LINE: usize = 286;
+        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE;
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
         assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
@@ -14054,8 +14091,8 @@ pub(crate) mod tests {
         assert_eq!(
             decisions[0].options,
             vec![
-                DecisionOption { kind: "hold".into(), choice: "Keep the map's ore as it is (8,000 pockets)".into(), reason: "Recommended: the spread was tuned.".into() },
-                DecisionOption { kind: "other".into(), choice: "the doc's 4,000 ore".into(), reason: "Not recommended: a tunnel meets ore every 2 km.".into() },
+                DecisionOption { kind: "hold".into(), choice: "Keep the map's ore as it is (8,000 pockets)".into(), reason: "Recommended: the spread was tuned.".into(), source: String::new(), source_note: String::new() },
+                DecisionOption { kind: "other".into(), choice: "the doc's 4,000 ore".into(), reason: "Not recommended: a tunnel meets ore every 2 km.".into(), source: String::new(), source_note: String::new() },
             ]
         );
         assert_eq!((decisions[1].number, decisions[1].hold), (10, false));
@@ -14069,6 +14106,32 @@ pub(crate) mod tests {
         assert_eq!(other[0].options[1].choice, "the planner");
         assert!(other[0].hold);
         assert!(other[1].options.is_empty());
+    }
+
+    /// Ticket a-recommended-option-shows-where-it: the mark `Source:` of an option gives its kind and
+    /// note, and leaves the choice and the reason.
+    #[test]
+    fn a_default_names_its_source() {
+        let plan = "## Decisions\n\n1. Limit of a large task\n   - Default: more than 30 files. Recommended: few runs go over. Source: measurement: 50 of 66 work runs are above 5 files.\n   - Other: more than 5 files. Not recommended: most runs go over.\n2. Look of the card\n   - Default: the board look. Recommended: it is the same.\n     Source: reference — the board of the project\n3. Who reads it. Default: the user. Source: guess\n4. A limit without a source\n   - Default: 10. Recommended: it is round.\n5. An unknown source\n   - Default: yes. Recommended: fine. Source: hunch, I think\n6. The words of the ticket\n   - Default: night waits. Source: ticket: night mode waits for the click.\n";
+        let decisions = parse_decisions(plan);
+        assert_eq!(decisions.len(), 6);
+        let first = &decisions[0].options[0];
+        assert_eq!((first.source.as_str(), first.source_note.as_str()), ("measurement", "50 of 66 work runs are above 5 files"));
+        assert_eq!((first.choice.as_str(), first.reason.as_str()), ("more than 30 files", "Recommended: few runs go over."));
+        assert_eq!(decisions[0].options[1].source, "");
+        let wrapped = &decisions[1].options[0];
+        assert_eq!((wrapped.source.as_str(), wrapped.source_note.as_str()), ("reference", "the board of the project"));
+        assert_eq!((wrapped.choice.as_str(), wrapped.reason.as_str()), ("the board look", "Recommended: it is the same."));
+        let inline = &decisions[2].options[0];
+        assert_eq!((decisions[2].title.as_str(), inline.kind.as_str()), ("Who reads it.", "default"));
+        assert_eq!((inline.choice.as_str(), inline.reason.as_str(), inline.source.as_str(), inline.source_note.as_str()), ("the user", "", "guess", ""));
+        let none = &decisions[3].options[0];
+        assert_eq!((none.choice.as_str(), none.reason.as_str(), none.source.as_str()), ("10", "Recommended: it is round.", ""));
+        let unknown = &decisions[4].options[0];
+        assert_eq!((unknown.reason.as_str(), unknown.source.as_str(), unknown.source_note.as_str()), ("Recommended: fine. Source: hunch, I think", "", ""));
+        let ticket = &decisions[5].options[0];
+        assert_eq!((ticket.choice.as_str(), ticket.reason.as_str()), ("night waits", ""));
+        assert_eq!((ticket.source.as_str(), ticket.source_note.as_str()), ("ticket", "night mode waits for the click"));
     }
 
     #[test]

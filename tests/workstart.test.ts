@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -361,6 +361,27 @@ test("subtickets: night mode does not start a part without the night box; by day
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
   assert.match(body, /nightHold: !!task\.info\?\.nightHold,/);
   assert.match(MAIN, /const holds = info\.hold \|\| \(!!info\.nightHold && nightOf\(project\.host, project\.cwd\)\);/);
+});
+
+test("night mode does not start a plan with a guessed default", () => {
+  const facts = (night: boolean, auto: boolean): StartFacts => ({ merging: null, runs: [], leased: null, queued: null, auto, night, tasks: [{ ...candidate("t-guess"), guess: true }] });
+  assert.equal(chooseStart(facts(true, false)), null, "night mode waits for the click");
+  assert.deepEqual(chooseStart(facts(false, true)), { task: "t-guess", kind: "auto" }, "Approve plans automatically starts it (user decision 2)");
+  assert.deepEqual(chooseStart({ ...facts(true, false), tasks: [{ ...candidate("t-guess"), guess: true }, candidate("t-next")] }), { task: "t-next", kind: "night" }, "the next ready plan starts");
+  const base: NightPlanFacts = { night: true, hold: false, nightHold: false, guess: true, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  assert.deepEqual(nightPlan(base), { approves: false, why: "a recommended option that the planner guessed" });
+  assert.deepEqual(nightPlan({ ...base, guess: false }), { approves: true, text: "night mode approves it now" });
+  const decisions = [
+    { number: 1, hold: false, options: [{ source: "guess" }, { source: "" }] },
+    { number: 2, hold: false, options: [{ source: "" }] },
+    { number: 3, hold: false, options: [{ source: "measurement" }, { source: "" }] },
+    { number: 4, hold: true, options: [{ source: "" }] },
+    { number: 5, hold: false, options: [{}] },
+    { number: 6, hold: false, options: [] },
+  ];
+  assert.deepEqual(guessedDefaults(decisions), [1, 2], "a guess or no source counts (user decision 1); HOLD and an older host do not");
+  const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
+  assert.match(body, /guess: guessedDefaults\(task\.info\?\.decisions \?\? \[\]\)\.length > 0,/);
 });
 
 test("nightPlan: night mode approves a plan without HOLD after the running work run, and names why it does not", () => {

@@ -167,11 +167,11 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
-import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, tldrBlock } from "./decisions-context";
+import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock } from "./decisions-context";
 import {
   type CheckInfo,
   type CheckRunInfo,
@@ -2590,7 +2590,8 @@ interface Decision {
   title: string;
   /** The recommended option is HOLD: only the user takes it. */
   hold: boolean;
-  options: { kind: "default" | "hold" | "other"; choice: string; reason: string }[];
+  /** `source` and `sourceNote`: where the option comes from (ticket a-recommended-option-shows-where-it); absent from an older host. */
+  options: { kind: "default" | "hold" | "other"; choice: string; reason: string; source?: string; sourceNote?: string }[];
 }
 
 /** The reply of the `task_list` command. */
@@ -3395,6 +3396,7 @@ function approvePlans(): void {
         blocked: taskLeftovers(project, task.info).length > 0,
         plain: !!task.info?.plain,
         nightHold: !!task.info?.nightHold,
+        guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
       })),
     });
     const task = choice ? tasks.find((task) => task.name === choice.task) : undefined;
@@ -3844,6 +3846,14 @@ function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
       if (nightDone.has(key)) continue;
       nightDone.add(key);
       tellTriage(triage, `Night mode: the plan of ${task.name} has a HOLD decision. It waits for the user; put it under Reminders in the morning file.`);
+      continue;
+    }
+    // A recommended option that the planner guessed waits too (ticket a-recommended-option-shows-where-it).
+    if (planReady(task) && task.info?.plan && guessedDefaults(task.info.decisions ?? []).length > 0 && !queuedApprovals.has(queueKey(task))) {
+      const key = `guess:${folder}:${task.name}:${task.info.plan.modified}`;
+      if (nightDone.has(key)) continue;
+      nightDone.add(key);
+      tellTriage(triage, `Night mode: the plan of ${task.name} has a recommended option that the planner guessed. It waits for the user; put it under Reminders in the morning file.`);
       continue;
     }
     if (permissionWaits(task) && report) {
@@ -6703,6 +6713,7 @@ function nightPlanOf(task: Task) {
     night,
     hold: !!task.info?.hold,
     nightHold: !!task.info?.nightHold,
+    guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
     blocked: taskLeftovers(project, task.info).length > 0,
     tried: autoApproved.get(task.name) === plan.modified,
     merging: project.merging ?? null,
@@ -6941,7 +6952,14 @@ function openDecisions(task: Task, ask = false): void {
         other.value = pick.own;
         select(-1);
       } else select(pick && pick.index < decision.options.length ? pick.index : 0);
-      block.append(title, options, reason, other);
+      // Where the recommended option comes from, always visible (ticket a-recommended-option-shows-where-it, user decision 3).
+      const source = decision.hold ? null : sourceLine(decision.options[0]);
+      if (source?.text) {
+        const line = document.createElement("div");
+        line.className = `decision-source${source.guess ? " guess" : ""}`;
+        line.textContent = source.text;
+        block.append(title, options, reason, line, other);
+      } else block.append(title, options, reason, other);
       return block;
     }),
   );
