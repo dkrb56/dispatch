@@ -39,6 +39,7 @@ function show(el: HTMLElement, part: StatusPart): void {
   el.textContent = part.text;
   el.title = part.title;
   el.classList.toggle("missing", part.missing);
+  el.classList.toggle("runs-test", part.runsTest);
   // An empty part takes no room and no gap.
   el.hidden = part.text === "";
 }
@@ -53,6 +54,15 @@ function hostVersions(host: HostId): HostVersions | null {
 function current(): HostId {
   const host = shownHost();
   return backends().includes(host) ? host : backends()[0];
+}
+
+/** The host of the bar and its line of the compatibility test, only while the drawn Claude Code part offers the test. */
+export function claudeTest(): { host: HostId; line: string } | null {
+  const host = current();
+  const known = valuesOf(host);
+  const line = known.info?.test?.line;
+  if (!known.info || !line) return null;
+  return statusParts(known.info, hostVersions(host), null).claude.runsTest ? { host, line } : null;
 }
 
 /** Draws the values of the shown host. */

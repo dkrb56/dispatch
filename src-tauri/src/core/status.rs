@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::core::claude::check::{self, LastCheck};
 use crate::core::claude::cli;
-use crate::core::Core;
+use crate::core::{hostrun, Core};
 
 /// The reply of the `status_info` command. It has only what the bar shows.
 #[derive(Serialize, Debug, PartialEq)]
@@ -28,6 +29,15 @@ pub struct StatusInfo {
     dispatch: String,
     claude: ClaudeInfo,
     account: Account,
+    /// The last compatibility test of Claude Code and the line that runs it.
+    test: TestInfo,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+struct TestInfo {
+    last: Option<LastCheck>,
+    /// The line for a Commands terminal; `None` when the program of the test is not found.
+    line: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -85,7 +95,7 @@ fn read_account(text: &str) -> Account {
 
 /// The reply of `status_info` from a runner of `claude` and the version of this app. A test passes
 /// a made-up runner.
-fn status_from(run: impl Fn(&[&str]) -> Run, dispatch: String) -> StatusInfo {
+fn status_from(run: impl Fn(&[&str]) -> Run, dispatch: String, test: TestInfo) -> StatusInfo {
     let unknown = || Account { state: "unknown", email: None };
     let claude = match run(cli::VERSION) {
         Some((0, text)) => match read_version(&text) {
@@ -93,17 +103,22 @@ fn status_from(run: impl Fn(&[&str]) -> Run, dispatch: String) -> StatusInfo {
             None => ClaudeInfo { state: "no-version", version: None },
         },
         // Not installed or not found: `cmd` ends with an error code. No login to read then.
-        _ => return StatusInfo { dispatch, claude: ClaudeInfo { state: "missing", version: None }, account: unknown() },
+        _ => return StatusInfo { dispatch, claude: ClaudeInfo { state: "missing", version: None }, account: unknown(), test },
     };
     // Nobody signed in: Claude Code ends with code 1 and still writes the JSON; the JSON counts.
     let account = run(cli::AUTH_STATUS).map(|(_, text)| read_account(&text)).unwrap_or_else(unknown);
-    StatusInfo { dispatch, claude, account }
+    StatusInfo { dispatch, claude, account, test }
 }
 
 /// The values of the bar. It never fails: a problem is a state in the reply.
 pub fn status_info(core: &Core) -> StatusInfo {
     let home = core.home_dir().ok();
-    status_from(|args| cli::run(home.as_deref(), args), core.version())
+    let data = core.app_data_dir().ok();
+    let test = TestInfo {
+        last: data.as_deref().and_then(check::last_check),
+        line: data.as_deref().zip(hostrun::host_program().ok()).map(|(data, program)| check::test_line(&program, data)),
+    };
+    status_from(|args| cli::run(home.as_deref(), args), core.version(), test)
 }
 
 /// The reply of the `usage_info` command: only the weekly lines of `/usage`.
@@ -241,11 +256,23 @@ mod tests {
             dispatch: "1.2.3".into(),
             claude: ClaudeInfo { state: "found", version: Some("9.9.9".into()) },
             account,
+            test: TestInfo {
+                last: Some(LastCheck { version: "9.9.9".into(), result: "pass".into(), at: "2026-12-13T19:30:00Z".into(), summary: "RESULT PASS 8/8 — Claude Code 9.9.9".into() }),
+                line: Some("& 'dispatch-host.exe' --check-claude".into()),
+            },
         })
         .unwrap();
         assert_eq!(
             reply,
-            serde_json::json!({ "dispatch": "1.2.3", "claude": { "state": "found", "version": "9.9.9" }, "account": { "state": "signed-in", "email": EMAIL } })
+            serde_json::json!({
+                "dispatch": "1.2.3",
+                "claude": { "state": "found", "version": "9.9.9" },
+                "account": { "state": "signed-in", "email": EMAIL },
+                "test": {
+                    "last": { "version": "9.9.9", "result": "pass", "at": "2026-12-13T19:30:00Z", "summary": "RESULT PASS 8/8 — Claude Code 9.9.9" },
+                    "line": "& 'dispatch-host.exe' --check-claude"
+                }
+            })
         );
         let written = reply.to_string();
         for other in ["org-made-up", "Made-up Org", "max", "authMethod", "2099"] {
@@ -356,13 +383,14 @@ mod tests {
                 _ => None,
             }
         };
-        let status = status_from(runner, "1.2.3".into());
+        let none = || TestInfo { last: None, line: None };
+        let status = status_from(runner, "1.2.3".into(), none());
         assert_eq!(*calls.borrow(), vec!["--version", "auth status"]);
         assert_eq!(status.dispatch, "1.2.3");
         assert_eq!(status.claude, ClaudeInfo { state: "found", version: Some("9.9.9".into()) });
         assert_eq!(status.account, Account { state: "signed-in", email: Some(EMAIL.into()) });
         // Signed out: code 1 with JSON.
-        let out = status_from(|args: &[&str]| if args == ["--version"] { Some((0, "9.9.9\n".into())) } else { Some((1, "{\"loggedIn\":false}".into())) }, "1.2.3".into());
+        let out = status_from(|args: &[&str]| if args == ["--version"] { Some((0, "9.9.9\n".into())) } else { Some((1, "{\"loggedIn\":false}".into())) }, "1.2.3".into(), none());
         assert_eq!(out.account.state, "signed-out");
         // `claude` does not start, or `cmd` does not find it: not found, no login read, the version of Dispatch stays.
         for gone in [None, Some((1, String::new()))] {
@@ -373,6 +401,7 @@ mod tests {
                     gone.clone()
                 },
                 "1.2.3".into(),
+                none(),
             );
             assert_eq!(*calls.borrow(), 1);
             assert_eq!(status.claude, ClaudeInfo { state: "missing", version: None });

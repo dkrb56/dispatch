@@ -10,13 +10,16 @@ export interface StatusInfo {
   claude: { state: "found" | "no-version" | "missing"; version: string | null };
   /** The email only for `signed-in`. `unknown`: the login could not be read. */
   account: { state: "signed-in" | "signed-out" | "no-email" | "unknown"; email: string | null };
+  /** The last compatibility test of Claude Code on this computer and the line that runs it; an older host sends no field. */
+  test?: { last: { version: string; result: "pass" | "fail"; at: string; summary: string } | null; line: string | null };
 }
 
-/** One part of the bar. `missing` marks a value that is not there, in the colour of a wait. */
+/** One part of the bar. `missing` marks a value that is not there, in the colour of a wait. `runsTest`: a click runs the compatibility test. */
 export interface StatusPart {
   text: string;
   title: string;
   missing: boolean;
+  runsTest: boolean;
 }
 
 const ACCOUNT_TITLE = "The Claude account that Claude Code is signed in with on this computer (claude auth status). It stays on this computer.";
@@ -45,7 +48,28 @@ export function olderThan(version: string, minimum: string): boolean {
 const WAITING = "…";
 
 function part(text: string, title: string, missing = false): StatusPart {
-  return { text, title, missing };
+  return { text, title, missing, runsTest: false };
+}
+
+const TEST_WHAT = "The compatibility test runs the worker pipeline of Dispatch with this Claude Code on a small test project and prints PASS or FAIL per step.";
+
+/** The Claude Code part for a version that is not older than the minimum, with the state of its compatibility test. */
+function testedPart(version: string, test: NonNullable<StatusInfo["test"]>): StatusPart {
+  const last = test.last;
+  if (last && last.version === version && last.result === "pass") {
+    return part(`Claude Code ${version}`, `${CLAUDE_TITLE}\nThe compatibility test passed for this version (${last.at}).`);
+  }
+  const failed = last !== null && last.version === version;
+  const state = failed
+    ? `The last compatibility test of this version failed: ${last.summary}`
+    : last
+      ? `The last compatibility test ran with Claude Code ${last.version}, not with ${version}.`
+      : "No compatibility test ran on this computer yet.";
+  const click = test.line
+    ? "Click to run the test in the Commands terminal of the current project."
+    : "The program of the test (dispatch-host) is missing next to Dispatch, so the test cannot start here.";
+  const text = `Claude Code ${version} · ${failed ? "test failed" : "not tested"}`;
+  return { ...part(text, `${TEST_WHAT}\n${state}\n${click}\n${CLAUDE_TITLE}`, true), runsTest: test.line !== null };
 }
 
 /** The versions of Dispatch in this window and on the host, in the mode "Use a host" (remote-client-mode). */
@@ -100,7 +124,9 @@ export function statusParts(
             `Claude Code ${info.claude.version} is older than ${CLAUDE_MIN_VERSION}, the version that the worker options of Dispatch need. Below it, a worker can grow past its context limit. Update it with: ${CLAUDE_UPDATE_COMMAND}\n${CLAUDE_TITLE}`,
             true,
           )
-        : part(`Claude Code ${info.claude.version}`, CLAUDE_TITLE)
+        : info.test
+          ? testedPart(info.claude.version, info.test)
+          : part(`Claude Code ${info.claude.version}`, CLAUDE_TITLE)
       : info.claude.state === "missing"
         ? part("Claude Code not found", CLAUDE_TITLE, true)
         : part("Claude Code, version not known", CLAUDE_TITLE);

@@ -166,7 +166,7 @@ fn end_process(pid: u32, host: bool) {
 }
 
 /// The program of the host: `dispatch-host` next to this program.
-fn host_program() -> Result<PathBuf, String> {
+pub(crate) fn host_program() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(err)?;
     let dir = exe.parent().ok_or("the folder of Dispatch is not known")?;
     let program = dir.join(format!("dispatch-host{}", std::env::consts::EXE_SUFFIX));

@@ -183,6 +183,52 @@ fn record_text(version: &str, passed: bool, at: &str, lines: &[String]) -> Strin
     format!("version: {version}\nresult: {}\nat: {at}\n\n{}\n", if passed { "pass" } else { "fail" }, lines.join("\n"))
 }
 
+/// The last check as the bar shows it (ticket the-bar-offers-the-compatibility-test).
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct LastCheck {
+    /// The version of Claude Code that the check ran with (`unknown` when it did not start).
+    pub version: String,
+    /// `pass` or `fail`.
+    pub result: String,
+    pub at: String,
+    /// The `RESULT` line of the record.
+    pub summary: String,
+}
+
+/// One value of the record: no control characters, at most 200 characters.
+fn plain(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+/// The last check from the text of a record, or `None` when it has no version, no result or no `RESULT` line.
+fn read_record(text: &str) -> Option<LastCheck> {
+    let text = text.replace("\r\n", "\n");
+    let (head, body) = text.split_once("\n\n")?;
+    let field = |name: &str| head.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':')).map(|value| plain(value.trim()));
+    let version = field("version").filter(|value| !value.is_empty())?;
+    let result = field("result").filter(|value| value == "pass" || value == "fail")?;
+    let at = field("at").unwrap_or_default();
+    let summary = plain(body.lines().rev().map(str::trim).find(|line| line.starts_with("RESULT "))?);
+    Some(LastCheck { version, result, at, summary })
+}
+
+/// The last check in the data folder, or `None` without a record or with a broken one.
+pub fn last_check(data_dir: &Path) -> Option<LastCheck> {
+    read_record(&fs::read_to_string(data_dir.join(RECORD)).ok()?)
+}
+
+/// The line that runs the check in a Commands terminal: PowerShell on Windows, the login shell elsewhere.
+pub fn test_line(program: &Path, data_dir: &Path) -> String {
+    let (program, data_dir) = (program.display().to_string(), data_dir.display().to_string());
+    if cfg!(windows) {
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "''"));
+        format!("& {} --check-claude --data-dir {}", quote(&program), quote(&data_dir))
+    } else {
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        format!("{} --check-claude --data-dir {}", quote(&program), quote(&data_dir))
+    }
+}
+
 fn now_millis() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64)
 }
@@ -659,6 +705,37 @@ mod tests {
         let reason = reason_of("Error: the folder D:\\check\\project is not trusted", folder);
         assert!(reason.contains("does not trust the folder D:\\check\\project") && reason.contains("accept the trust question"), "{reason}");
         assert_eq!(reason_of("refused: no brief\n\nthe worker script ended with exit code: 2", folder), "refused: no brief | the worker script ended with exit code: 2");
+    }
+
+    #[test]
+    fn the_record_reader_gives_version_result_time_and_the_result_line() {
+        let lines = vec!["PASS version: 9.9.9".to_string(), "RESULT PASS 8/8 — Claude Code 9.9.9".to_string()];
+        let last = read_record(&record_text("9.9.9", true, "2026-12-13T19:30:00Z", &lines)).unwrap();
+        assert_eq!(last, LastCheck { version: "9.9.9".into(), result: "pass".into(), at: "2026-12-13T19:30:00Z".into(), summary: "RESULT PASS 8/8 — Claude Code 9.9.9".into() });
+        let lines = vec!["FAIL version: claude did not start".to_string(), "RESULT FAIL 0/8 passed, first failure: version — Claude Code unknown".to_string()];
+        let last = read_record(&record_text("unknown", false, "2026-12-13T19:31:00Z", &lines)).unwrap();
+        assert_eq!((last.version.as_str(), last.result.as_str()), ("unknown", "fail"));
+        // An empty or broken file gives nothing.
+        for broken in ["", "version: 9.9.9", "version: 9.9.9\nresult: maybe\nat: x\n\nRESULT PASS\n", "version: 9.9.9\nresult: pass\nat: x\n\nPASS version: 9.9.9\n"] {
+            assert_eq!(read_record(broken), None, "{broken:?}");
+        }
+        // Reading from the data folder.
+        let data = scratch("last-data");
+        assert_eq!(last_check(&data), None);
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join(RECORD), record_text("9.9.9", true, "t", &lines[1..])).unwrap();
+        assert_eq!(last_check(&data).unwrap().version, "9.9.9");
+        let _ = fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_test_line_quotes_a_path_with_a_space_and_a_quote() {
+        let line = test_line(Path::new("C:\\Program Files\\Dis'patch\\dispatch-host.exe"), Path::new("C:\\Users\\o'neil\\data dir"));
+        if cfg!(windows) {
+            assert_eq!(line, "& 'C:\\Program Files\\Dis''patch\\dispatch-host.exe' --check-claude --data-dir 'C:\\Users\\o''neil\\data dir'");
+        } else {
+            assert_eq!(line, "'C:\\Program Files\\Dis'\\''patch\\dispatch-host.exe' --check-claude --data-dir 'C:\\Users\\o'\\''neil\\data dir'");
+        }
     }
 
     #[test]

@@ -20,6 +20,67 @@ test("all three values come from the answer of status_info", () => {
   assert.ok(!parts.account.title.includes(EMAIL));
 });
 
+const SIGNED: StatusInfo["account"] = { state: "signed-in", email: EMAIL };
+const LINE = "& 'C:\\Dispatch\\dispatch-host.exe' --check-claude --data-dir 'C:\\data'";
+
+function tested(last: NonNullable<StatusInfo["test"]>["last"], line: string | null = LINE, claudeVersion = "9.9.9") {
+  return statusParts({ ...info({ state: "found", version: claudeVersion }, SIGNED), test: { last, line } }).claude;
+}
+
+test("without a record the Claude Code part says not tested, in the warning colour, with a click", () => {
+  const p = tested(null);
+  assert.equal(p.text, "Claude Code 9.9.9 · not tested");
+  assert.equal(p.missing, true);
+  assert.equal(p.runsTest, true);
+  assert.ok(p.title.includes("Click to run the test in the Commands terminal of the current project"));
+});
+
+test("a record of another version says not tested and names the tested version", () => {
+  const p = tested({ version: "9.9.8", result: "pass", at: "2026-12-13T10:00:00Z", summary: "RESULT PASS 8/8 — Claude Code 9.9.8" });
+  assert.equal(p.text, "Claude Code 9.9.9 · not tested");
+  assert.equal(p.missing, true);
+  assert.equal(p.runsTest, true);
+  assert.ok(p.title.includes("9.9.8"));
+});
+
+test("a failed record of this version says test failed with the RESULT line in the tooltip", () => {
+  const summary = "RESULT FAIL 3/8 passed, first failure: work run — Claude Code 9.9.9";
+  const p = tested({ version: "9.9.9", result: "fail", at: "2026-12-13T10:00:00Z", summary });
+  assert.equal(p.text, "Claude Code 9.9.9 · test failed");
+  assert.equal(p.missing, true);
+  assert.equal(p.runsTest, true);
+  assert.ok(p.title.includes(summary));
+});
+
+test("a passed record of this version leaves the part plain", () => {
+  const p = tested({ version: "9.9.9", result: "pass", at: "2026-12-13T10:00:00Z", summary: "RESULT PASS 8/8 — Claude Code 9.9.9" });
+  assert.equal(p.text, "Claude Code 9.9.9");
+  assert.equal(p.missing, false);
+  assert.equal(p.runsTest, false);
+  assert.ok(p.title.includes("2026-12-13T10:00:00Z"));
+});
+
+test("a version below the minimum keeps its warning and gets no click", () => {
+  const p = tested(null, LINE, "2.1.319");
+  assert.equal(p.text, "Claude Code 2.1.319 · needs 2.1.334");
+  assert.equal(p.runsTest, false);
+});
+
+test("a reply without the test field keeps the plain part", () => {
+  const p = statusParts(info({ state: "found", version: "9.9.9" }, SIGNED)).claude;
+  assert.equal(p.text, "Claude Code 9.9.9");
+  assert.equal(p.missing, false);
+  assert.equal(p.runsTest, false);
+});
+
+test("a record without a test line gives the warning text but no click", () => {
+  const p = tested(null, null);
+  assert.equal(p.text, "Claude Code 9.9.9 · not tested");
+  assert.equal(p.missing, true);
+  assert.equal(p.runsTest, false);
+  assert.ok(p.title.includes("missing"));
+});
+
 test("an old Claude Code version warns with both versions and the update command", () => {
   const acct: StatusInfo["account"] = { state: "signed-in", email: EMAIL };
   const old = statusParts(info({ state: "found", version: "2.1.319" }, acct)).claude;

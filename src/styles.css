@@ -361,6 +361,10 @@ body.focus-mode #bar #focus-split {
   color: var(--wait);
 }
 
+#status-claude.runs-test {
+  cursor: pointer;
+}
+
 /* The count of runs that stopped at a usage limit (ticket if-claude-hourly-or-weekly-limits-are): it
    never shrinks away, and it flashes while a stop is left; still with Pulse off or reduced motion. */
 #status-limit {

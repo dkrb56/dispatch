@@ -207,7 +207,7 @@ import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, c
 import { EFFORTS, MODELS, selector } from "./rulecheck";
 import { GIT_STATE_SIZE_KEY, ageText, commitFilesLabel, commitHeadText, diffRows, headLine, refChips, statusLetter, statusWord, uncommittedText } from "./gitstate";
 import { initRules, openRules } from "./rules";
-import { initStatusBar, redrawStatusBar } from "./statusbar";
+import { claudeTest, initStatusBar, redrawStatusBar } from "./statusbar";
 import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
@@ -14817,7 +14817,7 @@ function commandPanes(host: HostId, project: string): Pane[] {
  * where a program still runs keeps it; the commands then get a new terminal. A command without
  * `enter` waits in the terminal for the user to finish it, and the lines after it do not run.
  */
-async function runCommands(host: HostId, project: string, lines: RunLine[]): Promise<void> {
+async function runCommands(host: HostId, project: string, lines: RunLine[]): Promise<Pane | undefined> {
   if (!project || lines.length === 0) return;
   let target: Pane | undefined;
   for (const pane of commandPanes(host, project)) {
@@ -14856,6 +14856,29 @@ async function runCommands(host: HostId, project: string, lines: RunLine[]): Pro
   } finally {
     pane.sequence = false;
   }
+  return pane;
+}
+
+/** The Commands terminal of the last compatibility test that a click on the Claude Code part started. */
+let claudeTestPane: Pane | undefined;
+
+/**
+ * A click on the Claude Code part of the bar when it offers the compatibility test (ticket
+ * the-bar-offers-the-compatibility-test): the test line runs in the Commands terminal of the current
+ * project. While the terminal of the last test still runs, the click only shows it (user decision 3).
+ */
+async function runClaudeTest(): Promise<void> {
+  const test = claudeTest();
+  const pane = focusedPane();
+  const project = pane?.project ?? pane?.cwd;
+  if (!test || !pane || !project || pane.host !== test.host) return;
+  const last = claudeTestPane;
+  if (last && panes.has(last.id) && (last.lineOpen || last.sequence || (await call<boolean>(last.host, "pane_busy", { id: last.id })))) {
+    if (!focusOn && activeId !== last.tabId) activate(last.tabId);
+    focusPane(last);
+    return;
+  }
+  claudeTestPane = await runCommands(test.host, project, [{ command: test.line, enter: true }]);
 }
 
 /** The bar of a Commands terminal: its name and a button that closes it. */
@@ -21776,6 +21799,10 @@ async function start(): Promise<void> {
     ),
   );
   document.querySelector<HTMLElement>("#status-limit")?.addEventListener("click", openFirstLimitStop);
+  document.querySelector<HTMLElement>("#status-claude")?.addEventListener("click", (event) => {
+    if (!(event.currentTarget as HTMLElement).classList.contains("runs-test")) return;
+    void runClaudeTest().catch((error) => console.error("compatibility test failed to start", error));
+  });
   initDecisions();
   initCommit();
   initGitState();
