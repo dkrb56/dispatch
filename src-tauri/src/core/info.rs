@@ -47,7 +47,7 @@ impl NoWindow for Command {
 /// Shorter than the refresh time of a side panel. Thus each refresh round runs git one time.
 const GIT_CACHE_TIME: Duration = Duration::from_secs(4);
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct FileEntry {
     path: String,
     /// `image`, `markdown`, `text` or `other`. The gallery shows the first three.

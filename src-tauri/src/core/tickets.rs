@@ -583,7 +583,11 @@ fn append(project: &Project, events: &[Value]) -> Result<(), String> {
         text.push_str(&event.to_string());
         text.push('\n');
     }
-    locked.file.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+    locked.file.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Dispatch itself changed the file: the next task list of the project must not wait for the
+    // signal of the system (ticket the-host-learns-of-a-change-from-the).
+    crate::core::watch::mark(&project.root);
+    Ok(())
 }
 
 /// The tickets of the file, without the migration.

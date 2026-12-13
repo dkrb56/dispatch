@@ -1,0 +1,298 @@
+//! The watch of the task folders through the call of a window (ticket
+//! the-host-learns-of-a-change-from-the): `task_list_shared` answers from memory while nothing
+//! changed, a file signal of the system starts one read of that project, and the full look finds
+//! a change whose signal was lost.
+//!
+//! The projects are scratch folders in the temp folder, with no git and no chat files, so the
+//! tests run on Windows, on a Mac and on Linux. The watcher, its test switches and the home folder
+//! are of the whole process: the tests run one at a time, under one lock.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use dispatch_lib::core::pipeline::task_list_shared;
+use dispatch_lib::core::watch;
+use serde_json::Value;
+
+/// The lock of the tests of this file.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The scratch folder of this test process.
+fn base() -> &'static Path {
+    static BASE: OnceLock<PathBuf> = OnceLock::new();
+    BASE.get_or_init(|| {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        // On a Mac the temp folder is below a link, and the signals name the real path.
+        let temp = std::env::temp_dir();
+        let temp = if cfg!(windows) { temp } else { fs::canonicalize(&temp).unwrap_or(temp) };
+        let base = temp.join(format!("dispatch-watch-test-{}-{nanos}", std::process::id()));
+        let home = base.join("home");
+        fs::create_dir_all(home.join(".claude").join("projects")).unwrap();
+        // The home folder of the test process is a scratch folder: no chat file of the user is
+        // read. SAFETY: the caller holds the lock of the tests, and this runs before the first
+        // call into the library, so no other thread reads the environment now.
+        unsafe {
+            std::env::set_var("USERPROFILE", &home);
+            std::env::set_var("HOME", &home);
+        }
+        base
+    })
+}
+
+/// Starts a test: takes the lock, makes the scratch home folder and sets each switch of the
+/// process back, also after a test that failed.
+fn start() -> MutexGuard<'static, ()> {
+    let held = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    base();
+    watch::test_drop_signals(false);
+    watch::test_full_look(None);
+    watch::test_folder_limit(None);
+    held
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A scratch project with the task `t-1`: a state file and a plan.
+fn project(name: &str) -> PathBuf {
+    let root = base().join(name);
+    let tasks = root.join(".dispatch");
+    fs::create_dir_all(tasks.join("briefs")).unwrap();
+    write(&tasks.join("t-1.state"), "planning\n");
+    write(&tasks.join("plans").join("t-1.md"), "# Plan t-1: the first plan\n");
+    root
+}
+
+/// The task list of a project as a window gets it.
+fn list(root: &Path) -> Value {
+    let reply = task_list_shared(root.to_string_lossy().into_owned()).expect("the task list");
+    serde_json::to_value(&*reply).unwrap()
+}
+
+/// A task of a list.
+fn task<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
+    list["tasks"].as_array()?.iter().find(|task| task["name"] == name)
+}
+
+fn counts(root: &Path) -> watch::Counts {
+    watch::counts(root).expect("the watch has a record of the project")
+}
+
+/// Asks for the task list until three requests in a row read nothing: the signals of the writes of
+/// the first reads have arrived. Gives the list and how many reads it took.
+fn settle(root: &Path) -> (Value, u64) {
+    let start = Instant::now();
+    let first = watch::counts(root).map_or(0, |counts| counts.reads);
+    let mut quiet = 0;
+    loop {
+        let before = watch::counts(root).map_or(0, |counts| counts.reads);
+        let reply = list(root);
+        let after = counts(root).reads;
+        quiet = if after == before { quiet + 1 } else { 0 };
+        if quiet == 3 {
+            return (reply, after - first);
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "the project does not settle: {} reads", after - first);
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// Asks for the task list until it shows the change, and fails after 2 seconds.
+fn within_two_seconds(root: &Path, what: &str, shows: impl Fn(&Value) -> bool) {
+    let start = Instant::now();
+    loop {
+        if shows(&list(root)) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "{what} did not reach the task list within 2 seconds");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_quiet_project_answers_from_memory() {
+    let _held = start();
+    let root = project("quiet");
+    let (reply, _) = settle(&root);
+    assert!(task(&reply, "t-1").is_some());
+    assert!(reply["notWatched"].is_null(), "{}", reply["notWatched"]);
+    let before = counts(&root);
+    for _ in 0..10 {
+        assert_eq!(list(&root), reply);
+    }
+    let after = counts(&root);
+    assert_eq!(after.reads, before.reads, "10 requests of a quiet project add no project read");
+    assert_eq!(after.memory, before.memory + 10);
+    assert_eq!(after.chat_updates, before.chat_updates);
+}
+
+#[test]
+fn a_changed_task_file_reaches_the_list_within_two_seconds() {
+    let _held = start();
+    let (root, other) = (project("changes"), project("changes-other"));
+    let tasks = root.join(".dispatch");
+    settle(&root);
+    settle(&other);
+    let other_before = counts(&other);
+    // A state file.
+    write(&tasks.join("t-1.state"), "working\n");
+    within_two_seconds(&root, "the changed state file", |list| task(list, "t-1").is_some_and(|task| task["state"] == "working"));
+    // A plan.
+    write(&tasks.join("plans").join("t-2.md"), "# Plan t-2: the second plan\n");
+    within_two_seconds(&root, "the new plan", |list| task(list, "t-2").is_some_and(|task| !task["plan"].is_null()));
+    // A report.
+    write(&tasks.join("t-2.md"), "state: needs-decision\nneeds: decision\nfiles: none\nplan: .dispatch/plans/t-2.md\n\n## What changed\nNothing.\n");
+    within_two_seconds(&root, "the new report", |list| task(list, "t-2").is_some_and(|task| !task["report"].is_null()));
+    // A brief.
+    write(&tasks.join("briefs").join("t-1.md"), "# t-1: the brief\n\n## The user's words\nA test.\n");
+    within_two_seconds(&root, "the new brief", |list| task(list, "t-1").is_some_and(|task| !task["brief"].is_null()));
+    // The other project had no change: its requests read nothing.
+    for _ in 0..5 {
+        list(&other);
+    }
+    let other_after = counts(&other);
+    assert_eq!(other_after.reads, other_before.reads, "a change of one project reads no other project");
+    assert_eq!(other_after.memory, other_before.memory + 5);
+}
+
+#[test]
+fn a_file_below_work_proof_or_archive_sets_no_mark() {
+    let _held = start();
+    let root = project("deep");
+    let tasks = root.join(".dispatch");
+    let deep = [tasks.join("work").join("1"), tasks.join("proof").join("t-1"), tasks.join("archive").join("tasks").join("t-0")];
+    for folder in &deep {
+        fs::create_dir_all(folder).unwrap();
+    }
+    settle(&root);
+    assert!(!watch::test_marked(&root));
+    let before = counts(&root);
+    for folder in &deep {
+        write(&folder.join("new.txt"), "new\n");
+    }
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!watch::test_marked(&root), "a file below a work folder, proof or archive sets no change mark");
+    list(&root);
+    assert_eq!(counts(&root).reads, before.reads);
+    // The record of a work folder is a task file.
+    write(&tasks.join("work").join("1.record"), "ticket: t-9\n");
+    let start = Instant::now();
+    while !watch::test_marked(&root) {
+        assert!(start.elapsed() < Duration::from_secs(2), "a change of work/1.record sets the change mark");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settle(&root);
+}
+
+#[test]
+fn a_large_proof_folder_is_not_watched_and_not_counted() {
+    let _held = start();
+    let (small, large) = (project("proof-small"), project("proof-large"));
+    for root in [&small, &large] {
+        fs::create_dir_all(root.join(".dispatch").join("proof").join("t-1")).unwrap();
+    }
+    for n in 0..2100 {
+        fs::create_dir_all(large.join(".dispatch").join("proof").join(format!("t-{n}")).join("pictures")).unwrap();
+    }
+    let (small_reply, _) = settle(&small);
+    let (large_reply, _) = settle(&large);
+    assert!(small_reply["notWatched"].is_null());
+    assert!(large_reply["notWatched"].is_null(), "{}", large_reply["notWatched"]);
+    let (small, large) = (counts(&small), counts(&large));
+    assert!(small.folders > 0);
+    assert_eq!(large.folders, small.folders, "the folders below proof are not watched and not counted");
+}
+
+#[test]
+fn a_lost_signal_is_found_by_the_full_look() {
+    let _held = start();
+    let root = project("lost");
+    let report = root.join(".dispatch").join("t-1.md");
+    write(&report, "state: needs-decision\nneeds: decision\nfiles: none\nplan: .dispatch/plans/t-1.md\n\n## What changed\nThe first text.\n");
+    let (old, _) = settle(&root);
+    let size = |list: &Value| task(list, "t-1").and_then(|task| task["report"]["size"].as_u64());
+    assert!(size(&old).is_some());
+    let before = counts(&root);
+    // The signals of the system are lost from now on.
+    watch::test_drop_signals(true);
+    write(&report, "state: needs-decision\nneeds: decision\nfiles: none\nplan: .dispatch/plans/t-1.md\n\n## What changed\nThe second text, which is longer.\n");
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(size(&list(&root)), size(&old), "the list stays old while the full look is not due");
+    }
+    assert_eq!(counts(&root).reads, before.reads);
+    // The full look is due.
+    watch::test_full_look(Some(Duration::from_millis(1)));
+    std::thread::sleep(Duration::from_millis(5));
+    let new = list(&root);
+    watch::test_full_look(None);
+    watch::test_drop_signals(false);
+    assert_ne!(size(&new), size(&old), "the full look shows the change");
+    let after = counts(&root);
+    assert_eq!(after.reads, before.reads + 1);
+    assert_eq!(after.full_looks, before.full_looks + 1);
+}
+
+#[test]
+fn a_project_that_is_not_watched_says_so_and_reads_at_each_request() {
+    let _held = start();
+    let root = project("limit");
+    for folder in ["logs", "merge", "work", "new-tickets"] {
+        fs::create_dir_all(root.join(".dispatch").join(folder)).unwrap();
+    }
+    watch::test_folder_limit(Some(3));
+    let reply = list(&root);
+    let reason = reply["notWatched"].as_str().expect("the reply says that the project is not watched");
+    assert!(reason.starts_with("Dispatch cannot watch this project for changes (it has "), "{reason}");
+    assert!(reason.ends_with("folders to watch, and the limit is 3). It looks at all files each 5 seconds, as before."), "{reason}");
+    let before = counts(&root);
+    assert_eq!(before.folders, 0);
+    for _ in 0..3 {
+        assert_eq!(list(&root)["notWatched"].as_str(), Some(reason));
+    }
+    let after = counts(&root);
+    watch::test_folder_limit(None);
+    assert_eq!(after.reads, before.reads + 3, "each request of a project that is not watched reads it");
+    assert_eq!(after.memory, before.memory);
+}
+
+#[test]
+fn a_folder_that_does_not_exist_gets_no_record() {
+    let _held = start();
+    let missing = base().join("missing").join("project");
+    let folders = watch::watched_folders();
+    for _ in 0..2 {
+        let error = task_list_shared(missing.to_string_lossy().into_owned()).err().expect("a folder that does not exist gives an error");
+        assert!(error.starts_with("not a folder"), "{error}");
+    }
+    assert_eq!(watch::counts(&missing), None, "the watch holds no record of the folder");
+    assert_eq!(watch::watched_folders(), folders, "the watch holds no folder for it");
+}
+
+#[test]
+fn a_project_settles_after_one_change() {
+    let _held = start();
+    let root = project("settles");
+    settle(&root);
+    let before = counts(&root);
+    write(&root.join(".dispatch").join("plans").join("t-2.md"), "# Plan t-2: the second plan\n");
+    within_two_seconds(&root, "the new plan", |list| task(list, "t-2").is_some());
+    // The requests of the next seconds: the writes of a read (the log, the cost file) cause at
+    // most two more reads.
+    for _ in 0..12 {
+        std::thread::sleep(Duration::from_millis(250));
+        list(&root);
+    }
+    let settled = counts(&root);
+    assert!((1..=3).contains(&(settled.reads - before.reads)), "{} reads after one change", settled.reads - before.reads);
+    for _ in 0..10 {
+        list(&root);
+    }
+    let after = counts(&root);
+    assert_eq!(after.reads, settled.reads, "then the memory answers");
+    assert_eq!(after.memory, settled.memory + 10);
+}

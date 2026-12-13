@@ -526,6 +526,7 @@ pub struct Plan {
 }
 
 /// The paths of one project.
+#[derive(Clone)]
 pub(crate) struct Project {
     pub(crate) root: PathBuf,
     pub(crate) reports: PathBuf,
@@ -1623,7 +1624,7 @@ pub struct PickInfo {
 }
 
 /// One check of a check run with its result (ticket test-picker-an-agent-picks-the-checks).
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckResult {
     name: String,
@@ -1637,7 +1638,7 @@ pub struct CheckResult {
 
 /// The check run of a task (ticket test-picker-an-agent-picks-the-checks), as `<ticket>.checked`
 /// holds it: the script writes the file line by line, so a crash leaves what ran.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct CheckRunInfo {
     /// When the run started, RFC 3339.
@@ -5277,7 +5278,11 @@ pub(crate) fn write_file(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(err)?;
     }
-    fs::write(path, text).map_err(err)
+    fs::write(path, text).map_err(err)?;
+    // Dispatch itself changed the file: the next task list of its project must not wait for the
+    // signal of the system (ticket the-host-learns-of-a-change-from-the).
+    crate::core::watch::mark_path(path);
+    Ok(())
 }
 
 fn write_settings(path: &Path, settings: Map<String, Value>) -> Result<(), String> {
@@ -7028,7 +7033,15 @@ fn kept_files_size(kept: &std::collections::HashMap<PathBuf, KeptFiles>) -> crat
 pub(crate) fn kept_sizes() -> Vec<crate::core::KeptSize> {
     let facts = task_facts_size(&TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     let files = kept_files_size(&kept_files());
-    vec![facts, files]
+    vec![facts, files, kept_lists_size()]
+}
+
+/// The size of the kept lists of `task_list_shared`: as bytes the length of the reply text of each
+/// list, which only this call computes.
+fn kept_lists_size() -> crate::core::KeptSize {
+    let lists: Vec<shared::Shared<TaskList>> = kept_lists().values().map(|kept| kept.list.clone()).collect();
+    let bytes = lists.iter().map(|list| serde_json::to_string(&**list).map_or(0, |text| text.len())).sum();
+    crate::core::KeptSize { name: "task_lists", entries: lists.len(), bytes, note: "the task list of each watched project as its reply text; a project leaves after 30 minutes with no request".to_string() }
 }
 
 /// The number of the next look at the task folders: a result kept in the same look always holds.
@@ -8481,7 +8494,7 @@ pub struct WorkWait {
 
 /// One task of a project, from the files of the reports folder. The frontend joins it with the
 /// workers of the same name.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct TaskInfo {
     name: String,
     /// The content of the state file of the script: `planning`, `approved`, `working` or
@@ -9566,7 +9579,7 @@ fn record_ticket(text: &str) -> Option<String> {
 }
 
 /// The reply of the `task_list` command.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskList {
     tasks: Vec<TaskInfo>,
@@ -9647,11 +9660,15 @@ pub struct TaskList {
     /// i-need-more-prominent-placing-of): the card shows them for a run whose task line has no
     /// value, as the worker script does. A host of an older version sends no such field.
     worker_flags: RunFlags,
+    /// Why Dispatch cannot watch the project for changes (ticket
+    /// the-host-learns-of-a-change-from-the); none for a watched project and from `task_list`. Each
+    /// request of a window then reads the project, as before the watch.
+    not_watched: Option<String>,
 }
 
 /// The model and the effort of the options file of each run, without the agent limit and the
 /// setup state of `WorkerFlags`, so the read of the task list stays small.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct RunFlags {
     plan: Choice,
     work: Choice,
@@ -9935,6 +9952,8 @@ pub fn task_opened(cwd: String, id: String) -> Result<(), String> {
     check_ticket(&id)?;
     let lock = read_lock(&project.root);
     let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // The next task list of a window reads the project (ticket the-host-learns-of-a-change-from-the).
+    crate::core::watch::mark(&project.root);
     let Some(kept) = TASK_FACTS.get() else { return Ok(()) };
     let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(known) = kept.get_mut(&(project.root.clone(), id)) {
@@ -10433,28 +10452,349 @@ static TASK_READS: shared::Reads<TaskList> = shared::Reads::new();
 /// `task_list` for the command of a window or the phone (ticket the-host-starts-no-read-of-its-own-for-a):
 /// the requests for a project that wait while a read of it runs share the next read, and each gets
 /// its reply. That read begins after the last of them arrived, so no reply is older than its request.
+///
+/// The reply comes from memory while nothing changed (ticket the-host-learns-of-a-change-from-the):
+/// `kept_task_list` holds the rules. The project of the folder text comes from memory too, so such
+/// an answer asks the disk nothing. A folder that does not exist is never in that memory: its
+/// request fails in `Project::find`, as before.
 pub fn task_list_shared(cwd: String) -> Result<shared::Shared<TaskList>, String> {
-    let project = Project::find(&cwd)?;
+    let known = found_projects().get(&cwd).cloned();
+    let (project, found_now) = match known {
+        Some(project) => (project, false),
+        None => {
+            let project = Project::find(&cwd)?;
+            found_projects().insert(cwd.clone(), project.clone());
+            (project, true)
+        }
+    };
     let lock = read_lock(&project.root);
-    TASK_READS.share(&project.root, &lock, || read_tasks_twice(&project))
+    TASK_READS.share_kept(&project.root, &lock, || kept_task_list(&cwd, project.clone(), found_now))
+}
+
+/// What `task_list_shared` keeps of the last read of a project (ticket
+/// the-host-learns-of-a-change-from-the): the list as the shared reply, and what the rules of the
+/// answer need with no file open. The watch (`core/watch.rs`) holds the time of the read and of
+/// the full look.
+struct KeptList {
+    list: shared::Shared<TaskList>,
+    /// When `git status` gave the lines `dirty` of the list last: in the read, or alone since.
+    status_at: std::time::Instant,
+    /// The list holds a fact of a living process or of a clock (`living_fact`).
+    living: bool,
+    /// When the chat files of the live tasks were compared last: in the read, or alone since.
+    chats_at: std::time::Instant,
+    /// What the chat update needs of each task.
+    chats: Vec<ChatInput>,
+}
+
+/// What the chat update needs of one task of a kept list, from the read that built the list.
+struct ChatInput {
+    name: String,
+    stamp: TaskStamp,
+    brief: Option<std::sync::Arc<str>>,
+    /// `TranscriptFacts::mark` of the facts that the list shows.
+    mark: u64,
+    /// `no_transcript`, `elsewhere` and `work_transcript` of those facts: when one of them changes,
+    /// more than the chat facts of the task changes.
+    places: (bool, bool, bool),
+}
+
+/// The kept lists of `task_list_shared` by project root. The read lock of a project guards its
+/// entry; only `watch::drop_idle` takes an entry of another project.
+fn kept_lists() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, KeptList>> {
+    static LISTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, KeptList>>> = std::sync::OnceLock::new();
+    LISTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The project of each folder text that `task_list_shared` got, as `Project::find` gave it. A
+/// full look finds it again.
+fn found_projects() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Project>> {
+    static FOUND: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Project>>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// `git status` of a kept list is asked again after this time (user decision 1: a file that the
+/// user changes by hand shows within one minute).
+const STATUS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The chat files of the live tasks of a kept list are compared at most this often (user decision
+/// 6: the numbers of a running card are up to 5 seconds old).
+const CHAT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The time between two compares of the chat files of a kept list.
+fn chat_every() -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(every) = tests::chat_every() {
+        return every;
+    }
+    CHAT_EVERY
+}
+
+/// The lines of `git status` outside the task files, by the command of the part `dirty` of
+/// `read_tasks`; none outside git.
+fn dirty_lines(project: &Project) -> Vec<String> {
+    if !project.in_git {
+        return Vec::new();
+    }
+    git(&project.root, &["status", "--porcelain", "--", ".", NOT_TASKS]).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+/// The list holds a fact that changes with no change of a watched file: a merge that runs
+/// (`Project::merging` follows the age of the lock, and `cancel_left_merge` the process of the
+/// marker `merge/open`), a start that prepares a work folder (`task_starting` follows its script),
+/// or an action run in the state `running` (`actions::mark_orphans` follows its process). The
+/// watch reads such a project again after 30 seconds.
+fn living_fact(project: &Project, list: &TaskList) -> bool {
+    // The fields of the action list are private to `actions`: the reply text has the state of each run.
+    let action_runs = || {
+        let actions = serde_json::to_value(&list.actions).unwrap_or_default();
+        actions.get("runs").and_then(Value::as_array).is_some_and(|runs| runs.iter().any(|run| run.get("state").and_then(Value::as_str) == Some("running")))
+    };
+    list.merging.is_some() || list.tasks.iter().any(|task| task.starting.is_some()) || project.merge_dir().join("open").is_file() || action_runs()
+}
+
+/// Takes what the host keeps of a project for `task_list_shared`: its record and its folders in the
+/// watch, and its kept list.
+fn forget_kept_list(root: &Path) {
+    crate::core::watch::drop_project(root);
+    kept_lists().remove(root);
+}
+
+/// The reply of `task_list_shared`, inside the shared read: the caller holds the read lock of the
+/// project. It answers from memory, with no file open and no git start, when all of these hold:
+/// 1. The project is watched and has a kept list.
+/// 2. Its change mark is not set.
+/// 3. The last full look is younger than 2 minutes.
+/// 4. The kept list holds no fact of a living process or of a clock, or the last read is younger
+///    than 30 seconds.
+/// 5. No chat file of a live task has another stamp; the chat files are compared at most once in 5
+///    seconds.
+/// 6. In a git project, the last `git status` is younger than 60 seconds, or a new one gives the
+///    lines of the kept list.
+///
+/// When only rule 5 fails, `chat_update` computes the chat facts of the changed tasks again. Else
+/// the request reads the project: the watch takes and clears the change mark first and watches the
+/// new folders, then `read_tasks` runs and the list is kept. A full look also finds the project
+/// again and lists its watched folders again. A read that fails keeps nothing. A list with repair
+/// notes is not kept: the window tells the notes of each reply. A project that is not watched reads
+/// at each request, and its list says why in `not_watched`.
+fn kept_task_list(cwd: &str, mut project: Project, found_now: bool) -> Result<shared::Shared<TaskList>, String> {
+    use crate::core::watch::{self, Why};
+    let start = std::time::Instant::now();
+    let root = project.root.clone();
+    let ask = watch::ask(&root);
+    let (kept, living) = kept_lists().get(&root).map_or((false, false), |kept| (true, kept.living));
+    let mut why = watch::why_read(&ask, kept, living, watch::full_look());
+    let mut parts: Vec<(&str, std::time::Duration)> = Vec::new();
+    if why.is_none() && project.in_git && kept_lists().get(&root).is_some_and(|kept| kept.status_at.elapsed() >= STATUS_EVERY) {
+        let at = std::time::Instant::now();
+        let lines = dirty_lines(&project);
+        match kept_lists().get_mut(&root) {
+            Some(kept) if kept.list.dirty == lines => kept.status_at = std::time::Instant::now(),
+            _ => why = Some((Why::Git, false)),
+        }
+        parts.push(("git", at.elapsed()));
+    }
+    if why.is_none() {
+        let at = std::time::Instant::now();
+        match chat_update(&project) {
+            ChatUpdate::Same(list) => {
+                watch::note_memory(&root);
+                watch::log_request(&root, "memory", "none", start.elapsed(), &parts);
+                return Ok(list);
+            }
+            ChatUpdate::New(list) => {
+                parts.push(("chat", at.elapsed()));
+                watch::note_chat(&root);
+                watch::log_request(&root, "chat", "chat", start.elapsed(), &parts);
+                return Ok(list);
+            }
+            ChatUpdate::Read => {
+                parts.push(("chat", at.elapsed()));
+                why = Some((Why::Chat, false));
+            }
+        }
+    }
+    let (why, full) = why.unwrap_or((Why::First, false));
+    if full {
+        if !found_now {
+            // A full look finds the project again: the folder can be gone, or in a repository now.
+            let found = Project::find(cwd);
+            found_projects().retain(|_, known| known.root != root);
+            match found {
+                Ok(found) if found.root == root => project = found,
+                Ok(found) => {
+                    // The folder is in another project now. This read is a plain one under the lock
+                    // of that project; the next request finds it in the memory and keeps its list.
+                    forget_kept_list(&root);
+                    found_projects().insert(cwd.to_string(), found.clone());
+                    let lock = read_lock(&found.root);
+                    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    return read_tasks_twice(&found).map(shared::Shared::new);
+                }
+                Err(error) => {
+                    forget_kept_list(&root);
+                    return Err(error);
+                }
+            }
+            found_projects().insert(cwd.to_string(), project.clone());
+        }
+        // The projects that no window asked for 30 minutes leave the memory.
+        for idle in watch::drop_idle() {
+            kept_lists().remove(&idle);
+            found_projects().retain(|_, known| known.root != idle);
+        }
+    }
+    let at = std::time::Instant::now();
+    let git_folders = project.repo.as_ref().map(|repo| (repo.git_dir.as_path(), repo.common_dir.as_path()));
+    let not_watched = watch::begin_read(&root, &project.reports, git_folders, full);
+    parts.push(("watch", at.elapsed()));
+    let at = std::time::Instant::now();
+    let (mut list, chats) = match read_tasks_chats(&project) {
+        Ok(read) => read,
+        Err(error) => {
+            forget_kept_list(&root);
+            return Err(error);
+        }
+    };
+    parts.push(("read", at.elapsed()));
+    watch::note_read(&root, full);
+    let watched = not_watched.is_none();
+    list.not_watched = not_watched;
+    let keep = watched && list.repairs.is_empty();
+    let living = keep && living_fact(&project, &list);
+    let list = shared::Shared::new(list);
+    if keep {
+        let now = std::time::Instant::now();
+        kept_lists().insert(root.clone(), KeptList { list: list.clone(), status_at: now, living, chats_at: now, chats });
+    } else {
+        kept_lists().remove(&root);
+    }
+    watch::log_request(&root, if watched { "read" } else { "unwatched" }, why.word(), start.elapsed(), &parts);
+    Ok(list)
+}
+
+/// What the chat update gave.
+enum ChatUpdate {
+    /// No chat file of a live task changed, or the compare is not due: the kept list holds.
+    Same(shared::Shared<TaskList>),
+    /// The new kept list, with the chat facts of the changed tasks.
+    New(shared::Shared<TaskList>),
+    /// A change of a chat changes more than the chat facts: the project is read.
+    Read,
+}
+
+/// The chat update of a kept list (ticket the-host-learns-of-a-change-from-the): a chat file of a
+/// run grows with no signal from the task folders. For each live task of the list (the rule
+/// `running` of `task_transcripts`, or the `LIVE_MS` window of its kept facts) it asks the stamp of
+/// each chat file of the kept facts. For a task with another stamp it calls `task_transcripts` and
+/// writes the chat facts into a copy of the kept list: no task file is read. A task with a report
+/// gives a project read (its cost file, its log and its report check follow the chat), and so does
+/// a change of `no_transcript`, `elsewhere` or `work_transcript`. The caller holds the read lock of
+/// the project.
+fn chat_update(project: &Project) -> ChatUpdate {
+    let root = &project.root;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+    // The tasks to compare, each with the stamps of its chat files as the kept facts have them.
+    let (list, live) = {
+        let mut lists = kept_lists();
+        let Some(kept) = lists.get_mut(root) else { return ChatUpdate::Read };
+        if kept.chats_at.elapsed() < chat_every() {
+            return ChatUpdate::Same(kept.list.clone());
+        }
+        kept.chats_at = std::time::Instant::now();
+        let facts = TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let live: Vec<(usize, bool, Vec<crate::core::flow::FileStamp>)> = kept
+            .chats
+            .iter()
+            .enumerate()
+            .filter_map(|(at, chat)| {
+                let known = facts.get(&(root.clone(), chat.name.clone()))?;
+                let stamp = &chat.stamp;
+                let running = (stamp.state == "planning" && stamp.plan.is_none()) || (matches!(stamp.state.as_str(), "approved" | "working") && stamp.report.is_none());
+                (running || now.saturating_sub(known.newest) < LIVE_MS).then(|| (at, known.facts.mark != chat.mark, known.files.clone()))
+            })
+            .collect();
+        (kept.list.clone(), live)
+    };
+    let changed: Vec<usize> = live
+        .into_iter()
+        .filter(|(_, other_facts, files)| {
+            *other_facts
+                || files.iter().any(|file| {
+                    let meta = fs::metadata(&file.path).ok();
+                    (meta.as_ref().map_or(0, |meta| meta.len()), meta.and_then(|meta| meta.modified().ok())) != (file.len, file.modified)
+                })
+        })
+        .map(|(at, _, _)| at)
+        .collect();
+    if changed.is_empty() {
+        return ChatUpdate::Same(list);
+    }
+    let Some(projects) = claude_projects_dir() else { return ChatUpdate::Read };
+    // The inputs of the changed tasks leave the lock: `task_transcripts` reads chat files.
+    let inputs: Vec<(usize, String, TaskStamp, Option<std::sync::Arc<str>>, u64, (bool, bool, bool))> = {
+        let lists = kept_lists();
+        let Some(kept) = lists.get(root) else { return ChatUpdate::Read };
+        changed
+            .iter()
+            .map(|&at| {
+                let chat = &kept.chats[at];
+                (at, chat.name.clone(), chat.stamp.clone(), chat.brief.clone(), chat.mark, chat.places)
+            })
+            .collect()
+    };
+    if inputs.iter().any(|(_, _, stamp, ..)| stamp.report.is_some()) {
+        return ChatUpdate::Read;
+    }
+    let mut new_list: Option<TaskList> = None;
+    let mut marks: Vec<(usize, u64)> = Vec::new();
+    for (at, name, stamp, brief, mark, places) in inputs {
+        let (facts, commands) = task_transcripts(project, &projects, &name, &stamp, brief.as_deref().unwrap_or_default(), now);
+        if facts.mark == mark {
+            continue;
+        }
+        if (facts.no_transcript, facts.elsewhere, facts.work_transcript) != places {
+            return ChatUpdate::Read;
+        }
+        let new_list = new_list.get_or_insert_with(|| (*list).clone());
+        let Some(task) = new_list.tasks.iter_mut().find(|task| task.name == name) else { return ChatUpdate::Read };
+        (task.work_commands, task.tokens, task.run_tokens, task.evidence) = (facts.work_commands, facts.tokens, facts.run_tokens, commands);
+        (task.work_steps, task.work_waits) = (facts.work_steps, facts.work_waits);
+        marks.push((at, facts.mark));
+    }
+    let Some(new_list) = new_list else { return ChatUpdate::Same(list) };
+    let new_list = shared::Shared::new(new_list);
+    let mut lists = kept_lists();
+    let Some(kept) = lists.get_mut(root) else { return ChatUpdate::Read };
+    kept.list = new_list.clone();
+    for (at, mark) in marks {
+        kept.chats[at].mark = mark;
+    }
+    ChatUpdate::New(new_list)
 }
 
 /// The task read of `task_list` and of `archive_old`. The caller holds `read_lock`, which is not
 /// re-entrant.
 fn read_tasks_twice(project: &Project) -> Result<TaskList, String> {
+    read_tasks_chats(project).map(|(list, _)| list)
+}
+
+/// `read_tasks_twice` with what the chat update needs of each task of the list.
+fn read_tasks_chats(project: &Project) -> Result<(TaskList, Vec<ChatInput>), String> {
     // The files are read before the branch step. When that step switched the checkout back or took
     // a newer report from a task branch, the files of this read are old: the same read reads them
     // again, so no window shows an old question for one poll (ticket stale-report-loop). Two reads
     // at most.
-    let (list, moved) = read_tasks(project)?;
+    let (list, moved, chats) = read_tasks(project)?;
     if !moved {
-        return Ok(list);
+        return Ok((list, chats));
     }
     // The second read finds nothing to repair: the notes of the first read stay.
     let repairs = list.repairs;
-    read_tasks(project).map(|(mut list, _)| {
+    read_tasks(project).map(|(mut list, _, chats)| {
         list.repairs.splice(0..0, repairs);
-        list
+        (list, chats)
     })
 }
 
@@ -10558,7 +10898,7 @@ struct ConflictBlocks(usize);
 
 /// One read of the tasks of a project for `task_list`, and whether the branch step changed the
 /// checkout or a task file.
-fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
+fn read_tasks(project: &Project) -> Result<(TaskList, bool, Vec<ChatInput>), String> {
     part_mark!("restore");
     // A clone gets the task files of the remote branch `dispatch/tasks` before the files are read
     // (ticket dispatch-commits-the-task-files-on-its), so this read lists them.
@@ -10765,6 +11105,8 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
     let mut brief_reads: std::collections::HashMap<String, Option<std::sync::Arc<BriefRead>>> = std::collections::HashMap::new();
     // The report check looks for no check with "Checks at the gate" or "Pick the checks" on.
     let no_checks = no_checks_to_look_for(&options, &gate);
+    // What the chat update of `task_list_shared` needs of each task, with no read of a task file.
+    let mut chats: Vec<ChatInput> = Vec::new();
     for task in tasks.iter_mut() {
         part_mark!("brief read");
         let brief_path = project.briefs().join(format!("{}.md", task.name));
@@ -10791,6 +11133,7 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             if facts.no_transcript {
                 no_transcript.push(task.name.clone());
             }
+            chats.push(ChatInput { name: task.name.clone(), stamp, brief: brief.clone(), mark: facts_mark, places: (facts.no_transcript, task.elsewhere, work_transcript) });
         }
         brief_reads.insert(task.name.clone(), brief_read);
         part_mark!("report check");
@@ -11117,8 +11460,10 @@ fn read_tasks(project: &Project) -> Result<(TaskList, bool), String> {
             archive: look.is_dir(&crate::core::archive::archive_dir(project)),
             archive_due,
             worker_flags: RunFlags { plan: read_choice(&project.plan_flags()), work: read_choice(&project.work_flags()) },
+            not_watched: None,
         },
         moved,
+        chats,
     ))
 }
 
@@ -11302,6 +11647,9 @@ pub(crate) fn run_script(project: &Project, args: &[&str]) -> Result<String, Str
             std::io::ErrorKind::NotFound => format!("{POWERSHELL} was not found: the worker script needs PowerShell 7 on a Mac (https://aka.ms/powershell-release?tag=stable)"),
             _ => err(error),
         })?;
+    // The script changed task files: the next task list of a window must not wait for the signal
+    // of the system (ticket the-host-learns-of-a-change-from-the).
+    crate::core::watch::mark(&project.root);
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {
@@ -15525,6 +15873,137 @@ Blockers: none
         assert!(t1.plan.is_some());
         assert_eq!(TASK_READS.waiting(&project.root), 0);
         clean(&project);
+    }
+
+    /// A watched project for the chat update of `task_list_shared` (ticket
+    /// the-host-learns-of-a-change-from-the): the task `t-1` in the state `working` with a plan,
+    /// with a report when `report` says so, and one reply of 5 output tokens in the chat file of
+    /// its work run. The chat files of this thread are compared each 100 milliseconds. Gives the
+    /// project, its folder text and the chat file.
+    fn watched_run(name: &str, report: bool) -> (Project, String, PathBuf) {
+        let project = scratch(name);
+        apply(&project, &[]).unwrap();
+        let projects = project.root.parent().unwrap().join("claude-projects");
+        let work = "88888888-0000-0000-0000-000000000020";
+        let main = projects.join("D--project").join(format!("{work}.jsonl"));
+        write_file(&main, &format!("{}\n", facts_reply("msg_1", "claude-opus-5-5", 5))).unwrap();
+        write_file(&project.session_file("t-1"), &format!("work {work}\n")).unwrap();
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "# Plan t-1: the plan title\n").unwrap();
+        if report {
+            write_file(&project.reports.join("t-1.md"), "state: needs-decision\nneeds: decision\nfiles: none\nplan: .dispatch/plans/t-1.md\n\n## What changed\nNothing.\n").unwrap();
+        }
+        set_chat_folder(Some(projects));
+        set_chat_every(Some(std::time::Duration::from_millis(100)));
+        let cwd = project.root.to_string_lossy().into_owned();
+        (project, cwd, main)
+    }
+
+    /// Asks for the task list until three requests in a row read nothing: the signals of the
+    /// writes of the first reads have arrived. Gives the last list.
+    fn settled_list(project: &Project, cwd: &str) -> shared::Shared<TaskList> {
+        let start = std::time::Instant::now();
+        let reads = || crate::core::watch::counts(&project.root).map_or(0, |counts| counts.reads);
+        let mut quiet = 0;
+        loop {
+            let before = reads();
+            let reply = task_list_shared(cwd.to_string()).unwrap();
+            quiet = if reads() == before { quiet + 1 } else { 0 };
+            if quiet == 3 {
+                return reply;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "the project does not settle: {} reads", reads());
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+
+    /// The output tokens of the task `t-1` in a task list.
+    fn output_tokens(list: &TaskList) -> u64 {
+        list.tasks.iter().find(|task| task.name == "t-1").expect("the list has the task t-1").tokens.iter().map(|usage| usage.output).sum()
+    }
+
+    /// Ends a test of `watched_run`: the watch and the kept list of the project go, then its folder.
+    fn clean_watched(project: &Project) {
+        forget_kept_list(&project.root);
+        set_chat_folder(None);
+        set_chat_every(None);
+        clean(project);
+    }
+
+    /// Ticket the-host-learns-of-a-change-from-the: the chat file of a running task grows with no
+    /// signal from the task folders. The next request shows the new tokens of the task from a chat
+    /// update: no project read, and no task file through the look or the kept results.
+    #[test]
+    fn a_growing_chat_of_a_running_task_updates_only_its_chat_facts() {
+        let (project, cwd, main) = watched_run("watch-chat-grows", false);
+        let old = settled_list(&project, &cwd);
+        assert_eq!(output_tokens(&old), 5);
+        let before = crate::core::watch::counts(&project.root).unwrap();
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        take_task_reads();
+        let new = task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(take_task_reads(), Vec::<PathBuf>::new(), "the chat update reads no task file");
+        assert_eq!(output_tokens(&new), 11);
+        // The other facts of the list are those of the kept one.
+        assert_eq!(new.tasks.len(), old.tasks.len());
+        assert_eq!(new.tasks[0].state, old.tasks[0].state);
+        let after = crate::core::watch::counts(&project.root).unwrap();
+        assert_eq!(after.reads, before.reads, "the chat update is no project read");
+        assert_eq!(after.chat_updates, before.chat_updates + 1);
+        // The new list is the kept one: the next request gets it from memory.
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let again = task_list_shared(cwd).unwrap();
+        assert!(std::ptr::eq::<TaskList>(&*again, &*new));
+        assert_eq!(crate::core::watch::counts(&project.root).unwrap().chat_updates, after.chat_updates);
+        clean_watched(&project);
+    }
+
+    /// Ticket the-host-learns-of-a-change-from-the, user decision 6: the chat files of a project
+    /// are compared once in 5 seconds at most, so two requests in less than 5 seconds give one chat
+    /// update.
+    #[test]
+    fn two_requests_in_less_than_five_seconds_give_one_chat_update() {
+        let (project, cwd, main) = watched_run("watch-chat-once", false);
+        settled_list(&project, &cwd);
+        // From now on the 5 seconds of the app hold on this thread.
+        set_chat_every(None);
+        assert_eq!(CHAT_EVERY, std::time::Duration::from_secs(5));
+        std::thread::sleep(CHAT_EVERY + std::time::Duration::from_millis(100));
+        let before = crate::core::watch::counts(&project.root).unwrap();
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        let first = task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(output_tokens(&first), 11);
+        append_line(&main, &facts_reply("msg_3", "claude-opus-5-5", 7));
+        let second = task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(output_tokens(&second), 11, "the second request is younger than 5 seconds: no compare");
+        let after = crate::core::watch::counts(&project.root).unwrap();
+        assert_eq!(after.chat_updates, before.chat_updates + 1, "two requests in less than 5 seconds give one chat update");
+        assert_eq!(after.reads, before.reads);
+        // After the 5 seconds the next request shows the third reply.
+        std::thread::sleep(CHAT_EVERY + std::time::Duration::from_millis(100));
+        assert_eq!(output_tokens(&task_list_shared(cwd).unwrap()), 18);
+        assert_eq!(crate::core::watch::counts(&project.root).unwrap().chat_updates, before.chat_updates + 2);
+        clean_watched(&project);
+    }
+
+    /// Ticket the-host-learns-of-a-change-from-the: the task files of a task with a report follow
+    /// its chat (the cost file, the log, the report check), so a chat change of such a task gives
+    /// one project read and no chat update.
+    #[test]
+    fn a_chat_change_of_a_task_with_a_report_gives_one_project_read() {
+        let (project, cwd, main) = watched_run("watch-chat-report", true);
+        let old = settled_list(&project, &cwd);
+        assert_eq!(output_tokens(&old), 5);
+        let before = crate::core::watch::counts(&project.root).unwrap();
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let new = task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(output_tokens(&new), 11);
+        let after = crate::core::watch::counts(&project.root).unwrap();
+        assert_eq!(after.reads, before.reads + 1, "the chat change of a task with a report reads the project one time");
+        assert_eq!(after.chat_updates, before.chat_updates);
+        clean_watched(&project);
     }
 
     #[test]
@@ -27794,6 +28273,19 @@ The second words.
         /// The time between two walks of the other half for the reads of this thread: zero, so
         /// each read walks both halves as before, unless a test sets it.
         static OTHER_HALF_EVERY_HERE: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+        /// The time between two compares of the chat files of a kept list for the requests of this
+        /// thread (ticket the-host-learns-of-a-change-from-the); the 5 seconds without it.
+        static CHAT_EVERY_HERE: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The time between two compares of the chat files that a test set for this thread.
+    pub(super) fn chat_every() -> Option<std::time::Duration> {
+        CHAT_EVERY_HERE.with(std::cell::Cell::get)
+    }
+
+    /// Sets the time between two compares of the chat files for the requests of this thread.
+    fn set_chat_every(every: Option<std::time::Duration>) {
+        CHAT_EVERY_HERE.with(|here| here.set(every));
     }
 
     /// The time between two walks of the other half for the reads of this thread.

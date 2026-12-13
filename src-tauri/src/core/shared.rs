@@ -17,6 +17,20 @@ use serde::{Serialize, Serializer};
 /// A reply that several requests share. It serializes as its content and gives read access to it.
 pub struct Shared<T>(Arc<T>);
 
+impl<T> Shared<T> {
+    /// A reply to share: the caller can keep it and give it to later requests with no copy (ticket
+    /// the-host-learns-of-a-change-from-the).
+    pub fn new(value: T) -> Shared<T> {
+        Shared(Arc::new(value))
+    }
+}
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Shared<T> {
+        Shared(self.0.clone())
+    }
+}
+
 impl<T> std::ops::Deref for Shared<T> {
     type Target = T;
 
@@ -90,6 +104,13 @@ impl<T> Reads<T> {
     /// of the project: a read runs while it is held. The requests that wait for the gate share the
     /// next read; `read` runs only when this request leads its group.
     pub fn share(&self, root: &Path, gate: &Mutex<()>, read: impl FnOnce() -> Result<T, String>) -> Result<Shared<T>, String> {
+        self.share_kept(root, gate, || read().map(Shared::new))
+    }
+
+    /// As `share`, for a read that gives the shared reply itself (ticket
+    /// the-host-learns-of-a-change-from-the): a reply that the caller keeps goes to each member with
+    /// no copy. It still goes through the gate, so no reply is older than its request.
+    pub fn share_kept(&self, root: &Path, gate: &Mutex<()>, read: impl FnOnce() -> Result<Shared<T>, String>) -> Result<Shared<T>, String> {
         loop {
             let (group, leader) = self.join(root);
             if leader {
@@ -114,15 +135,15 @@ impl<T> Reads<T> {
         (group, true)
     }
 
-    fn lead(&self, root: &Path, gate: &Mutex<()>, group: &Arc<Group<T>>, read: impl FnOnce() -> Result<T, String>) -> Result<Shared<T>, String> {
+    fn lead(&self, root: &Path, gate: &Mutex<()>, group: &Arc<Group<T>>, read: impl FnOnce() -> Result<Shared<T>, String>) -> Result<Shared<T>, String> {
         let leave = Leave { reads: self, root, group };
         let _held = gate.lock().unwrap_or_else(PoisonError::into_inner);
         // From here on a request goes into a newer group: each member of this one came before the read.
         self.take(root, group);
-        let result = read().map(Arc::new);
-        group.finish(End::Read(result.clone()));
+        let result = read();
+        group.finish(End::Read(result.clone().map(|reply| reply.0)));
         std::mem::forget(leave);
-        result.map(Shared)
+        result
     }
 
     /// Takes `group` out of the map, when it is still there.

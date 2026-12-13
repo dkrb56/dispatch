@@ -32,6 +32,7 @@ pub mod decisioncount;
 pub mod tokens;
 pub mod update;
 pub mod voice;
+pub mod watch;
 pub use claude::{chats, flow};
 
 use std::fs;
