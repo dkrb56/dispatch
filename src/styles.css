@@ -1061,6 +1061,17 @@ button.task-head:hover {
   white-space: nowrap;
 }
 
+/* The line Outcome of the ticket of a task: what a user of the product can do after it. */
+.task-outcome {
+  min-width: 0;
+  padding-left: 33px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Why an approved task waits for the project (task-wait-reason): one row under the state, like a
    TL;DR line, with the eye of the file rows before it; the tooltip has the full reason. */
 .task-wait {
@@ -2842,6 +2853,22 @@ button.ticket-level {
 .ticket-pipeline.missing {
   border-color: var(--wait-line);
   color: var(--wait);
+}
+
+/* The line Outcome of a ticket card without a task, and of the week list of an Overview card. */
+.ticket-outcome,
+.overview-outcome {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: calc(11px * var(--text-scale));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-outcome {
+  margin: 0 4px 2px;
+  font-size: calc(12px * var(--text-scale));
 }
 
 .ticket-state {

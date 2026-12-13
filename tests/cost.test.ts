@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { costText, costTitle, EARLIER_WEEKS, type RunCost, taskCost, weekOf, weekText, weeksTitle, weekTotals } from "../src/cost.ts";
+import { costText, costTitle, EARLIER_WEEKS, outcomesTitle, outcomeWeeks, type RunCost, taskCost, weekOf, weekText, weeksTitle, weekTotals } from "../src/cost.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -111,4 +111,35 @@ test("the task card shows the cost under the report, the Overview card the week 
   assert.match(MAIN, /const weeks = weekTotals\(infos\);\n\s+if \(weeks\.length === 0\) return \[\];/);
   assert.match(MAIN, /line\.title = weeksTitle\(weeks, now\);/);
   assert.match(CSS, /\.task \.task-cost,\n\.overview-week \{/);
+});
+
+test("the outcomes of done tickets go into the week of their last change, newest first, earlier weeks in the tooltip", () => {
+  const item = (outcome: string, when: Date) => ({ outcome, at: when.getTime() });
+  // Monday 7 Dec 2026 starts a week; Sunday 13 Dec is in it; Sunday 6 Dec is in the week before.
+  const items = [
+    item("A user reads the map at night.", at(2026, 12, 7, 0, 1)),
+    item("A user exports the list.", at(2026, 12, 13, 23, 59)),
+    item("A user sees the right hour.", at(2026, 12, 6, 23, 59)),
+    item("A user prints the board.", at(2026, 11, 25)),
+  ];
+  const weeks = outcomeWeeks(items);
+  assert.deepEqual(
+    weeks.map((week) => [week.week, week.items.map((one) => one.outcome)]),
+    [
+      [at(2026, 12, 7, 0).getTime(), ["A user exports the list.", "A user reads the map at night."]],
+      [at(2026, 11, 30, 0).getTime(), ["A user sees the right hour."]],
+      [at(2026, 11, 23, 0).getTime(), ["A user prints the board."]],
+    ],
+  );
+  assert.deepEqual(outcomeWeeks([]), []);
+  const title = outcomesTitle(weeks, at(2026, 12, 10).getTime()).split("\n");
+  assert.match(title[0], /^What a user of the product can do/);
+  assert.deepEqual(title.slice(1), ["Week of 30 Nov:", "- A user sees the right hour.", "Week of 23 Nov:", "- A user prints the board."]);
+  // The tooltip has no line of this week, and at most 8 earlier weeks.
+  assert.match(outcomesTitle(weeks.slice(0, 1), at(2026, 12, 10).getTime()), /\nNo earlier week with an outcome\.$/);
+  const many = outcomeWeeks(Array.from({ length: 12 }, (_, week) => item(`Outcome ${week}`, at(2026, 12, 9 - 7 * week))));
+  assert.equal(outcomesTitle(many, at(2026, 12, 10).getTime()).split("\n").filter((line) => line.startsWith("Week of")).length, EARLIER_WEEKS);
+  // The Overview card draws the part after the week line.
+  assert.match(MAIN, /\.\.\.weekLine\(record\.infos\),\n\s+\.\.\.outcomeLines\(record\.tickets\),/);
+  assert.match(MAIN, /heading\.title = outcomesTitle\(weeks, now\);/);
 });

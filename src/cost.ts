@@ -163,6 +163,32 @@ export function weekText(weeks: readonly WeekTotal[], now: number): string {
   return current ? `This week: ${weekParts(current)}` : "This week: no task with a cost yet";
 }
 
+/** The outcomes of one week (ticket ticket-line-for-what-the-user-of-the): the week start and its items, newest first. */
+export interface OutcomeWeek<T extends { at: number }> {
+  week: number;
+  items: T[];
+}
+
+/** The outcomes of done tickets grouped by the week of `at`: newest week first, newest item first in each week. */
+export function outcomeWeeks<T extends { at: number }>(items: readonly T[]): OutcomeWeek<T>[] {
+  const weeks = new Map<number, T[]>();
+  for (const item of items) {
+    const week = weekOf(item.at);
+    weeks.set(week, [...(weeks.get(week) ?? []), item]);
+  }
+  return [...weeks.entries()]
+    .map(([week, list]) => ({ week, items: list.sort((a, b) => b.at - a.at) }))
+    .sort((a, b) => b.week - a.week);
+}
+
+/** The tooltip of the outcome heading: the earlier weeks before the week of `now`, at most 8, one line per outcome. */
+export function outcomesTitle(weeks: readonly OutcomeWeek<{ at: number; outcome: string }>[], now: number): string {
+  const earlier = weeks.filter((week) => week.week < weekOf(now)).slice(0, EARLIER_WEEKS);
+  const head = "What a user of the product can do after the done tickets; a ticket counts in the week of its last change.";
+  if (earlier.length === 0) return `${head}\nNo earlier week with an outcome.`;
+  return [head, ...earlier.flatMap((week) => [`${weekName(week.week)}:`, ...week.items.map((item) => `- ${item.outcome}`)])].join("\n");
+}
+
 /** The tooltip of the week line: the earlier weeks before the week of `now`, newest first, at most 8. */
 export function weeksTitle(weeks: readonly WeekTotal[], now: number): string {
   const earlier = weeks.filter((total) => total.week < weekOf(now)).slice(0, EARLIER_WEEKS);

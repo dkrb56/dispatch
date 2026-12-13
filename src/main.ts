@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketCounts, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -152,7 +152,7 @@ import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { durationText, runTime } from "./duration";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
-import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekText, weeksTitle, weekTotals } from "./cost";
+import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
 import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, type FailedEnds, oldButtonText, rowTexts, staleButtonText, staleCounts, staleSessions, type StaleRow } from "./stale";
 import { groupCount } from "./topbar";
@@ -10262,7 +10262,7 @@ interface TicketDraft {
 }
 
 function emptyTicketDraft(): TicketDraft {
-  return { text: "", kind: "", level: "medium", more: false, fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "", pipeline: false } };
+  return { text: "", kind: "", level: "medium", more: false, fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", outcome: "", cost: "", pipeline: false } };
 }
 
 /**
@@ -10877,7 +10877,7 @@ async function saveAddTicket(): Promise<void> {
     return;
   }
   const fix = draft.kind === "fix";
-  const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "", pipeline: draft.fields.pipeline === true };
+  const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", outcome: "", cost: "", pipeline: draft.fields.pipeline === true };
   for (const field of FIELDS) if (!field.fix || fix) fields[field.key] = (draft.fields[field.key] ?? "").trim();
   // The cost line goes only with the mark pipeline; the mark alone counts as filled.
   if (!fields.pipeline) fields.cost = "";
@@ -13016,7 +13016,7 @@ function newTicketForm(project: string, part: PartForm): HTMLElement {
     const text = draft.text.trim();
     if (text === "") return close();
     const fix = draft.kind === "fix";
-    const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "", pipeline: draft.fields.pipeline === true };
+    const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", outcome: "", cost: "", pipeline: draft.fields.pipeline === true };
     for (const field of FIELDS) if (!field.fix || fix) fields[field.key] = (draft.fields[field.key] ?? "").trim();
     if (!fields.pipeline) fields.cost = "";
     const filled = fields.pipeline || FIELDS.some((field) => fields[field.key] !== "");
@@ -13353,6 +13353,13 @@ ${ticket.id}`;
   }
   card.append(top, meta);
   if (chainLine) card.append(chainLine);
+  // The line Outcome (ticket ticket-line-for-what-the-user-of-the): with a task the task card shows it once.
+  const outcome = outcomeOf(ticket);
+  if (outcome !== "" && !ticketTask) {
+    const line = mapElement("div", "ticket-outcome", `Outcome: ${outcome}`);
+    line.title = `What a user of the product can do when the ticket is done: ${outcome}`;
+    card.append(line);
+  }
   // The task card with its runs, steps, plan, report, checks and buttons, below the ticket lines (user decision 1).
   if (ticketTask) card.append(taskElement(ticketTask));
   if (planError !== undefined) card.append(mapElement("div", "ticket-error", `The plan did not start: ${planError}`));
@@ -13639,6 +13646,16 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   // What the task is about and what it did or does, cut from its brief, plan and report.
   const tldr = tldrElement(taskTldrOf(task), "span", "task-tldr");
   if (tldr) head.append(tldr);
+  // The line Outcome of the ticket of the task (ticket ticket-line-for-what-the-user-of-the).
+  const taskTicket = task.project?.tickets.find((one) => (one.task || one.id) === task.name);
+  const outcome = taskTicket ? outcomeOf(taskTicket) : "";
+  if (outcome !== "") {
+    const line = document.createElement("span");
+    line.className = "task-outcome";
+    line.textContent = `Outcome: ${outcome}`;
+    line.title = `What a user of the product can do when the ticket is done: ${outcome}`;
+    head.append(line);
+  }
   made.append(head);
 
   if (open) {
@@ -18087,6 +18104,7 @@ function renderOverview(): void {
       ...part("Done", doneTasks(all, overviewTask, taskTime, layout.done).map((task) => taskElement(task)), "Nothing done yet"),
       ...part("Tickets", [ticketsLine(card.host, card.root, record.tickets)], "No tickets"),
       ...weekLine(record.infos),
+      ...outcomeLines(record.tickets),
     );
   }
   const chats = [...panes.values()].flatMap((pane) => {
@@ -18115,6 +18133,26 @@ function renderOverview(): void {
   placeCards(cards);
   // The badges of the project rail follow each draw.
   renderRail();
+}
+
+/**
+ * The outcomes of an Overview card (ticket ticket-line-for-what-the-user-of-the, user decision 1): the
+ * lines Outcome of the tickets done this week, the earlier weeks in the tooltip of the heading. None
+ * when no done ticket of the project has the line.
+ */
+function outcomeLines(tickets: readonly Ticket[]): HTMLElement[] {
+  const weeks = outcomeWeeks(doneOutcomes(tickets));
+  if (weeks.length === 0) return [];
+  const now = Date.now();
+  const heading = mapElement("h3", "overview-part", "Outcomes this week");
+  heading.title = outcomesTitle(weeks, now);
+  const current = weeks.find((week) => week.week === weekOf(now));
+  const lines = (current?.items ?? []).map((item) => {
+    const line = mapElement("p", "overview-outcome", item.outcome);
+    line.title = `${item.title}: ${item.outcome}`;
+    return line;
+  });
+  return [heading, ...(lines.length > 0 ? lines : [mapElement("p", "overview-none", "No outcome this week yet")])];
 }
 
 /**

@@ -1362,7 +1362,7 @@ impl Project {
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
 {archive}{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
 - Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
-- Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Mark: pipeline` (work on the tools, rules and tests of the project, not on its product) and `Cost removed:` (the measured tokens, hours or failed gates that the work removes).
+- Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Outcome:` (what a user of the product can do when the ticket is done), `Mark: pipeline` (work on the tools, rules and tests of the project, not on its product) and `Cost removed:` (the measured tokens, hours or failed gates that the work removes).
 {checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. {tasks_git}
 {plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, and leaves every other change as it is. The user decides the push.
 - The run settings of a worker refuse with a reason: `git push`; `git merge` and `git pull`, except the base into a task branch; a branch switch; `git add -A`, `.` or `-u`; `git commit -a`; `git stash`, `git reset --hard`, `git clean` and a restore of the whole tree; an edit of `{reports}/tickets.jsonl`; `claude --bg`, `--resume` and `--continue`; the question tool and messages to a chat. Such a refusal is no `needs: permission`: go on without the command. The table is in `docs/worker-rules.md` of Dispatch.
@@ -8271,7 +8271,8 @@ pub struct PlanPart {
 
 /// The parts of a plan (ticket subtickets): the numbered items `N. <title>` of the section `Parts`
 /// with their list lines `Level:`, `Type:`, `Goal:` and the fields of the ticket form (`Why:`, `Done
-/// when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Mark:`, `Cost removed:`),
+/// when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Outcome:`, `Mark:`,
+/// `Cost removed:`),
 /// keys in any case and backticks stripped; a wrapped line joins the line above. A plan without the section gives none.
 pub(crate) fn plan_parts(text: &str) -> Vec<PlanPart> {
     let mut in_section = false;
@@ -8323,6 +8324,7 @@ pub(crate) fn part_items<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<PlanPa
             "context" => &mut fields.context,
             "what i see" => &mut fields.see,
             "what i expect" => &mut fields.expect,
+            "outcome" => &mut fields.outcome,
             "after" => &mut part.after,
             "mark" => &mut part.mark,
             "cost removed" => &mut fields.cost,
@@ -13669,7 +13671,10 @@ pub(crate) mod tests {
         // Ticket pipeline-tickets-a-mark-a-cap-and-the: each limit also grows by the words on the lines
         // `Mark: pipeline` and `Cost removed:` of the Parts line, 174 characters (user answer to question 1).
         const PIPELINE_LINES: usize = 174;
-        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES;
+        // Ticket ticket-line-for-what-the-user-of-the: each limit also grows by the words on the line
+        // `Outcome:` of the Parts line, 72 characters (user decision 2).
+        const OUTCOME_LINE: usize = 72;
+        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE;
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
         assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
@@ -22494,6 +22499,24 @@ the line of t-2");
         assert_eq!(parts[0].mark, "Pipeline.");
         assert_eq!(parts[0].fields, crate::core::tickets::TicketFields { cost: "40000 tokens a day".into(), pipeline: true, ..Default::default() });
         assert!(!parts[1].fields.pipeline && !parts[2].fields.pipeline);
+    }
+
+    #[test]
+    fn outcome_line_of_a_plan_part_is_read() {
+        let plan = "# t: x
+
+## Parts
+1. A dark map
+   - Goal: A dark map.
+   - `Outcome:` A user reads the map
+     at night.
+2. Plain
+   - Goal: Nothing.
+";
+        let parts = plan_parts(plan);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].fields, crate::core::tickets::TicketFields { outcome: "A user reads the map at night.".into(), ..Default::default() });
+        assert_eq!(parts[1].fields, crate::core::tickets::TicketFields::default());
     }
 
     #[test]

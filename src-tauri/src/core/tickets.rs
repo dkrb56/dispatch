@@ -78,6 +78,9 @@ pub struct TicketFields {
     pub(crate) context: String,
     pub(crate) see: String,
     pub(crate) expect: String,
+    /// The line Outcome (ticket ticket-line-for-what-the-user-of-the): what a user of the product can
+    /// do when the ticket is done. Kept for every type.
+    pub(crate) outcome: String,
     /// The line Cost removed of a pipeline ticket (ticket pipeline-tickets-a-mark-a-cap-and-the): the
     /// measured tokens, hours or failed gates that the work removes. Kept only with the mark.
     pub(crate) cost: String,
@@ -87,8 +90,8 @@ pub struct TicketFields {
 
 impl TicketFields {
     /// The text fields with their keys of the file, in the order of the form.
-    fn entries(&self) -> [(&'static str, &String); 7] {
-        [("why", &self.why), ("done", &self.done), ("keep", &self.keep), ("context", &self.context), ("see", &self.see), ("expect", &self.expect), ("cost", &self.cost)]
+    fn entries(&self) -> [(&'static str, &String); 8] {
+        [("why", &self.why), ("done", &self.done), ("keep", &self.keep), ("context", &self.context), ("see", &self.see), ("expect", &self.expect), ("outcome", &self.outcome), ("cost", &self.cost)]
     }
 
     /// The fields of a `fields` object of the file: unknown keys skipped, values trimmed; no mark: false.
@@ -102,6 +105,7 @@ impl TicketFields {
             context: text("context"),
             see: text("see"),
             expect: text("expect"),
+            outcome: text("outcome"),
             cost: text("cost"),
             pipeline: object.get("pipeline").and_then(Value::as_bool).unwrap_or(false),
         }
@@ -1406,6 +1410,7 @@ pub fn ticket_add_in(
             context: keep(&fields.context, true),
             see: keep(&fields.see, fix),
             expect: keep(&fields.expect, fix),
+            outcome: keep(&fields.outcome, true),
             cost: keep(&fields.cost, fields.pipeline),
             pipeline: fields.pipeline,
         };
@@ -1837,6 +1842,7 @@ fn part_fields(fields: &TicketFields, kind: &str) -> TicketFields {
         context: keep(&fields.context, true),
         see: keep(&fields.see, fix),
         expect: keep(&fields.expect, fix),
+        outcome: keep(&fields.outcome, true),
         cost: keep(&fields.cost, fields.pipeline),
         pipeline: fields.pipeline,
     }
@@ -2218,6 +2224,54 @@ mod tests {
         assert_eq!(edited.fields, TicketFields::default());
         let last = fs::read_to_string(project.tickets_file()).unwrap().lines().last().unwrap().to_string();
         assert!(last.contains("\"fields\":{}") && !last.contains("pipeline"), "{last}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn outcome_line_of_a_new_tickets_file_goes_into_the_ticket_and_its_open_line() {
+        let (project, base) = scratch("outcome-file");
+        let text = "1. A dark map
+- Type: feature
+- Goal: A dark map.
+- Outcome: A user reads the map at night.
+
+2. A fix
+- Type: fix
+- Goal: The clock.
+- Outcome: A user sees the right hour.
+
+3. Plain
+- Goal: Nothing.
+";
+        write_file(&project.new_tickets_dir().join("a.md"), text).unwrap();
+        let tickets = list(&project);
+        assert_eq!(tickets.len(), 3);
+        assert_eq!(tickets[0].fields, TicketFields { outcome: "A user reads the map at night.".into(), ..Default::default() });
+        assert_eq!(tickets[1].fields, TicketFields { outcome: "A user sees the right hour.".into(), ..Default::default() }, "kept on a fix too");
+        assert_eq!(tickets[2].fields, TicketFields::default());
+        let file = fs::read_to_string(project.tickets_file()).unwrap();
+        let first = file.lines().next().unwrap();
+        assert!(first.contains("\"outcome\":\"A user reads the map at night.\""), "{first}");
+        assert!(!file.lines().nth(2).unwrap().contains("outcome"), "{file}");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn outcome_line_is_kept_by_add_and_edit() {
+        let (project, base) = scratch("outcome-edit");
+        let fields = TicketFields { outcome: " A user exports the list. ".into(), ..Default::default() };
+        let added = ticket_add(cwd(&project), "Export the list".into(), None, None, Some(fields)).unwrap();
+        assert_eq!(added.fields, TicketFields { outcome: "A user exports the list.".into(), ..Default::default() });
+        assert_eq!(find(&read(&project), &added.id).unwrap().fields, added.fields, "the file keeps it");
+        let changed = TicketFields { outcome: "A user exports the list as CSV.".into(), why: "They ask.".into(), ..Default::default() };
+        let edited = ticket_edit(cwd(&project), added.id.clone(), None, None, None, None, Some(changed.clone())).unwrap();
+        assert_eq!(edited.fields, changed);
+        assert_eq!(find(&read(&project), &added.id).unwrap().fields, changed, "the file keeps the edit");
+        // An empty line removes it.
+        let edited = ticket_edit(cwd(&project), added.id.clone(), None, None, None, None, Some(TicketFields::default())).unwrap();
+        assert_eq!(edited.fields, TicketFields::default());
+        let last = fs::read_to_string(project.tickets_file()).unwrap().lines().last().unwrap().to_string();
+        assert!(!last.contains("outcome"), "{last}");
         let _ = fs::remove_dir_all(base);
     }
 

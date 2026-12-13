@@ -71,6 +71,8 @@ import {
   USER_DONE,
   waitingText,
   withTicket,
+  outcomeOf,
+  doneOutcomes,
   type InProgressView,
 } from "../src/tickets.ts";
 
@@ -904,7 +906,7 @@ test("an old ticket has the level Medium; each level has its label, its next lev
   assert.equal(goalHint("medium", [{ level: "medium", model: "fable", effort: "high" }]), "Say the result, do not list steps.");
   assert.deepEqual(
     FIELDS.map((field) => field.label),
-    ["Why", "Done when", "Do not change", "Context", "What I see", "What I expect", "Cost removed"],
+    ["Why", "Done when", "Do not change", "Context", "What I see", "What I expect", "Outcome", "Cost removed"],
   );
   assert.deepEqual(FIELDS.filter((field) => field.fix).map((field) => field.key), ["see", "expect"]);
   assert.deepEqual(FIELDS.filter((field) => field.pipeline).map((field) => field.key), ["cost"]);
@@ -932,6 +934,37 @@ test("a pipeline ticket has the Pipeline tag, flagged without a measured cost, a
     "Ticket x: X\n\nmake the gates fast\n\nMark: pipeline\n\nWhy: They stall.\n\nCost removed: 40000 tokens a day",
   );
   assert.equal(ticketMessage({ ...goal, fields: { ...fields, pipeline: false } }), ticketMessage(goal), "no mark: the message of before");
+});
+
+test("the line Outcome of a ticket: trimmed, in the message to triage, and in the list of the really done tickets", () => {
+  const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", outcome: "", cost: "" };
+  assert.equal(outcomeOf({}), "", "no fields");
+  assert.equal(outcomeOf({ fields }), "", "an empty line");
+  assert.equal(outcomeOf({ fields: { ...fields, outcome: "  A user reads the map at night. " } }), "A user reads the map at night.");
+  // An older host sends no outcome: empty, no error.
+  assert.equal(outcomeOf({ fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "" } as never }), "");
+  // The message to triage has the line after What I expect and before Cost removed.
+  const goal = { id: "x", title: "X", summary: "a dark map" };
+  assert.equal(
+    ticketMessage({ ...goal, fields: { ...fields, why: "Night shifts.", outcome: "A user reads the map at night." } }),
+    "Ticket x: X\n\na dark map\n\nWhy: Night shifts.\n\nOutcome: A user reads the map at night.",
+  );
+  const ticket = (id: string, status: string, note: string, outcome: string, updated: number) =>
+    ({ id, title: `T ${id}`, status, note, updated, fields: { ...fields, outcome } }) as never;
+  assert.deepEqual(
+    doneOutcomes([
+      ticket("a", "done", "done", " A user exports the list. ", 30),
+      ticket("b", "done", "failed", "A user sees a stopped one.", 40),
+      ticket("c", "done", "done", "", 50),
+      ticket("d", "in-progress", "", "A user waits.", 60),
+      ticket("e", "done", USER_DONE, "A user marks it done.", 70),
+    ]),
+    [
+      { id: "a", title: "T a", outcome: "A user exports the list.", at: 30 },
+      { id: "e", title: "T e", outcome: "A user marks it done.", at: 70 },
+    ],
+    "a stopped ticket, a ticket without the line and an open ticket give nothing",
+  );
 });
 
 test("the forms set the mark and the card shows the Pipeline tag", () => {

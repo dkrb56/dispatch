@@ -61,6 +61,8 @@ export interface TicketFields {
   context: string;
   see: string;
   expect: string;
+  /** The line Outcome (ticket ticket-line-for-what-the-user-of-the): what a user of the product can do when the ticket is done; an older host does not send it. */
+  outcome: string;
   /** The line Cost removed of a pipeline ticket (ticket pipeline-tickets-a-mark-a-cap-and-the); an older host does not send it. */
   cost: string;
   /** The mark pipeline: work on the tools, rules and tests of the project, not on its product. Absent: no mark. */
@@ -131,6 +133,7 @@ export const FIELDS: readonly { key: TicketTextField; label: string; fix: boolea
   { key: "context", label: "Context", fix: false },
   { key: "see", label: "What I see", fix: true },
   { key: "expect", label: "What I expect", fix: true },
+  { key: "outcome", label: "Outcome", fix: false },
   { key: "cost", label: "Cost removed", fix: false, pipeline: true },
 ];
 
@@ -716,6 +719,28 @@ export function columnCards<T>(cards: readonly T[], status: BoardColumn, searchi
 
 /** The end words of the user's own cancel: such a part leaves the chain and its count (`USER_CANCELS` in tickets.rs). */
 const USER_CANCELS = ["canceled", "asked triage"];
+
+/** The line Outcome of a ticket, trimmed; empty without it (an older host sends no such field). */
+export function outcomeOf(ticket: Pick<Ticket, "fields">): string {
+  return (ticket.fields?.outcome ?? "").trim();
+}
+
+/** An outcome of a done ticket for the week list of an Overview card: `at` is the last change of the ticket. */
+export interface DoneOutcome {
+  id: string;
+  title: string;
+  outcome: string;
+  at: number;
+}
+
+/** The outcomes of the really done tickets (not stopped or failed), each with the time of its last change. */
+export function doneOutcomes(tickets: readonly Pick<Ticket, "id" | "title" | "status" | "note" | "updated" | "fields">[]): DoneOutcome[] {
+  return tickets.flatMap((ticket) => {
+    const outcome = outcomeOf(ticket);
+    if (outcome === "" || partEnd(ticket) !== "done") return [];
+    return [{ id: ticket.id, title: ticket.title, outcome, at: ticket.updated }];
+  });
+}
 
 /** How a part stands: open, done, skipped (the user canceled it) or stopped (failed, stopped, or canceled by Dispatch). */
 export function partEnd(ticket: Pick<Ticket, "status" | "note">): "open" | "done" | "skipped" | "stopped" {
