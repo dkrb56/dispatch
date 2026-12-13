@@ -168,7 +168,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
@@ -2642,6 +2642,8 @@ interface TaskListReply {
   archiveDue?: boolean;
   /** The model and the effort of the options file of each run (ticket i-need-more-prominent-placing-of). Absent from an older host. */
   workerFlags?: { plan: RunChoice; work: RunChoice } | null;
+  /** Why Dispatch cannot watch the project for changes; absent or null when it can (ticket a-project-that-dispatch-cannot-watch). Absent from an older host. */
+  notWatched?: string | null;
 }
 
 /** The repair notes of a task list reply go into one line of the triage chat of the project (ticket board-in-progress, user decision 4). */
@@ -2704,6 +2706,8 @@ interface ProjectTasks {
   archiveDue: boolean;
   /** The model and the effort of the lists above Workers per run, or null from an older host: a card fills an empty value of its task line from them (ticket i-need-more-prominent-placing-of). */
   workerFlags: { plan: RunChoice; work: RunChoice } | null;
+  /** Why Dispatch cannot watch the project for changes, or null: the sign after the name (`watchSign`). */
+  notWatched: string | null;
 }
 
 /** The record of a project of a host from a reply of `task_list`. */
@@ -2738,6 +2742,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     archive: archiveButton(reply),
     archiveDue: reply.archiveDue ?? false,
     workerFlags: reply.workerFlags ?? null,
+    notWatched: reply.notWatched ?? null,
   };
 }
 
@@ -5932,6 +5937,29 @@ function showFolderUse(): void {
     bar.setAttribute("aria-valuenow", String(use.used));
     bar.title = title;
     bar.setAttribute("aria-label", title);
+  }
+}
+
+/** The sign after the name of a project that Dispatch cannot watch (ticket a-project-that-dispatch-cannot-watch); `showWatchSigns` fills it. */
+function watchSign(key: string): HTMLElement {
+  const sign = mapElement("span", "watch-sign");
+  sign.dataset.project = key;
+  sign.setAttribute("role", "img");
+  sign.hidden = true;
+  // A press on the sign is no drag of an Overview card.
+  sign.addEventListener("pointerdown", (event) => event.stopPropagation());
+  return sign;
+}
+
+/** Sets every sign of an unwatched project from the task list of its project; no record or no reason hides it. */
+function showWatchSigns(): void {
+  for (const sign of document.querySelectorAll<HTMLElement>(".watch-sign[data-project]")) {
+    const label = watchSignLabel(projectTasks.get(sign.dataset.project ?? "")?.notWatched);
+    sign.hidden = !label;
+    if (!label) continue;
+    sign.textContent = label.text;
+    sign.title = label.title;
+    sign.setAttribute("aria-label", label.title);
   }
 }
 
@@ -16251,7 +16279,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   restoreEl.addEventListener("click", () => setColumnSize(key, "restore"));
   // The sign of waiting tickets that do not go (ticket auto-todo); `showTicketSigns` keeps it current.
   const signEl = ticketSign(ref);
-  head.append(dotEl, name, signEl, folderBar(key), stateEl, pathEl, spacer, morningEl, tools.el, divider, minEl, maxEl, close, restoreEl);
+  head.append(dotEl, name, watchSign(key), signEl, folderBar(key), stateEl, pathEl, spacer, morningEl, tools.el, divider, minEl, maxEl, close, restoreEl);
   const body = document.createElement("div");
   body.className = "focus-body";
   const sideEl = document.createElement("aside");
@@ -17217,6 +17245,7 @@ function showProjectAttention(): void {
   // The signs of waiting tickets (ticket auto-todo) follow the switch Pulse and reduced motion too.
   showTicketSigns();
   showFolderUse();
+  showWatchSigns();
 }
 
 /** Opens the workspace of a project when it has none: triage and the agent view start. */
@@ -17702,7 +17731,7 @@ function mapSection(ref: ProjectRef): HTMLElement {
   const path = mapElement("span", "map-muted", root);
   const counts = mapElement("span", "map-muted", [`${live.length} working`, waiting.length > 0 ? `${waiting.length} wait for you` : ""].filter(Boolean).join(" · "));
   // The sign of waiting tickets that do not go (ticket auto-todo), after the name.
-  head.append(dot, name, ticketSign(ref), folderBar(key), path, counts);
+  head.append(dot, name, watchSign(key), ticketSign(ref), folderBar(key), path, counts);
   section.append(head);
 
   const body = mapElement("div", "map-body");
@@ -18098,6 +18127,7 @@ function overviewCard(ref: ProjectRef): OverviewCard {
   const dotEl = mapElement("span", "focus-dot");
   dotEl.setAttribute("aria-hidden", "true");
   const name = mapElement("button", "overview-name", projectName(ref));
+  const watchEl = watchSign(key);
   name.title = `${root}\nOpen this project in Focus`;
   name.addEventListener("click", () => void showProject(ref));
   const countEl = mapElement("span", "overview-count");
@@ -18119,7 +18149,7 @@ function overviewCard(ref: ProjectRef): OverviewCard {
   // The bar and the status text stand on a second line, so the name keeps the first line.
   const statusEl = mapElement("div", "overview-status");
   statusEl.append(folderBar(key), countEl);
-  head.append(grip, dotEl, name, ticketSign(ref), setupEl, foldEl, expandEl, statusEl);
+  head.append(grip, dotEl, name, watchEl, ticketSign(ref), setupEl, foldEl, expandEl, statusEl);
   markSetupButton(setupEl, key, projectName(ref));
   setupEl.hidden = !setupStates.get(key)?.stamp;
   const tasksEl = mapElement("div", "overview-tasks");

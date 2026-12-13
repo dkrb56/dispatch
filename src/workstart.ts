@@ -223,6 +223,13 @@ export function folderUseLabel(workFolders: boolean, use: { used: number; slots:
     : { label: "Folder free", title: "The project folder is free. No task works in it now." };
 }
 
+/** The sign of a project that Dispatch cannot watch (ticket a-project-that-dispatch-cannot-watch): null without a reason. */
+export function watchSignLabel(reason: string | null | undefined): { text: string; title: string } | null {
+  const why = reason?.trim();
+  if (!why) return null;
+  return { text: "⚠", title: `${why}\nThe window still updates. This project costs the computer more work.` };
+}
+
 /**
  * The task whose merge refused a start (ticket approve-during-a-merge-is-refused-by-the): the error
  * text of the worker script holds `a merge of this project runs (task <name>)`. Else null.

@@ -9438,6 +9438,19 @@ body:not(.map-mode):not(.overview-mode) #stale-alert {
   }
 }
 
+/* The sign of a project that Dispatch cannot watch (ticket a-project-that-dispatch-cannot-watch). */
+.watch-sign {
+  flex: none;
+  color: var(--wait);
+  font-size: 12px;
+  line-height: 1;
+  cursor: help;
+}
+
+.watch-sign[hidden] {
+  display: none;
+}
+
 .focus-workers-button,
 .focus-start {
   border: 0;

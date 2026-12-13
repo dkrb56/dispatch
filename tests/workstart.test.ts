@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -752,6 +752,24 @@ test("folderUseLabel: the text before the bar names the worktrees and the number
   assert.match(withFolders.title, /1 of 2/);
   assert.equal(folderUseLabel(false, { used: 0, slots: 1 }).label, "Folder free");
   assert.equal(folderUseLabel(false, { used: 1, slots: 1 }).label, "Folder busy");
+});
+
+test("watchSignLabel: no sign without a reason, else the sign with reason and meaning", () => {
+  assert.equal(watchSignLabel(undefined), null);
+  assert.equal(watchSignLabel(null), null);
+  assert.equal(watchSignLabel("  "), null);
+  const sign = watchSignLabel("Dispatch cannot watch this project for changes (x).");
+  assert.equal(sign?.text, "⚠");
+  assert.match(sign?.title ?? "", /^Dispatch cannot watch this project for changes \(x\)\./);
+  assert.match(sign?.title ?? "", /costs the computer more work/);
+});
+
+test("watchSign: the window reads notWatched, shows the sign in three heads and Help names it", () => {
+  assert.match(MAIN, /notWatched: reply\.notWatched \?\? null/);
+  assert.equal((MAIN.match(/watchSign\(key\)/g) ?? []).length, 3);
+  assert.match(MAIN, /showFolderUse\(\);\s+showWatchSigns\(\);/);
+  const help = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(help, /⚠ after the name of a project means Dispatch cannot watch/);
 });
 
 test("folderUse: the bar stands in the Focus head, the Overview card and the Map head", () => {
