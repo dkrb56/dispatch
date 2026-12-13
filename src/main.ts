@@ -116,7 +116,7 @@ import {
   type PlanPlace,
   type PlanTicket,
 } from "./plantree";
-import { cardLayout, type CardFolds, type CardSizes, chatPlacer, doneTasks, freePlace, idleRun, inWork, isCardFolded, parseCardFolds, toggledCardFold, limitStop, listedTasks, type LostWorker, movedPlaces, newestWorker, type OverviewPlaces, type OverviewRect, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost as planLostRule, parsePlaces, parseSizes, runStarting, savedView, sizeOf, snapPlace, toggledSize, type ViewMode, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "./overview";
+import { cardLayout, type CardFolds, type CardSizes, chatPlacer, type DecisionCounts, decisionCountText, decisionCountTitle, doneTasks, freePlace, idleRun, inWork, isCardFolded, parseCardFolds, toggledCardFold, limitStop, listedTasks, type LostWorker, movedPlaces, newestWorker, type OverviewPlaces, type OverviewRect, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost as planLostRule, parsePlaces, parseSizes, runStarting, savedView, sizeOf, snapPlace, toggledSize, type ViewMode, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "./overview";
 import {
   allowanceLine,
   bars,
@@ -18105,6 +18105,7 @@ function renderOverview(): void {
       ...part("Tickets", [ticketsLine(card.host, card.root, record.tickets)], "No tickets"),
       ...weekLine(record.infos),
       ...outcomeLines(record.tickets),
+      ...decisionLine(key, record),
     );
   }
   const chats = [...panes.values()].flatMap((pane) => {
@@ -18153,6 +18154,37 @@ function outcomeLines(tickets: readonly Ticket[]): HTMLElement[] {
     return line;
   });
   return [heading, ...(lines.length > 0 ? lines : [mapElement("p", "overview-none", "No outcome this week yet")])];
+}
+
+/** The counts of the decisions of each project, with the stamp of its live plans that they belong to. */
+const decisionCounts = new Map<string, { stamp: string; counts: DecisionCounts | null }>();
+/** The projects whose counts are being fetched. */
+const decisionFetching = new Set<string>();
+
+/**
+ * The decision line of an Overview card (ticket count-how-often-the-user-changes-a): how the user
+ * answered the decisions of the plans. The command reads every plan, so the page asks only when the
+ * live plans change, not in each poll. None until the counts arrive, or when no decision has an answer.
+ */
+function decisionLine(key: string, record: ProjectTasks): HTMLElement[] {
+  const stamp = record.infos.map((info) => `${info.name}:${info.plan?.modified ?? 0}`).join("|");
+  const kept = decisionCounts.get(key);
+  if ((!kept || kept.stamp !== stamp) && !decisionFetching.has(key)) {
+    decisionFetching.add(key);
+    call<DecisionCounts>(record.host, "decision_counts", { cwd: record.cwd })
+      .then((counts) => decisionCounts.set(key, { stamp, counts }))
+      // An older host has no call: the line stays out.
+      .catch(() => decisionCounts.set(key, { stamp, counts: null }))
+      .finally(() => {
+        decisionFetching.delete(key);
+        renderOverview();
+      });
+  }
+  const text = decisionCountText(kept?.counts);
+  if (!text) return [];
+  const line = mapElement("p", "overview-decisions", text);
+  line.title = decisionCountTitle(kept?.counts);
+  return [line];
 }
 
 /**

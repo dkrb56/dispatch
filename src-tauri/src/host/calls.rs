@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use dispatch_lib::core::{actions, archive, builds, chats, context, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, rules, rules_check, status, store, tickets, tokens, Core};
+use dispatch_lib::core::{actions, archive, builds, chats, context, decisioncount, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, rules, rules_check, status, store, tickets, tokens, Core};
 
 use crate::clients::{Clients, Spawn, PROJECT_TERMINAL};
 
@@ -333,6 +333,7 @@ pub fn run(
         )?),
         "status_info" => json(status::status_info(core)),
         "usage_info" => json(status::usage_info(core)),
+        "decision_counts" => json(decisioncount::decision_counts(a.req("cwd")?)?),
         "token_report" => json(tokens::token_report(a.req("cwd")?, a.req("since")?)?),
         "usage_history" => json(tokens::usage_history(core)),
         "build_folders" => json(builds::build_folders(a.req("cwd")?)?),

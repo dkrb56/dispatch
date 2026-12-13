@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardLayout, chatPlacer, doneTasks, freePlace, idleRun, inWork, isCardFolded, limitStop, parseCardFolds, toggledCardFold, listedTasks, type LostFacts, type LostWorker, movedPlaces, OVERVIEW_CARD_WIDTH, OVERVIEW_DONE_SHOWN, OVERVIEW_EXTENDED_DONE, OVERVIEW_EXTENDED_WIDTH, OVERVIEW_GRID, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost, type PlanLostFacts, parsePlaces, parseSizes, type RunFacts, runStarting, savedView, sizeOf, snapPlace, toggledSize, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "../src/overview.ts";
+import { cardLayout, chatPlacer, type DecisionCounts, decisionCountText, decisionCountTitle, doneTasks, freePlace, idleRun, inWork, isCardFolded, limitStop, parseCardFolds, toggledCardFold, listedTasks, type LostFacts, type LostWorker, movedPlaces, OVERVIEW_CARD_WIDTH, OVERVIEW_DONE_SHOWN, OVERVIEW_EXTENDED_DONE, OVERVIEW_EXTENDED_WIDTH, OVERVIEW_GRID, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost, type PlanLostFacts, parsePlaces, parseSizes, type RunFacts, runStarting, savedView, sizeOf, snapPlace, toggledSize, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "../src/overview.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const CSS = read("../src/styles.css");
@@ -736,4 +736,27 @@ test("the page has the fold button, hides all but the head of a folded card and 
   assert.match(MAIN, /PROJECT_KEY_MAPS = \[[^\]]*"overview-folded"/);
   const help = /<h3>Overview<\/h3>[\s\S]*?<ul>([\s\S]*?)<\/ul>/.exec(HTML)?.[1] ?? "";
   assert.match(help, /<b>–<\/b> button/);
+});
+
+// ---- Decision counts (ticket count-how-often-the-user-changes-a) ---------------------------------
+
+const COUNTS: DecisionCounts = { plans: 50, answeredPlans: 45, decisions: 120, recommended: 80, other: 30, own: 10, unclear: 0, perPlan: [] };
+
+test("the decision line of a card gives the totals in one line", () => {
+  assert.equal(decisionCountText(COUNTS), "Decisions: 120 in 45 plans · 80 recommended · 30 other · 10 own words");
+  assert.equal(decisionCountText({ ...COUNTS, answeredPlans: 1 }), "Decisions: 120 in 1 plan · 80 recommended · 30 other · 10 own words");
+});
+
+test("the decision line is empty without an answered decision", () => {
+  assert.equal(decisionCountText(null), "");
+  assert.equal(decisionCountText({ ...COUNTS, decisions: 0 }), "");
+  assert.equal(decisionCountTitle({ ...COUNTS, decisions: 0 }), "");
+});
+
+test("the decision tooltip names the night answers and the unclear ones only above 0", () => {
+  const title = decisionCountTitle(COUNTS);
+  assert.match(title, /Night mode answers with the recommended option/);
+  assert.match(title, /50 plans, 45 with answers/);
+  assert.doesNotMatch(title, /match no option/);
+  assert.match(decisionCountTitle({ ...COUNTS, unclear: 3 }), /3 answers match no option/);
 });

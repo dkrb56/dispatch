@@ -148,6 +148,7 @@ pub fn run() {
             commands::status_info,
             commands::usage_info,
             commands::token_report,
+            commands::decision_counts,
             commands::usage_history,
             commands::build_folders,
             commands::build_clean,

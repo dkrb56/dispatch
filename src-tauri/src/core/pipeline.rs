@@ -7502,26 +7502,26 @@ fn update_cost_file_with(
 /// the user takes it; the others are `Other:`.
 #[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct Decision {
-    number: u32,
-    title: String,
+    pub(crate) number: u32,
+    pub(crate) title: String,
     /// The recommended option is `HOLD:`: the decision waits for the user.
-    hold: bool,
-    options: Vec<DecisionOption>,
+    pub(crate) hold: bool,
+    pub(crate) options: Vec<DecisionOption>,
 }
 
 #[derive(Clone, Serialize, PartialEq, Debug)]
 pub struct DecisionOption {
     /// `default`, `hold` or `other`; `other` also for an option without a mark.
-    kind: String,
+    pub(crate) kind: String,
     /// The option itself: the text up to its reason.
-    choice: String,
+    pub(crate) choice: String,
     /// The reason that follows the choice: `Recommended: …` or `Not recommended: …`.
-    reason: String,
+    pub(crate) reason: String,
 }
 
 /// Reads the decisions of a plan. A line with more indent than its item continues the item or
 /// option above it; a line without indent that is no numbered item ends the item.
-fn parse_decisions(text: &str) -> Vec<Decision> {
+pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::new();
     let mut in_section = false;
     // The last item still takes wrapped lines.
@@ -7766,7 +7766,7 @@ pub struct DecisionAnswer {
 
 /// The name of a decision in the lines of the user decisions: the first sentence of its title,
 /// without a trailing dot (`decisionName` in `src/main.ts`).
-fn decision_name(title: &str) -> &str {
+pub(crate) fn decision_name(title: &str) -> &str {
     let bytes = title.as_bytes();
     let end = (0..bytes.len()).find(|&at| bytes[at] == b'.' && bytes.get(at + 1).is_some_and(u8::is_ascii_whitespace)).unwrap_or(title.len());
     title[..end].strip_suffix('.').unwrap_or(&title[..end])

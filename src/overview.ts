@@ -479,3 +479,34 @@ export function toggledCardFold(folds: CardFolds, key: string): CardFolds {
   if (folds[key] !== true) next[key] = true;
   return next;
 }
+
+/** The answers of the user to the decisions of the plans of a project (ticket count-how-often-the-user-changes-a); the reply of `decision_counts`. */
+export interface DecisionCounts {
+  plans: number;
+  answeredPlans: number;
+  decisions: number;
+  recommended: number;
+  other: number;
+  own: number;
+  unclear: number;
+  perPlan: { ticket: string; decisions: number; recommended: number; other: number; own: number; unclear: number }[];
+}
+
+/** The line of an Overview card: "Decisions: 120 in 45 plans · 80 recommended · 30 other · 10 own words". Empty when no decision has an answer. */
+export function decisionCountText(counts: DecisionCounts | null | undefined): string {
+  if (!counts || counts.decisions <= 0) return "";
+  const plans = counts.answeredPlans === 1 ? "1 plan" : `${counts.answeredPlans} plans`;
+  return `Decisions: ${counts.decisions} in ${plans} · ${counts.recommended} recommended · ${counts.other} other · ${counts.own} own words`;
+}
+
+/** The tooltip of that line: the totals, the plans without an answer, the unclear lines when above 0, and the note on night mode (user decision 2). */
+export function decisionCountTitle(counts: DecisionCounts | null | undefined): string {
+  if (!counts || counts.decisions <= 0) return "";
+  const lines = [
+    `${counts.plans} plans, ${counts.answeredPlans} with answers (live and archived).`,
+    `${counts.decisions} answered decisions: ${counts.recommended} recommended option (a decision that waits for you counts here too), ${counts.other} other option, ${counts.own} own words.`,
+  ];
+  if (counts.unclear > 0) lines.push(`${counts.unclear} answers match no option of their plan; they count in the total only.`);
+  lines.push("Night mode answers with the recommended option; they are in the recommended count, as the plan cannot tell them from your clicks.");
+  return lines.join("\n");
+}

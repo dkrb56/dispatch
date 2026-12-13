@@ -29,6 +29,7 @@ pub mod status;
 pub mod store;
 pub mod testfind;
 pub mod tickets;
+pub mod decisioncount;
 pub mod tokens;
 pub mod update;
 pub mod voice;

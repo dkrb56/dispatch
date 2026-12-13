@@ -666,6 +666,12 @@ pub fn token_report(cwd: String, since: u64) -> Result<TokenReport, String> {
     tokens::token_report(cwd, since)
 }
 
+/// How the user answered the decisions of the plans of a project (ticket count-how-often-the-user-changes-a).
+#[tauri::command(async)]
+pub fn decision_counts(cwd: String) -> Result<crate::core::decisioncount::DecisionCounts, String> {
+    crate::core::decisioncount::decision_counts(cwd)
+}
+
 /// The history of the weekly allowance of this computer (ticket token-usage).
 #[tauri::command(async)]
 pub fn usage_history(core: State<Core>) -> UsageHistory {
