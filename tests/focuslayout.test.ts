@@ -238,7 +238,10 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.match(main, /\.\.\.tabPanes\(activeId \?\? ""\), \.\.\.focusDetailPanes\(\)/);
   // Ticket issues-with-details-button: one switch per pane, in a head line above it, shown only with its
   // pane; each turns on the band of its own pane only.
-  assert.match(main, /main\.append\(tabRowEl, triageHeadEl, triageEl, boardEl, agentsHeadEl, agentsEl, commandsEl\);/);
+  assert.match(main, /main\.append\(triageHeadEl, triageEl, boardEl, agentsHeadEl, agentsEl, commandsEl\);/);
+  // Ticket when-i-click-on-chats-or-terminal-these: the bar stands between the head and the body.
+  assert.match(main, /el\.append\(head, tabRowEl, body, colHandle\);/);
+  assert.match(css, /\.focus-col\.min\s*>\s*\.focus-tabs\s*,[^{]*\{[^}]*display:\s*none/);
   assert.match(main, /termHead\.append\(mapElement\("span", "", "Terminal"\), termListEl, termAddEl, termSpacer, detailsEls\.terminal, termSplitEl\);/);
   assert.match(main, /column\.triageHeadEl\.hidden = shown !== "triage" \|\| !triage;/);
   assert.match(main, /column\.agentsHeadEl\.hidden = shown !== "workers" \|\| !agents;/);
@@ -246,6 +249,7 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.doesNotMatch(main, /tabSpacer|detailsEl\b/);
   const html = read("../index.html");
   assert.match(html, /<b>Tickets<\/b> shows the tickets board[^<]*<b>Workers<\/b> shows the agent view/);
+  assert.match(html, /The tabs and the switches stand in one line at the top of the column, above the left panel, the terminal and the board/);
   assert.match(html, /<b>Triage<\/b> as the first tab/);
   assert.match(html, /Each project remembers its tab after a restart/);
   assert.match(html, /The Triage, Workers and terminal panes each have their own <b>Details<\/b> switch above them; it shows the side panels of that pane with Environment, Context and Outputs[^<]*off at each start/);

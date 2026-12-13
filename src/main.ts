@@ -16229,6 +16229,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   commandsEl.className = "focus-commands";
   commandsEl.hidden = true;
   // The tabs of the work area (ticket title-project-rail-focus-as-the-only); `showColumnTab` shows one slot.
+  // The bar stands in its own line between the head and the body, above every panel (ticket when-i-click-on-chats-or-terminal-these).
   const tabRowEl = mapElement("div", "focus-tabs");
   tabRowEl.setAttribute("role", "tablist");
   tabRowEl.setAttribute("aria-label", `Views of ${projectName(ref)}`);
@@ -16328,7 +16329,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   const triageHeadEl = paneHead("triage");
   const agentsHeadEl = paneHead("agents");
   // The shown tab fills the area; the Commands terminals stay below it in every tab.
-  main.append(tabRowEl, triageHeadEl, triageEl, boardEl, agentsHeadEl, agentsEl, commandsEl);
+  main.append(triageHeadEl, triageEl, boardEl, agentsHeadEl, agentsEl, commandsEl);
   // Drag handles: the left panel against the chat, and this column against the next one.
   const sideHandle = resizeHandle("side-resize", "Drag to make the left panel wider or narrower; double-click for the usual width");
   // The terminal of Open terminal, between the tasks and the board (ticket when-terminal-is-open-in-focus-mode-it).
@@ -16362,7 +16363,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   workEl.append(termEl, termHandle, main);
   body.append(sideEl, sideHandle, workEl);
   const colHandle = resizeHandle("col-resize", "Drag to give this project or the next one more room; double-click to share it evenly");
-  el.append(head, body, colHandle);
+  el.append(head, tabRowEl, body, colHandle);
   applyFocusSizes(key, el, sideEl, workEl, termEl, termHandle, termSplitEl);
   termSplitEl.addEventListener("click", () => {
     saveFocusSize(key, { termSplit: toggleTermSplit(parseTermSplit(focusSizes()[key]?.termSplit)) });

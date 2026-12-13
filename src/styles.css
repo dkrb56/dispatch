@@ -8738,14 +8738,16 @@ body.chats-sized .focus-side {
 }
 
 /* The tabs of the work area of a column (ticket title-project-rail-focus-as-the-only): chips as the
-   view switch, the active one raised, each count a small number. Only the shown tab has its slot. */
+   view switch, the active one raised, each count a small number. Only the shown tab has its slot.
+   The bar stands in its own line at the top of the column, above every panel. */
 .focus-tabs {
   display: flex;
   flex: none;
   gap: 2px;
   align-self: flex-start;
   flex-wrap: wrap;
-  max-width: 100%;
+  margin: 6px 14px 8px;
+  max-width: calc(100% - 28px);
   padding: 2px;
   border: 1px solid var(--hairline);
   border-radius: 8px;
@@ -9580,6 +9582,7 @@ body:not(.map-mode):not(.overview-mode) #stale-alert {
 }
 
 .focus-col.min > .focus-body,
+.focus-col.min > .focus-tabs,
 .focus-col.min > .col-resize {
   display: none;
 }
