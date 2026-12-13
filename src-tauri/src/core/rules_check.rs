@@ -9,14 +9,15 @@
 //! The run has no tool (`--tools ""`): the rule texts come from files and are not trusted, so they
 //! must not be able to start a command. It has no saved chat, no MCP server and no hook.
 
-use std::io::{Read, Write};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::core::info::{claude_command, NoWindow};
+use crate::core::claude::cli;
+#[cfg(windows)]
+use crate::core::info::NoWindow;
 use crate::core::pipeline::Project;
 use crate::core::Core;
 use crate::core::rules::{instruction_rules, is_one_rule, RuleItem};
@@ -260,57 +261,6 @@ pub(crate) fn end_tree(pid: u32) {
     let _ = Command::new("kill").arg("-9").args(&pids).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-/// Runs `claude -p` in `dir` with the prompt on its input, and gives its output. After the limit
-/// of the options the run ends and the reply is an error.
-fn run_claude(dir: Option<&std::path::Path>, prompt: &str, options: &Options, settings: &str) -> Result<String, String> {
-    // The prompt goes through the input: a long text with quotes does not pass `cmd` (Windows)
-    // safely as an argument.
-    let mut command = claude_command();
-    command.args(["-p", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", "--tools", ""]);
-    command.args(["--settings", settings]);
-    command.args(&options.args);
-    if let Some(dir) = dir {
-        command.current_dir(dir);
-    }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .no_window()
-        .spawn()
-        .map_err(|e| format!("Claude Code did not start: {e}"))?;
-    let mut input = child.stdin.take().ok_or("no input to Claude Code")?;
-    let text = prompt.to_string();
-    std::thread::spawn(move || {
-        let _ = input.write_all(text.as_bytes());
-    });
-    let mut output = child.stdout.take().ok_or("no output of Claude Code")?;
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = output.read_to_end(&mut bytes);
-        bytes
-    });
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() >= options.limit => {
-                end_tree(child.id());
-                let _ = child.wait();
-                return Err(format!("The check took longer than {} minutes and was stopped.", options.limit.as_secs() / 60));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    let bytes = reader.join().map_err(|_| "the output of Claude Code was lost".to_string())?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    if text.trim().is_empty() {
-        return Err("Claude Code gave no answer. Is it installed and signed in?".to_string());
-    }
-    Ok(text)
-}
-
 /// The time limit of the commit message of the Commit files window, in seconds.
 const COMMIT_MESSAGE_LIMIT: u64 = 45;
 
@@ -343,7 +293,7 @@ fn ask_with(root: &std::path::Path, prompt: &str, options: &Options, name: &str)
     // A settings file that turns the hooks off, as `check_rules` does. It holds no value.
     let settings = std::env::temp_dir().join(format!("dispatch-{name}-settings.json"));
     std::fs::write(&settings, "{\"disableAllHooks\":true}").map_err(|e| e.to_string())?;
-    read_result_text(&run_claude(Some(root), prompt, options, &settings.to_string_lossy())?)
+    read_result_text(&cli::print(Some(root), prompt, &options.args, &settings.to_string_lossy(), options.limit)?)
 }
 
 /// Asks Claude in `root` for a text from `prompt` with a model, an effort and a time limit in
@@ -376,7 +326,7 @@ pub fn check_rules(core: &Core, cwd: String, scope: String, limit: u64, model: S
     std::fs::write(&settings, "{\"disableAllHooks\":true}").map_err(|e| e.to_string())?;
     let home = core.home_dir().ok();
     check_with(items, &project.pipeline_description(), scope, options.model.clone(), |prompt| {
-        run_claude(home.as_deref(), prompt, &options, &settings.to_string_lossy())
+        cli::print(home.as_deref(), prompt, &options.args, &settings.to_string_lossy(), options.limit)
     })
 }
 

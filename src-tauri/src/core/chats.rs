@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::core::info::{claude_command, find_claude_session, is_descendant, parent_pids, running_sessions, NoWindow};
+use crate::core::claude::cli;
+use crate::core::info::{find_claude_session, is_descendant, parent_pids, running_sessions};
 use crate::core::{err, Core};
 
 /// The list reads only this many bytes from the start and from the end of a transcript.
@@ -551,7 +551,7 @@ const LOGS_TAIL_BYTES: usize = 64 * 1024;
 /// The permission prompt of a background session, from `claude logs <id>`.
 fn worker_prompt(id: &str) -> Option<WorkerPrompt> {
     check_session_id(id).ok()?;
-    let output = claude_command().args(["logs", id]).stdin(Stdio::null()).no_window().output().ok()?;
+    let output = cli::logs(id).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -602,12 +602,7 @@ fn run_result(
 
 /// The background sessions of Claude Code on this computer, also the ones that ended.
 pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
-    let output = claude_command()
-        .args(["agents", "--json", "--all"])
-        .stdin(Stdio::null())
-        .no_window()
-        .output()
-        .map_err(err)?;
+    let output = cli::agents().map_err(err)?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -1186,7 +1181,7 @@ pub(crate) fn check_session_id(id: &str) -> Result<(), String> {
 /// ended; the window decides that it belongs to a finished task. No file of the task changes.
 pub fn end_session(id: String) -> Result<String, String> {
     check_session_id(&id)?;
-    let output = claude_command().args(["agents", "--json", "--all"]).stdin(Stdio::null()).no_window().output().map_err(err)?;
+    let output = cli::agents().map_err(err)?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
@@ -1199,7 +1194,7 @@ pub fn end_session(id: String) -> Result<String, String> {
     if !known {
         return Err(format!("no worker with the id {id}"));
     }
-    let output = claude_command().args(["stop", &id]).stdin(Stdio::null()).no_window().output().map_err(err)?;
+    let output = cli::stop(&id).map_err(err)?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {
         return Ok(stdout);

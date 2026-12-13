@@ -9243,7 +9243,7 @@ fn checkout_wrote_report(project: &Project, info: &BranchInfo, ticket: &str, rep
 /// `claude agents --json --all`. None when Dispatch cannot read the list.
 #[cfg(not(test))]
 fn work_run_runs(project: &Project, ticket: &str) -> Option<bool> {
-    let output = crate::core::info::claude_command().args(["agents", "--json", "--all"]).stdin(Stdio::null()).no_window().output().ok()?;
+    let output = crate::core::claude::cli::agents().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -9335,12 +9335,7 @@ fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) -> bool) ->
 /// `claude agents --json --all`. An error when Dispatch cannot read the list.
 #[cfg(not(test))]
 fn running_worker(project: &Project) -> Result<Option<String>, String> {
-    let output = crate::core::info::claude_command()
-        .args(["agents", "--json", "--all"])
-        .stdin(Stdio::null())
-        .no_window()
-        .output()
-        .map_err(|error| format!("claude agents does not start: {error}"))?;
+    let output = crate::core::claude::cli::agents().map_err(|error| format!("claude agents does not start: {error}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(format!("claude agents failed: {}", stderr.lines().next().unwrap_or_default()));
@@ -10057,13 +10052,13 @@ fn start_workers_leave(project: Project) {
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let list = || {
-            let output = crate::core::info::claude_command().args(["agents", "--json", "--all"]).stdin(Stdio::null()).no_window().output().map_err(err)?;
+            let output = crate::core::claude::cli::agents().map_err(err)?;
             if !output.status.success() {
                 return Err(format!("claude agents ended with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
             }
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         };
-        let remove = |id: &str| match crate::core::info::claude_command().args(["rm", id]).stdin(Stdio::null()).no_window().output() {
+        let remove = |id: &str| match crate::core::claude::cli::remove(id) {
             Ok(output) => (output.status.code(), format!("{}\n{}", String::from_utf8_lossy(&output.stdout).trim(), String::from_utf8_lossy(&output.stderr).trim())),
             Err(error) => (None, error.to_string()),
         };
@@ -28236,7 +28231,7 @@ The second words.
         let age = project.archive_age();
         let times = std::cell::RefCell::new(Vec::<u128>::new());
         let list = || {
-            let output = crate::core::info::claude_command().args(["agents", "--json", "--all"]).stdin(Stdio::null()).no_window().output().map_err(err)?;
+            let output = crate::core::claude::cli::agents().map_err(err)?;
             if !output.status.success() {
                 return Err(format!("claude agents ended with {}: {}", output.status, String::from_utf8_lossy(&output.stderr).trim()));
             }
@@ -28244,7 +28239,7 @@ The second words.
         };
         let remove = |id: &str| {
             let at = std::time::Instant::now();
-            let reply = match crate::core::info::claude_command().args(["rm", id]).stdin(Stdio::null()).no_window().output() {
+            let reply = match crate::core::claude::cli::remove(id) {
                 Ok(output) => (output.status.code(), format!("{}\n{}", String::from_utf8_lossy(&output.stdout).trim(), String::from_utf8_lossy(&output.stderr).trim())),
                 Err(error) => (None, error.to_string()),
             };

@@ -43,20 +43,6 @@ impl NoWindow for Command {
     }
 }
 
-/// A command that starts Claude Code. `claude` is a command file on Windows, so `cmd` must start
-/// it there; on other systems `claude` is a program on the `PATH`.
-pub(crate) fn claude_command() -> Command {
-    #[cfg(windows)]
-    {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "claude"]);
-        command
-    }
-    #[cfg(not(windows))]
-    {
-        Command::new("claude")
-    }
-}
 /// Shorter than the refresh time of a side panel. Thus each refresh round runs git one time.
 const GIT_CACHE_TIME: Duration = Duration::from_secs(4);
 

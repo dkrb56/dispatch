@@ -13,14 +13,12 @@
 //! the line for all models go into the history file of the data folder, one reading per hour
 //! (`tokens::record_reading`, ticket token-usage); they stay on this computer.
 
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::core::info::{claude_command, NoWindow};
+use crate::core::claude::cli;
 use crate::core::Core;
 
 /// The reply of the `status_info` command. It has only what the bar shows.
@@ -89,7 +87,7 @@ fn read_account(text: &str) -> Account {
 /// a made-up runner.
 fn status_from(run: impl Fn(&[&str]) -> Run, dispatch: String) -> StatusInfo {
     let unknown = || Account { state: "unknown", email: None };
-    let claude = match run(&["--version"]) {
+    let claude = match run(cli::VERSION) {
         Some((0, text)) => match read_version(&text) {
             Some(version) => ClaudeInfo { state: "found", version: Some(version) },
             None => ClaudeInfo { state: "no-version", version: None },
@@ -98,26 +96,14 @@ fn status_from(run: impl Fn(&[&str]) -> Run, dispatch: String) -> StatusInfo {
         _ => return StatusInfo { dispatch, claude: ClaudeInfo { state: "missing", version: None }, account: unknown() },
     };
     // Nobody signed in: Claude Code ends with code 1 and still writes the JSON; the JSON counts.
-    let account = run(&["auth", "status"]).map(|(_, text)| read_account(&text)).unwrap_or_else(unknown);
+    let account = run(cli::AUTH_STATUS).map(|(_, text)| read_account(&text)).unwrap_or_else(unknown);
     StatusInfo { dispatch, claude, account }
-}
-
-/// Runs `claude` with the given arguments, in `dir`, without a window and without input.
-fn run_claude(dir: Option<&Path>, args: &[&str]) -> Run {
-    let mut command = claude_command();
-    command.args(args).stdin(Stdio::null()).stderr(Stdio::null()).no_window();
-    // The user folder: no setting of a project changes the answer.
-    if let Some(dir) = dir {
-        command.current_dir(dir);
-    }
-    let output = command.output().ok()?;
-    Some((output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned()))
 }
 
 /// The values of the bar. It never fails: a problem is a state in the reply.
 pub fn status_info(core: &Core) -> StatusInfo {
     let home = core.home_dir().ok();
-    status_from(|args| run_claude(home.as_deref(), args), core.version())
+    status_from(|args| cli::run(home.as_deref(), args), core.version())
 }
 
 /// The reply of the `usage_info` command: only the weekly lines of `/usage`.
@@ -189,20 +175,13 @@ fn read_usage(text: &str) -> UsageRead {
     UsageRead { info: UsageInfo { state, weeks }, model_asked: false }
 }
 
-/// The arguments of the read: `/usage` as a command in print mode, without a saved chat, without MCP
-/// servers, without hooks (the settings file), and with the smallest model, in case Claude Code ever
-/// sends the word to the model instead.
-fn usage_args(settings: &str) -> [&str; 10] {
-    ["-p", "/usage", "--no-session-persistence", "--strict-mcp-config", "--model", "haiku", "--output-format", "json", "--settings", settings]
-}
-
 /// The reply of `usage_info` from a runner of `claude`. After an answer of the model, `model_asked`
 /// stays set and the runner is not asked again, so a broken command does not cost usage every time.
 fn usage_from(run: impl Fn(&[&str]) -> Run, settings: &str, model_asked: &AtomicBool) -> UsageInfo {
     if model_asked.load(Ordering::Relaxed) {
         return usage_unknown();
     }
-    let Some((_, text)) = run(&usage_args(settings)) else {
+    let Some((_, text)) = run(&cli::usage_args(settings)) else {
         return usage_unknown();
     };
     let read = read_usage(&text);
@@ -224,7 +203,7 @@ pub fn usage_info(core: &Core) -> UsageInfo {
     if std::fs::write(&settings, "{\"disableAllHooks\":true}").is_err() {
         return usage_unknown();
     }
-    let info = usage_from(|args| run_claude(home.as_deref(), args), &settings.to_string_lossy(), &USAGE_MODEL_ASKED);
+    let info = usage_from(|args| cli::run(home.as_deref(), args),&settings.to_string_lossy(), &USAGE_MODEL_ASKED);
     // The history of the weekly allowance (ticket token-usage, user decision 4).
     if let Some(week) = info.weeks.iter().find(|week| week.name.to_lowercase().contains("all models")) {
         crate::core::tokens::record_reading(core, week.percent, week.resets.as_deref());

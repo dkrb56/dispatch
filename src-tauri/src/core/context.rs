@@ -4,12 +4,10 @@
 //! changes and no server starts. The MCP tools are thus not in the table; the side panel shows
 //! them with the rest as the difference to the real total of the session.
 
-use std::process::Stdio;
-
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::core::info::{claude_command, NoWindow};
+use crate::core::claude::cli;
 
 #[derive(Serialize, PartialEq, Debug)]
 pub struct Category {
@@ -81,19 +79,8 @@ pub fn context_usage(cwd: String, session: String, model: Option<String>) -> Res
     // on Windows.
     let settings = std::env::temp_dir().join("dispatch-context-settings.json");
     std::fs::write(&settings, "{\"disableAllHooks\":true}").map_err(|error| error.to_string())?;
-    let mut command = claude_command();
-    command.args(["-p", "/context", "--resume", &session]);
-    command.args(["--fork-session", "--no-session-persistence", "--strict-mcp-config", "--output-format", "json"]);
-    command.arg("--settings").arg(&settings);
-    if let Some(model) = model.filter(|model| plain(model, &['.', '[', ']'])) {
-        command.args(["--model", &model]);
-    }
-    let output = command
-        .current_dir(&cwd)
-        .stdin(Stdio::null())
-        .no_window()
-        .output()
-        .map_err(|error| error.to_string())?;
+    let model = model.filter(|model| plain(model, &['.', '[', ']']));
+    let output = cli::context(&cwd, &session, &settings, model.as_deref()).map_err(|error| error.to_string())?;
     let reply: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| format!("/context gave no answer: {}", String::from_utf8_lossy(&output.stderr).trim()))?;
     // A turn would be a request to the model: then the command was not run as a command.
