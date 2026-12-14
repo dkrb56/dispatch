@@ -1,7 +1,9 @@
 //! The watch of the task folders through the call of a window (ticket
 //! the-host-learns-of-a-change-from-the): `task_list_shared` answers from memory while nothing
 //! changed, a file signal of the system starts one read of that project, and the full look finds
-//! a change whose signal was lost.
+//! a change whose signal was lost. After a signal for a file of a task that read is a small read
+//! (ticket a-change-of-a-task-file-lists-only-its): the watch counts it apart from the reads of the
+//! whole project.
 //!
 //! The projects are scratch folders in the temp folder, with no git and no chat files, so the
 //! tests run on Windows, on a Mac and on Linux. The watcher, its test switches and the home folder
@@ -83,15 +85,16 @@ fn counts(root: &Path) -> watch::Counts {
 }
 
 /// Asks for the task list until three requests in a row read nothing: the signals of the writes of
-/// the first reads have arrived. Gives the list and how many reads it took.
+/// the first reads have arrived. Gives the list and how many reads it took, the small reads too.
 fn settle(root: &Path) -> (Value, u64) {
     let start = Instant::now();
-    let first = watch::counts(root).map_or(0, |counts| counts.reads);
+    let reads = |root: &Path| watch::counts(root).map_or(0, |counts| counts.reads + counts.small_reads);
+    let first = reads(root);
     let mut quiet = 0;
     loop {
-        let before = watch::counts(root).map_or(0, |counts| counts.reads);
+        let before = reads(root);
         let reply = list(root);
-        let after = counts(root).reads;
+        let after = reads(root);
         quiet = if after == before { quiet + 1 } else { 0 };
         if quiet == 3 {
             return (reply, after - first);
@@ -137,7 +140,7 @@ fn a_changed_task_file_reaches_the_list_within_two_seconds() {
     let tasks = root.join(".dispatch");
     settle(&root);
     settle(&other);
-    let other_before = counts(&other);
+    let (before, other_before) = (counts(&root), counts(&other));
     // A state file.
     write(&tasks.join("t-1.state"), "working\n");
     within_two_seconds(&root, "the changed state file", |list| task(list, "t-1").is_some_and(|task| task["state"] == "working"));
@@ -150,12 +153,22 @@ fn a_changed_task_file_reaches_the_list_within_two_seconds() {
     // A brief.
     write(&tasks.join("briefs").join("t-1.md"), "# t-1: the brief\n\n## The user's words\nA test.\n");
     within_two_seconds(&root, "the new brief", |list| task(list, "t-1").is_some_and(|task| !task["brief"].is_null()));
+    // Each of the four changes had a small read, also the writes that these reads made (the log of
+    // a task): no read of the whole project from the first change until the project is quiet.
+    let (reply, _) = settle(&root);
+    let after = counts(&root);
+    assert_eq!(after.reads, before.reads, "a change of a task file gives no read of the whole project");
+    assert!(after.small_reads >= before.small_reads + 4, "{} small reads after four changes", after.small_reads - before.small_reads);
+    // The list of the small reads shows the four changes together.
+    assert_eq!(task(&reply, "t-1").map(|task| (task["state"].clone(), task["brief"].is_null())), Some((Value::from("working"), false)));
+    assert_eq!(task(&reply, "t-2").map(|task| (task["plan"].is_null(), task["report"].is_null())), Some((false, false)));
     // The other project had no change: its requests read nothing.
     for _ in 0..5 {
         list(&other);
     }
     let other_after = counts(&other);
     assert_eq!(other_after.reads, other_before.reads, "a change of one project reads no other project");
+    assert_eq!(other_after.small_reads, other_before.small_reads, "and gives it no small read");
     assert_eq!(other_after.memory, other_before.memory + 5);
 }
 
@@ -178,14 +191,23 @@ fn a_file_below_work_proof_or_archive_sets_no_mark() {
     assert!(!watch::test_marked(&root), "a file below a work folder, proof or archive sets no change mark");
     list(&root);
     assert_eq!(counts(&root).reads, before.reads);
-    // The record of a work folder is a task file.
+    // The record of a work folder sets the mark. It is no file of one task: the whole project is
+    // read, with no small read.
     write(&tasks.join("work").join("1.record"), "ticket: t-9\n");
     let start = Instant::now();
     while !watch::test_marked(&root) {
         assert!(start.elapsed() < Duration::from_secs(2), "a change of work/1.record sets the change mark");
         std::thread::sleep(Duration::from_millis(20));
     }
+    list(&root);
+    let first = counts(&root);
+    assert_eq!((first.reads, first.small_reads), (before.reads + 1, before.small_reads), "a change of work/1.record reads the whole project, with no small read");
+    // Windows gives the signal for the folder `work` as an entry of the task folder only when the
+    // read lists that folder: one small read that builds no task can follow.
     settle(&root);
+    let after = counts(&root);
+    assert_eq!(after.reads, first.reads);
+    assert!(after.small_reads <= before.small_reads + 1, "{} small reads after the change of work/1.record", after.small_reads - before.small_reads);
 }
 
 #[test]
@@ -282,17 +304,18 @@ fn a_project_settles_after_one_change() {
     write(&root.join(".dispatch").join("plans").join("t-2.md"), "# Plan t-2: the second plan\n");
     within_two_seconds(&root, "the new plan", |list| task(list, "t-2").is_some());
     // The requests of the next seconds: the writes of a read (the log, the cost file) cause at
-    // most two more reads.
+    // most two more reads. Each is a small read: no read of the whole project.
     for _ in 0..12 {
         std::thread::sleep(Duration::from_millis(250));
         list(&root);
     }
     let settled = counts(&root);
-    assert!((1..=3).contains(&(settled.reads - before.reads)), "{} reads after one change", settled.reads - before.reads);
+    assert!((1..=3).contains(&(settled.small_reads - before.small_reads)), "{} small reads after one change", settled.small_reads - before.small_reads);
+    assert_eq!(settled.reads, before.reads, "a new plan gives no read of the whole project");
     for _ in 0..10 {
         list(&root);
     }
     let after = counts(&root);
-    assert_eq!(after.reads, settled.reads, "then the memory answers");
+    assert_eq!((after.reads, after.small_reads), (settled.reads, settled.small_reads), "then the memory answers");
     assert_eq!(after.memory, settled.memory + 10);
 }

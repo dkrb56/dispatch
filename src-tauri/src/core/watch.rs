@@ -9,6 +9,11 @@
 //! disk. A project read takes and clears the mark before it starts: a write during the read
 //! causes the next read.
 //!
+//! The watch also keeps the paths that had a signal (ticket a-change-of-a-task-file-lists-only-its):
+//! each path below the task folder one time, and the flag "more than task files changed" for a
+//! signal of git, a lost signal and a burst. The read takes them with the mark, and `pipeline`
+//! reads only the tasks of these paths again when the flag is not set.
+//!
 //! This module knows no type of `pipeline`. `pipeline` gives it the folders and asks for the mark.
 
 use std::collections::HashMap;
@@ -32,6 +37,12 @@ const FOLDER_LIMIT: usize = 2000;
 
 /// A project that no request asked for this long leaves the watch.
 const IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// The watch keeps at most this many changed paths of one project (ticket
+/// a-change-of-a-task-file-lists-only-its). One more path sets the flag "more than task files
+/// changed": after a burst (a checkout, the archive) one project read costs less than many small
+/// builds. A first value with no measurement.
+const PATH_LIMIT: usize = 32;
 
 /// The test switch: the signals of the system are dropped.
 static DROP_SIGNALS: AtomicBool = AtomicBool::new(false);
@@ -176,6 +187,33 @@ fn folders_of(tasks: &Path, git: Option<(&Path, &Path)>, list: &dyn Fn(&Path) ->
     folders
 }
 
+/// The folders that can be new after the changed `paths` (each the part below the task folder),
+/// with no list of a folder that no path names (ticket a-change-of-a-task-file-lists-only-its): a
+/// change of a plan lists nothing. A path directly in the task folder lists the task folder; a
+/// path directly in `measure` or in `checks`, or that folder itself, lists that folder. The kinds
+/// are those of `folders_of`.
+fn folders_after(tasks: &Path, paths: &[String], list: &dyn Fn(&Path) -> Option<Vec<String>>) -> Vec<Folder> {
+    // The first name of each path, and whether the path has one, two or more names.
+    let parts: Vec<(String, usize)> = paths.iter().map(|path| (name_key(path.split(MAIN_SEPARATOR).next().unwrap_or_default()), path.split(MAIN_SEPARATOR).count())).collect();
+    let named = |folder: &str| parts.iter().any(|(first, names)| first == folder && *names <= 2);
+    let mut folders = Vec::new();
+    if parts.iter().any(|(_, names)| *names == 1) {
+        for name in list(tasks).unwrap_or_default() {
+            let known = name_key(&name);
+            if !matches!(known.as_str(), "proof" | "archive") {
+                folders.push(Folder { path: tasks.join(&name), kind: if known == "work" { Kind::Work } else { Kind::Plain } });
+            }
+        }
+    }
+    for name in ["measure", "checks"] {
+        if named(name) {
+            let path = tasks.join(name);
+            folders.extend(list(&path).unwrap_or_default().into_iter().map(|inner| Folder { path: path.join(inner), kind: Kind::Plain }));
+        }
+    }
+    folders
+}
+
 /// The names of the folders directly in a folder of the disk; none when it cannot be listed.
 fn list_folders(dir: &Path) -> Option<Vec<String>> {
     let entries = std::fs::read_dir(dir).ok()?;
@@ -233,16 +271,28 @@ pub struct Counts {
     pub full_looks: u64,
     /// The watched folders of the project.
     pub folders: usize,
+    /// The small reads: the requests that read only the tasks of the changed paths again (ticket
+    /// a-change-of-a-task-file-lists-only-its). No project read.
+    pub small_reads: u64,
 }
 
 /// What the watch knows of one project.
 struct Record {
     /// The key of the project folder, for a change marked by a path.
     key: String,
+    /// The keys of the task folder: as the read names it, and as the signals name it.
+    tasks: Vec<String>,
     /// The keys of its watched folders.
     folders: Vec<String>,
     /// The change mark: a signal counted since the last read took it.
     mark: bool,
+    /// The changed paths since the last read took them: each the part below the task folder, in
+    /// the letters of the signal, one time. `PATH_LIMIT` at most.
+    paths: Vec<String>,
+    /// More than task files changed since the last read took the flag: a signal of git, a lost
+    /// signal, a watched folder that left, a change that Dispatch marked for the whole project,
+    /// or more paths than the limit. The paths do not say all then.
+    more: bool,
     /// The next read lists and watches the folders again: a signal was lost or a watch ended.
     relist: bool,
     read: Option<Instant>,
@@ -252,6 +302,77 @@ struct Record {
     not_watched: Option<String>,
     counts: Counts,
     counts_logged: Option<Instant>,
+}
+
+impl Record {
+    fn new(root: &Path) -> Record {
+        Record {
+            key: key(root),
+            tasks: Vec::new(),
+            folders: Vec::new(),
+            mark: false,
+            paths: Vec::new(),
+            more: false,
+            relist: false,
+            read: None,
+            full: None,
+            asked: Instant::now(),
+            not_watched: None,
+            counts: Counts::default(),
+            counts_logged: None,
+        }
+    }
+
+    /// Keeps a changed path, whose key is `path_key`: its part below the task folder, one time. A
+    /// path that is not below the task folder, the task folder itself and a path above the limit
+    /// set the flag "more than task files changed".
+    fn changed(&mut self, path: &Path, path_key: &str) {
+        if self.more {
+            return;
+        }
+        let folder = self.tasks.iter().find(|tasks| path_key.strip_prefix(tasks.as_str()).is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR)));
+        let Some(rest) = folder.and_then(|tasks| below(path, tasks.len())) else {
+            self.all_changed();
+            return;
+        };
+        let rest_key = name_key(&rest);
+        if self.paths.iter().any(|known| name_key(known) == rest_key) {
+            return;
+        }
+        if self.paths.len() >= PATH_LIMIT {
+            self.all_changed();
+            return;
+        }
+        self.paths.push(rest);
+    }
+
+    /// Sets the flag "more than task files changed"; the kept paths go.
+    fn all_changed(&mut self) {
+        self.more = true;
+        self.paths = Vec::new();
+    }
+}
+
+/// The part of a path below a folder whose key has `len` bytes, in the letters of the path: the
+/// key of a path can have other letters (lower case) and no prefix `\\?\`, and a task takes its
+/// name from the letters of its file. None for the folder itself.
+fn below(path: &Path, len: usize) -> Option<String> {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    let text = text.replace('/', "\\");
+    #[cfg(windows)]
+    let text = text.strip_prefix("\\\\?\\").unwrap_or(&text);
+    let text = text.trim_end_matches(MAIN_SEPARATOR);
+    // The bytes of the key so far: a letter can have a lower form of another length.
+    let mut keyed = 0;
+    for (at, letter) in text.char_indices() {
+        if keyed == len {
+            let rest = text[at..].strip_prefix(MAIN_SEPARATOR)?;
+            return (!rest.is_empty()).then(|| rest.to_string());
+        }
+        keyed += if cfg!(any(windows, target_os = "macos")) { letter.to_lowercase().map(char::len_utf8).sum() } else { letter.len_utf8() };
+    }
+    None
 }
 
 #[derive(Default)]
@@ -316,6 +437,8 @@ fn unix_millis() -> u128 {
 /// A signal of the system, on the thread of the watcher. A signal with a path sets the mark of the
 /// projects of its watched folder when it counts. An error, a rescan flag or a signal with no path
 /// says that signals were lost: each project gets its mark and a new list of its watched folders.
+/// A signal in the task folders keeps its path for the read; a signal of git, a lost signal and a
+/// watched folder that left set the flag "more than task files changed".
 fn on_event(result: notify::Result<Event>) {
     if DROP_SIGNALS.load(Ordering::SeqCst) {
         return;
@@ -334,6 +457,7 @@ fn on_event(result: notify::Result<Event>) {
             }
             for record in state.records.values_mut() {
                 (record.mark, record.relist) = (true, true);
+                record.all_changed();
             }
             return;
         }
@@ -344,13 +468,18 @@ fn on_event(result: notify::Result<Event>) {
     for path in &event.paths {
         let path_key = key(path);
         let Some(folder) = counting(&state.folders, &path_key) else { continue };
-        let roots = folder.roots.clone();
+        let (roots, git) = (folder.roots.clone(), matches!(folder.kind, Kind::Git | Kind::Refs));
         // A watched folder that left: its watch ended with it, so the next read watches again.
         let left = matches!(event.kind, EventKind::Remove(_)) && state.folders.contains_key(&path_key);
         for root in &roots {
             if let Some(record) = state.records.get_mut(root) {
                 record.mark = true;
                 record.relist |= left;
+                if git || left {
+                    record.all_changed();
+                } else {
+                    record.changed(path, &path_key);
+                }
             }
         }
         if log_on() {
@@ -480,42 +609,65 @@ fn refuse(root: &Path, cause: &str) -> String {
     reason
 }
 
-/// A project read begins. It takes and clears the change mark first: a write during the read sets
-/// it again and causes the next read. Then it watches the folders that are new in the task folder,
-/// in `measure` and in `checks`. With `full` (a full look), at the first read, and after a lost
-/// signal it lists and watches each folder again, the git folders too, and it tries a project
-/// again that was not watched. `git` is the git folder and the common git folder of the project.
-/// Gives the reason when the project is not watched.
-pub(crate) fn begin_read(root: &Path, tasks: &Path, git: Option<(&Path, &Path)>, full: bool) -> Option<String> {
-    let (all, known, refused) = {
+/// What a read learns from the watch when it begins.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Begun {
+    /// Why the project is not watched; none for a watched project.
+    pub(crate) not_watched: Option<String>,
+    /// The changed paths since the last read took them: each the part below the task folder, in
+    /// the letters of its signal, one time.
+    pub(crate) paths: Vec<String>,
+    /// More than task files changed: the paths do not say all, and only a project read is right.
+    pub(crate) more: bool,
+}
+
+/// A read begins. It takes and clears the change mark first, and with it the changed paths and
+/// the flag "more than task files changed": a write during the read sets them again and causes the
+/// next read. Then it watches the folders that are new in the task folder, in `measure` and in
+/// `checks`; when the flag is not set and the read is no full look, it lists only those of these
+/// three folders that a changed path names (`folders_after`). With `full` (a full look), at the
+/// first read, and after a lost signal it lists and watches each folder again, the git folders too,
+/// and it tries a project again that was not watched. `git` is the git folder and the common git
+/// folder of the project. Gives the paths, the flag, and the reason when the project is not watched.
+pub(crate) fn begin_read(root: &Path, tasks: &Path, git: Option<(&Path, &Path)>, full: bool) -> Begun {
+    let resolved_tasks = resolved(tasks);
+    let mut task_keys = vec![key(tasks)];
+    if key(&resolved_tasks) != task_keys[0] {
+        task_keys.push(key(&resolved_tasks));
+    }
+    let (all, known, refused, paths, more) = {
         let mut state = state();
-        let record = state.records.entry(root.to_path_buf()).or_insert_with(|| Record {
-            key: key(root),
-            folders: Vec::new(),
-            mark: false,
-            relist: false,
-            read: None,
-            full: None,
-            asked: Instant::now(),
-            not_watched: None,
-            counts: Counts::default(),
-            counts_logged: None,
-        });
+        let record = state.records.entry(root.to_path_buf()).or_insert_with(|| Record::new(root));
         ANY_RECORD.store(true, Ordering::SeqCst);
         record.mark = false;
+        record.tasks = task_keys;
+        let (paths, more) = (std::mem::take(&mut record.paths), std::mem::take(&mut record.more));
         let first = record.full.is_none();
         if full || first {
             record.full = Some(Instant::now());
         }
         let all = full || first || std::mem::take(&mut record.relist);
-        (all, record.folders.clone(), record.not_watched.clone())
+        (all, record.folders.clone(), record.not_watched.clone(), paths, more)
     };
+    let not_watched = watch_new(root, &resolved_tasks, git, all, &known, refused, (!more).then_some(paths.as_slice()));
+    Begun { not_watched, paths, more }
+}
+
+/// The second step of `begin_read`: watches the folders that are new, or with `all` each folder
+/// again. `known` are the keys of the watched folders of the project, `refused` the reason of a
+/// project that is not watched. With `paths` (the changed paths, when they say all) and without
+/// `all` it lists only the folders that a path names. Gives the reason when the project is not
+/// watched.
+fn watch_new(root: &Path, tasks: &Path, git: Option<(&Path, &Path)>, all: bool, known: &[String], refused: Option<String>, paths: Option<&[String]>) -> Option<String> {
     // A project that is not watched is tried again at a full look only.
     if !all && refused.is_some() {
         return refused;
     }
-    let (tasks, git) = (resolved(tasks), git.map(|(git_dir, common_dir)| (resolved(git_dir), resolved(common_dir))));
-    let wanted = folders_of(&tasks, git.as_ref().filter(|_| all).map(|(git_dir, common_dir)| (git_dir.as_path(), common_dir.as_path())), &list_folders);
+    let git = git.map(|(git_dir, common_dir)| (resolved(git_dir), resolved(common_dir)));
+    let wanted = match paths.filter(|_| !all) {
+        Some(paths) => folders_after(tasks, paths, &list_folders),
+        None => folders_of(tasks, git.as_ref().filter(|_| all).map(|(git_dir, common_dir)| (git_dir.as_path(), common_dir.as_path())), &list_folders),
+    };
     let wanted: Vec<(String, Folder)> = wanted.into_iter().map(|folder| (key(&folder.path), folder)).collect();
     let fresh: Vec<&(String, Folder)> = wanted.iter().filter(|(folder_key, _)| all || !known.contains(folder_key)).collect();
     if fresh.is_empty() && !all {
@@ -594,6 +746,14 @@ pub(crate) fn note_read(root: &Path, full: bool) {
     }
 }
 
+/// A small read ended with a list: counts it. The time of the last project read stays: the rule
+/// of a living process and the full look count from project reads.
+pub(crate) fn note_small(root: &Path) {
+    if let Some(record) = state().records.get_mut(root) {
+        record.counts.small_reads += 1;
+    }
+}
+
 /// A request got the kept list with no file open.
 pub(crate) fn note_memory(root: &Path) {
     if let Some(record) = state().records.get_mut(root) {
@@ -609,25 +769,29 @@ pub(crate) fn note_chat(root: &Path) {
 }
 
 /// Marks the project changed by hand: Dispatch itself changed it, and the answer after a click
-/// must not wait for the signal of the system.
+/// must not wait for the signal of the system. The change is of the whole project: it sets the
+/// flag "more than task files changed".
 pub(crate) fn mark(root: &Path) {
     if !ANY_RECORD.load(Ordering::SeqCst) {
         return;
     }
     if let Some(record) = state().records.get_mut(root) {
         record.mark = true;
+        record.all_changed();
     }
 }
 
-/// Marks each project changed that holds the path. Each `write_file` calls it.
+/// Marks each project changed that holds the path, and keeps the path as a signal does. Each
+/// `write_file` calls it.
 pub(crate) fn mark_path(path: &Path) {
     if !ANY_RECORD.load(Ordering::SeqCst) {
         return;
     }
-    let path = key(path);
+    let path_key = key(path);
     for record in state().records.values_mut() {
-        if path.strip_prefix(record.key.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(MAIN_SEPARATOR)) {
+        if path_key.strip_prefix(record.key.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(MAIN_SEPARATOR)) {
             record.mark = true;
+            record.changed(path, &path_key);
         }
     }
 }
@@ -662,9 +826,9 @@ pub fn watched_folders() -> usize {
     state().folders.len()
 }
 
-/// With `DISPATCH_WATCH_LOG`: one line for a request with its answer (`memory`, `chat`, `read` or
-/// `unwatched`), the reason of a read and the milliseconds of each part, and the counts of the
-/// project each minute. The project folder ends each line.
+/// With `DISPATCH_WATCH_LOG`: one line for a request with its answer (`memory`, `chat`, `read`,
+/// `small` or `unwatched`), the reason of a read and the milliseconds of each part, and the counts
+/// of the project each minute. The project folder ends each line.
 pub(crate) fn log_request(root: &Path, answer: &str, reason: &str, total: Duration, parts: &[(&str, Duration)]) {
     if !log_on() {
         return;
@@ -676,7 +840,7 @@ pub(crate) fn log_request(root: &Path, answer: &str, reason: &str, total: Durati
     if record.counts_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
         record.counts_logged = Some(Instant::now());
         let counts = record.counts;
-        eprintln!("watch: t={} counts reads={} chat_updates={} memory={} full_looks={} folders={} project={}", unix_millis(), counts.reads, counts.chat_updates, counts.memory, counts.full_looks, counts.folders, root.display());
+        eprintln!("watch: t={} counts reads={} chat_updates={} memory={} full_looks={} folders={} small_reads={} project={}", unix_millis(), counts.reads, counts.chat_updates, counts.memory, counts.full_looks, counts.folders, counts.small_reads, root.display());
     }
 }
 
@@ -831,6 +995,163 @@ mod tests {
         assert!(counting(&folders, &key(Path::new("C:/p/.dispatch/plans/t-1.md"))).is_some());
         assert!(counting(&folders, &key(Path::new("c:\\p\\.dispatch\\PROOF"))).is_none());
         assert_eq!(key(Path::new("C:\\P\\.dispatch\\")), "c:\\p\\.dispatch");
+    }
+
+    /// Puts a made-up project `name` into the watch, with its task folder, `plans`, `work` and its
+    /// git folder as watched folders. Gives its root.
+    fn record_of(name: &str) -> PathBuf {
+        let root = at(&[name]);
+        let mut record = Record::new(&root);
+        record.tasks = vec![key(&root.join(".dispatch"))];
+        let mut state = state();
+        state.records.insert(root.clone(), record);
+        for (parts, kind) in [(&[".dispatch"][..], Kind::Tasks), (&[".dispatch", "plans"][..], Kind::Plain), (&[".dispatch", "work"][..], Kind::Work), (&[".git"][..], Kind::Git)] {
+            let path = parts.iter().fold(root.clone(), |path, part| path.join(part));
+            state.folders.insert(key(&path), Watched { path, kind, roots: vec![root.clone()] });
+        }
+        ANY_RECORD.store(true, Ordering::SeqCst);
+        root
+    }
+
+    /// The mark, the changed paths and the flag "more than task files changed" of a project.
+    fn changes_of(root: &Path) -> (bool, Vec<String>, bool) {
+        let state = state();
+        let record = &state.records[root];
+        (record.mark, record.paths.clone(), record.more)
+    }
+
+    /// Takes the made-up project out of the watch again.
+    fn forget(root: &Path) {
+        let mut state = state();
+        state.records.remove(root);
+        state.folders.retain(|_, folder| !folder.roots.iter().any(|known| known == root));
+    }
+
+    /// A signal of a changed content for the path.
+    fn signal(path: PathBuf) {
+        on_event(Ok(Event::new(EventKind::Modify(notify::event::ModifyKind::Any)).add_path(path)));
+    }
+
+    /// A path below the task folder as the watch keeps it.
+    fn kept(parts: &[&str]) -> String {
+        parts.join(std::path::MAIN_SEPARATOR_STR)
+    }
+
+    #[test]
+    fn a_signal_in_a_task_folder_keeps_its_path_one_time() {
+        let root = record_of("keeps-path");
+        assert_eq!(changes_of(&root), (false, vec![], false));
+        signal(root.join(".dispatch").join("plans").join("t-1.md"));
+        signal(root.join(".dispatch").join("plans").join("t-1.md"));
+        signal(root.join(".dispatch").join("t-1.state"));
+        // The record of a work folder is a path too: the read decides that it is no task file.
+        signal(root.join(".dispatch").join("work").join("1.record"));
+        signal(root.join(".dispatch").join("t-1.state"));
+        // A signal that does not count keeps no path.
+        signal(root.join(".dispatch").join("proof"));
+        signal(root.join(".dispatch").join("work").join("1"));
+        assert_eq!(changes_of(&root), (true, vec![kept(&["plans", "t-1.md"]), kept(&["t-1.state"]), kept(&["work", "1.record"])], false));
+        forget(&root);
+    }
+
+    #[test]
+    fn a_signal_of_git_sets_the_flag_more_than_task_files() {
+        let root = record_of("git-flag");
+        signal(root.join(".dispatch").join("t-1.state"));
+        signal(root.join(".git").join("HEAD"));
+        assert_eq!(changes_of(&root), (true, vec![], true));
+        // A path after the flag is not kept: the paths do not say all.
+        signal(root.join(".dispatch").join("t-1.state"));
+        assert_eq!(changes_of(&root), (true, vec![], true));
+        forget(&root);
+        // A watched folder that left sets the flag too.
+        let root = record_of("left-flag");
+        on_event(Ok(Event::new(EventKind::Remove(notify::event::RemoveKind::Any)).add_path(root.join(".dispatch").join("plans"))));
+        assert_eq!(changes_of(&root), (true, vec![], true));
+        forget(&root);
+    }
+
+    #[test]
+    fn more_changed_paths_than_the_limit_set_the_flag() {
+        let root = at(&["limit"]);
+        let mut record = Record::new(&root);
+        record.tasks = vec![key(&root.join(".dispatch"))];
+        for n in 0..PATH_LIMIT {
+            let path = root.join(".dispatch").join(format!("t-{n}.state"));
+            record.changed(&path, &key(&path));
+        }
+        assert_eq!((record.paths.len(), record.more), (PATH_LIMIT, false));
+        let path = root.join(".dispatch").join("t-0.state");
+        record.changed(&path, &key(&path));
+        assert_eq!((record.paths.len(), record.more), (PATH_LIMIT, false), "a known path is no new path");
+        let path = root.join(".dispatch").join("one-more.state");
+        record.changed(&path, &key(&path));
+        assert_eq!((record.paths.len(), record.more), (0, true));
+    }
+
+    #[test]
+    fn the_path_of_a_signal_keeps_the_letters_of_the_file_name() {
+        let root = record_of("Letters");
+        signal(root.join(".dispatch").join("plans").join("My-Task.md"));
+        assert_eq!(changes_of(&root).1, [kept(&["plans", "My-Task.md"])]);
+        forget(&root);
+        // The task folder itself is no path below it.
+        let tasks = at(&[".dispatch"]);
+        assert_eq!(below(&tasks, key(&tasks).len()), None);
+        assert_eq!(below(&tasks.join("a").join("B.md"), key(&tasks).len()), Some(kept(&["a", "B.md"])));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_path_of_a_signal_has_no_long_prefix_and_keeps_its_letters() {
+        let root = record_of("prefix");
+        signal(PathBuf::from("\\\\?\\c:\\P\\PREFIX\\.DISPATCH\\Plans\\My-Task.md"));
+        signal(PathBuf::from("C:/p/prefix/.dispatch/plans/my-task.md"));
+        signal(PathBuf::from("C:/p/prefix/.dispatch/Ünï.state"));
+        assert_eq!(changes_of(&root), (true, vec!["Plans\\My-Task.md".to_string(), "Ünï.state".to_string()], false));
+        forget(&root);
+    }
+
+    #[test]
+    fn mark_sets_the_flag_and_mark_path_keeps_the_path() {
+        let root = record_of("marks");
+        mark_path(&root.join(".dispatch").join("logs").join("t-1.md"));
+        mark_path(&root.join(".dispatch").join("t-1.cost"));
+        mark_path(&root.join(".dispatch").join("t-1.cost"));
+        assert_eq!(changes_of(&root), (true, vec![kept(&["logs", "t-1.md"]), kept(&["t-1.cost"])], false));
+        // A path of another project changes nothing here.
+        mark_path(&at(&["marks-other", ".dispatch", "t-1.cost"]));
+        assert_eq!(changes_of(&root).1.len(), 2);
+        mark(&root);
+        assert_eq!(changes_of(&root), (true, vec![], true));
+        forget(&root);
+        // A written file of the project outside its task folder means more than task files.
+        let root = record_of("marks-outside");
+        mark_path(&root.join(".claude").join("settings.local.json"));
+        assert_eq!(changes_of(&root), (true, vec![], true));
+        forget(&root);
+    }
+
+    #[test]
+    fn a_small_read_lists_only_the_folders_that_a_changed_path_names() {
+        let tasks = at(&[".dispatch"]);
+        let after = |paths: &[String]| {
+            let asked = RefCell::new(Vec::new());
+            let folders: Vec<PathBuf> = folders_after(&tasks, paths, &lister(&asked, 0)).into_iter().map(|folder| folder.path).collect();
+            (folders, asked.into_inner())
+        };
+        // A changed plan, a file of a measure folder and the record of a work folder list nothing.
+        assert_eq!(after(&[kept(&["plans", "t-1.md"]), kept(&["measure", "t-1", "changed.txt"]), kept(&["work", "1.record"])]), (vec![], vec![]));
+        // A file directly in the task folder lists the task folder: a new folder gets its watch.
+        let (folders, asked) = after(&[kept(&["t-1.state"])]);
+        assert_eq!(asked, [tasks.clone()]);
+        assert_eq!(folders.len(), 7, "each folder of the task folder but proof and archive");
+        assert!(folders.contains(&tasks.join("plans")) && !folders.contains(&tasks.join("proof")) && !folders.contains(&tasks.join("archive")));
+        // A new folder in `measure` lists `measure`; the new folder `checks` lists the task folder and `checks`.
+        assert_eq!(after(&[kept(&["Measure", "t-3"])]), (vec![tasks.join("measure").join("t-1"), tasks.join("measure").join("t-2")], vec![tasks.join("measure")]));
+        let (folders, asked) = after(&[kept(&["checks"])]);
+        assert_eq!(asked, [tasks.clone(), tasks.join("checks")]);
+        assert!(folders.contains(&tasks.join("checks").join("t-1")));
     }
 
     #[test]
