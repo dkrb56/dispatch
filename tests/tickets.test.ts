@@ -15,6 +15,12 @@ import {
   COLUMN_CUSTOM_MIN,
   COLUMN_WIDTHS_KEY,
   columnWidthsKey,
+  BOARD_FOLDS_KEY,
+  boardFoldsKey,
+  isCardFoldedIn,
+  parseBoardFolds,
+  toggledCard,
+  toggledColumn,
   columnTemplate,
   CLOSED_COLUMN_LIMIT,
   columnCards,
@@ -411,6 +417,41 @@ test("column widths: the saved text, the clamp and the grid template (ticket eac
   assert.match(MAIN, /localStorage\.setItem\(columnWidthsKey\(key\), JSON\.stringify\(widths\)\)/);
   assert.match(CSS, /\.tickets-column\.minimized \.tickets-column-head > b \{\n  writing-mode: vertical-rl;/);
   assert.match(CSS, /\.tickets-column-resize \{[^}]*cursor: col-resize;/);
+});
+
+test("card folds: the saved text, the card and column choices, and the page (ticket i-need-an-option-to-minimize-tasks-cards)", () => {
+  assert.equal(BOARD_FOLDS_KEY, "board-card-folds");
+  assert.equal(boardFoldsKey("d:/a"), "board-card-folds:d:/a");
+  assert.notEqual(boardFoldsKey("d:/a"), boardFoldsKey("d:/b"), "one key per project");
+  for (const broken of [null, "", "not json", "null", "[]", "5", '{"columns":[],"cards":"x"}']) {
+    assert.deepEqual(parseBoardFolds(broken), { columns: {}, cards: {} }, String(broken));
+  }
+  const saved = parseBoardFolds(JSON.stringify({ columns: { done: true, nowhere: true, backlog: "yes" }, cards: { "new\na": true, "new\nb": "no", "done\nc": false } }));
+  assert.deepEqual(saved, { columns: { done: true }, cards: { "new\na": true, "done\nc": false } }, "unknown columns and non-boolean cards drop out");
+  assert.equal(isCardFoldedIn(saved, "done", "x"), true, "the column choice");
+  assert.equal(isCardFoldedIn(saved, "done", "c"), false, "the card choice wins over the column");
+  assert.equal(isCardFoldedIn(saved, "new", "a"), true);
+  assert.equal(isCardFoldedIn(saved, "backlog", "a"), false, "a card folded in one column is open in another");
+  const none = parseBoardFolds(null);
+  const one = toggledCard(none, "waiting", "t");
+  assert.equal(isCardFoldedIn(one, "waiting", "t"), true);
+  assert.deepEqual(toggledCard(one, "waiting", "t"), none, "a second click opens it and keeps no choice");
+  assert.deepEqual(none, { columns: {}, cards: {} }, "the toggles do not change their input");
+  const column = toggledColumn({ columns: {}, cards: { "done\nc": false, "new\na": true } }, "done");
+  assert.deepEqual(column, { columns: { done: true }, cards: { "new\na": true } }, "a column toggle clears the card choices of that column only");
+  assert.deepEqual(toggledColumn(column, "done"), { columns: {}, cards: { "new\na": true } });
+  assert.deepEqual(parseBoardFolds(JSON.stringify(column)), column, "the saved text reads back");
+  // Page checks: both boards draw through fillTicketColumns, which reads the folds and adds the head button.
+  const fill = MAIN.slice(MAIN.indexOf("function fillTicketColumns("), MAIN.indexOf("/** The open right-click menu of a board"));
+  assert.match(fill, /const folds = boardFolds\(key\);/);
+  assert.match(fill, /toggleColumnFolds\(key, status\)/);
+  assert.match(fill, /isCardFoldedIn\(folds, status, ticket\.id\)/);
+  const card = MAIN.slice(MAIN.indexOf("function ticketCard("));
+  assert.match(card, /card\.classList\.add\("folded"\)/);
+  assert.match(card, /toggleTicketFold\(project, fold\.status, ticket\.id\)/);
+  assert.match(card, /closest\("\.ticket-tools, \.ticket-fold, input, textarea"\)/);
+  assert.match(MAIN, /localStorage\.setItem\(boardFoldsKey\(key\), JSON\.stringify\(folds\)\)/);
+  assert.match(CSS, /\.ticket-card\.folded > :not\(\.ticket-top, \.ticket-meta\) \{\n  display: none;/);
 });
 
 test("the end words, the failure colour, the types and the search", () => {

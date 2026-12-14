@@ -231,6 +231,68 @@ export function columnTemplate(widths: Partial<Record<BoardColumn, ColumnWidth>>
   return parts.every((part) => part === "minmax(180px, 1fr)") ? `repeat(${COLUMNS.length}, minmax(180px, 1fr))` : parts.join(" ");
 }
 
+/**
+ * The folded cards of a board (ticket i-need-an-option-to-minimize-tasks-cards): the columns whose
+ * cards fold, and the choice of one card in one column (key `<column>\n<ticket id>`), which wins over
+ * the column. A card that moves takes the choice of its new column (user decision 3).
+ */
+export interface BoardFolds {
+  columns: Partial<Record<BoardColumn, true>>;
+  cards: Record<string, boolean>;
+}
+
+/** The prefix of the localStorage key of the card folds of one project. */
+export const BOARD_FOLDS_KEY = "board-card-folds";
+
+/** The localStorage key of the card folds of one project. */
+export function boardFoldsKey(project: string): string {
+  return `${BOARD_FOLDS_KEY}:${project}`;
+}
+
+const foldCardKey = (status: BoardColumn, ticketId: string): string => `${status}\n${ticketId}`;
+
+/** The folds from their localStorage text; bad text gives no folds, an unknown column or a non-boolean card choice drops out. */
+export function parseBoardFolds(text: string | null): BoardFolds {
+  const folds: BoardFolds = { columns: {}, cards: {} };
+  let saved: { columns?: unknown; cards?: unknown } = {};
+  try {
+    const value = text ? (JSON.parse(text) as unknown) : null;
+    if (value && typeof value === "object" && !Array.isArray(value)) saved = value as typeof saved;
+  } catch {
+    saved = {};
+  }
+  const columns = saved.columns && typeof saved.columns === "object" && !Array.isArray(saved.columns) ? (saved.columns as Record<string, unknown>) : {};
+  for (const { status } of COLUMNS) if (columns[status] === true) folds.columns[status] = true;
+  const cards = saved.cards && typeof saved.cards === "object" && !Array.isArray(saved.cards) ? (saved.cards as Record<string, unknown>) : {};
+  for (const [key, value] of Object.entries(cards)) if (typeof value === "boolean") folds.cards[key] = value;
+  return folds;
+}
+
+/** Whether a card is folded in a column: its own choice, else the choice of the column, else open. */
+export function isCardFoldedIn(folds: BoardFolds, status: BoardColumn, ticketId: string): boolean {
+  return folds.cards[foldCardKey(status, ticketId)] ?? folds.columns[status] === true;
+}
+
+/** The folds after a click on the fold button of one card; a choice equal to the column choice is not kept. */
+export function toggledCard(folds: BoardFolds, status: BoardColumn, ticketId: string): BoardFolds {
+  const folded = !isCardFoldedIn(folds, status, ticketId);
+  const cards = { ...folds.cards };
+  const key = foldCardKey(status, ticketId);
+  if (folded === (folds.columns[status] === true)) delete cards[key];
+  else cards[key] = folded;
+  return { columns: { ...folds.columns }, cards };
+}
+
+/** The folds after a click on the fold button of a column: all its cards fold or open, and its card choices go. */
+export function toggledColumn(folds: BoardFolds, status: BoardColumn): BoardFolds {
+  const columns = { ...folds.columns };
+  if (columns[status]) delete columns[status];
+  else columns[status] = true;
+  const prefix = foldCardKey(status, "");
+  const cards = Object.fromEntries(Object.entries(folds.cards).filter(([key]) => !key.startsWith(prefix)));
+  return { columns, cards };
+}
+
 /** The columns that take a ticket by a drag or a button: Working follows the task. */
 export const DROP_COLUMNS: readonly TicketStatus[] = ["backlog", "new", "done", "canceled"];
 

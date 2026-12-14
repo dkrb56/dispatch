@@ -137,7 +137,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -12748,6 +12748,35 @@ function setColumnWidth(key: string, status: BoardColumn, mode: ColumnWidth["mod
   renderTickets();
 }
 
+/** The folded cards of the boards of one project (ticket i-need-an-option-to-minimize-tasks-cards). */
+function boardFolds(key: string): BoardFolds {
+  try {
+    return parseBoardFolds(localStorage.getItem(boardFoldsKey(key)));
+  } catch {
+    return parseBoardFolds(null);
+  }
+}
+
+function saveBoardFolds(key: string, folds: BoardFolds): void {
+  try {
+    localStorage.setItem(boardFoldsKey(key), JSON.stringify(folds));
+  } catch {
+    // No storage: the folds hold until Dispatch closes.
+  }
+}
+
+/** Folds or opens one card in its column on the boards of this project. */
+function toggleTicketFold(key: string, status: BoardColumn, ticketId: string): void {
+  saveBoardFolds(key, toggledCard(boardFolds(key), status, ticketId));
+  renderTickets();
+}
+
+/** Folds or opens all cards of a column on the boards of this project. */
+function toggleColumnFolds(key: string, status: BoardColumn): void {
+  saveBoardFolds(key, toggledColumn(boardFolds(key), status));
+  renderTickets();
+}
+
 /**
  * A drag of the right edge of a column sets its own width (the pattern of `dragDialogSize`): the grid
  * follows the pointer, and the drop saves mode Custom. `ticketDragging` holds the redraw meanwhile,
@@ -12814,6 +12843,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   // The width of each column (ticket each-column-in-ticket-board-should-have): Minimize, Regular or Custom.
   const widths = columnWidths(key);
   container.style.gridTemplateColumns = columnTemplate(widths);
+  const folds = boardFolds(key);
   const columns = COLUMNS.map(({ status, name }) => {
     const items = boardTickets(shown, status, view, status === "in-progress" || status === "planning" || status === "waiting" ? ticketPlace : undefined);
     const { shown: cards, hidden } = columnCards(items, status, search.trim() !== "", showAll.has(status));
@@ -12842,6 +12872,17 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
       ),
     );
     head.append(sizes);
+    // The fold of all cards of the column (ticket i-need-an-option-to-minimize-tasks-cards, user decision 1).
+    const columnFolded = folds.columns[status] === true;
+    const foldAll = ticketButton(
+      columnFolded ? "⊞" : "⊟",
+      columnFolded ? `Show the whole cards of ${name}` : `Fold all cards of ${name} to their titles`,
+      () => toggleColumnFolds(key, status),
+    );
+    foldAll.classList.add("tickets-column-fold");
+    foldAll.setAttribute("aria-pressed", String(columnFolded));
+    foldAll.addEventListener("pointerdown", (event) => event.stopPropagation());
+    head.append(foldAll);
     // The bulk move of the shown cards (ticket tickets-backlog, user decision 3): the search narrows the set.
     if (status === "new" || status === "backlog") {
       const ids = bulkIds(shown, status, inFlight);
@@ -12858,7 +12899,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     // A board of another project (Focus mode) shows no form of this part.
     const form = status === "backlog" && partForm !== null && tickets.some((ticket) => ticket.id === partForm?.id) ? partForm : null;
     if (form) list.append(newTicketForm(key, form));
-    const ticketEls: HTMLElement[] = cards.map((ticket) => ticketCard(key, ticket, queueIds, record));
+    const ticketEls: HTMLElement[] = cards.map((ticket) => ticketCard(key, ticket, queueIds, record, false, { status, folded: isCardFoldedIn(folds, status, ticket.id) }));
     const elGroups = cards.map((ticket) => groups.get(ticket.id));
     // A message to triage without a ticket keeps its temporary card in In progress, after the tickets
     // that wait for the user, as `withPending` places it (ticket tasks-column-on-the-left-is-redundant).
@@ -13205,7 +13246,16 @@ function ticketState(project: string, ticket: Ticket, queueIds: string[], record
  * (a click renames it), the type tag (a click changes it), the date and the state line, and the
  * buttons of its column. A `still` card (the window of the Plan view) does not drag.
  */
-function ticketCard(project: string, ticket: Ticket, queueIds: string[], record: ProjectTasks | undefined, still = false): HTMLElement {
+function ticketCard(
+  project: string,
+  ticket: Ticket,
+  queueIds: string[],
+  record: ProjectTasks | undefined,
+  still = false,
+  fold?: { status: BoardColumn; folded: boolean },
+): HTMLElement {
+  // A board card folds to its top line and its tags (ticket i-need-an-option-to-minimize-tasks-cards); a still card never folds.
+  const folded = !still && fold?.folded === true;
   const inFlight = projectPending(project).some((card) => card.entry === ticket.id);
   // A dropped card that still saves shows a spinner and does not drag (ticket moving-ticket-from-cancelled-to-done).
   const saving = savingTickets.has(`${project}\n${ticket.id}`) || planStartTickets.has(`${project}\n${ticket.id}`);
@@ -13214,6 +13264,7 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   const draggable = canDrag(ticket, inFlight, hasTask) && !saving && !still;
   const card = mapElement("div", `ticket-card ${ticket.status}${inFlight ? " in-flight" : ""}${draggable ? " draggable" : ""}${saving ? " saving" : ""}`);
   card.dataset.ticket = ticket.id;
+  if (folded) card.classList.add("folded");
   const top = mapElement("div", "ticket-top");
   if (saving) {
     card.title = "Saving the move…";
@@ -13230,7 +13281,7 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
     top.append(grip);
     // The buttons and the rename box keep their pointer: a drag starts on the rest of the card.
     card.addEventListener("pointerdown", (event) => {
-      if ((event.target as Element).closest(".ticket-tools, input, textarea")) return;
+      if ((event.target as Element).closest(".ticket-tools, .ticket-fold, input, textarea")) return;
       startTicketDrag(event, card, project, ticket);
     });
   }
@@ -13334,7 +13385,14 @@ function ticketCard(project: string, ticket: Ticket, queueIds: string[], record:
   const folderTag = folderLabel(ticketTask);
   if (folderTag) meta.append(folderTag);
   // An In progress ticket with a task shows the task card instead of the state line (ticket tasks-column-on-the-left-is-redundant).
-  if (!ticketTask) meta.append(state);
+  // A folded card hides the task card: its meta line shows the state instead.
+  if (!ticketTask || folded) meta.append(state);
+  if (fold && !still) {
+    const foldButton = ticketButton(folded ? "▸" : "▾", folded ? "Show the whole card" : "Fold this card to its title", () => toggleTicketFold(project, fold.status, ticket.id));
+    foldButton.classList.add("ticket-fold");
+    foldButton.setAttribute("aria-expanded", String(!folded));
+    top.append(foldButton);
+  }
   // The chain of the parts (ticket subtickets): a part names its place and its parent, a parent its count.
   const place = partPlace(ticket, tickets);
   const parentTicket = ticket.parent ? tickets.find((one) => one.id === ticket.parent) : undefined;

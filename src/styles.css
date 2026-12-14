@@ -2742,6 +2742,30 @@ button.task-head:hover {
   cursor: default;
 }
 
+/* A folded card (ticket i-need-an-option-to-minimize-tasks-cards): only its top line and its tags. */
+.ticket-card.folded > :not(.ticket-top, .ticket-meta) {
+  display: none;
+}
+
+.ticket-fold {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.ticket-fold:hover {
+  color: var(--text);
+}
+
+.tickets-column-head .tickets-column-fold + button {
+  margin-left: 0;
+}
+
 /* The corner that resizes the tickets window; main.ts keeps the size in localStorage. */
 #archive-resize,
 #tickets-resize,
