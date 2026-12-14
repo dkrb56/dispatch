@@ -12082,6 +12082,7 @@ pub(crate) fn run_script(project: &Project, args: &[&str]) -> Result<String, Str
     // The script changed task files: the next task list of a window must not wait for the signal
     // of the system (ticket the-host-learns-of-a-change-from-the).
     crate::core::watch::mark(&project.root);
+    crate::core::watch::mark_workers();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if output.status.success() {

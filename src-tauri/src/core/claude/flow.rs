@@ -335,6 +335,27 @@ fn indexed_transcripts(projects: &Path, session: &str) -> Vec<(PathBuf, bool)> {
     timed.into_iter().map(|(_, path, folder)| (path, folder)).collect()
 }
 
+/// The three folders of Claude Code that the watch holds (ticket
+/// the-worker-list-and-the-chat-list-learn): the chats with their subfolders, the jobs with their
+/// subfolders and the session files.
+pub(crate) fn watched_claude_folders(claude: &Path) -> [PathBuf; 3] {
+    [claude.join("projects"), claude.join("jobs"), claude.join("sessions")]
+}
+
+/// The name of a transcript file of a chat folder.
+pub(crate) fn is_transcript_name(name: &str) -> bool {
+    name.ends_with(".jsonl")
+}
+
+/// The chat folders of `projects`, from one refresh of the transcript index (ticket
+/// the-worker-list-and-the-chat-list-learn): the worker list asks these, with no list of its own.
+pub(crate) fn chat_folders(projects: &Path) -> Vec<PathBuf> {
+    let mut indexes = TRANSCRIPT_INDEX.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let index = indexes.entry(projects.to_path_buf()).or_default();
+    index.refresh(projects);
+    index.folders.keys().cloned().collect()
+}
+
 /// For each folder name in the folders of `projects`, the folders that hold a folder of that name,
 /// from one refresh of the transcript index. A session has agents only in a folder `<id>` beside its
 /// transcript; the worker list asks only these folders, not each folder for each session (ticket
@@ -1181,10 +1202,55 @@ impl TranscriptIndex {
     /// Lists `projects`, takes the modification time of each folder in it, and lists again only a
     /// folder that is new, whose time changed, or whose time is recent. A new transcript makes its
     /// folder newer; an append to a transcript needs no new list. A folder that is gone leaves.
+    ///
+    /// While the watch holds `projects` (ticket the-worker-list-and-the-chat-list-learn) it takes
+    /// the marks of the index first. With no mark it asks no file. After the mark "folder list" it
+    /// lists `projects` and takes the new and the gone folders by name, and it lists each marked
+    /// chat folder again. The first refresh, a lost signal and the safety look refresh as above.
     fn refresh(&mut self, projects: &Path) {
         if self.refreshed.is_some_and(|at| at.elapsed() < index_refresh()) {
             return;
         }
+        let take = crate::core::watch::take_index(projects);
+        let watched = take.is_some();
+        if let Some(take) = take.filter(|take| !take.all && self.refreshed.is_some()) {
+            let mut lists = 0;
+            let mut listed = std::collections::HashSet::new();
+            if take.list {
+                lists += 1;
+                let mut seen = std::collections::HashSet::new();
+                for entry in fs::read_dir(projects).into_iter().flatten().flatten() {
+                    if entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if !self.folders.contains_key(&path) {
+                        lists += 1;
+                        if let Some(folder) = list_index_folder(&path, None) {
+                            self.folders.insert(path.clone(), folder);
+                        }
+                        listed.insert(path.clone());
+                    }
+                    seen.insert(path);
+                }
+                self.folders.retain(|path, _| seen.contains(path));
+            }
+            for name in &take.folders {
+                let path = projects.join(name);
+                if !listed.insert(path.clone()) {
+                    continue;
+                }
+                lists += 1;
+                match list_index_folder(&path, None) {
+                    Some(folder) => self.folders.insert(path, folder),
+                    None => self.folders.remove(&path),
+                };
+            }
+            crate::core::watch::note_index(projects, lists);
+            self.refreshed = Some(std::time::Instant::now());
+            return;
+        }
+        let mut lists = 1;
         let mut seen = std::collections::HashSet::new();
         for entry in fs::read_dir(projects).into_iter().flatten().flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -1202,21 +1268,32 @@ impl TranscriptIndex {
                     continue;
                 }
             }
-            let listed = std::time::SystemTime::now();
-            let mut folder = IndexedFolder { modified, listed, sessions: Default::default(), folders: Default::default() };
-            for item in fs::read_dir(&path).into_iter().flatten().flatten() {
-                let (Ok(kind), Ok(name)) = (item.file_type(), item.file_name().into_string()) else { continue };
-                if kind.is_dir() {
-                    folder.folders.insert(name);
-                } else if let Some(id) = name.strip_suffix(".jsonl") {
-                    folder.sessions.insert(id.to_string());
-                }
-            }
+            lists += 1;
+            let folder = list_index_folder(&path, modified).unwrap_or_else(|| IndexedFolder { modified, listed: std::time::SystemTime::now(), sessions: Default::default(), folders: Default::default() });
             self.folders.insert(path, folder);
         }
         self.folders.retain(|path, _| seen.contains(path));
         self.refreshed = Some(std::time::Instant::now());
+        if watched {
+            crate::core::watch::note_index(projects, lists);
+        }
     }
+}
+
+/// One list of a chat folder for the transcript index, with the modification time `modified`; none
+/// when the folder cannot be listed.
+fn list_index_folder(path: &Path, modified: Option<std::time::SystemTime>) -> Option<IndexedFolder> {
+    let listed = std::time::SystemTime::now();
+    let mut folder = IndexedFolder { modified, listed, sessions: Default::default(), folders: Default::default() };
+    for item in fs::read_dir(path).ok()?.flatten() {
+        let (Ok(kind), Ok(name)) = (item.file_type(), item.file_name().into_string()) else { continue };
+        if kind.is_dir() {
+            folder.folders.insert(name);
+        } else if let Some(id) = name.strip_suffix(".jsonl") {
+            folder.sessions.insert(id.to_string());
+        }
+    }
+    Some(folder)
 }
 
 /// An id that can be a part of a path.
@@ -2086,6 +2163,77 @@ mod tests {
         #[cfg(not(windows))]
         let file = fs::File::open(path).unwrap();
         file.set_modified(time).unwrap();
+    }
+
+    /// Ticket the-worker-list-and-the-chat-list-learn: the index of a `projects` folder that the
+    /// watch holds asks no file with no mark, and with a marked chat folder lists only that folder.
+    #[test]
+    fn claude_watch_the_index_of_a_watched_folder_lists_only_what_a_mark_names() {
+        use notify::event::{CreateKind, RemoveKind};
+        use notify::EventKind;
+        let base = scratch_projects("claude-index");
+        let claude = base.join(".claude");
+        let projects = claude.join("projects");
+        let (one, two) = (projects.join("D--one"), projects.join("D--two"));
+        fs::create_dir_all(&one).unwrap();
+        fs::create_dir_all(&two).unwrap();
+        crate::core::watch::test_claude_record(&claude);
+        let line = format!("{}
+", reply_line("msg_1", "claude-opus-5-5", 1, 0, 0, 1));
+        let ids: Vec<String> = (1..=6).map(|n| format!("44444444-0000-0000-0000-00000000000{n}")).collect();
+        fs::write(one.join(format!("{}.jsonl", ids[0])), &line).unwrap();
+        // The first refresh lists each folder.
+        assert_eq!(find_transcripts(&projects, &ids[0]), [one.join(format!("{}.jsonl", ids[0]))]);
+        let counts = || crate::core::watch::claude_counts(&claude).unwrap();
+        let first = counts();
+        assert!(first.index_lists >= 3, "{first:?}");
+        // With no mark a refresh asks no file: a new file with no signal stays unknown.
+        fs::write(one.join(format!("{}.jsonl", ids[1])), &line).unwrap();
+        fs::write(two.join(format!("{}.jsonl", ids[2])), &line).unwrap();
+        assert!(find_transcripts(&projects, &ids[1]).is_empty());
+        assert!(find_transcripts(&projects, &ids[2]).is_empty());
+        assert_eq!(counts().index_lists, first.index_lists);
+        assert_eq!(counts().index_memory, first.index_memory + 2);
+        // A marked chat folder: only that folder is listed again.
+        crate::core::watch::test_claude_signal(EventKind::Create(CreateKind::File), &one.join(format!("{}.jsonl", ids[1])));
+        assert_eq!(find_transcripts(&projects, &ids[1]), [one.join(format!("{}.jsonl", ids[1]))]);
+        assert_eq!(counts().index_lists, first.index_lists + 1);
+        assert!(find_transcripts(&projects, &ids[2]).is_empty());
+        // The folder of the agents of a session marks its chat folder.
+        fs::create_dir_all(two.join(&ids[2]).join("subagents")).unwrap();
+        crate::core::watch::test_claude_signal(EventKind::Create(CreateKind::Folder), &two.join(&ids[2]));
+        assert_eq!(indexed_transcripts(&projects, &ids[2]), [(two.join(format!("{}.jsonl", ids[2])), true)]);
+        // A new chat folder: the mark "folder list" lists `projects` and the new folder.
+        let three = projects.join("D--three");
+        fs::create_dir_all(&three).unwrap();
+        fs::write(three.join(format!("{}.jsonl", ids[3])), &line).unwrap();
+        crate::core::watch::test_claude_signal(EventKind::Create(CreateKind::Folder), &three);
+        let before = counts().index_lists;
+        assert_eq!(find_transcripts(&projects, &ids[3]), [three.join(format!("{}.jsonl", ids[3]))]);
+        assert_eq!(counts().index_lists, before + 2);
+        // A chat folder that left leaves the index.
+        fs::remove_dir_all(&three).unwrap();
+        crate::core::watch::test_claude_signal(EventKind::Remove(RemoveKind::Folder), &three);
+        assert!(find_transcripts(&projects, &ids[3]).is_empty());
+        assert!(!chat_folders(&projects).contains(&three));
+        crate::core::watch::test_forget_claude(&claude);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// An index of a folder that nobody watched refreshes as before the watch.
+    #[test]
+    fn claude_watch_an_index_that_nobody_watched_refreshes_as_before() {
+        let projects = scratch_projects("claude-unwatched");
+        let folder = projects.join("D--project");
+        let line = format!("{}
+", reply_line("msg_1", "claude-opus-5-5", 1, 0, 0, 1));
+        let (first, second) = ("55555555-0000-0000-0000-000000000001", "55555555-0000-0000-0000-000000000002");
+        fs::write(folder.join(format!("{first}.jsonl")), &line).unwrap();
+        assert_eq!(find_transcripts(&projects, first).len(), 1);
+        fs::write(folder.join(format!("{second}.jsonl")), &line).unwrap();
+        assert_eq!(find_transcripts(&projects, second), [folder.join(format!("{second}.jsonl"))]);
+        assert_eq!(chat_folders(&projects), [folder]);
+        fs::remove_dir_all(&projects).unwrap();
     }
 
     /// Ticket the-host-stops-the-search-for-the-chat: the transcript index finds a transcript that

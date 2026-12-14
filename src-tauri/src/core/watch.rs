@@ -163,6 +163,14 @@ enum Kind {
     /// only the setup mark, never the change mark of the task list. The root of a project gets many
     /// signals (a build, a code edit).
     Setup,
+    /// `~/.claude/projects` with its subfolders: the chat folders (ticket
+    /// the-worker-list-and-the-chat-list-learn). Its signals set only the marks of the Claude
+    /// record, never a mark of a project: a chat file of a run changes all the time.
+    ClaudeChats,
+    /// `~/.claude/jobs` with its subfolders: the folders of the background jobs.
+    ClaudeJobs,
+    /// `~/.claude/sessions` without its subfolders: one file per running session.
+    ClaudeSessions,
 }
 
 impl Kind {
@@ -180,7 +188,7 @@ impl Kind {
             Kind::Plain => true,
             Kind::Git => !matches!(name, "objects" | "logs" | "worktrees" | "dispatch-tasks.index") && !name.ends_with(".lock"),
             Kind::Refs => refs_counts(name),
-            Kind::Setup => false,
+            Kind::Setup | Kind::ClaudeChats | Kind::ClaudeJobs | Kind::ClaudeSessions => false,
         }
     }
 }
@@ -544,6 +552,10 @@ struct State {
     /// The key of each setup path and the projects that it counts for, with its rule (ticket
     /// the-setup-read-answers-from-memory): `on_event` finds them under the lock at once.
     setup: HashMap<String, Vec<(PathBuf, SetupRule)>>,
+    /// The Claude record of each `.claude` folder, by its path as the readers give it (ticket
+    /// the-worker-list-and-the-chat-list-learn). Its folders are not in `folders`: no project
+    /// counts them.
+    claude: HashMap<PathBuf, ClaudeRecord>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -621,6 +633,21 @@ fn on_event(result: notify::Result<Event>) {
                 };
                 eprintln!("watch: t={} signal lost={why}", unix_millis());
             }
+            // A lost signal that names a path in a Claude folder marks only its Claude record
+            // (ticket the-worker-list-and-the-chat-list-learn).
+            let named = match &other {
+                Ok(event) => event.paths.first(),
+                Err(error) => error.paths.first(),
+            };
+            if let Some(claude) = named.and_then(|path| claude_folder_of(&state, path, &key(path))).map(|(claude, _, _)| claude) {
+                if let Some(record) = state.claude.get_mut(&claude) {
+                    record.lost();
+                }
+                return;
+            }
+            for record in state.claude.values_mut() {
+                record.lost();
+            }
             #[cfg(test)]
             for root in state.records.keys() {
                 trail(root, format!("signal lost: {other:?}"));
@@ -636,6 +663,13 @@ fn on_event(result: notify::Result<Event>) {
     }
     for path in &event.paths {
         let path_key = key(path);
+        // A path below a Claude folder goes to the rule of the Claude signals and to nothing else.
+        if let Some((claude, folder, rest)) = claude_folder_of(&state, path, &path_key) {
+            if let Some(record) = state.claude.get_mut(&claude) {
+                record.signal(folder, rest.as_deref(), &event.kind);
+            }
+            continue;
+        }
         on_setup_signal(&mut state, path, &path_key, &event.kind);
         // A signal of the root watch for an entry of the root or of `.claude` sets only the setup
         // mark. The removal of a watched folder of the task list (the task folder, the git folder)
@@ -1286,6 +1320,461 @@ pub(crate) fn log_request(root: &Path, answer: &str, reason: &str, total: Durati
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// The Claude folders (ticket the-worker-list-and-the-chat-list-learn): the watch holds three
+// folders of Claude Code per `.claude` folder, with three calls to the system and none per chat
+// folder. A signal sets marks by its path only. The transcript index, the chat list and the worker
+// list each take their own marks before they look, and look only at what a mark names.
+
+/// The place of each Claude folder in `ClaudeRecord::folders`, and of each reader in `looks`.
+const CHATS: usize = 0;
+const JOBS: usize = 1;
+const SESSIONS: usize = 2;
+/// The readers of the Claude folders, in the order of `ClaudeRecord::looks`.
+const INDEX: usize = 0;
+const CHAT_LIST: usize = 1;
+const WORKER_LIST: usize = 2;
+
+/// One reader keeps at most this many marked paths; one more sets its mark "all".
+const CLAUDE_PATH_LIMIT: usize = 256;
+
+/// A folder of Claude Code that the watch holds.
+struct ClaudeFolder {
+    path: PathBuf,
+    /// The keys of the folder: as the readers name it, and as the signals name it.
+    keys: Vec<String>,
+    kind: Kind,
+    /// Why the folder is not watched; none for a watched folder.
+    not_watched: Option<String>,
+    /// The start of its watch is tried again at the safety look: it was missing or refused.
+    retry: bool,
+}
+
+/// The marks of the transcript index.
+#[derive(Debug, Default, PartialEq)]
+struct IndexMarks {
+    /// Look as before the watch: a signal was lost, or too many paths.
+    all: bool,
+    /// List `projects` again: a chat folder came, left or got another name.
+    list: bool,
+    /// The names of the chat folders to list again.
+    folders: Vec<String>,
+}
+
+/// The marks of the chat list.
+#[derive(Debug, Default, PartialEq)]
+struct ChatMarks {
+    all: bool,
+    /// Read the session files again.
+    sessions: bool,
+    /// The names of the chat folders to list again.
+    folders: Vec<String>,
+    /// The chat files to ask again, each as `<chat folder><separator><file name>`.
+    files: Vec<String>,
+}
+
+/// Keeps a name one time; above the limit the mark "all" replaces the names.
+fn keep_name(names: &mut Vec<String>, all: &mut bool, name: &str) {
+    if *all || names.iter().any(|known| known == name) {
+        return;
+    }
+    if names.len() >= CLAUDE_PATH_LIMIT {
+        *all = true;
+        names.clear();
+        return;
+    }
+    names.push(name.to_string());
+}
+
+/// The counts of the Claude watch of one `.claude` folder, for the tests and the proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeCounts {
+    /// The folder lists of the transcript index while the watch holds its `projects`.
+    pub index_lists: u64,
+    /// The refreshes of the index that asked no file.
+    pub index_memory: u64,
+    /// The chat lists that listed each chat folder.
+    pub chat_full: u64,
+    /// The chat lists that looked only at what a mark names, or at the file of a running session.
+    pub chat_small: u64,
+    /// The chat lists that asked nothing but the files of the running sessions.
+    pub chat_memory: u64,
+    /// The folder lists of the chat list (a full listing counts each folder).
+    pub chat_lists: u64,
+    /// The file questions of the chat list.
+    pub chat_files: u64,
+    /// The worker lists that took the output of `claude agents`.
+    pub worker_takes: u64,
+    /// The worker lists with no mark of `jobs` or `sessions` since the list before: a kept output
+    /// could have answered them.
+    pub worker_unmarked: u64,
+}
+
+/// What the watch knows of one `.claude` folder.
+struct ClaudeRecord {
+    /// `projects`, `jobs` and `sessions`, in this order.
+    folders: Vec<ClaudeFolder>,
+    index: IndexMarks,
+    chats: ChatMarks,
+    /// The mark of the worker list.
+    workers: bool,
+    /// The time of the last safety look of each reader.
+    looks: [Option<Instant>; 3],
+    /// The last start of the watch of its folders.
+    tried: Instant,
+    counts: ClaudeCounts,
+    counts_logged: Option<Instant>,
+    /// A mark by hand reaches the record. A lib test sets it off: the lib tests run side by side,
+    /// and a script of another test marks the workers of each record.
+    #[cfg(test)]
+    hand: bool,
+}
+
+impl ClaudeRecord {
+    fn new(claude: &Path) -> ClaudeRecord {
+        // Only the module of Claude Code names its folders and files.
+        let [chats, jobs, sessions] = crate::core::flow::watched_claude_folders(claude);
+        let folder = |path: PathBuf, kind: Kind| {
+            let mut keys = vec![key(&path)];
+            let real = key(&resolved(&path));
+            if real != keys[0] {
+                keys.push(real);
+            }
+            ClaudeFolder { path, keys, kind, not_watched: Some("its watch did not start yet".to_string()), retry: true }
+        };
+        ClaudeRecord {
+            folders: vec![folder(chats, Kind::ClaudeChats), folder(jobs, Kind::ClaudeJobs), folder(sessions, Kind::ClaudeSessions)],
+            index: IndexMarks::default(),
+            chats: ChatMarks::default(),
+            workers: false,
+            looks: [None; 3],
+            tried: Instant::now(),
+            counts: ClaudeCounts::default(),
+            counts_logged: None,
+            #[cfg(test)]
+            hand: true,
+        }
+    }
+
+    /// A signal was lost: each reader looks as before the watch.
+    fn lost(&mut self) {
+        self.index.all = true;
+        self.chats.all = true;
+        self.workers = true;
+    }
+
+    /// The marks of the readers of a folder: they look again as before the watch.
+    fn all_of(&mut self, folder: usize) {
+        match folder {
+            CHATS => (self.index.all, self.chats.all) = (true, true),
+            JOBS => self.workers = true,
+            _ => (self.workers, self.chats.sessions) = (true, true),
+        }
+    }
+
+    /// The rule of a Claude signal: `folder` is the place of the watched folder, `rest` the path
+    /// below it (none for the folder itself). It asks the disk nothing.
+    fn signal(&mut self, folder: usize, rest: Option<&str>, kind: &EventKind) {
+        let Some(rest) = rest else {
+            // The watched folder itself: when it leaves, its watch ends with it.
+            if matches!(kind, EventKind::Remove(_)) {
+                self.folders[folder].not_watched = Some("the folder left".to_string());
+                self.folders[folder].retry = true;
+                self.all_of(folder);
+            }
+            return;
+        };
+        match folder {
+            CHATS => {
+                let names: Vec<&str> = rest.split(MAIN_SEPARATOR).collect();
+                match names.as_slice() {
+                    [chat_folder] => {
+                        if presence_changed(kind) {
+                            self.index.list = true;
+                        } else {
+                            keep_name(&mut self.index.folders, &mut self.index.all, chat_folder);
+                        }
+                        keep_name(&mut self.chats.folders, &mut self.chats.all, chat_folder);
+                    }
+                    [chat_folder, file] if crate::core::flow::is_transcript_name(file) => {
+                        keep_name(&mut self.chats.files, &mut self.chats.all, rest);
+                        if presence_changed(kind) {
+                            keep_name(&mut self.index.folders, &mut self.index.all, chat_folder);
+                            keep_name(&mut self.chats.folders, &mut self.chats.all, chat_folder);
+                        }
+                    }
+                    [chat_folder, _] => keep_name(&mut self.index.folders, &mut self.index.all, chat_folder),
+                    // Agent files and tool results: a row asks them when it needs them.
+                    _ => {}
+                }
+            }
+            JOBS => self.workers = true,
+            _ => (self.workers, self.chats.sessions) = (true, true),
+        }
+    }
+
+    /// The safety look of a reader is due; it notes the time of the look.
+    fn look_due(&mut self, reader: usize) -> bool {
+        let due = self.looks[reader].is_none_or(|at| at.elapsed() >= full_look());
+        if due {
+            self.looks[reader] = Some(Instant::now());
+        }
+        due
+    }
+}
+
+/// The `.claude` folder, the place of the watched folder and the path below it (none for the folder
+/// itself) of a signal for the path with the key `path_key`; none for a path of no Claude folder.
+fn claude_folder_of(state: &State, path: &Path, path_key: &str) -> Option<(PathBuf, usize, Option<String>)> {
+    for (claude, record) in &state.claude {
+        for (place, folder) in record.folders.iter().enumerate() {
+            for folder_key in &folder.keys {
+                if path_key == folder_key {
+                    return Some((claude.clone(), place, None));
+                }
+                if path_key.strip_prefix(folder_key.as_str()).is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR)) {
+                    return Some((claude.clone(), place, below(path, folder_key.len())));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Why a Claude folder is not watched on Linux: the watch of Linux needs one watch per subfolder,
+/// and `projects` has many.
+const LINUX_CLAUDE: &str = "on Linux each subfolder needs a watch of its own; Dispatch looks at the Claude folders as before";
+
+/// Starts the watch of the Claude folders of a `.claude` folder, one time, in one batch; a folder
+/// that was missing or refused is tried again at the safety look. Only the chat list and the
+/// worker list call it. On Linux it watches nothing and says why.
+pub(crate) fn claude_start(claude: &Path) {
+    let fresh: Vec<(usize, PathBuf, bool)> = {
+        let mut state = state();
+        let record = match state.claude.entry(claude.to_path_buf()) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let record = entry.into_mut();
+                if !record.folders.iter().any(|folder| folder.retry) || record.tried.elapsed() < full_look() {
+                    return;
+                }
+                record.tried = Instant::now();
+                record
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(ClaudeRecord::new(claude)),
+        };
+        if cfg!(target_os = "linux") {
+            for folder in &mut record.folders {
+                (folder.not_watched, folder.retry) = (Some(LINUX_CLAUDE.to_string()), false);
+            }
+            if log_on() {
+                eprintln!("watch: t={} claude start claude={} not watched={LINUX_CLAUDE}", unix_millis(), claude.display());
+            }
+            return;
+        }
+        record.folders.iter_mut().enumerate().filter(|(_, folder)| folder.retry).map(|(place, folder)| {
+            folder.retry = false;
+            (place, resolved(&folder.path), folder.kind != Kind::ClaudeSessions)
+        }).collect()
+    };
+    let mut ops: Vec<PathOp> = fresh.iter().filter(|(_, path, _)| path.is_dir()).map(|(_, path, recursive)| if *recursive { PathOp::watch_recursive(path) } else { PathOp::watch_non_recursive(path) }).collect();
+    // The reason of each folder that the watcher did not take.
+    let mut refused: Vec<(PathBuf, String)> = fresh.iter().filter(|(_, path, _)| !path.is_dir()).map(|(_, path, _)| (path.clone(), "the folder does not exist".to_string())).collect();
+    let watched = with_watcher(|watcher| {
+        while !ops.is_empty() {
+            match watcher.update_paths(std::mem::take(&mut ops)) {
+                Ok(()) => break,
+                Err(error) => {
+                    let reason = match error.source.kind {
+                        ErrorKind::PathNotFound => "the folder does not exist".to_string(),
+                        _ => format!("the system refused the watch: {}", error.source),
+                    };
+                    match error.origin {
+                        Some(origin) => refused.push((origin.into_path(), reason)),
+                        None => return Err(reason),
+                    }
+                    ops = error.remaining;
+                }
+            }
+        }
+        Ok(())
+    });
+    let whole = match watched {
+        Ok(Ok(())) => None,
+        Ok(Err(reason)) => Some(reason),
+        Err(error) => Some(format!("the system gave no watcher: {error}")),
+    };
+    let mut state = state();
+    let Some(record) = state.claude.get_mut(claude) else { return };
+    for (place, path, _) in &fresh {
+        let reason = whole.clone().or_else(|| refused.iter().find(|(known, _)| known == path).map(|(_, reason)| reason.clone()));
+        if reason.is_none() {
+            // The readers looked as before while the folder was not watched: one more look holds
+            // the changes between that look and the start of the watch.
+            record.all_of(*place);
+        }
+        record.folders[*place].retry = reason.is_some();
+        record.folders[*place].not_watched = reason;
+    }
+    if log_on() {
+        let folders: String = record.folders.iter().map(|folder| format!(" {}={}", folder.path.display(), folder.not_watched.as_deref().unwrap_or("watched"))).collect();
+        eprintln!("watch: t={} claude start{folders}", unix_millis());
+    }
+}
+
+/// What the transcript index learns from the watch: none when the watch does not hold its
+/// `projects` folder.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct IndexTake {
+    /// Refresh as before the watch: the first refresh, a lost signal or the safety look.
+    pub(crate) all: bool,
+    /// List `projects` again.
+    pub(crate) list: bool,
+    /// The names of the chat folders to list again.
+    pub(crate) folders: Vec<String>,
+}
+
+/// The refresh of the transcript index of `projects` begins: it takes and clears the marks of the
+/// index first. None when the watch does not hold that folder: the index refreshes as before.
+pub(crate) fn take_index(projects: &Path) -> Option<IndexTake> {
+    let projects_key = key(projects);
+    let mut state = state();
+    let record = state.claude.values_mut().find(|record| record.folders[CHATS].keys.contains(&projects_key))?;
+    if record.folders[CHATS].not_watched.is_some() {
+        return None;
+    }
+    let marks = std::mem::take(&mut record.index);
+    let due = record.look_due(INDEX);
+    Some(IndexTake { all: marks.all || due, list: marks.list, folders: marks.folders })
+}
+
+/// A refresh of a watched index ended: counts its folder lists, or an answer with no file asked.
+pub(crate) fn note_index(projects: &Path, lists: u64) {
+    let projects_key = key(projects);
+    if let Some(record) = state().claude.values_mut().find(|record| record.folders[CHATS].keys.contains(&projects_key)) {
+        if lists == 0 {
+            record.counts.index_memory += 1;
+        } else {
+            record.counts.index_lists += lists;
+        }
+    }
+}
+
+/// What the chat list learns from the watch.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ChatTake {
+    /// List each chat folder: the first list, a lost signal, the safety look, or `projects` is not
+    /// watched.
+    pub(crate) all: bool,
+    /// Read the session files: a signal in `sessions`, or that folder is not watched.
+    pub(crate) sessions: bool,
+    /// The names of the chat folders to list again.
+    pub(crate) folders: Vec<String>,
+    /// The chat files to ask again, each the path below `projects`.
+    pub(crate) files: Vec<String>,
+}
+
+/// The chat list begins: it takes and clears its marks first.
+pub(crate) fn take_chats(claude: &Path) -> ChatTake {
+    let mut state = state();
+    let Some(record) = state.claude.get_mut(claude) else { return ChatTake { all: true, sessions: true, ..ChatTake::default() } };
+    let marks = std::mem::take(&mut record.chats);
+    let due = record.look_due(CHAT_LIST);
+    ChatTake {
+        all: marks.all || due || record.folders[CHATS].not_watched.is_some(),
+        sessions: marks.sessions || record.folders[SESSIONS].not_watched.is_some(),
+        folders: marks.folders,
+        files: marks.files,
+    }
+}
+
+/// The worker list begins: it takes and clears its mark first. True when it must take the output
+/// of `claude agents` again: a mark, the safety look, or `jobs` or `sessions` is not watched.
+pub(crate) fn take_workers(claude: &Path) -> bool {
+    let mut state = state();
+    let Some(record) = state.claude.get_mut(claude) else { return true };
+    let mark = std::mem::take(&mut record.workers);
+    let due = record.look_due(WORKER_LIST);
+    mark || due || record.folders[JOBS].not_watched.is_some() || record.folders[SESSIONS].not_watched.is_some()
+}
+
+/// Marks the workers changed by hand: Dispatch started or stopped a worker, and the worker list
+/// after the click must not wait for the signal of the system.
+pub(crate) fn mark_workers() {
+    for record in state().claude.values_mut() {
+        #[cfg(test)]
+        if !record.hand {
+            continue;
+        }
+        record.workers = true;
+    }
+}
+
+/// Counts a chat list or a worker list in the counts of its `.claude` folder.
+pub(crate) fn note_claude(claude: &Path, note: impl FnOnce(&mut ClaudeCounts)) {
+    if let Some(record) = state().claude.get_mut(claude) {
+        note(&mut record.counts);
+    }
+}
+
+/// The counts of the Claude watch of a `.claude` folder; none before its first start.
+pub fn claude_counts(claude: &Path) -> Option<ClaudeCounts> {
+    state().claude.get(claude).map(|record| record.counts)
+}
+
+/// With `DISPATCH_WATCH_LOG`: one line for a chat list or a worker list (`list`) with its answer
+/// (`memory`, `small`, `read` or `unwatched`), its reason and its milliseconds, and the Claude
+/// counts each minute.
+pub(crate) fn log_claude(claude: &Path, list: &str, answer: &str, reason: &str, total: Duration) {
+    if !log_on() {
+        return;
+    }
+    eprintln!("watch: t={} claude list={list} answer={answer} reason={reason} ms={} claude={}", unix_millis(), total.as_millis(), claude.display());
+    let mut state = state();
+    let Some(record) = state.claude.get_mut(claude) else { return };
+    if record.counts_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+        record.counts_logged = Some(Instant::now());
+        let counts = record.counts;
+        eprintln!(
+            "watch: t={} claude counts index_lists={} index_memory={} chat_full={} chat_small={} chat_memory={} chat_lists={} chat_files={} worker_takes={} worker_unmarked={} claude={}",
+            unix_millis(),
+            counts.index_lists,
+            counts.index_memory,
+            counts.chat_full,
+            counts.chat_small,
+            counts.chat_memory,
+            counts.chat_lists,
+            counts.chat_files,
+            counts.worker_takes,
+            counts.worker_unmarked,
+            claude.display()
+        );
+    }
+}
+
+/// A lib test puts a `.claude` folder into the watch with its three folders as watched, with no
+/// real watch: its signals come from `test_claude_signal`.
+#[cfg(test)]
+pub(crate) fn test_claude_record(claude: &Path) {
+    let mut record = ClaudeRecord::new(claude);
+    for folder in &mut record.folders {
+        (folder.not_watched, folder.retry) = (None, false);
+    }
+    record.hand = false;
+    state().claude.insert(claude.to_path_buf(), record);
+}
+
+/// A lib test sends a signal of the system for a path.
+#[cfg(test)]
+pub(crate) fn test_claude_signal(kind: EventKind, path: &Path) {
+    on_event(Ok(Event::new(kind).add_path(path.to_path_buf())));
+}
+
+/// A lib test takes a `.claude` folder out of the watch again.
+#[cfg(test)]
+pub(crate) fn test_forget_claude(claude: &Path) {
+    state().claude.remove(claude);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1864,5 +2353,158 @@ mod tests {
         assert_eq!(why_read(&Ask { since_read: Some(seconds(29)), ..quiet.clone() }, true, true, every), None);
         assert_eq!(why_read(&Ask { since_read: Some(seconds(30)), ..quiet.clone() }, true, true, every), Some((Why::Process, false)));
         assert_eq!(why_read(&Ask { since_read: Some(seconds(3000)), ..quiet }, true, false, every), None);
+    }
+
+    /// The kinds of event of the Claude tests.
+    fn create() -> EventKind {
+        EventKind::Create(notify::event::CreateKind::Any)
+    }
+
+    fn change() -> EventKind {
+        EventKind::Modify(notify::event::ModifyKind::Any)
+    }
+
+    #[test]
+    fn claude_watch_the_rule_of_a_signal_by_its_path() {
+        use notify::event::{ModifyKind, RemoveKind, RenameMode};
+        let mut record = ClaudeRecord::new(&at(&["claude-rule", ".claude"]));
+        let sep = MAIN_SEPARATOR.to_string();
+        let path = |parts: &[&str]| parts.join(&sep);
+        // `projects`, one name: a make, a removal or a rename sets the mark "folder list" of the
+        // index; each signal lists that chat folder for the chat list.
+        for kind in [create(), EventKind::Remove(RemoveKind::Folder), EventKind::Modify(ModifyKind::Name(RenameMode::Any))] {
+            record.signal(CHATS, Some("D--a"), &kind);
+            assert_eq!(std::mem::take(&mut record.index), IndexMarks { all: false, list: true, folders: vec![] }, "{kind:?}");
+            assert_eq!(std::mem::take(&mut record.chats), ChatMarks { folders: vec!["D--a".to_string()], ..ChatMarks::default() }, "{kind:?}");
+        }
+        // Another signal of a chat folder marks that folder for the index too.
+        record.signal(CHATS, Some("D--a"), &change());
+        assert_eq!(std::mem::take(&mut record.index), IndexMarks { all: false, list: false, folders: vec!["D--a".to_string()] });
+        assert_eq!(std::mem::take(&mut record.chats).folders, ["D--a"]);
+        // `projects`, a chat file: a new line marks only the file for the chat list.
+        let chat = path(&["D--a", "s-1.jsonl"]);
+        record.signal(CHATS, Some(&chat), &change());
+        record.signal(CHATS, Some(&chat), &change());
+        assert_eq!(std::mem::take(&mut record.index), IndexMarks::default());
+        assert_eq!(std::mem::take(&mut record.chats), ChatMarks { files: vec![chat.clone()], ..ChatMarks::default() });
+        // A new or a removed chat file also marks its chat folder for the index and the chat list.
+        for kind in [create(), EventKind::Remove(RemoveKind::File)] {
+            record.signal(CHATS, Some(&chat), &kind);
+            assert_eq!(std::mem::take(&mut record.index).folders, ["D--a"], "{kind:?}");
+            assert_eq!(std::mem::take(&mut record.chats), ChatMarks { folders: vec!["D--a".to_string()], files: vec![chat.clone()], ..ChatMarks::default() }, "{kind:?}");
+        }
+        // The folder of the agents of a session: only the index.
+        record.signal(CHATS, Some(&path(&["D--a", "s-1"])), &create());
+        assert_eq!(std::mem::take(&mut record.index).folders, ["D--a"]);
+        assert_eq!(std::mem::take(&mut record.chats), ChatMarks::default());
+        // Agent files and tool results: no mark.
+        record.signal(CHATS, Some(&path(&["D--a", "s-1", "subagents", "agent-1.jsonl"])), &create());
+        record.signal(CHATS, Some(&path(&["D--a", "s-1", "tool-results"])), &change());
+        assert_eq!((std::mem::take(&mut record.index), std::mem::take(&mut record.chats), record.workers), (IndexMarks::default(), ChatMarks::default(), false));
+        // `jobs`, each path: the worker list.
+        record.signal(JOBS, Some(&path(&["w-1", "state.json"])), &change());
+        assert!(std::mem::take(&mut record.workers));
+        record.signal(JOBS, Some("w-2"), &create());
+        assert!(std::mem::take(&mut record.workers));
+        assert_eq!(std::mem::take(&mut record.chats), ChatMarks::default());
+        // `sessions`, each entry: the worker list and the session files of the chat list.
+        record.signal(SESSIONS, Some("123.json"), &change());
+        assert!(std::mem::take(&mut record.workers));
+        assert_eq!(std::mem::take(&mut record.chats), ChatMarks { sessions: true, ..ChatMarks::default() });
+        // Above 256 kept paths of one reader the mark "all" of that reader replaces them.
+        for n in 0..=CLAUDE_PATH_LIMIT {
+            record.signal(CHATS, Some(&format!("D--{n}")), &change());
+        }
+        let (index, chats) = (std::mem::take(&mut record.index), std::mem::take(&mut record.chats));
+        assert!(index.all && index.folders.is_empty() && chats.all && chats.folders.is_empty());
+        // A watched folder that left: its readers look as before, and its watch starts again.
+        for folder in &mut record.folders {
+            folder.not_watched = None;
+        }
+        record.signal(JOBS, None, &change());
+        assert!(record.folders[JOBS].not_watched.is_none() && !record.workers);
+        record.signal(JOBS, None, &EventKind::Remove(RemoveKind::Folder));
+        assert!(record.folders[JOBS].not_watched.is_some() && record.folders[JOBS].retry && record.workers);
+    }
+
+    #[test]
+    fn claude_watch_a_claude_signal_sets_no_mark_of_a_project() {
+        let root = setup_record_of("claude-no-project");
+        let claude = root.join(".claude");
+        // A project whose `.claude` holds the chats: the Claude record takes the signals below it.
+        test_claude_record(&claude);
+        let chat = claude.join("projects").join("D--a").join("s-1.jsonl");
+        event(create(), chat.clone());
+        signal(claude.join("jobs").join("w-1").join("state.json"));
+        signal(claude.join("sessions").join("1.json"));
+        assert_eq!(marks_of(&root), (false, false, false));
+        assert_eq!(changes_of(&root), (false, vec![], false));
+        let state_now = state();
+        let record = &state_now.claude[&claude];
+        assert_eq!(record.chats.files, [kept(&["D--a", "s-1.jsonl"])]);
+        assert!(record.workers && record.chats.sessions);
+        drop(state_now);
+        // A lost signal that names a path in a Claude folder marks only the Claude record.
+        let error = notify::Error::generic("lost").add_path(claude.join("projects"));
+        on_event(Err(error));
+        assert_eq!(marks_of(&root), (false, false, false));
+        let state_now = state();
+        let record = &state_now.claude[&claude];
+        assert!(record.index.all && record.chats.all && record.workers);
+        drop(state_now);
+        test_forget_claude(&claude);
+        forget_setup(&root);
+    }
+
+    #[test]
+    fn claude_watch_a_lost_signal_with_no_path_marks_each_reader() {
+        // `on_event` gives a lost signal with no path to each record of the process; the lib tests
+        // run side by side, so this test calls the part of one record on records of its own.
+        let mut record = ClaudeRecord::new(&at(&["claude-lost", ".claude"]));
+        record.lost();
+        assert!(record.index.all && record.chats.all && record.workers);
+        let mut project = Record::new(&at(&["claude-lost"]));
+        project.lost();
+        assert!(project.mark && project.more);
+    }
+
+    #[test]
+    fn claude_watch_each_mark_is_taken_and_cleared_before_the_look() {
+        let claude = at(&["claude-take", ".claude"]);
+        test_claude_record(&claude);
+        let projects = claude.join("projects");
+        // The first take of each reader is its first look.
+        assert!(take_index(&projects).is_some_and(|take| take.all));
+        assert!(take_chats(&claude).all);
+        assert!(take_workers(&claude));
+        // With no mark each reader looks at nothing.
+        assert_eq!(take_index(&projects), Some(IndexTake::default()));
+        assert_eq!(take_chats(&claude), ChatTake::default());
+        assert!(!take_workers(&claude));
+        // A mark is given one time.
+        test_claude_signal(create(), &projects.join("D--a").join("s-1.jsonl"));
+        test_claude_signal(change(), &claude.join("sessions").join("1.json"));
+        assert_eq!(take_index(&projects), Some(IndexTake { all: false, list: false, folders: vec!["D--a".to_string()] }));
+        assert_eq!(take_index(&projects), Some(IndexTake::default()));
+        assert_eq!(take_chats(&claude), ChatTake { all: false, sessions: true, folders: vec!["D--a".to_string()], files: vec![kept(&["D--a", "s-1.jsonl"])] });
+        assert_eq!(take_chats(&claude), ChatTake::default());
+        assert!(take_workers(&claude));
+        assert!(!take_workers(&claude));
+        // A mark by hand of the workers.
+        state().claude.get_mut(&claude).unwrap().hand = true;
+        mark_workers();
+        assert!(take_workers(&claude));
+        state().claude.get_mut(&claude).unwrap().hand = false;
+        // A folder that is not watched: the index refreshes as before, the lists look each time.
+        state().claude.get_mut(&claude).unwrap().folders[SESSIONS].not_watched = Some("why".to_string());
+        assert!(take_workers(&claude));
+        assert!(take_workers(&claude));
+        assert!(take_chats(&claude).sessions);
+        state().claude.get_mut(&claude).unwrap().folders[CHATS].not_watched = Some("why".to_string());
+        assert_eq!(take_index(&projects), None);
+        assert!(take_chats(&claude).all);
+        // An index of a folder that nobody watched.
+        assert_eq!(take_index(&at(&["nobody", ".claude", "projects"])), None);
+        test_forget_claude(&claude);
     }
 }

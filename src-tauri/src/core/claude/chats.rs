@@ -40,9 +40,23 @@ pub struct Chat {
 type Summary = Option<(String, Option<String>)>;
 
 /// The summary of each transcript, with the change time, the size and the start time of the file
-/// at the read.
+/// at the read; since ticket the-worker-list-and-the-chat-list-learn also the kept chat list.
 #[derive(Default)]
-pub struct ChatCache(Mutex<HashMap<PathBuf, (u64, u64, u64, Summary)>>);
+pub struct ChatCache(Mutex<ChatMemory>);
+
+/// What the chat list keeps between two calls.
+#[derive(Default)]
+pub(crate) struct ChatMemory {
+    /// Each transcript of the last look, with the change time, the size and the start time of the
+    /// file at the read, and its summary. An entry of a file that left leaves.
+    files: HashMap<PathBuf, (u64, u64, u64, Summary)>,
+    /// The entries are a full listing: a call can build its rows from them.
+    full: bool,
+    /// The session id and the process id of each session file of the last read.
+    sessions: Vec<(String, u32)>,
+    /// The time of the last full listing.
+    listed: Option<std::time::Instant>,
+}
 
 /// The lines in which Claude Code writes the title of a chat.
 #[derive(Deserialize)]
@@ -602,7 +616,18 @@ fn run_result(
 }
 
 /// The background sessions of Claude Code on this computer, also the ones that ended.
+///
+/// The check of ticket the-worker-list-and-the-chat-list-learn did not show that each worker
+/// change gives a signal, so each call starts `claude agents`. The watch counts and logs whether a
+/// mark of `jobs` or `sessions` came since the call before: reason `none` is a call that a kept
+/// output could have answered.
 pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
+    let started = std::time::Instant::now();
+    let claude_dir = core.home_dir().ok().map(|home| home.join(".claude"));
+    let marked = claude_dir.as_deref().map(|claude| {
+        crate::core::watch::claude_start(claude);
+        crate::core::watch::take_workers(claude)
+    });
     let output = cli::agents().map_err(err)?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
@@ -611,7 +636,15 @@ pub fn worker_list(core: &Core) -> Result<Vec<Worker>, String> {
     let claude: Option<PathBuf> = core.home_dir().ok().map(|home| home.join(".claude"));
     let mut ended = ENDED_WORKERS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut reports = REPORT_STATES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(workers_of(sessions, claude.as_deref(), &mut ended, &mut reports, SystemTime::now()))
+    let workers = workers_of(sessions, claude.as_deref(), &mut ended, &mut reports, SystemTime::now());
+    if let (Some(claude), Some(marked)) = (claude_dir.as_deref(), marked) {
+        crate::core::watch::note_claude(claude, |counts| {
+            counts.worker_takes += 1;
+            counts.worker_unmarked += u64::from(!marked);
+        });
+        crate::core::watch::log_claude(claude, "worker_list", "read", if marked { "mark" } else { "none" }, started.elapsed());
+    }
+    Ok(workers)
 }
 
 /// Marks the start of a part of the worker list for the measuring test `load_of_the_worker_list`
@@ -654,7 +687,8 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
         })
         .unzip();
     worker_part!("chat folder list");
-    let projects: Vec<PathBuf> = claude.and_then(|claude| fs::read_dir(claude.join("projects")).ok()).into_iter().flatten().flatten().map(|dir| dir.path()).collect();
+    // The chat folders come from the transcript index (ticket the-worker-list-and-the-chat-list-learn).
+    let projects: Vec<PathBuf> = claude.map(|claude| crate::core::flow::chat_folders(&claude.join("projects"))).unwrap_or_default();
     worker_part!("session folders");
     let folders = claude.map(|claude| crate::core::flow::session_folders(&claude.join("projects"))).unwrap_or_default();
     worker_part!("rest");
@@ -1196,6 +1230,7 @@ pub fn end_session(id: String) -> Result<String, String> {
         return Err(format!("no worker with the id {id}"));
     }
     let output = cli::stop(&id).map_err(err)?;
+    crate::core::watch::mark_workers();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if output.status.success() {
         return Ok(stdout);
@@ -2224,16 +2259,44 @@ mod worker_tests {
 /// list while a writer holds the file open, so the transcript of a running session asks the file.
 fn transcript_facts(file: &fs::DirEntry, running: bool) -> Option<(u64, u64, u64)> {
     let meta = if running { fs::metadata(file.path()) } else { file.metadata() }.ok()?;
-    let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_millis() as u64);
-    Some((millis(meta.modified()), meta.len(), millis(meta.created())))
+    Some(facts_of(&meta))
 }
 
+/// The change time, the size and the start time of a file from its facts.
+fn facts_of(meta: &fs::Metadata) -> (u64, u64, u64) {
+    let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |time| time.as_millis() as u64);
+    (millis(meta.modified()), meta.len(), millis(meta.created()))
+}
+
+/// The start time and the summary of a transcript with these facts: the kept ones while the change
+/// time and the size are the same, else read again and kept.
+fn kept_summary(files: &mut HashMap<PathBuf, (u64, u64, u64, Summary)>, path: &Path, (modified, len, created): (u64, u64, u64)) -> (u64, Summary) {
+    let known = files.get(path).filter(|(time, size, _, _)| (*time, *size) == (modified, len));
+    match known {
+        Some((_, _, created, summary)) => (*created, summary.clone()),
+        None => {
+            let summary = read_summary(path, len);
+            files.insert(path.to_path_buf(), (modified, len, created, summary.clone()));
+            (created, summary)
+        }
+    }
+}
+
+/// The transcript of the session `id` in the kept entries.
+fn kept_path_of(files: &HashMap<PathBuf, (u64, u64, u64, Summary)>, id: &str) -> Vec<PathBuf> {
+    files.keys().filter(|path| path.file_stem().is_some_and(|stem| stem == id)).cloned().collect()
+}
+
+/// The Claude Code chats of this computer. Since ticket the-worker-list-and-the-chat-list-learn the
+/// watch holds the Claude folders: the first call, a lost signal, the safety look and a `projects`
+/// that is not watched list each chat folder (`full_chat_list`, the look of before). Each other
+/// call asks only the chat files that had a signal, lists only the chat folders that got or lost a
+/// file, reads the session files only after a signal in `sessions`, asks the transcript of each
+/// running session, and builds the rows from the kept entries.
 pub fn chat_list(core: &Core) -> Vec<Chat> {
     let Ok(home) = core.home_dir() else {
         return Vec::new();
     };
-    let claude = home.join(".claude");
-
     // The chats that run, and the terminal of this app that holds each one.
     let shells: Vec<(String, u32)> = core
         .sessions
@@ -2243,51 +2306,155 @@ pub fn chat_list(core: &Core) -> Vec<Chat> {
         .iter()
         .filter_map(|(id, session)| Some((id.clone(), session.pid?)))
         .collect();
+    chat_list_of(&home.join(".claude"), &shells, &core.chat_cache)
+}
+
+/// The chat list of the `.claude` folder `claude`, with the terminals of this app and their shell
+/// processes and the kept list. The lib tests call it with no `Core`.
+fn chat_list_of(claude: &Path, shells: &[(String, u32)], chat_cache: &ChatCache) -> Vec<Chat> {
+    let started = std::time::Instant::now();
+    let claude = claude.to_path_buf();
+    crate::core::watch::claude_start(&claude);
+    let take = crate::core::watch::take_chats(&claude);
     let parents = parent_pids();
-    let running: HashMap<String, Option<String>> = running_sessions(&claude)
-        .into_iter()
-        .map(|(session, _)| {
+    let mut cache = chat_cache.0.lock().unwrap();
+    let full = take.all || !cache.full;
+    let read_sessions = full || take.sessions;
+    if read_sessions {
+        cache.sessions = running_sessions(&claude).into_iter().map(|(session, _)| (session.session_id, session.pid)).collect();
+    }
+    let running: HashMap<String, Option<String>> = cache
+        .sessions
+        .iter()
+        .map(|(session_id, pid)| {
             let pane = shells
                 .iter()
-                .find(|(_, shell_pid)| is_descendant(&parents, session.pid, *shell_pid))
+                .find(|(_, shell_pid)| is_descendant(&parents, *pid, *shell_pid))
                 .map(|(id, _)| id.clone());
-            (session.session_id, pane)
+            (session_id.clone(), pane)
         })
         .collect();
 
-    let mut cache = core.chat_cache.0.lock().unwrap();
+    if full {
+        let (chats, lists) = full_chat_list(&claude, &running, &mut cache);
+        drop(cache);
+        let reason = if take.all { "all" } else { "first" };
+        crate::core::watch::note_claude(&claude, |counts| {
+            counts.chat_full += 1;
+            counts.chat_lists += lists;
+        });
+        crate::core::watch::log_claude(&claude, "chat_list", "read", reason, started.elapsed());
+        return chats;
+    }
+
+    // Only what a mark names, and the transcript of each running session.
+    let projects = claude.join("projects");
+    let (mut lists, mut questions) = (0, 0);
+    let mut listed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for name in &take.folders {
+        let dir = projects.join(name);
+        if !listed.insert(dir.clone()) {
+            continue;
+        }
+        lists += 1;
+        let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for file in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+            let Some(facts) = transcript_facts(&file, running.contains_key(id)) else { continue };
+            kept_summary(&mut cache.files, &path, facts);
+            seen.insert(path);
+        }
+        cache.files.retain(|path, _| path.parent() != Some(dir.as_path()) || seen.contains(path));
+    }
+    let mut asked: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let marked = take.files.iter().map(|rest| projects.join(rest));
+    let live: Vec<PathBuf> = running.keys().flat_map(|id| kept_path_of(&cache.files, id)).collect();
+    for path in marked.chain(live) {
+        if path.parent().is_some_and(|dir| listed.contains(dir)) || !asked.insert(path.clone()) {
+            continue;
+        }
+        questions += 1;
+        match fs::metadata(&path).ok().filter(|meta| meta.is_file()) {
+            Some(meta) => {
+                kept_summary(&mut cache.files, &path, facts_of(&meta));
+            }
+            None => {
+                cache.files.remove(&path);
+            }
+        }
+    }
+    let chats = chats_of(&cache.files, &running);
+    drop(cache);
+    let memory = lists == 0 && take.files.is_empty() && !read_sessions;
+    crate::core::watch::note_claude(&claude, |counts| {
+        if memory {
+            counts.chat_memory += 1;
+        } else {
+            counts.chat_small += 1;
+        }
+        counts.chat_lists += lists;
+        counts.chat_files += questions;
+    });
+    crate::core::watch::log_claude(&claude, "chat_list", if memory { "memory" } else { "small" }, if memory { "none" } else { "signal" }, started.elapsed());
+    chats
+}
+
+/// The rows of the kept entries, in the order of a full listing: the paths in order, then the
+/// newest first.
+fn chats_of(files: &HashMap<PathBuf, (u64, u64, u64, Summary)>, running: &HashMap<String, Option<String>>) -> Vec<Chat> {
+    let mut paths: Vec<&PathBuf> = files.keys().collect();
+    paths.sort();
     let mut chats = Vec::new();
+    for path in paths {
+        let (modified, _, created, summary) = &files[path];
+        let Some((title, cwd)) = summary.clone() else { continue };
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
+        let pane = running.get(id);
+        chats.push(Chat { id: id.to_string(), title, cwd, modified: *modified, created: *created, running: pane.is_some(), pane: pane.cloned().flatten() });
+    }
+    chats.sort_by(|a, b| b.modified.cmp(&a.modified));
+    chats
+}
+
+/// The look of before the watch: lists each chat folder, with the kept summary of each file. The
+/// entries of the files that left leave the kept list. Gives the rows and the folder lists.
+fn full_chat_list(claude: &Path, running: &HashMap<String, Option<String>>, cache: &mut ChatMemory) -> (Vec<Chat>, u64) {
+    let mut chats = Vec::new();
+    let mut lists = 1;
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let projects = fs::read_dir(claude.join("projects")).into_iter().flatten().flatten();
-    for file in projects.flat_map(|dir| fs::read_dir(dir.path()).into_iter().flatten().flatten()) {
+    for file in projects.flat_map(|dir| {
+        lists += 1;
+        fs::read_dir(dir.path()).into_iter().flatten().flatten()
+    }) {
         let path = file.path();
         if path.extension().is_none_or(|ext| ext != "jsonl") {
             continue;
         }
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
-        let Some((modified, len, created)) = transcript_facts(&file, running.contains_key(id)) else { continue };
-        let known = cache.get(&path).filter(|(time, size, _, _)| (*time, *size) == (modified, len));
-        let (created, summary) = match known {
-            Some((_, _, created, summary)) => (*created, summary.clone()),
-            None => {
-                let summary = read_summary(&path, len);
-                cache.insert(path.clone(), (modified, len, created, summary.clone()));
-                (created, summary)
-            }
-        };
+        let Some(facts) = transcript_facts(&file, running.contains_key(id)) else { continue };
+        let (created, summary) = kept_summary(&mut cache.files, &path, facts);
+        seen.insert(path.clone());
         let Some((title, cwd)) = summary else { continue };
         let pane = running.get(id);
         chats.push(Chat {
             id: id.to_string(),
             title,
             cwd,
-            modified,
+            modified: facts.0,
             created,
             running: pane.is_some(),
             pane: pane.cloned().flatten(),
         });
     }
+    cache.files.retain(|path, _| seen.contains(path));
+    (cache.full, cache.listed) = (true, Some(std::time::Instant::now()));
     chats.sort_by(|a, b| b.modified.cmp(&a.modified));
-    chats
+    (chats, lists)
 }
 
 /// The chat view reads only this many bytes from the end of a transcript at its first read.
@@ -2567,4 +2734,127 @@ pub fn chat_view(
     view.next = Some(next);
     view.restart = !same || (again && from.is_some());
     Ok(view)
+}
+
+/// Ticket the-worker-list-and-the-chat-list-learn: the chat list from memory.
+#[cfg(test)]
+mod chat_tests {
+    use super::{chat_list_of, full_chat_list, ChatCache, ChatMemory};
+    use crate::core::watch::{claude_counts, test_claude_record, test_claude_signal, test_forget_claude};
+    use notify::event::{CreateKind, ModifyKind, RemoveKind};
+    use notify::EventKind;
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A scratch `.claude` folder with `projects` and `sessions`, a watch record of it that watches
+    /// nothing, and a kept chat list. A `Core` would set the folder of the pasted images of the
+    /// whole test process.
+    fn home(name: &str) -> (PathBuf, PathBuf, ChatCache) {
+        let base = std::env::temp_dir().join(format!("dispatch-test-claude-watch-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let claude = base.join("home").join(".claude");
+        fs::create_dir_all(claude.join("projects")).unwrap();
+        fs::create_dir_all(claude.join("sessions")).unwrap();
+        test_claude_record(&claude);
+        (base, claude, ChatCache::default())
+    }
+
+    /// A chat file with a cwd and a title line.
+    fn chat(path: &Path, title: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("{{\"type\":\"user\",\"cwd\":\"D:\\a\"}}\n{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\"}}\n")).unwrap();
+    }
+
+    /// The chat list as JSON.
+    fn list((claude, cache): (&Path, &ChatCache)) -> serde_json::Value {
+        serde_json::to_value(chat_list_of(claude, &[], cache)).unwrap()
+    }
+
+    /// A new full listing with no kept entry, as JSON.
+    fn full(claude: &Path, running: &HashMap<String, Option<String>>) -> serde_json::Value {
+        serde_json::to_value(full_chat_list(claude, running, &mut ChatMemory::default()).0).unwrap()
+    }
+
+    fn titles(list: &serde_json::Value) -> Vec<String> {
+        let mut titles: Vec<String> = list.as_array().unwrap().iter().map(|chat| chat["title"].as_str().unwrap().to_string()).collect();
+        titles.sort();
+        titles
+    }
+
+    #[test]
+    fn claude_watch_the_chat_list_from_memory_equals_a_full_listing() {
+        let (base, claude, cache) = home("chats");
+        let projects = claude.join("projects");
+        let none = HashMap::new();
+        let (a, b) = (projects.join("D--a"), projects.join("D--b"));
+        chat(&a.join("s-1.jsonl"), "first");
+        chat(&b.join("s-2.jsonl"), "second");
+        // The first call is a full listing; a call with no mark answers from memory.
+        let first = list((&claude, &cache));
+        assert_eq!(titles(&first), ["first", "second"]);
+        assert_eq!(first, full(&claude, &none));
+        let before = claude_counts(&claude).unwrap();
+        assert_eq!(list((&claude, &cache)), first);
+        let after = claude_counts(&claude).unwrap();
+        assert_eq!((after.chat_memory, after.chat_lists, after.chat_files), (before.chat_memory + 1, before.chat_lists, before.chat_files));
+
+        // A new file.
+        chat(&a.join("s-3.jsonl"), "third");
+        test_claude_signal(EventKind::Create(CreateKind::File), &a.join("s-3.jsonl"));
+        let reply = list((&claude, &cache));
+        assert_eq!(titles(&reply), ["first", "second", "third"]);
+        assert_eq!(reply, full(&claude, &none));
+        // A longer file: a new title line at its end.
+        let mut text = fs::read_to_string(a.join("s-1.jsonl")).unwrap();
+        text.push_str("{\"type\":\"custom-title\",\"customTitle\":\"renamed\"}\n");
+        fs::write(a.join("s-1.jsonl"), text).unwrap();
+        test_claude_signal(EventKind::Modify(ModifyKind::Any), &a.join("s-1.jsonl"));
+        let reply = list((&claude, &cache));
+        assert_eq!(titles(&reply), ["renamed", "second", "third"]);
+        assert_eq!(reply, full(&claude, &none));
+        // A removed file: its entry leaves the kept list.
+        fs::remove_file(a.join("s-3.jsonl")).unwrap();
+        test_claude_signal(EventKind::Remove(RemoveKind::File), &a.join("s-3.jsonl"));
+        let reply = list((&claude, &cache));
+        assert_eq!(titles(&reply), ["renamed", "second"]);
+        assert_eq!(reply, full(&claude, &none));
+        assert!(!cache.0.lock().unwrap().files.contains_key(&a.join("s-3.jsonl")));
+        // A removed folder.
+        fs::remove_dir_all(&b).unwrap();
+        test_claude_signal(EventKind::Remove(RemoveKind::Folder), &b);
+        let reply = list((&claude, &cache));
+        assert_eq!(titles(&reply), ["renamed"]);
+        assert_eq!(reply, full(&claude, &none));
+        assert!(!cache.0.lock().unwrap().files.contains_key(&b.join("s-2.jsonl")));
+        let small = claude_counts(&claude).unwrap().chat_small;
+        assert_eq!(small, before.chat_small + 4);
+        test_forget_claude(&claude);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn claude_watch_the_chat_file_of_a_running_session_is_asked_at_each_call() {
+        let (base, claude, cache) = home("running");
+        let file = claude.join("projects").join("D--a").join("s-run.jsonl");
+        chat(&file, "running");
+        fs::write(claude.join("sessions").join("4242.json"), "{\"pid\":4242,\"sessionId\":\"s-run\"}").unwrap();
+        let first = list((&claude, &cache));
+        assert_eq!(first[0]["running"], true);
+        // With no signal the running chat still shows its new title, and each call asks its file.
+        let before = claude_counts(&claude).unwrap();
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str("{\"type\":\"custom-title\",\"customTitle\":\"renamed\"}\n");
+        fs::write(&file, text).unwrap();
+        assert_eq!(list((&claude, &cache))[0]["title"], "renamed");
+        assert_eq!(list((&claude, &cache))[0]["title"], "renamed");
+        let after = claude_counts(&claude).unwrap();
+        assert_eq!((after.chat_files, after.chat_lists), (before.chat_files + 2, before.chat_lists));
+        // A session file that left: after the signal the chat no longer runs.
+        fs::remove_file(claude.join("sessions").join("4242.json")).unwrap();
+        test_claude_signal(EventKind::Remove(RemoveKind::File), &claude.join("sessions").join("4242.json"));
+        assert_eq!(list((&claude, &cache))[0]["running"], false);
+        test_forget_claude(&claude);
+        fs::remove_dir_all(&base).unwrap();
+    }
 }

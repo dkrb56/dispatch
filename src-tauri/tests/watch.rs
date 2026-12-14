@@ -9,6 +9,10 @@
 //! The setup read answers from memory too while no setup file changed (ticket
 //! the-setup-read-answers-from-memory).
 //!
+//! The chat list and the worker list learn of a change of the folders of Claude Code from the
+//! system too (ticket the-worker-list-and-the-chat-list-learn): each has a `Core` on a scratch
+//! home folder of its own, apart from the home folder of the process.
+//!
 //! The projects are scratch folders in the temp folder, with no git and no chat files, so the
 //! tests run on Windows, on a Mac and on Linux. The watcher, its test switches and the home folder
 //! are of the whole process: the tests run one at a time, under one lock.
@@ -18,9 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dispatch_lib::core::chats::chat_list;
 use dispatch_lib::core::pipeline::{pipeline_plan_shared, task_list_shared};
 use dispatch_lib::core::tickets::ticket_add;
-use dispatch_lib::core::watch;
+use dispatch_lib::core::{watch, Core, EventSink};
 use serde_json::Value;
 
 /// The lock of the tests of this file.
@@ -486,4 +491,155 @@ fn a_project_that_is_not_watched_builds_the_setup_at_each_request() {
     watch::test_folder_limit(None);
     assert_eq!(after.setup_reads, before.setup_reads + 3, "each setup request of a project that is not watched builds it");
     assert_eq!(after.setup_memory, before.setup_memory);
+}
+
+/// Ticket the-worker-list-and-the-chat-list-learn: a `Core` sends its events nowhere in a test.
+struct NoSink;
+
+impl EventSink for NoSink {
+    fn emit(&self, _event: &str, _payload: Value) {}
+}
+
+/// A scratch home folder with these folders of `.claude`, and a `Core` on it. Gives the `.claude`
+/// folder and the core.
+fn claude_home(name: &str, folders: &[&str]) -> (PathBuf, Core) {
+    let home = base().join(name);
+    let claude = home.join(".claude");
+    for folder in folders {
+        fs::create_dir_all(claude.join(folder)).unwrap();
+    }
+    let core = Core::new(Ok(base().join(format!("{name}-data"))), Ok(home), "test".to_string(), std::sync::Arc::new(NoSink));
+    (claude, core)
+}
+
+/// A chat file with a cwd and a title.
+fn chat_file(path: &Path, title: &str) {
+    write(path, &format!("{{\"type\":\"user\",\"cwd\":\"D:\\\\a\"}}\n{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\"}}\n"));
+}
+
+/// The chat list of a core as a window gets it.
+fn chats(core: &Core) -> Value {
+    serde_json::to_value(chat_list(core)).unwrap()
+}
+
+/// A chat of a chat list by its id.
+fn chat<'a>(list: &'a Value, id: &str) -> Option<&'a Value> {
+    list.as_array()?.iter().find(|chat| chat["id"] == id)
+}
+
+fn claude_counts(claude: &Path) -> watch::ClaudeCounts {
+    watch::claude_counts(claude).expect("the watch has a record of the Claude folder")
+}
+
+/// Asks for the chat list until three requests in a row list no folder and ask no file: the
+/// signals of the writes before have arrived. Gives the list.
+fn settle_chats(core: &Core, claude: &Path) -> Value {
+    let start = Instant::now();
+    let looks = |claude: &Path| watch::claude_counts(claude).map(|counts| (counts.chat_lists, counts.chat_files, counts.chat_full, counts.chat_small));
+    let mut quiet = 0;
+    loop {
+        let before = looks(claude);
+        let reply = chats(core);
+        quiet = if looks(claude) == before { quiet + 1 } else { 0 };
+        if quiet == 3 {
+            return reply;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "the chat list does not settle");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// Asks for the chat list until it shows the change, and fails after 2 seconds.
+fn chats_within_two_seconds(core: &Core, what: &str, shows: impl Fn(&Value) -> bool) {
+    let start = Instant::now();
+    loop {
+        if shows(&chats(core)) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "{what} did not reach the chat list within 2 seconds");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Ticket the-worker-list-and-the-chat-list-learn: a quiet chat list answers from memory, and a new
+/// chat, a new title line, a removed chat and a new chat folder each show within 2 seconds.
+#[test]
+fn a_quiet_chat_list_answers_from_memory_and_a_change_shows_within_two_seconds() {
+    let _held = start();
+    let (claude, core) = claude_home("chats-home", &["projects", "jobs", "sessions"]);
+    let folder = claude.join("projects").join("D--a");
+    chat_file(&folder.join("c-1.jsonl"), "first");
+    let reply = settle_chats(&core, &claude);
+    assert_eq!(chat(&reply, "c-1").map(|chat| chat["title"].clone()), Some(Value::from("first")));
+    let before = claude_counts(&claude);
+    for _ in 0..10 {
+        assert_eq!(chats(&core), reply);
+    }
+    let after = claude_counts(&claude);
+    assert_eq!((after.chat_lists, after.chat_files), (before.chat_lists, before.chat_files), "10 requests of a quiet chat list list no folder and ask no file");
+    assert_eq!(after.chat_memory, before.chat_memory + 10);
+
+    // A new chat.
+    chat_file(&folder.join("c-2.jsonl"), "second");
+    chats_within_two_seconds(&core, "the new chat", |list| chat(list, "c-2").is_some_and(|chat| chat["title"] == "second"));
+    // A new title line at the end of the file.
+    let mut text = fs::read_to_string(folder.join("c-2.jsonl")).unwrap();
+    text.push_str("{\"type\":\"custom-title\",\"customTitle\":\"renamed\"}\n");
+    write(&folder.join("c-2.jsonl"), &text);
+    chats_within_two_seconds(&core, "the new title line", |list| chat(list, "c-2").is_some_and(|chat| chat["title"] == "renamed"));
+    // A removed chat.
+    fs::remove_file(folder.join("c-2.jsonl")).unwrap();
+    chats_within_two_seconds(&core, "the removal of the chat", |list| chat(list, "c-2").is_none());
+    // A new chat folder with a chat file.
+    chat_file(&claude.join("projects").join("D--b").join("c-3.jsonl"), "third");
+    chats_within_two_seconds(&core, "the new chat folder", |list| chat(list, "c-3").is_some());
+    let after = claude_counts(&claude);
+    assert_eq!(after.chat_full, before.chat_full, "no change needed a listing of each chat folder");
+}
+
+/// Ticket the-worker-list-and-the-chat-list-learn: with the signals lost a new chat shows only after
+/// the safety look is due.
+#[test]
+fn a_lost_chat_signal_is_found_by_the_safety_look() {
+    let _held = start();
+    let (claude, core) = claude_home("chats-lost-home", &["projects", "jobs", "sessions"]);
+    let folder = claude.join("projects").join("D--a");
+    chat_file(&folder.join("l-1.jsonl"), "first");
+    settle_chats(&core, &claude);
+    watch::test_drop_signals(true);
+    chat_file(&folder.join("l-2.jsonl"), "second");
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(chat(&chats(&core), "l-2").is_none(), "the list stays old while the safety look is not due");
+    }
+    let before = claude_counts(&claude);
+    watch::test_full_look(Some(Duration::from_millis(1)));
+    std::thread::sleep(Duration::from_millis(5));
+    let new = chats(&core);
+    watch::test_full_look(None);
+    watch::test_drop_signals(false);
+    assert!(chat(&new, "l-2").is_some(), "the safety look shows the new chat");
+    assert_eq!(claude_counts(&claude).chat_full, before.chat_full + 1);
+}
+
+/// Ticket the-worker-list-and-the-chat-list-learn: a signal in a Claude folder gives no project read
+/// and no setup build.
+#[test]
+fn a_claude_signal_gives_no_project_read_and_no_setup_build() {
+    let _held = start();
+    let root = project("claude-quiet");
+    settle(&root);
+    settle_setup(&root);
+    let (claude, core) = claude_home("chats-project-home", &["projects", "jobs", "sessions"]);
+    settle_chats(&core, &claude);
+    let before = counts(&root);
+    chat_file(&claude.join("projects").join("D--a").join("p-1.jsonl"), "first");
+    write(&claude.join("jobs").join("w-9").join("state.json"), "{}");
+    write(&claude.join("sessions").join("9.json"), "{}");
+    chats_within_two_seconds(&core, "the new chat", |list| chat(list, "p-1").is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    list(&root);
+    setup(&root);
+    let after = counts(&root);
+    assert_eq!((after.reads, after.small_reads, after.setup_reads), (before.reads, before.small_reads, before.setup_reads), "a Claude signal reads no project and builds no setup");
 }
