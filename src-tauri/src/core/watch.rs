@@ -593,12 +593,39 @@ fn state() -> Held {
 /// Runs `run` with the watcher of the process; the error text when the system gave none.
 fn with_watcher<R>(run: impl FnOnce(&mut RecommendedWatcher) -> R) -> Result<R, String> {
     let mut slot = WATCHER.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(target_os = "macos")]
+    raise_open_files();
     // No signals of a read or an open: the reads of Dispatch itself would set each mark again.
     let made = slot.get_or_insert_with(|| RecommendedWatcher::new(on_event, Config::default().with_event_kinds(EventKindMask::CORE)).map_err(|error| error.to_string()));
     match made {
         Ok(watcher) => Ok(run(watcher)),
         Err(error) => Err(error.clone()),
     }
+}
+
+/// macOS: raises the soft limit of open files once for the process, to the lower of the hard
+/// limit and 10240 (`OPEN_MAX`). notify 9 watches at most a twelfth of the soft limit as folders,
+/// about 21 at the 256 of a Mac app. On an error the old limit stays.
+#[cfg(target_os = "macos")]
+fn raise_open_files() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: `getrlimit` and `setrlimit` only read and write the plain struct given here.
+        let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return;
+        }
+        let old = limit.rlim_cur;
+        let new = limit.rlim_max.min(10240);
+        if new <= old {
+            return;
+        }
+        limit.rlim_cur = new;
+        let new = if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == 0 { new } else { old };
+        if log_on() {
+            eprintln!("watch: t={} open files from={old} to={new}", unix_millis());
+        }
+    });
 }
 
 /// The switch `DISPATCH_WATCH_LOG`: the signals that count, each request and the counts go to stderr.
