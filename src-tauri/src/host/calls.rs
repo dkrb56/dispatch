@@ -22,6 +22,9 @@ static PHONE_START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// The reply of a call.
 pub enum Reply {
     Json(Value),
+    /// The JSON text of the value, built once for a kept reply (ticket
+    /// the-host-stays-under-2-percent-of-one): the frame takes it with no new JSON tree.
+    Text(std::sync::Arc<str>),
     /// The bytes of `file_read`, sent as a binary frame.
     Bytes(Vec<u8>),
 }
@@ -211,7 +214,8 @@ pub fn run(
         "set_checks" => json(pipeline::set_checks(a.req("cwd")?, a.req("text")?)?),
         "set_checks_all" => json(pipeline::set_checks_all(a.req("cwd")?, a.req("text")?)?),
         "find_checks" => json(pipeline::find_checks(a.req("cwd")?, a.req("text")?)?),
-        "task_list" => json(pipeline::task_list_shared(a.req("cwd")?)?),
+        // The kept list gives its text, built once (ticket the-host-stays-under-2-percent-of-one).
+        "task_list" => pipeline::task_list_shared(a.req("cwd")?)?.text().map(Reply::Text),
         "task_evidence" => json(pipeline::task_evidence(a.req("cwd")?, a.req("id")?)?),
         "task_opened" => json(pipeline::task_opened(a.req("cwd")?, a.req("id")?)?),
         "archive_old" => json(pipeline::archive_old(a.req("cwd")?)?),

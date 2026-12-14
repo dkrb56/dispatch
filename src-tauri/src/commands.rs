@@ -16,7 +16,7 @@ use crate::core::chats::{self, Chat, ChatView, Worker};
 use crate::core::context::{self, ContextUsage};
 use crate::core::flow::{self, FlowFile};
 use crate::core::info::{self, DirList, FileEntry, GitState, PaneInfo};
-use crate::core::pipeline::{self, Choice, Options, Plan, PlanLevel, ProjectRoot, TaskCommitPreview, TaskList, WorkerFlags};
+use crate::core::pipeline::{self, Choice, Options, Plan, PlanLevel, ProjectRoot, TaskCommitPreview, WorkerFlags};
 use crate::core::rules::{self, Rules};
 use crate::core::rules_check::{self, RulesCheck};
 use crate::core::shared::Shared;
@@ -282,8 +282,10 @@ pub fn find_checks(cwd: String, text: String) -> Result<Plan, String> {
 }
 
 #[tauri::command(async)]
-pub fn task_list(cwd: String) -> Result<Shared<TaskList>, String> {
-    pipeline::task_list_shared(cwd)
+pub fn task_list(cwd: String) -> Result<Response, String> {
+    // The kept text of the list as the JSON body: the page gets the same object, and a memory
+    // answer builds no new text (ticket the-host-stays-under-2-percent-of-one).
+    pipeline::task_list_shared(cwd)?.text().map(|text| Response::new(text.to_string()))
 }
 
 #[tauri::command(async)]

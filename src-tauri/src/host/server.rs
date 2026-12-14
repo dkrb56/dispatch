@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use dispatch_lib::core::{hostrun, store, Core};
+use dispatch_lib::core::{hostrun, store, watch, Core};
 
 use crate::calls::{self, Reply};
 use crate::clients::{Clients, Out, Sender};
@@ -303,12 +303,73 @@ fn start_call(
         // A task read and a setup read also bring their project, the window and their caller (ticket
         // each-project-is-read-once-in-a-round-not).
         let _load = load::call(&host.data_dir, &command, || load::detail(&command, &window, &args));
-        match calls::run(&host.core, &host.clients, &window, &command, &args, body.as_deref()) {
-            Ok(Reply::Json(value)) => Out::Text(protocol::reply_value(id, value)),
-            Ok(Reply::Bytes(bytes)) => Out::Binary(protocol::binary(id, &bytes)),
-            Err(error) => Out::Text(protocol::reply_error(id, &error)),
+        if !watch::log_on() {
+            return reply_frame(id, calls::run(&host.core, &host.clients, &window, &command, &args, body.as_deref()));
         }
+        // With DISPATCH_WATCH_LOG (ticket the-host-stays-under-2-percent-of-one): the wall and the
+        // thread time of the call and of its frame, one line for each call.
+        let start = (std::time::Instant::now(), thread_cpu());
+        let result = calls::run(&host.core, &host.clients, &window, &command, &args, body.as_deref());
+        let called = (std::time::Instant::now(), thread_cpu());
+        let out = reply_frame(id, result);
+        let framed = (std::time::Instant::now(), thread_cpu());
+        let bytes = match &out {
+            Out::Text(text) => text.len(),
+            Out::Binary(data) => data.len(),
+            Out::Close(..) => 0,
+        };
+        let project = args.get("cwd").and_then(Value::as_str).unwrap_or("-");
+        eprintln!(
+            "watch: t={} reply command={command} call_ms={:.2} frame_ms={:.2} call_cpu_ms={} frame_cpu_ms={} bytes={bytes} project={project}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis()),
+            (called.0 - start.0).as_secs_f64() * 1000.0,
+            (framed.0 - called.0).as_secs_f64() * 1000.0,
+            cpu_between(start.1, called.1),
+            cpu_between(called.1, framed.1),
+        );
+        out
     }));
+}
+
+/// The frame of the reply of a call.
+fn reply_frame(id: u32, result: Result<Reply, String>) -> Out {
+    match result {
+        Ok(Reply::Json(value)) => Out::Text(protocol::reply_value(id, value)),
+        Ok(Reply::Text(text)) => Out::Text(protocol::reply_text(id, &text)),
+        Ok(Reply::Bytes(bytes)) => Out::Binary(protocol::binary(id, &bytes)),
+        Err(error) => Out::Text(protocol::reply_error(id, &error)),
+    }
+}
+
+/// The processor time of the current thread so far, in 100 ns steps (kernel and user). It counts
+/// in clock ticks of about 15.6 ms: only the sum over many calls is a measure.
+#[cfg(windows)]
+fn thread_cpu() -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    // SAFETY: the four FILETIME values live for the call; the handle of the current thread needs no close.
+    unsafe {
+        let mut times: [FILETIME; 4] = std::mem::zeroed();
+        let [created, exited, kernel, user] = &mut times;
+        if GetThreadTimes(GetCurrentThread(), created, exited, kernel, user) == 0 {
+            return None;
+        }
+        let value = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        Some(value(&times[2]) + value(&times[3]))
+    }
+}
+
+#[cfg(not(windows))]
+fn thread_cpu() -> Option<u64> {
+    None
+}
+
+/// The milliseconds of processor time between two readings of `thread_cpu`, or `-`.
+fn cpu_between(from: Option<u64>, to: Option<u64>) -> String {
+    match (from, to) {
+        (Some(from), Some(to)) => format!("{:.2}", to.saturating_sub(from) as f64 / 10_000.0),
+        _ => "-".to_string(),
+    }
 }
 
 /// A call of a window on the blocking pool; it gives the frame of its reply.
@@ -384,5 +445,69 @@ mod tests {
             }
         });
         assert_eq!(*seen.lock().unwrap(), (0..200).collect::<Vec<u32>>());
+    }
+
+    fn frame_text(out: Out) -> String {
+        match out {
+            Out::Text(text) => text,
+            _ => panic!("the reply is no text frame"),
+        }
+    }
+
+    /// Ticket the-host-stays-under-2-percent-of-one: the frame of a kept text, on the path of a
+    /// real call, equals the frame of the JSON tree of the old way, byte for byte.
+    #[test]
+    fn reply_frame_of_a_kept_text_is_the_old_frame() {
+        let samples = [
+            serde_json::json!({ "tasks": [{ "name": "t-1", "title": "Ein Bär — «quoted» \"x\"\n", "tokens": [1, 2.5, -3] }], "notWatched": null }),
+            serde_json::json!({}),
+            serde_json::json!({ "nested": [[[]], {}, [{ "deep": { "deeper": ["\u{7f}\u{0}"] } }]] }),
+        ];
+        for value in samples {
+            let kept = dispatch_lib::core::shared::Shared::new(value.clone());
+            let text = kept.text().unwrap();
+            assert_eq!(frame_text(reply_frame(42, Ok(Reply::Text(text)))), frame_text(reply_frame(42, Ok(Reply::Json(value)))));
+        }
+        assert_eq!(frame_text(reply_frame(3, Err("no".into()))), protocol::reply_error(3, "no"));
+    }
+
+    /// The measure of ticket the-host-stays-under-2-percent-of-one: for each copy that
+    /// `DISPATCH_LOAD_PROJECTS` names (folders with the file `.dispatch-load-copy` only), the task
+    /// list of two requests gives the host frame and the app text of the old way, byte for byte.
+    #[test]
+    #[ignore]
+    fn same_reply_of_each_copy() {
+        let folders: Vec<String> = std::env::var("DISPATCH_LOAD_PROJECTS").unwrap_or_default().split(';').map(str::trim).filter(|folder| !folder.is_empty()).map(str::to_string).collect();
+        if folders.is_empty() {
+            println!("DISPATCH_LOAD_PROJECTS names no copy: nothing compared");
+            return;
+        }
+        let mut unequal = Vec::new();
+        for folder in &folders {
+            let marker = std::path::Path::new(folder).join(".dispatch-load-copy");
+            assert!(marker.is_file(), "{folder} has no file .dispatch-load-copy: the test reads only a copy of measure-host.ps1");
+            let name = std::path::Path::new(folder).file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned());
+            let mut host = true;
+            let mut app = true;
+            let mut tasks = 0;
+            let mut bytes = 0;
+            for _ in 0..2 {
+                let list = dispatch_lib::core::pipeline::task_list_shared(folder.clone()).unwrap();
+                let text = list.text().unwrap();
+                let tree = serde_json::to_value(&*list).unwrap();
+                tasks = tree["tasks"].as_array().map_or(0, Vec::len);
+                bytes = text.len();
+                let new_frame = frame_text(reply_frame(9, Ok(Reply::Text(text.clone()))));
+                let old_frame = protocol::reply_value(9, tree);
+                host &= new_frame == old_frame;
+                app &= *text == serde_json::to_string(&*list).unwrap();
+            }
+            let word = |equal: bool| if equal { "equal" } else { "different" };
+            println!("same_reply: copy={name} tasks={tasks} bytes={bytes} host={} app={}", word(host), word(app));
+            if !(host && app) {
+                unequal.push(name);
+            }
+        }
+        assert!(unequal.is_empty(), "the reply differs for {unequal:?}");
     }
 }

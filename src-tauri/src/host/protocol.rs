@@ -63,6 +63,18 @@ pub fn reply_value(id: u32, value: Value) -> String {
     json!({ "type": "reply", "id": id, "value": value }).to_string()
 }
 
+/// The frame of `reply_value` for a value that is already JSON text (ticket
+/// the-host-stays-under-2-percent-of-one): the same keys in the same order, with no JSON tree.
+pub fn reply_text(id: u32, value_text: &str) -> String {
+    let mut frame = String::with_capacity(value_text.len() + 40);
+    frame.push_str(r#"{"type":"reply","id":"#);
+    frame.push_str(&id.to_string());
+    frame.push_str(r#","value":"#);
+    frame.push_str(value_text);
+    frame.push('}');
+    frame
+}
+
 pub fn reply_error(id: u32, error: &str) -> String {
     json!({ "type": "reply", "id": id, "error": error }).to_string()
 }
@@ -134,6 +146,27 @@ mod tests {
         assert_eq!(hello["name"], "ComputerB");
         let unknown: Value = serde_json::from_str(&super::hello("0.1.52", &[], "")).unwrap();
         assert_eq!(unknown["name"], "", "no name: the phone shows the address");
+    }
+
+    /// Ticket the-host-stays-under-2-percent-of-one: the frame of a value that is already JSON text
+    /// equals the frame of `reply_value`, byte for byte.
+    #[test]
+    fn reply_text_is_the_frame_of_reply_value() {
+        let samples = [
+            json!({ "name": "Žluťoučký kůň 🐎", "tab": "a\tb\n\"c\"\\d\u{1}", "slash": "</script>" }),
+            json!({ "int": 7, "negative": -12, "big": u64::MAX, "float": 1.5, "small": 0.000_001, "none": null, "yes": true }),
+            json!({}),
+            json!([]),
+            json!({ "tasks": [{ "id": "t-1", "files": [[1, 2], [], [{ "a": { "b": [] } }]] }, { "id": "t-2" }], "z": 1, "a": 2 }),
+            json!("text"),
+            json!(42),
+        ];
+        for (id, value) in samples.into_iter().enumerate() {
+            let id = id as u32 * 1000 + 7;
+            let text = serde_json::to_string(&value).unwrap();
+            assert_eq!(reply_text(id, &text), reply_value(id, value));
+        }
+        assert_eq!(reply_text(u32::MAX, "{}"), reply_value(u32::MAX, json!({})));
     }
 
     #[test]

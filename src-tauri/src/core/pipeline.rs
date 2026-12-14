@@ -7089,11 +7089,11 @@ fn kept_setups_size() -> crate::core::KeptSize {
 }
 
 /// The size of the kept lists of `task_list_shared`: as bytes the length of the reply text of each
-/// list, which only this call computes.
+/// list, which the list holds once a request asked for it (ticket the-host-stays-under-2-percent-of-one).
 fn kept_lists_size() -> crate::core::KeptSize {
     let (lists, files): (Vec<shared::Shared<TaskList>>, Vec<usize>) = kept_lists().values().map(|kept| (kept.list.clone(), kept.look.files.len())).unzip();
-    let bytes = lists.iter().map(|list| serde_json::to_string(&**list).map_or(0, |text| text.len())).sum();
-    let note = format!("the task list of each watched project as its reply text; a project leaves after 30 minutes with no request; the kept looks hold the list facts of {} files, not counted in the bytes", files.iter().sum::<usize>());
+    let bytes = lists.iter().map(|list| list.text().map_or(0, |text| text.len())).sum();
+    let note = format!("the task list of each watched project as its reply text, which the host holds next to the list for the next request; a project leaves after 30 minutes with no request; the kept looks hold the list facts of {} files, not counted in the bytes", files.iter().sum::<usize>());
     crate::core::KeptSize { name: "task_lists", entries: lists.len(), bytes, note }
 }
 
@@ -16521,6 +16521,31 @@ Blockers: none
         let again = task_list_shared(cwd).unwrap();
         assert!(std::ptr::eq::<TaskList>(&*again, &*new));
         assert_eq!(crate::core::watch::counts(&project.root).unwrap().chat_updates, after.chat_updates);
+        clean_watched(&project);
+    }
+
+    /// Ticket the-host-stays-under-2-percent-of-one: an answer from memory gives the text that the
+    /// kept list already holds, and a chat update gives a new text, equal to the text of the new list.
+    #[test]
+    fn kept_text_of_a_memory_answer_and_of_a_chat_update() {
+        let (project, cwd, main) = watched_run("watch-kept-text", false);
+        let old = settled_list(&project, &cwd);
+        let old_text = old.text().unwrap();
+        assert_eq!(*old_text, serde_json::to_string(&*old).unwrap());
+        assert_eq!(*old_text, serde_json::to_value(&*old).unwrap().to_string());
+        let memory = task_list_shared(cwd.clone()).unwrap();
+        assert!(std::ptr::eq::<TaskList>(&*memory, &*old), "the request is an answer from memory");
+        assert!(std::sync::Arc::ptr_eq(&memory.text().unwrap(), &old_text), "an answer from memory builds no new text");
+        let before = crate::core::watch::counts(&project.root).unwrap();
+        append_line(&main, &facts_reply("msg_2", "claude-opus-5-5", 6));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let new = task_list_shared(cwd).unwrap();
+        assert_eq!(crate::core::watch::counts(&project.root).unwrap().chat_updates, before.chat_updates + 1, "the request is a chat update");
+        assert_eq!(output_tokens(&new), 11);
+        let new_text = new.text().unwrap();
+        assert_ne!(*new_text, *old_text);
+        assert_eq!(*new_text, serde_json::to_string(&*new).unwrap());
+        assert_eq!(*new_text, serde_json::to_value(&*new).unwrap().to_string());
         clean_watched(&project);
     }
 

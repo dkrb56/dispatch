@@ -10,18 +10,34 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::{Serialize, Serializer};
 
 /// A reply that several requests share. It serializes as its content and gives read access to it.
-pub struct Shared<T>(Arc<T>);
+pub struct Shared<T>(Arc<Kept<T>>);
+
+/// The content of a `Shared`, and its JSON text once a request asked for it (ticket
+/// the-host-stays-under-2-percent-of-one): the text lives as long as the content.
+struct Kept<T> {
+    value: T,
+    text: OnceLock<Result<Arc<str>, String>>,
+}
 
 impl<T> Shared<T> {
     /// A reply to share: the caller can keep it and give it to later requests with no copy (ticket
     /// the-host-learns-of-a-change-from-the).
     pub fn new(value: T) -> Shared<T> {
-        Shared(Arc::new(value))
+        Shared(Arc::new(Kept { value, text: OnceLock::new() }))
+    }
+}
+
+impl<T: Serialize> Shared<T> {
+    /// The JSON text of the content, built at the first call only (ticket
+    /// the-host-stays-under-2-percent-of-one): each later request of a kept reply sends the same
+    /// text and builds none.
+    pub fn text(&self) -> Result<Arc<str>, String> {
+        self.0.text.get_or_init(|| serde_json::to_string(&self.0.value).map(Arc::from).map_err(|e| e.to_string())).clone()
     }
 }
 
@@ -35,13 +51,13 @@ impl<T> std::ops::Deref for Shared<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        &self.0
+        &self.0.value
     }
 }
 
 impl<T: Serialize> Serialize for Shared<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.as_ref().serialize(serializer)
+        self.0.value.serialize(serializer)
     }
 }
 
@@ -49,8 +65,8 @@ impl<T: Serialize> Serialize for Shared<T> {
 enum End<T> {
     /// The read did not end yet.
     Open,
-    /// The result of the read, for each member.
-    Read(Result<Arc<T>, String>),
+    /// The result of the read, for each member: the same `Shared`, with its text.
+    Read(Result<Shared<T>, String>),
     /// The leader left with no result (its read panicked): each member asks again.
     Left,
 }
@@ -72,7 +88,7 @@ impl<T> Group<T> {
     }
 
     /// Waits for the end of the read: its result, or `None` when the leader left with none.
-    fn wait(&self) -> Option<Result<Arc<T>, String>> {
+    fn wait(&self) -> Option<Result<Shared<T>, String>> {
         let mut end = lock(&self.end);
         loop {
             match &*end {
@@ -117,7 +133,7 @@ impl<T> Reads<T> {
                 return self.lead(root, gate, &group, read);
             }
             if let Some(result) = group.wait() {
-                return result.map(Shared);
+                return result;
             }
             // The leader left with no result: the request asks again.
         }
@@ -141,7 +157,7 @@ impl<T> Reads<T> {
         // From here on a request goes into a newer group: each member of this one came before the read.
         self.take(root, group);
         let result = read();
-        group.finish(End::Read(result.clone().map(|reply| reply.0)));
+        group.finish(End::Read(result.clone()));
         std::mem::forget(leave);
         result
     }
@@ -330,6 +346,30 @@ mod tests {
             assert_eq!(reply(request).err().as_deref(), Some("the read broke"));
         }
         assert_eq!(count.load(SeqCst), 1);
+    }
+
+    /// Ticket the-host-stays-under-2-percent-of-one: the text of a shared reply is built at the first
+    /// request only, each member of a group gets the same text, and it equals the text of the JSON
+    /// tree of the value.
+    #[test]
+    fn kept_text_is_built_once_and_equals_the_value_text() {
+        static READS: Reads<BTreeMap<String, Vec<String>>> = Reads::new();
+        let value = || BTreeMap::from([("tasks".to_string(), vec!["Ein Bär «x»".to_string(), "a\"b\\c\n\u{1}".to_string()]), ("empty".to_string(), vec![])]);
+        let gate = Arc::new(Mutex::new(()));
+        let running = gate.lock().unwrap();
+        let requests: Vec<_> = (0..2).map(|_| request(&READS, "p", &gate, move || Ok(value()))).collect();
+        until("two requests wait", || READS.waiting(Path::new("p")) == 2);
+        drop(running);
+        let replies: Vec<Shared<_>> = requests.iter().map(|request| reply(request).unwrap()).collect();
+        let first = replies[0].text().unwrap();
+        assert!(Arc::ptr_eq(&first, &replies[0].text().unwrap()), "a second request builds no new text");
+        assert!(Arc::ptr_eq(&first, &replies[1].text().unwrap()), "the members share one text");
+        assert_eq!(&*first, serde_json::to_value(value()).unwrap().to_string());
+        assert_eq!(&*first, serde_json::to_string(&replies[1]).unwrap());
+        // A new reply has a text of its own.
+        let other = Shared::new(value());
+        assert!(!Arc::ptr_eq(&first, &other.text().unwrap()));
+        assert_eq!(*first, *other.text().unwrap());
     }
 
     #[test]

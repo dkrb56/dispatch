@@ -602,7 +602,7 @@ fn with_watcher<R>(run: impl FnOnce(&mut RecommendedWatcher) -> R) -> Result<R, 
 }
 
 /// The switch `DISPATCH_WATCH_LOG`: the signals that count, each request and the counts go to stderr.
-pub(crate) fn log_on() -> bool {
+pub fn log_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("DISPATCH_WATCH_LOG").is_some_and(|value| !value.is_empty() && value != "0"))
 }
