@@ -79,6 +79,12 @@ struct SessionInfo {
     /// The session is connected to Remote Control.
     remote_control: bool,
     connectors: Vec<Connector>,
+    /// The `effortLevel` of the Claude Code settings of the folder or the user (ticket
+    /// each-terminal-should-have-its-own-header). `/effort` in the session is not seen.
+    effort: Option<String>,
+    /// The start of the Claude Code process of the session, in milliseconds since 1970. None on
+    /// systems other than Windows (`process_started_ms`).
+    started_at: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -643,8 +649,26 @@ pub fn pane_info(core: &Core, id: String, cwd: Option<String>) -> PaneInfo {
         compactions: transcript.compactions,
         remote_control: session.bridge_session_id.is_some(),
         connectors: transcript.connectors(),
+        effort: effort_setting(&claude, cwd.as_deref().map(Path::new)),
+        started_at: process_started_ms(session.pid),
     });
     info
+}
+
+/// The effort of the Claude Code settings in the order of Claude Code: the local settings of the
+/// folder, the settings of the folder, then the settings of the user in `claude_dir`. The first
+/// string `effortLevel` wins.
+fn effort_setting(claude_dir: &Path, cwd: Option<&Path>) -> Option<String> {
+    let project = cwd.map(|dir| dir.join(".claude"));
+    let files = project
+        .iter()
+        .flat_map(|dir| [dir.join("settings.local.json"), dir.join("settings.json")])
+        .chain([claude_dir.join("settings.json")]);
+    files.into_iter().find_map(|path| {
+        let text = fs::read_to_string(path).ok()?;
+        let settings: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        settings.get("effortLevel")?.as_str().map(str::to_string)
+    })
 }
 
 /// Tells if a program runs in a terminal: the shell of the terminal has a process below it.
@@ -780,6 +804,38 @@ fn drive_roots() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effort_setting_takes_the_first_file_in_the_order_of_claude_code() {
+        let root = std::env::temp_dir().join(format!("dispatch-effort-{}", std::process::id()));
+        let user = root.join("home").join(".claude");
+        let project = root.join("project");
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        assert_eq!(effort_setting(&user, Some(&project)), None, "no settings");
+        fs::write(user.join("settings.json"), r#"{"effortLevel":"low"}"#).unwrap();
+        assert_eq!(effort_setting(&user, Some(&project)).as_deref(), Some("low"), "the user");
+        assert_eq!(effort_setting(&user, None).as_deref(), Some("low"), "no folder: the user");
+        fs::write(project.join(".claude/settings.json"), "\u{feff}{\"effortLevel\":\"high\"}").unwrap();
+        assert_eq!(effort_setting(&user, Some(&project)).as_deref(), Some("high"), "the project, with a BOM");
+        fs::write(project.join(".claude/settings.local.json"), r#"{"effortLevel":"max"}"#).unwrap();
+        assert_eq!(effort_setting(&user, Some(&project)).as_deref(), Some("max"), "the local project");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn effort_setting_skips_a_file_without_a_string_effort() {
+        let root = std::env::temp_dir().join(format!("dispatch-effort-skip-{}", std::process::id()));
+        let user = root.join("home").join(".claude");
+        let project = root.join("project");
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(project.join(".claude")).unwrap();
+        fs::write(user.join("settings.json"), r#"{"effortLevel":"medium"}"#).unwrap();
+        fs::write(project.join(".claude/settings.local.json"), "not json").unwrap();
+        fs::write(project.join(".claude/settings.json"), r#"{"effortLevel":3,"model":"opus"}"#).unwrap();
+        assert_eq!(effort_setting(&user, Some(&project)).as_deref(), Some("medium"));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn the_newest_morning_list_of_a_project() {

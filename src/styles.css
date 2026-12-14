@@ -8997,25 +8997,7 @@ body.chats-sized .focus-side {
   min-height: 0;
 }
 
-/* The chips of the terminals in the head of the panel, each with its own ×, and the + button: the
-   look of the Below button. */
-.focus-terminal-list {
-  display: flex;
-  flex: 0 1 auto;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.focus-terminal-chip {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-
+/* The name button in the header of a terminal and the + button: the look of the Below button. */
 .focus-terminal-name,
 .focus-terminal-add {
   flex: 0 1 auto;
@@ -9054,6 +9036,33 @@ body.chats-sized .focus-side {
 
 .focus-terminal .side {
   display: none;
+}
+
+/* The header of each terminal of the panel (ticket each-terminal-should-have-its-own-header): one
+   line, so a narrow panel keeps the × in view; the info gives way first. */
+.pane-bar.terminal {
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 2px 4px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+
+.pane-bar.terminal .focus-terminal-name {
+  flex: 0 1 auto;
+  font-weight: 600;
+}
+
+.terminal-head-info {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-head-time {
+  flex: none;
 }
 
 /* The Details switch of a pane (tickets title-project-rail-focus-as-the-only, no-details-mode,

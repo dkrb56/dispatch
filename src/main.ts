@@ -151,6 +151,7 @@ import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openSh
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { durationText, runTime } from "./duration";
+import { terminalHeadText } from "./terminalhead";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
 import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
@@ -365,6 +366,10 @@ interface PaneInfo {
     remoteControl: boolean;
     /** The MCP servers of the session. `state` is `connected`, `pending` or `failed`. */
     connectors: { name: string; state: string }[];
+    /** The `effortLevel` of the Claude Code settings of the folder or the user. Absent from an older host. */
+    effort?: string | null;
+    /** The start of the Claude Code process in ms since 1970; null where the backend cannot read it. Absent from an older host. */
+    startedAt?: number | null;
   } | null;
   /** The files of the session, as the backend gives them: without their host. */
   outputs: FileInfo[];
@@ -1007,12 +1012,14 @@ async function setRemoteControl(pane: Pane, on: boolean): Promise<void> {
 /**
  * Refreshes the side panels of the visible tab, and of the Triage, Workers and terminal panes of each
  * column of Focus whose Details switch is on (tickets title-project-rail-focus-as-the-only,
- * no-details-mode). It runs again and again.
+ * no-details-mode), and the headers of the terminals of the panel. It runs again and again.
  */
 async function pollSide(): Promise<void> {
-  for (const pane of new Set([...tabPanes(activeId ?? ""), ...focusDetailPanes()])) {
-    // A panel that is not in view needs no data. A narrow pane hides its panel.
-    if (pane.sideEl.offsetParent === null || Date.now() < pane.sideDue) continue;
+  for (const pane of new Set([...tabPanes(activeId ?? ""), ...focusDetailPanes(), ...focusTerminalPanes()])) {
+    // A panel that is not in view needs no data. A narrow pane hides its panel. The header of a
+    // terminal of the panel shows the data also with Details off (ticket each-terminal-should-have-its-own-header).
+    const head = pane.barEl.classList.contains("terminal") && pane.barEl.offsetParent !== null;
+    if ((pane.sideEl.offsetParent === null && !head) || Date.now() < pane.sideDue) continue;
     // A change of the folder during the request sets `sideDue` to 0 again.
     pane.sideDue = Date.now() + SIDE_REFRESH_MS;
     if (!readIsDue(pane.host, `side:${pane.id}`)) continue;
@@ -1024,6 +1031,7 @@ async function pollSide(): Promise<void> {
       refreshContext(pane);
       // `renderSide` also settles a click on the Remote Control switch that waits for this poll.
       renderSide(pane);
+      renderTerminalHead(pane);
     } catch (error) {
       console.error("side panel refresh failed", error);
     }
@@ -15716,8 +15724,6 @@ interface FocusColumn {
    * shows the panel.
    */
   termButton: HTMLButtonElement;
-  /** The chips of the terminals of the panel in its head, each with its own ×. */
-  termListEl: HTMLElement;
   /** The + button in the head of the panel: one more terminal; disabled at the limit. */
   termAddEl: HTMLButtonElement;
   /**
@@ -16462,16 +16468,15 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   const termHead = mapElement("div", "focus-terminal-head");
   const termSpacer = mapElement("span", "");
   termSpacer.style.flex = "1";
-  // One chip per terminal of the panel with its own ×, and + for one more terminal (ticket
-  // i-need-an-option-to-toggle-terminal); `renderFocus` draws the chips.
-  const termListEl = mapElement("span", "focus-terminal-list");
+  // + for one more terminal (ticket i-need-an-option-to-toggle-terminal); each terminal has its own
+  // header with its name and × (ticket each-terminal-should-have-its-own-header).
   const termAddEl = mapElement("button", "focus-terminal-add", "+");
   termAddEl.title = "Open one more Claude Code terminal in this panel";
   termAddEl.setAttribute("aria-label", `Open one more terminal of ${projectName(ref)}`);
   termAddEl.addEventListener("click", () => void openProjectChat(ref));
   // The place of the terminal: beside the board or below it (ticket i-need-an-option-to-split-terinal-and).
   const termSplitEl = mapElement("button", "focus-terminal-split");
-  termHead.append(mapElement("span", "", "Terminal"), termListEl, termAddEl, termSpacer, detailsEls.terminal, termSplitEl);
+  termHead.append(mapElement("span", "", "Terminal"), termAddEl, termSpacer, detailsEls.terminal, termSplitEl);
   // The search of the Chats section (ticket no-details-mode): it stays one element, so a redraw keeps its text.
   const chatSearchEl = mapElement("input", "focus-chat-search");
   chatSearchEl.type = "search";
@@ -16497,7 +16502,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   dragTerm(termHandle, key, termEl, workEl);
   dragColumns(colHandle, key, el);
   const tab = focusSizes()[key]?.tab;
-  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termListEl, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
+  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
   // A click anywhere on a strip brings the column back; a button or a drag edge keeps its own action.
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
@@ -16634,9 +16639,76 @@ function terminalCloseTitle(pane: Pane): string {
 }
 
 /**
+ * The header of a terminal of the panel (ticket each-terminal-should-have-its-own-header): its name,
+ * the info that `renderTerminalHead` writes, the time since the Claude session started and its ×.
+ * It is built again only when the name or the joined state changes, so a poll does not replace a
+ * button under the pointer. A pane with a role or runs has its own bar and gets none.
+ */
+function fillTerminalBar(pane: Pane, name: string, key: string): void {
+  if (pane.role || pane.runs) return;
+  const bar = pane.barEl;
+  const mark = JSON.stringify([name, !!pane.joined]);
+  if (bar.dataset.mark === mark) return;
+  bar.dataset.mark = mark;
+  const nameEl = mapElement("button", "focus-terminal-name", name);
+  nameEl.title = "Put the keyboard into this terminal";
+  nameEl.addEventListener("click", () => pane.term.focus());
+  const info = mapElement("span", "terminal-head-info");
+  const time = mapElement("span", "terminal-head-time");
+  const spacer = mapElement("span", "");
+  spacer.style.flex = "1";
+  const close = mapElement("button", "focus-terminal-close", "×");
+  close.title = terminalCloseTitle(pane);
+  close.setAttribute("aria-label", `Close ${name}`);
+  close.addEventListener("click", () => {
+    void closePane(pane.id).then(() => {
+      saveTerminalIds(key, terminalIds(key));
+      renderFocus();
+    });
+  });
+  bar.replaceChildren(nameEl, info, time, spacer, close);
+  bar.classList.add("terminal");
+  bar.hidden = false;
+  renderTerminalHead(pane);
+}
+
+/** Empties and hides the header of a pane that left the terminal panel. */
+function clearTerminalBar(pane: Pane): void {
+  if (!pane.barEl.classList.contains("terminal")) return;
+  pane.barEl.classList.remove("terminal");
+  delete pane.barEl.dataset.mark;
+  pane.barEl.replaceChildren();
+  pane.barEl.hidden = true;
+}
+
+/** Writes the model, effort, context and session time of a pane into its header; `tickRunTimes` moves the time on. */
+function renderTerminalHead(pane: Pane): void {
+  if (!pane.barEl.classList.contains("terminal")) return;
+  const session = pane.info?.session ?? null;
+  const info = pane.barEl.querySelector<HTMLElement>(".terminal-head-info");
+  const time = pane.barEl.querySelector<HTMLElement>(".terminal-head-time");
+  if (info) {
+    const text = terminalHeadText(session).join(" · ");
+    if (info.textContent !== text) info.textContent = info.title = text;
+  }
+  if (!time) return;
+  const since = session?.startedAt ?? null;
+  if (since === null) {
+    delete time.dataset.runSince;
+    time.textContent = "";
+    time.hidden = true;
+  } else if (time.dataset.runSince !== String(since)) {
+    time.dataset.runSince = String(since);
+    time.textContent = durationText(Date.now() - since);
+    time.title = "Time since the Claude session in this terminal started";
+    time.hidden = false;
+  }
+}
+
+/**
  * Draws the terminal panel of a column (ticket i-need-an-option-to-toggle-terminal): its panes side by
- * side, a pane that left the list back in its tab, the hidden state, the Terminal switch, the chips
- * and the + button.
+ * side, a pane that left the list back in its tab, the hidden state, the Terminal switch, the header
+ * of each terminal and the + button.
  */
 function showTerminalPanel(column: FocusColumn, key: string): void {
   const terminals = projectTerminalPanes(column);
@@ -16646,6 +16718,7 @@ function showTerminalPanel(column: FocusColumn, key: string): void {
     if (terminals.some((pane) => pane.el === child)) continue;
     // A pane that left the list goes back to its tab and keeps running; any other element goes.
     const pane = panes.get((child as HTMLElement).dataset.pane ?? "");
+    if (pane) clearTerminalBar(pane);
     if (pane && focusMoved.has(pane.id)) moveBack(pane);
     else child.remove();
     changed = true;
@@ -16671,30 +16744,8 @@ function showTerminalPanel(column: FocusColumn, key: string): void {
   column.termAddEl.title = column.termAddEl.disabled
     ? `The panel shows ${TERMINAL_PANEL_MAX} terminals at most; close one first`
     : "Open one more Claude Code terminal in this panel";
-  // The chips change only with the list, so a poll does not replace a button under the pointer.
-  const names = terminals.map((pane, at) => pane.info?.session?.name || `Terminal ${at + 1}`);
-  const mark = JSON.stringify(terminals.map((pane, at) => [pane.id, names[at], !!pane.joined]));
-  if (column.termListEl.dataset.mark === mark) return;
-  column.termListEl.dataset.mark = mark;
-  column.termListEl.replaceChildren(
-    ...terminals.map((pane, at) => {
-      const chip = mapElement("span", "focus-terminal-chip");
-      const name = mapElement("button", "focus-terminal-name", names[at]);
-      name.title = "Put the keyboard into this terminal";
-      name.addEventListener("click", () => pane.term.focus());
-      const close = mapElement("button", "focus-terminal-close", "×");
-      close.title = terminalCloseTitle(pane);
-      close.setAttribute("aria-label", `Close ${names[at]}`);
-      close.addEventListener("click", () => {
-        void closePane(pane.id).then(() => {
-          saveTerminalIds(key, terminalIds(key));
-          renderFocus();
-        });
-      });
-      chip.append(name, close);
-      return chip;
-    }),
-  );
+  // Each terminal has its own header with its name and its × (ticket each-terminal-should-have-its-own-header).
+  terminals.forEach((pane, at) => fillTerminalBar(pane, pane.info?.session?.name || `Terminal ${at + 1}`, key));
 }
 
 /** The slot of a panel that carries the class `details`. */
@@ -16724,6 +16775,12 @@ function setColumnDetails(column: FocusColumn, panel: DetailPanel, on: boolean):
     pane.sideDue = 0;
     requestAnimationFrame(() => fitPane(pane));
   }
+}
+
+/** The panes of the terminal panels of Focus, with Details on or off: `pollSide` reads the data of their headers. */
+function focusTerminalPanes(): Pane[] {
+  if (!focusOn) return [];
+  return [...focusColumns.values()].flatMap((column) => (column.el.isConnected ? columnDetailPanes(column, "terminal") : []));
 }
 
 /** The panes of the columns of Focus whose own Details switch is on: `pollSide` reads their data. */

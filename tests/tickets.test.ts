@@ -893,7 +893,7 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.match(MAIN, /const step = chatSlotStep\(open\?\.id \?\? null, !!open\?\.role, null\);/);
   assert.doesNotMatch(MAIN, /const leaving = projectTerminalPane\(ref\);/);
   assert.match(CSS, /\.focus-work\.stacked > \.focus-terminal \.focus-terminal-slot \{\s*flex-direction: row;/);
-  assert.match(HTML, /Click \+ in the head of the panel to open one more terminal, up to 4 at once, and click × on a terminal to close it\./);
+  assert.match(HTML, /Click \+ in the head of the panel to open one more terminal, up to 4 at once\. Each terminal has its own header: its name, the model, the effort of your Claude Code settings, the context in tokens, the time since its Claude session started, and a × that closes that terminal\./);
 });
 
 test("no triage: Focus shows the tickets board where triage would stand", () => {
