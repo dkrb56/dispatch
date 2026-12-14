@@ -605,7 +605,8 @@ fn with_watcher<R>(run: impl FnOnce(&mut RecommendedWatcher) -> R) -> Result<R, 
 
 /// macOS: raises the soft limit of open files once for the process, to the lower of the hard
 /// limit and 10240 (`OPEN_MAX`). notify 9 watches at most a twelfth of the soft limit as folders,
-/// about 21 at the 256 of a Mac app. On an error the old limit stays.
+/// about 21 at the 256 of a Mac app. On an error the old limit stays. A hard limit that is low too
+/// (`ulimit -n 256` in bash sets both) cannot be raised: `short_of_files` then guards the watch.
 #[cfg(target_os = "macos")]
 fn raise_open_files() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -626,6 +627,41 @@ fn raise_open_files() {
             eprintln!("watch: t={} open files from={old} to={new}", unix_millis());
         }
     });
+}
+
+/// macOS: why the watcher must not take the new folders of `ops`; none when the open files are
+/// enough. FSEvents opens each folder above a watched folder, so one watched folder costs its path
+/// parts and 2 more open files (measured on macOS 27: 7 for a path of 4 names, 13 for one of 10).
+/// notify 9 counts 12 for each folder, which is too few for a deep path. When the files run out,
+/// `FSEventStreamCreate` gives no stream, closes fd 0 and releases the context of the stream;
+/// notify then releases that context again, and the process crashes. So this asks before notify
+/// does, and it leaves open files for the rest of Dispatch.
+#[cfg(target_os = "macos")]
+fn short_of_files(watcher: &RecommendedWatcher, ops: &[PathOp]) -> Option<String> {
+    let cost = |path: &Path| resolved(path).components().count() + 2;
+    let watched: std::collections::HashSet<PathBuf> = watcher.watched_paths().unwrap_or_default().into_iter().map(|watched| resolved(&watched.path)).collect();
+    let fresh: usize = ops.iter().map(PathOp::as_path).filter(|path| !watched.contains(&resolved(path))).map(cost).sum();
+    if fresh == 0 {
+        return None;
+    }
+    // SAFETY: `getrlimit` only writes the plain struct given here.
+    let mut limit: libc::rlimit = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return None;
+    }
+    let limit = usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX);
+    // The open files of the process hold those of the running stream. A stream that did not start
+    // holds none, so the cost of the watched folders is the least.
+    let open = std::fs::read_dir("/dev/fd").map_or(limit, |entries| entries.count());
+    let held = open.max(watched.iter().map(|path| cost(path)).sum());
+    let spare = (limit / 4).min(1024);
+    (held + fresh + spare > limit).then(|| format!("macOS lets Dispatch open {limit} files at a time, and the watch needs more"))
+}
+
+/// The other systems need no open file for each folder above a watched folder.
+#[cfg(not(target_os = "macos"))]
+fn short_of_files(_watcher: &RecommendedWatcher, _ops: &[PathOp]) -> Option<String> {
+    None
 }
 
 /// The switch `DISPATCH_WATCH_LOG`: the signals that count, each request and the counts go to stderr.
@@ -990,6 +1026,9 @@ fn watch_new(root: &Path, tasks: &Path, git: Option<(&Path, &Path)>, all: bool, 
         for path in &unused {
             let _ = watcher.unwatch(path);
         }
+        if let Some(cause) = short_of_files(watcher, &ops) {
+            return Err(cause);
+        }
         // One batch: the watcher of macOS builds its stream once for it.
         loop {
             match watcher.update_paths(std::mem::take(&mut ops)) {
@@ -1207,6 +1246,9 @@ pub(crate) fn setup_built(root: &Path, paths: &SetupPaths) -> bool {
     let mut ops: Vec<PathOp> = fresh.iter().filter(|(_, folder)| folder.is_dir()).map(|(_, folder)| PathOp::watch_non_recursive(folder)).collect();
     let mut missing: Vec<PathBuf> = fresh.iter().filter(|(_, folder)| !folder.is_dir()).map(|(_, folder)| folder.clone()).collect();
     let watched = with_watcher(|watcher| {
+        if let Some(cause) = short_of_files(watcher, &ops) {
+            return Err(cause);
+        }
         loop {
             match watcher.update_paths(std::mem::take(&mut ops)) {
                 Ok(()) => return Ok(()),
@@ -1607,6 +1649,9 @@ pub(crate) fn claude_start(claude: &Path) {
     // The reason of each folder that the watcher did not take.
     let mut refused: Vec<(PathBuf, String)> = fresh.iter().filter(|(_, path, _)| !path.is_dir()).map(|(_, path, _)| (path.clone(), "the folder does not exist".to_string())).collect();
     let watched = with_watcher(|watcher| {
+        if let Some(cause) = short_of_files(watcher, &ops) {
+            return Err(cause);
+        }
         while !ops.is_empty() {
             match watcher.update_paths(std::mem::take(&mut ops)) {
                 Ok(()) => break,
