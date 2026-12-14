@@ -75,6 +75,50 @@ pub fn test_marked(root: &Path) -> bool {
     state().records.get(root).is_some_and(|record| record.mark)
 }
 
+/// The projects whose signals a lib test drops. The lib tests run side by side in one process, so
+/// such a test cannot take the switch of the whole process.
+#[cfg(test)]
+static DROP_ROOTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// A lib test drops the signals of the system for one project, or takes them again.
+#[cfg(test)]
+pub(crate) fn test_drop_signals_of(root: &Path, drop: bool) {
+    let mut roots = DROP_ROOTS.lock().unwrap_or_else(PoisonError::into_inner);
+    roots.retain(|known| known != root);
+    if drop {
+        roots.push(root.to_path_buf());
+    }
+}
+
+/// A lib test makes the full look of one project due: its last full look was `FULL_LOOK` ago.
+#[cfg(test)]
+pub(crate) fn test_full_look_due(root: &Path) {
+    if let Some(record) = state().records.get_mut(root) {
+        record.full = Instant::now().checked_sub(FULL_LOOK);
+    }
+}
+
+/// The trail of each project for the message of a lib test that fails: each signal that counts,
+/// each mark by hand, each start of a read and each request that is no answer from memory, with
+/// the milliseconds of the clock. The watch log hides such a failure, and it goes to no test.
+#[cfg(test)]
+static TRAIL: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn trail(root: &Path, what: String) {
+    let mut lines = TRAIL.lock().unwrap_or_else(PoisonError::into_inner);
+    if lines.len() >= 20_000 {
+        lines.drain(..10_000);
+    }
+    lines.push((root.to_path_buf(), format!("{} {what}", unix_millis() % 1_000_000)));
+}
+
+/// The trail of one project, the oldest line first.
+#[cfg(test)]
+pub(crate) fn test_trail(root: &Path) -> Vec<String> {
+    TRAIL.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(known, _)| known == root).map(|(_, line)| line.clone()).collect()
+}
+
 /// The time between two full looks.
 pub(crate) fn full_look() -> Duration {
     match FULL_LOOK_MS.load(Ordering::SeqCst) {
@@ -111,15 +155,35 @@ impl Kind {
     /// and not a work folder (a whole checkout); in the git folder not the objects, the logs, the
     /// worktrees, the lock files and `dispatch-tasks.index`. That file is the own index of the
     /// save of the task files, which each read can write: a save that fails writes it at each
-    /// read, and its signal made each read cause the next one (measured 2026-12-14).
+    /// read, and its signal made each read cause the next one (measured 2026-12-14). For `refs`
+    /// the name is the key of the whole path below it (`refs_counts`).
     fn counts(self, name: &str) -> bool {
         match self {
             Kind::Tasks => !matches!(name, "proof" | "archive"),
             Kind::Work => name.is_empty() || !name.bytes().all(|byte| byte.is_ascii_digit()),
             Kind::Plain => true,
             Kind::Git => !matches!(name, "objects" | "logs" | "worktrees" | "dispatch-tasks.index") && !name.ends_with(".lock"),
-            Kind::Refs => !name.ends_with(".lock"),
+            Kind::Refs => refs_counts(name),
         }
+    }
+}
+
+/// A signal for the path with the key `below` under `refs` counts as a change of git. Not a lock
+/// file, and not the branch of the save of the task files: `heads/dispatch/tasks`, its copy
+/// `remotes/<name>/dispatch/tasks` and the folder `dispatch` above each. The save of Dispatch moves
+/// that branch at each change of a task file, and its push moves the copy; no card shows the
+/// branch, and the full look finds a change of it by another program (ticket
+/// the-git-ticket-action-and-save-steps-run).
+fn refs_counts(below: &str) -> bool {
+    if below.ends_with(".lock") {
+        return false;
+    }
+    let names: Vec<&str> = below.split(MAIN_SEPARATOR).collect();
+    let of_save = |rest: &[&str]| matches!(rest, ["dispatch"] | ["dispatch", "tasks"]);
+    match names.as_slice() {
+        ["heads", rest @ ..] => !of_save(rest),
+        ["remotes", _, rest @ ..] => !of_save(rest),
+        _ => true,
     }
 }
 
@@ -239,7 +303,8 @@ struct Watched {
 
 /// The watched folder that a signal for the path with this key counts for, by the path alone; none
 /// for a signal that does not count. It counts for an entry directly in a watched folder (by the
-/// rule of its kind), for a watched folder itself, and for a path at any depth below `refs`.
+/// rule of its kind), for a watched folder itself, and for a path at any depth below `refs` by the
+/// rule of `refs_counts`.
 fn counting<'a>(folders: &'a HashMap<String, Watched>, path: &str) -> Option<&'a Watched> {
     let Some((parent, name)) = path.rsplit_once(MAIN_SEPARATOR) else { return folders.get(path) };
     if let Some(folder) = folders.get(parent) {
@@ -251,7 +316,7 @@ fn counting<'a>(folders: &'a HashMap<String, Watched>, path: &str) -> Option<&'a
     let mut above = parent;
     while let Some((next, _)) = above.rsplit_once(MAIN_SEPARATOR) {
         if let Some(folder) = folders.get(next) {
-            return (folder.kind == Kind::Refs && Kind::Refs.counts(name)).then_some(folder);
+            return (folder.kind == Kind::Refs && Kind::Refs.counts(&path[next.len() + 1..])).then_some(folder);
         }
         above = next;
     }
@@ -289,10 +354,13 @@ struct Record {
     /// The changed paths since the last read took them: each the part below the task folder, in
     /// the letters of the signal, one time. `PATH_LIMIT` at most.
     paths: Vec<String>,
-    /// More than task files changed since the last read took the flag: a signal of git, a lost
-    /// signal, a watched folder that left, a change that Dispatch marked for the whole project,
-    /// or more paths than the limit. The paths do not say all then.
+    /// More than task files changed since the last read took the flag: a lost signal, a watched
+    /// folder that left, a change that Dispatch marked for the whole project, or more paths than
+    /// the limit. The paths do not say all then.
     more: bool,
+    /// The git mark: a signal counted in the git folder or below `refs` since the last read took
+    /// it. It leaves the changed paths and the flag as they are: the read runs its git steps.
+    git: bool,
     /// The next read lists and watches the folders again: a signal was lost or a watch ended.
     relist: bool,
     read: Option<Instant>,
@@ -313,6 +381,7 @@ impl Record {
             mark: false,
             paths: Vec::new(),
             more: false,
+            git: false,
             relist: false,
             read: None,
             full: None,
@@ -437,8 +506,9 @@ fn unix_millis() -> u128 {
 /// A signal of the system, on the thread of the watcher. A signal with a path sets the mark of the
 /// projects of its watched folder when it counts. An error, a rescan flag or a signal with no path
 /// says that signals were lost: each project gets its mark and a new list of its watched folders.
-/// A signal in the task folders keeps its path for the read; a signal of git, a lost signal and a
-/// watched folder that left set the flag "more than task files changed".
+/// A signal in the task folders keeps its path for the read; a signal of git sets the git mark and
+/// keeps the paths; a lost signal and a watched folder that left set the flag "more than task
+/// files changed".
 fn on_event(result: notify::Result<Event>) {
     if DROP_SIGNALS.load(Ordering::SeqCst) {
         return;
@@ -454,6 +524,10 @@ fn on_event(result: notify::Result<Event>) {
                     Err(error) => error.to_string(),
                 };
                 eprintln!("watch: t={} signal lost={why}", unix_millis());
+            }
+            #[cfg(test)]
+            for root in state.records.keys() {
+                trail(root, format!("signal lost: {other:?}"));
             }
             for record in state.records.values_mut() {
                 (record.mark, record.relist) = (true, true);
@@ -472,12 +546,19 @@ fn on_event(result: notify::Result<Event>) {
         // A watched folder that left: its watch ended with it, so the next read watches again.
         let left = matches!(event.kind, EventKind::Remove(_)) && state.folders.contains_key(&path_key);
         for root in &roots {
+            #[cfg(test)]
+            if DROP_ROOTS.lock().unwrap_or_else(PoisonError::into_inner).contains(root) {
+                continue;
+            }
+            #[cfg(test)]
+            trail(root, format!("signal {} kind={:?} git={git} left={left}", path.display(), event.kind));
             if let Some(record) = state.records.get_mut(root) {
                 record.mark = true;
                 record.relist |= left;
-                if git || left {
+                record.git |= git;
+                if left {
                     record.all_changed();
-                } else {
+                } else if !git {
                     record.changed(path, &path_key);
                 }
             }
@@ -619,38 +700,43 @@ pub(crate) struct Begun {
     pub(crate) paths: Vec<String>,
     /// More than task files changed: the paths do not say all, and only a project read is right.
     pub(crate) more: bool,
+    /// The git mark: the git folder changed since the last read took the mark.
+    pub(crate) git: bool,
 }
 
-/// A read begins. It takes and clears the change mark first, and with it the changed paths and
-/// the flag "more than task files changed": a write during the read sets them again and causes the
-/// next read. Then it watches the folders that are new in the task folder, in `measure` and in
+/// A read begins. It takes and clears the change mark first, and with it the changed paths, the
+/// git mark and the flag "more than task files changed": a write during the read sets them again
+/// and causes the next read. Then it watches the folders that are new in the task folder, in `measure` and in
 /// `checks`; when the flag is not set and the read is no full look, it lists only those of these
 /// three folders that a changed path names (`folders_after`). With `full` (a full look), at the
 /// first read, and after a lost signal it lists and watches each folder again, the git folders too,
 /// and it tries a project again that was not watched. `git` is the git folder and the common git
-/// folder of the project. Gives the paths, the flag, and the reason when the project is not watched.
+/// folder of the project. Gives the paths, the flag, the git mark, and the reason when the project
+/// is not watched.
 pub(crate) fn begin_read(root: &Path, tasks: &Path, git: Option<(&Path, &Path)>, full: bool) -> Begun {
     let resolved_tasks = resolved(tasks);
     let mut task_keys = vec![key(tasks)];
     if key(&resolved_tasks) != task_keys[0] {
         task_keys.push(key(&resolved_tasks));
     }
-    let (all, known, refused, paths, more) = {
+    let (all, known, refused, paths, more, git_mark) = {
         let mut state = state();
         let record = state.records.entry(root.to_path_buf()).or_insert_with(|| Record::new(root));
         ANY_RECORD.store(true, Ordering::SeqCst);
         record.mark = false;
         record.tasks = task_keys;
-        let (paths, more) = (std::mem::take(&mut record.paths), std::mem::take(&mut record.more));
+        let (paths, more, git_mark) = (std::mem::take(&mut record.paths), std::mem::take(&mut record.more), std::mem::take(&mut record.git));
         let first = record.full.is_none();
         if full || first {
             record.full = Some(Instant::now());
         }
         let all = full || first || std::mem::take(&mut record.relist);
-        (all, record.folders.clone(), record.not_watched.clone(), paths, more)
+        (all, record.folders.clone(), record.not_watched.clone(), paths, more, git_mark)
     };
+    #[cfg(test)]
+    trail(root, format!("begin paths={paths:?} more={more} git={git_mark} full={full}"));
     let not_watched = watch_new(root, &resolved_tasks, git, all, &known, refused, (!more).then_some(paths.as_slice()));
-    Begun { not_watched, paths, more }
+    Begun { not_watched, paths, more, git: git_mark }
 }
 
 /// The second step of `begin_read`: watches the folders that are new, or with `all` each folder
@@ -775,6 +861,8 @@ pub(crate) fn mark(root: &Path) {
     if !ANY_RECORD.load(Ordering::SeqCst) {
         return;
     }
+    #[cfg(test)]
+    trail(root, "mark".to_string());
     if let Some(record) = state().records.get_mut(root) {
         record.mark = true;
         record.all_changed();
@@ -788,8 +876,10 @@ pub(crate) fn mark_path(path: &Path) {
         return;
     }
     let path_key = key(path);
-    for record in state().records.values_mut() {
+    for (_root, record) in state().records.iter_mut() {
         if path_key.strip_prefix(record.key.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(MAIN_SEPARATOR)) {
+            #[cfg(test)]
+            trail(_root, format!("mark_path {}", path.display()));
             record.mark = true;
             record.changed(path, &path_key);
         }
@@ -830,6 +920,10 @@ pub fn watched_folders() -> usize {
 /// `small` or `unwatched`), the reason of a read and the milliseconds of each part, and the counts
 /// of the project each minute. The project folder ends each line.
 pub(crate) fn log_request(root: &Path, answer: &str, reason: &str, total: Duration, parts: &[(&str, Duration)]) {
+    #[cfg(test)]
+    if answer != "memory" {
+        trail(root, format!("request answer={answer} reason={reason} ms={}", total.as_millis()));
+    }
     if !log_on() {
         return;
     }
@@ -968,13 +1062,17 @@ mod tests {
         assert!(!counts(&[".dispatch", "measure", "t-1", "deep", "x.txt"]));
         // The git folder: HEAD, the index and the packed refs count; the objects, the logs, the
         // worktrees, a lock file and the index of the save of the task files do not. Below `refs`
-        // each depth counts.
+        // each depth counts, but the branch of the save of the task files.
         assert!(counts(&[".git", "HEAD"]));
         assert!(counts(&[".git", "index"]));
         assert!(counts(&[".git", "packed-refs"]));
+        assert!(counts(&[".git", "FETCH_HEAD"]));
         assert!(counts(&[".git", "refs"]));
+        assert!(counts(&[".git", "refs", "heads"]));
+        assert!(counts(&[".git", "refs", "heads", "main"]));
         assert!(counts(&[".git", "refs", "heads", "task", "t-1"]));
-        assert!(counts(&[".git", "refs", "remotes", "origin", "dispatch", "tasks"]));
+        assert!(counts(&[".git", "refs", "remotes", "origin", "main"]));
+        assert!(counts(&[".git", "refs", "tags", "dispatch", "tasks"]));
         assert!(!counts(&[".git", "objects"]));
         assert!(!counts(&[".git", "logs"]));
         assert!(!counts(&[".git", "worktrees"]));
@@ -982,6 +1080,17 @@ mod tests {
         assert!(!counts(&[".git", "dispatch-tasks.index"]));
         assert!(!counts(&[".git", "refs", "heads", "main.lock"]));
         assert!(!counts(&[".git", "objects", "ab", "cdef"]));
+        // The own save of Dispatch moves `dispatch/tasks`, and its push moves the copy of a remote:
+        // neither the branch nor the folder `dispatch` above it counts. Another branch in that
+        // folder counts.
+        assert!(!counts(&[".git", "refs", "heads", "dispatch", "tasks"]));
+        assert!(!counts(&[".git", "refs", "heads", "dispatch"]));
+        assert!(!counts(&[".git", "refs", "remotes", "origin", "dispatch", "tasks"]));
+        assert!(!counts(&[".git", "refs", "remotes", "origin", "dispatch"]));
+        assert!(!counts(&[".git", "refs", "heads", "dispatch", "tasks.lock"]));
+        assert!(counts(&[".git", "refs", "heads", "dispatch", "other"]));
+        assert!(counts(&[".git", "refs", "heads", "task", "dispatch", "tasks"]));
+        assert!(counts(&[".git", "refs", "remotes", "origin"]));
         // Outside the watched folders.
         assert!(!counts(&["src", "main.rs"]));
         assert!(!counts(&[]));
@@ -1005,7 +1114,7 @@ mod tests {
         record.tasks = vec![key(&root.join(".dispatch"))];
         let mut state = state();
         state.records.insert(root.clone(), record);
-        for (parts, kind) in [(&[".dispatch"][..], Kind::Tasks), (&[".dispatch", "plans"][..], Kind::Plain), (&[".dispatch", "work"][..], Kind::Work), (&[".git"][..], Kind::Git)] {
+        for (parts, kind) in [(&[".dispatch"][..], Kind::Tasks), (&[".dispatch", "plans"][..], Kind::Plain), (&[".dispatch", "work"][..], Kind::Work), (&[".git"][..], Kind::Git), (&[".git", "refs"][..], Kind::Refs)] {
             let path = parts.iter().fold(root.clone(), |path, part| path.join(part));
             state.folders.insert(key(&path), Watched { path, kind, roots: vec![root.clone()] });
         }
@@ -1018,6 +1127,11 @@ mod tests {
         let state = state();
         let record = &state.records[root];
         (record.mark, record.paths.clone(), record.more)
+    }
+
+    /// The git mark of a project.
+    fn git_mark_of(root: &Path) -> bool {
+        state().records[root].git
     }
 
     /// Takes the made-up project out of the watch again.
@@ -1055,19 +1169,60 @@ mod tests {
     }
 
     #[test]
-    fn a_signal_of_git_sets_the_flag_more_than_task_files() {
+    fn a_signal_of_git_sets_the_git_mark_and_keeps_the_paths() {
         let root = record_of("git-flag");
         signal(root.join(".dispatch").join("t-1.state"));
+        assert!(!git_mark_of(&root), "a task file is no change of git");
         signal(root.join(".git").join("HEAD"));
-        assert_eq!(changes_of(&root), (true, vec![], true));
-        // A path after the flag is not kept: the paths do not say all.
-        signal(root.join(".dispatch").join("t-1.state"));
-        assert_eq!(changes_of(&root), (true, vec![], true));
+        assert_eq!(changes_of(&root), (true, vec![kept(&["t-1.state"])], false));
+        assert!(git_mark_of(&root));
+        // A path after the git mark is kept too.
+        signal(root.join(".dispatch").join("plans").join("t-1.md"));
+        assert_eq!(changes_of(&root), (true, vec![kept(&["t-1.state"]), kept(&["plans", "t-1.md"])], false));
         forget(&root);
-        // A watched folder that left sets the flag too.
+        // A signal of git alone: the mark and the git mark, no path.
+        for parts in [&["index"][..], &["FETCH_HEAD"][..], &["packed-refs"][..], &["refs", "heads", "main"][..], &["refs", "heads", "task", "t-1"][..]] {
+            let root = record_of("git-alone");
+            signal(parts.iter().fold(root.join(".git"), |path, part| path.join(part)));
+            assert_eq!((changes_of(&root), git_mark_of(&root)), ((true, vec![], false), true), "{parts:?}");
+            forget(&root);
+        }
+        // A watched folder that left sets the flag "more than task files changed".
         let root = record_of("left-flag");
         on_event(Ok(Event::new(EventKind::Remove(notify::event::RemoveKind::Any)).add_path(root.join(".dispatch").join("plans"))));
         assert_eq!(changes_of(&root), (true, vec![], true));
+        assert!(!git_mark_of(&root));
+        forget(&root);
+    }
+
+    #[test]
+    fn the_own_save_of_the_task_files_sets_no_mark() {
+        let root = record_of("save-branch");
+        for parts in [&["refs", "heads", "dispatch", "tasks"][..], &["refs", "heads", "dispatch"][..], &["refs", "remotes", "origin", "dispatch", "tasks"][..], &["refs", "remotes", "origin", "dispatch"][..], &["dispatch-tasks.index"][..]] {
+            signal(parts.iter().fold(root.join(".git"), |path, part| path.join(part)));
+            assert_eq!((changes_of(&root), git_mark_of(&root)), ((false, vec![], false), false), "{parts:?}");
+        }
+        forget(&root);
+    }
+
+    #[test]
+    fn a_read_takes_and_clears_the_git_mark() {
+        let root = record_of("takes-git");
+        // The record had its full look: this read lists no folder of the made-up project.
+        state().records.get_mut(&root).unwrap().full = Some(Instant::now());
+        let tasks = root.join(".dispatch");
+        signal(tasks.join("t-1.state"));
+        signal(root.join(".git").join("HEAD"));
+        assert_eq!(begin_read(&root, &tasks, None, false), Begun { not_watched: None, paths: vec![kept(&["t-1.state"])], more: false, git: true });
+        assert_eq!((changes_of(&root), git_mark_of(&root)), ((false, vec![], false), false));
+        assert_eq!(begin_read(&root, &tasks, None, false), Begun::default());
+        // A signal of git during a read sets the git mark again, for the next read.
+        signal(root.join(".git").join("refs").join("heads").join("main"));
+        assert_eq!(begin_read(&root, &tasks, None, false), Begun { not_watched: None, paths: vec![], more: false, git: true });
+        // `mark` means the whole project, as before: the flag, and no git mark.
+        signal(tasks.join("t-1.state"));
+        mark(&root);
+        assert_eq!(begin_read(&root, &tasks, None, false), Begun { not_watched: None, paths: vec![], more: true, git: false });
         forget(&root);
     }
 

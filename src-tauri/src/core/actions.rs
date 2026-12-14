@@ -243,11 +243,23 @@ fn check_action(action: &Action) -> Result<(), String> {
 
 /// The definitions of a project; none without the file. A file that is not correct JSON is an error.
 fn read_definitions(project: &Project) -> Result<Vec<Action>, String> {
+    definitions(project, None)
+}
+
+/// The definitions of a project, as `read_definitions` gives them. With `look` (the look of a task
+/// read) the parsed file comes through the kept results of the task files: the file is opened only
+/// when its stamp changed. Without it the file is read from the disk.
+fn definitions(project: &Project, look: Option<&pipeline::TaskLook>) -> Result<Vec<Action>, String> {
     let path = project.actions_file();
-    let Ok(text) = fs::read_to_string(&path) else { return Ok(Vec::new()) };
-    serde_json::from_str::<Definitions>(text.trim_start_matches('\u{feff}'))
-        .map(|definitions| definitions.actions)
-        .map_err(|error| format!("{} is not correct JSON: {error}", path.display()))
+    let parse = |text: &str| {
+        serde_json::from_str::<Definitions>(text.trim_start_matches('\u{feff}'))
+            .map(|definitions| definitions.actions)
+            .map_err(|error| format!("{} is not correct JSON: {error}", path.display()))
+    };
+    match look {
+        Some(look) => look.part(&path, parse).map_or_else(|| Ok(Vec::new()), |part| (*part).clone()),
+        None => fs::read_to_string(&path).map_or_else(|_| Ok(Vec::new()), |text| parse(&text)),
+    }
 }
 
 fn write_definitions(project: &Project, actions: Vec<Action>) -> Result<(), String> {
@@ -277,10 +289,26 @@ fn write_run(project: &Project, run: &ActionRun) -> Result<(), String> {
 
 /// Every run of the project that reads.
 fn read_runs(project: &Project) -> Vec<ActionRun> {
-    pipeline::files_with(&project.actions_dir(), "json")
-        .into_iter()
-        .filter_map(|(_, path, _)| serde_json::from_str::<ActionRun>(&fs::read_to_string(path).ok()?).ok())
-        .collect()
+    runs(project, None)
+}
+
+/// Every run of the project that reads, as `read_runs` gives them. With `look` (the look of a task
+/// read) the run files are those of its list of the folder, and each parsed run comes through the
+/// kept results of the task files: a run file is opened only when its stamp changed (ticket
+/// the-git-ticket-action-and-save-steps-run). Without it each run file is read from the disk.
+fn runs(project: &Project, look: Option<&pipeline::TaskLook>) -> Vec<ActionRun> {
+    let dir = project.actions_dir();
+    match look {
+        Some(look) => look
+            .files_with(&dir, "json")
+            .into_iter()
+            .filter_map(|(_, path, _)| (*look.part(&path, |text| serde_json::from_str::<ActionRun>(text).ok())?).clone())
+            .collect(),
+        None => pipeline::files_with(&dir, "json")
+            .into_iter()
+            .filter_map(|(_, path, _)| serde_json::from_str::<ActionRun>(&fs::read_to_string(path).ok()?).ok())
+            .collect(),
+    }
 }
 
 /// Whether a process lives.
@@ -323,13 +351,19 @@ fn mark_orphans(project: &Project, runs: &mut [ActionRun]) {
     }
 }
 
-/// The actions of a project and their last runs, for `task_list`. The caller holds the read lock.
+/// The actions of a project and their last runs, from the disk. The caller holds the read lock.
 pub(crate) fn list(project: &Project) -> ActionList {
-    let (actions, error) = match read_definitions(project) {
+    list_with(project, None)
+}
+
+/// The actions of a project and their last runs, for `task_list`: with `look`, the look of the
+/// task read, the files come through it (`definitions`, `runs`). The caller holds the read lock.
+pub(crate) fn list_with(project: &Project, look: Option<&pipeline::TaskLook>) -> ActionList {
+    let (actions, error) = match definitions(project, look) {
         Ok(actions) => (actions, String::new()),
         Err(error) => (Vec::new(), error),
     };
-    let mut runs = read_runs(project);
+    let mut runs = runs(project, look);
     mark_orphans(project, &mut runs);
     runs.retain(|run| actions.iter().any(|action| action.id == run.action));
     runs.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id)));

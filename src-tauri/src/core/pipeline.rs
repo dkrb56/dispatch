@@ -9747,7 +9747,9 @@ struct Listed {
 /// folder in `measure`, with what the list says of each file. A file of a listed folder that the list
 /// does not hold is not there, with no look at the disk; a path elsewhere is asked of the disk. The
 /// texts and the parsed parts of the files come through the kept results (`kept_text`, `kept_part`).
-struct TaskLook {
+/// The look lists `actions` too: the run files of the actions come through the kept results, so a
+/// run file is opened only when its stamp changed (ticket the-git-ticket-action-and-save-steps-run).
+pub(crate) struct TaskLook {
     root: PathBuf,
     /// The time of the look in milliseconds since the Unix epoch.
     at: u64,
@@ -9766,7 +9768,7 @@ impl TaskLook {
         if tests::kept_off() {
             return look;
         }
-        for dir in [project.reports.clone(), project.plans(), project.briefs(), project.reports.join("logs"), project.work_dir(), project.merge_dir()] {
+        for dir in [project.reports.clone(), project.plans(), project.briefs(), project.reports.join("logs"), project.work_dir(), project.merge_dir(), project.actions_dir()] {
             look.list(&dir);
         }
         for dir in look.list(&project.measure_dir()) {
@@ -9901,7 +9903,7 @@ impl TaskLook {
     }
 
     /// The files with an extension in a folder, as `files_with` gives them.
-    fn files_with(&self, dir: &Path, extension: &str) -> Vec<(String, PathBuf, FileEntry)> {
+    pub(crate) fn files_with(&self, dir: &Path, extension: &str) -> Vec<(String, PathBuf, FileEntry)> {
         let Some(listed) = self.folders.get(&look_key(dir)) else { return files_with(dir, extension) };
         listed
             .files
@@ -9926,7 +9928,7 @@ impl TaskLook {
     }
 
     /// A part that `make` parses from the text of a file; none when the file cannot be read.
-    fn part<T: std::any::Any + Send + Sync>(&self, path: &Path, make: impl FnOnce(&str) -> T) -> Option<std::sync::Arc<T>> {
+    pub(crate) fn part<T: std::any::Any + Send + Sync>(&self, path: &Path, make: impl FnOnce(&str) -> T) -> Option<std::sync::Arc<T>> {
         #[cfg(test)]
         if tests::kept_off() {
             return read_task_file(path).map(|text| std::sync::Arc::new(make(&text)));
@@ -10661,8 +10663,9 @@ fn forget_kept_list(root: &Path) {
 /// the request reads the project: the watch takes and clears the change mark first and watches the
 /// new folders, then `read_tasks` runs and the list is kept. When only rule 2 fails and the watch
 /// names each changed path (ticket a-change-of-a-task-file-lists-only-its), that read is a small
-/// read: `read_tasks` gets the kept look, the kept list and the paths, and builds only the tasks of
-/// these paths again. The small read counts as no project read, leaves the time of the last
+/// read: `read_tasks` gets the kept look, the kept list, the paths and the git mark, builds only the
+/// tasks of these paths again, and runs each step for the whole project only after its own change
+/// (ticket the-git-ticket-action-and-save-steps-run). The small read counts as no project read, leaves the time of the last
 /// project read and of the last compare of the chat files, and has the answer word `small`. A full look also finds the project
 /// again and lists its watched folders again. A read that fails keeps nothing. A list with repair
 /// notes is not kept: the window tells the notes of each reply. A project that is not watched reads
@@ -10742,10 +10745,13 @@ fn kept_task_list(cwd: &str, mut project: Project, found_now: bool) -> Result<sh
     let at = std::time::Instant::now();
     // After a signal whose paths say all, the read starts from what the last read kept. The kept
     // list leaves the memory for the time of the read: the read keeps the new one, or forgets it.
-    let small = if why == Why::Signal && !begun.more && !begun.paths.is_empty() && not_watched.is_none() { kept_lists().remove(&root) } else { None };
+    // The git mark alone gives a small read too: it runs the git steps and builds no task (ticket
+    // the-git-ticket-action-and-save-steps-run).
+    let small = if why == Why::Signal && !begun.more && (!begun.paths.is_empty() || begun.git) && not_watched.is_none() { kept_lists().remove(&root) } else { None };
     let chats_at = small.as_ref().map(|kept| kept.chats_at);
-    let small = small.map(|kept| SmallRead { look: kept.look, list: kept.list, chats: kept.chats, paths: begun.paths });
-    let TasksRead { mut list, chats, look, small, .. } = match read_tasks_chats(&project, small) {
+    let status_at = small.as_ref().map(|kept| kept.status_at);
+    let small = small.map(|kept| SmallRead { look: kept.look, list: kept.list, chats: kept.chats, paths: begun.paths, git: begun.git });
+    let TasksRead { mut list, chats, look, small, status, .. } = match read_tasks_chats(&project, small) {
         Ok(read) => read,
         Err(error) => {
             forget_kept_list(&root);
@@ -10765,7 +10771,9 @@ fn kept_task_list(cwd: &str, mut project: Project, found_now: bool) -> Result<sh
     let list = shared::Shared::new(list);
     if keep {
         let now = std::time::Instant::now();
-        kept_lists().insert(root.clone(), KeptList { list: list.clone(), status_at: now, living, chats_at: chats_at.filter(|_| small).unwrap_or(now), chats, look });
+        // The time of the last `git status` is new only when this read asked git: rule 6 asks 60
+        // seconds after the last real answer of git.
+        kept_lists().insert(root.clone(), KeptList { list: list.clone(), status_at: status_at.filter(|_| !status).unwrap_or(now), living, chats_at: chats_at.filter(|_| small).unwrap_or(now), chats, look });
     } else {
         kept_lists().remove(&root);
     }
@@ -11061,6 +11069,29 @@ struct SmallRead {
     list: shared::Shared<TaskList>,
     chats: Vec<ChatInput>,
     paths: Vec<String>,
+    /// The git mark of the watch: the git folder changed (ticket
+    /// the-git-ticket-action-and-save-steps-run).
+    git: bool,
+}
+
+/// What changed for a small read, from its changed paths and the git mark (ticket
+/// the-git-ticket-action-and-save-steps-run): each step of the read for the whole project runs
+/// only after its own change, and takes its result from the kept list else.
+#[derive(Default)]
+struct Changed {
+    /// The keys (`look_key`) of the names of the tasks to build again.
+    build: std::collections::HashSet<String>,
+    /// The tickets changed: the tickets file, its bak file, or the folder `new-tickets` or
+    /// `backlog` or a file of it.
+    tickets: bool,
+    /// The actions changed: `actions.json`, or the folder `actions` or a file of it.
+    actions: bool,
+    /// The git folder changed: the git mark of the watch.
+    git: bool,
+    /// The reports and the logs among the changed paths, for the repair of conflict markers.
+    repair: Vec<PathBuf>,
+    /// The first name of each changed path, one time: the save walks only these folders.
+    names: Vec<String>,
 }
 
 /// What one read of the tasks gave.
@@ -11074,31 +11105,60 @@ struct TasksRead {
     look: TaskLook,
     /// The read was a small read: it built only the tasks of the changed paths again.
     small: bool,
+    /// The read ran `git status` for the lines `dirty` of the list. A small read without the git
+    /// mark took the lines of the kept list.
+    status: bool,
 }
 
-/// The look of a small read, and the keys (`look_key`) of the names of the tasks to build again;
-/// none when only a read of the whole project is right. It lists again the folder of each changed
-/// path, when the look holds that folder, and nothing else: a file of a folder that the look does
-/// not hold (`checks/<t>`) is asked of the disk as before. A path that is a folder of the look is
-/// listed again too, and so is a new folder in `measure`. Only a project read is right for a path
-/// that is no file of a task and no folder of the look (the tickets file, the options, the record
-/// of a work folder), and for a new folder that the look does not hold.
-fn small_look(project: &Project, kept: TaskLook, paths: &[String]) -> Option<(TaskLook, std::collections::HashSet<String>)> {
+/// The look of a small read, and what changed (`Changed`); none when only a read of the whole
+/// project is right. It sorts each changed path (ticket the-git-ticket-action-and-save-steps-run):
+/// a file of a task (`task_of_path`); the tickets (`tickets.jsonl`, `tickets.jsonl.bak`, and the
+/// folders `new-tickets` and `backlog` with their files); the actions (`actions.json`, and the
+/// folder `actions` with its files); a folder of the look. It lists again the folder of each
+/// changed path, when the look holds that folder, and nothing else: a file of a folder that the
+/// look does not hold (`checks/<t>`) is asked of the disk as before. A path that is a folder of the
+/// look is listed again too, and so is a new folder in `measure`. Only a project read is right for
+/// each other path (the options, the check list, the record of a work folder, the merge marker),
+/// and for a new folder that the look does not hold. With `git` (the git mark) and no path, each
+/// task is a copy and only the git steps run.
+fn small_look(project: &Project, kept: TaskLook, paths: &[String], git: bool) -> Option<(TaskLook, Changed)> {
     // A look with no folder is the look of the test switch that turns the kept results off.
-    if kept.folders.is_empty() || paths.is_empty() {
+    if kept.folders.is_empty() || (paths.is_empty() && !git) {
         return None;
     }
     let mut look = kept.again();
     let measure = project.measure_dir();
     let measure_key = look_key(&measure);
     let mut done = std::collections::HashSet::new();
-    let mut build = std::collections::HashSet::new();
+    let mut what = Changed { git, ..Changed::default() };
     for changed in paths {
         let path = project.reports.join(changed);
         let key = look_key(&path);
         let task = task_of_path(changed);
-        if task.is_none() && !look.folders.contains_key(&key) {
+        let parts: Vec<&str> = changed.split(['\\', '/']).collect();
+        let named = |name: &str, known: &[&str]| known.iter().any(|known| name.eq_ignore_ascii_case(known));
+        let tickets = match parts.as_slice() {
+            [name] => named(name, &["tickets.jsonl", "tickets.jsonl.bak", "new-tickets", "backlog"]),
+            [dir, _] => named(dir, &["new-tickets", "backlog"]),
+            _ => false,
+        };
+        let actions = match parts.as_slice() {
+            [name] => named(name, &["actions.json", "actions"]),
+            [dir, _] => named(dir, &["actions"]),
+            _ => false,
+        };
+        if task.is_none() && !tickets && !actions && !look.folders.contains_key(&key) {
             return None;
+        }
+        what.tickets |= tickets;
+        what.actions |= actions;
+        if !what.names.iter().any(|known| known.eq_ignore_ascii_case(parts[0])) {
+            what.names.push(parts[0].to_string());
+        }
+        // A report or a log: `repair_conflicts` looks at these files only.
+        let markdown = |name: &str| Path::new(name).extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md"));
+        if task.is_some() && matches!(parts.as_slice(), [name] | [_, name] if markdown(name) && (parts.len() == 1 || named(parts[0], &["logs"]))) {
+            what.repair.push(path.clone());
         }
         let parent = path.parent()?;
         let parent_key = look_key(parent);
@@ -11113,14 +11173,14 @@ fn small_look(project: &Project, kept: TaskLook, paths: &[String]) -> Option<(Ta
         let folder = look.folders.get(&parent_key).is_some_and(|listed| listed.dirs.contains(&key));
         if look.folders.contains_key(&key) {
             look.list_again(&path, key == measure_key, &mut done);
-        } else if folder {
+        } else if folder && !tickets {
             return None;
         }
         if let Some(task) = task {
-            build.insert(look_key(Path::new(&task)));
+            what.build.insert(look_key(Path::new(&task)));
         }
     }
-    Some((look, build))
+    Some((look, what))
 }
 
 /// One read of the tasks of a project for `task_list`, and whether the branch step changed the
@@ -11128,18 +11188,29 @@ fn small_look(project: &Project, kept: TaskLook, paths: &[String]) -> Option<(Ta
 /// small read when `small_look` gives a look: it builds only the tasks of the changed paths again,
 /// and each other task is the copy of the kept task. The order of the tasks is that of a read of
 /// the whole project: the names of the state files, of the plans and of the reports of the look.
-/// Each step for the whole project runs as in a project read (the tickets, the actions, the save
-/// of the task files, the branch names, `git status`), and sets its fields on each task.
-fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, String> {
+/// In a small read each step for the whole project runs only after its own change (`Changed`,
+/// ticket the-git-ticket-action-and-save-steps-run), and takes its result from the kept list else:
+/// - the restore of the save branch, the branch facts of each task and `git status`: with the git
+///   mark; without it the branch step runs for the tasks to build only;
+/// - the cancel of a left merge: in a project read only;
+/// - the repair of conflict markers: for the changed reports and logs;
+/// - the tickets: when a path of the tickets changed; `follow` also when a task is built;
+/// - the actions: when a path of the actions changed;
+/// - the save of the task files: at each small read, and its walk lists only the folders that a
+///   changed path names.
+/// A project read sets each mark and runs each step.
+fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRead, String> {
     part_mark!("restore");
     // A clone gets the task files of the remote branch `dispatch/tasks` before the files are read
-    // (ticket dispatch-commits-the-task-files-on-its), so this read lists them.
-    if let Err(error) = restore_tasks_branch(project) {
-        eprintln!("task files not restored from the branch {TASKS_BRANCH}: {error}");
+    // (ticket dispatch-commits-the-task-files-on-its), so this read lists them. A small read asks
+    // only after a change of git; files that the restore wrote make it a read of the whole project.
+    if small.as_ref().is_none_or(|small| small.git) {
+        match restore_tasks_branch(project) {
+            Ok(true) => small = None,
+            Ok(false) => {}
+            Err(error) => eprintln!("task files not restored from the branch {TASKS_BRANCH}: {error}"),
+        }
     }
-    // A merge that a killed merge script left open is cancelled first (ticket
-    // title-auto-merge-left-the-main-checkout); it would hold every repair and commit below.
-    let cancelled = cancel_left_merge(project);
     // One look at the task folders for this read (ticket the-task-list-reads-only-the-task-files):
     // each file below is opened only when its time or length changed since the read that kept it.
     // The options and the gate command are read once for the whole read.
@@ -11149,10 +11220,20 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     let mut kept_list: Option<shared::Shared<TaskList>> = None;
     let mut kept_chats: std::collections::HashMap<String, ChatInput> = std::collections::HashMap::new();
     let mut build: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let started = small.and_then(|small| small_look(project, small.look, &small.paths).map(|(look, build)| (look, build, small.list, small.chats)));
+    // What changed in a small read; none in a read of the whole project.
+    let mut changed: Option<Changed> = None;
+    let started = small.and_then(|small| small_look(project, small.look, &small.paths, small.git).map(|(look, what)| (look, what, small.list, small.chats)));
+    part_mark!("restore");
+    // A merge that a killed merge script left open is cancelled first (ticket
+    // title-auto-merge-left-the-main-checkout); it would hold every repair and commit below. Not in
+    // a small read: the marker `merge/open` is no path of a small read, and the rule of a living
+    // process reads the whole project while the marker is there.
+    let cancelled = if started.is_none() { cancel_left_merge(project) } else { None };
+    part_mark!("look");
     let mut look = match started {
-        Some((look, names, list, chats)) => {
-            build = names;
+        Some((look, mut what, list, chats)) => {
+            build = std::mem::take(&mut what.build);
+            changed = Some(what);
             kept_list = Some(list);
             kept_chats = chats.into_iter().map(|chat| (chat.name.clone(), chat)).collect();
             look
@@ -11160,14 +11241,23 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
         None => TaskLook::new(project),
     };
     let small = kept_list.is_some();
+    // The marks of the steps for the whole project: each is set in a project read.
+    let git_changed = changed.as_ref().is_none_or(|changed| changed.git);
+    let tickets_changed = changed.as_ref().is_none_or(|changed| changed.tickets);
+    let actions_changed = changed.as_ref().is_none_or(|changed| changed.actions);
     let kept_tasks: std::collections::HashMap<&str, &TaskInfo> = kept_list.as_ref().map(|list| list.tasks.iter().map(|task| (task.name.as_str(), task)).collect()).unwrap_or_default();
     // The names of the tasks that are copies of the kept tasks: each step for one task leaves them.
     let mut copied: std::collections::HashSet<String> = std::collections::HashSet::new();
     let options = project.options();
     let gate = project.merge_gate();
     part_mark!("repair");
-    // Task files with conflict markers get one side before the read (ticket board-in-progress).
-    let mut repairs = repair_conflicts(project, &mut look);
+    // Task files with conflict markers get one side before the read (ticket board-in-progress). A
+    // small read looks at the reports and the logs among its changed paths, and at no file with none.
+    let mut repairs = match changed.as_ref().map(|changed| changed.repair.as_slice()) {
+        None => repair_conflicts(project, &mut look, None),
+        Some([]) => Vec::new(),
+        Some(paths) => repair_conflicts(project, &mut look, Some(paths)),
+    };
     repairs.splice(0..0, cancelled);
     let mut tasks: Vec<TaskInfo> = Vec::new();
     // The position of the task with a name; a new task when none has it. In a small read the new
@@ -11427,10 +11517,16 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     // The tickets (ticket tickets): the planned messages of the old layout become tickets, each
     // ticket follows its task, and a task with a ticket shows the title of the ticket. A failure is
     // logged; the next task read tries again.
+    // A small read reads the tickets only after a change of their own (ticket
+    // the-git-ticket-action-and-save-steps-run); else it takes the tickets of the kept list, which
+    // are the tickets after `follow`. `follow` runs when the tickets changed or a task is built.
     part_mark!("tickets");
-    let mut tickets = crate::core::tickets::list(&project);
+    let mut tickets = match kept_list.as_ref().filter(|_| !tickets_changed) {
+        Some(kept) => kept.tickets.clone(),
+        None => crate::core::tickets::list(&project),
+    };
     part_mark!("follow");
-    {
+    if tickets_changed || !build.is_empty() {
         let brief = |name: &str| brief_titles.iter().find(|(task, _)| task == name).map_or("", |(_, title)| title.as_str());
         let branches_on = options.task_branches;
         let facts: Vec<crate::core::tickets::TaskFacts> = tasks
@@ -11464,6 +11560,8 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
             .collect();
         if let Err(error) = crate::core::tickets::follow(&project, &mut tickets, &facts) {
             eprintln!("tickets not moved after their tasks: {error}");
+            // The tickets of this list are not those of the file: the next read takes the file again.
+            crate::core::watch::mark_path(&project.tickets_file());
         }
     }
     for task in tasks.iter_mut() {
@@ -11479,8 +11577,13 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     // The actions and their runs (ticket project-actions): a command step whose process ended with
     // Dispatch is marked failed, and a task of a running Claude step with "Approve the plan by
     // itself" gets `auto`.
+    // A small read lists the actions only after a change of their own; else it takes the actions
+    // of the kept list (`mark_orphans` follows a process: `living_fact` reads the whole project).
     part_mark!("actions");
-    let actions = crate::core::actions::list(project);
+    let actions = match kept_list.as_ref().filter(|_| !actions_changed) {
+        Some(kept) => kept.actions.clone(),
+        None => crate::core::actions::list_with(project, Some(&look)),
+    };
     for task in tasks.iter_mut() {
         task.auto = actions.approves(&task.name);
     }
@@ -11489,7 +11592,9 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     // during an unfinished git merge, and none from a plan or a report with conflict markers (ticket
     // board-in-progress).
     part_mark!("log");
-    let unfinished = unfinished_git(project);
+    // A read that builds no task writes no log and no cost file: it does not ask.
+    let built = tasks.iter().any(|task| !copied.contains(&task.name));
+    let unfinished = built && unfinished_git(project);
     for task in tasks.iter_mut().filter(|task| !copied.contains(&task.name)) {
         let path = project.log_file(&task.name);
         let plan = task.plan.as_ref().map(|entry| entry.modified);
@@ -11593,7 +11698,9 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     // wrote files that this read did not list: `moved` makes `task_list` read again.
     let mut moved = false;
     if !work_live {
-        let result = commit_and_join_tasks(project, &options);
+        // A small read gives the first names of its changed paths: the walk of the save lists only
+        // these folders (ticket the-git-ticket-action-and-save-steps-run).
+        let result = commit_and_join_tasks(project, &options, changed.as_ref().map(|changed| changed.names.as_slice()));
         if let Ok((_, joined)) = result {
             moved = joined;
         }
@@ -11610,13 +11717,24 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     // A task that lost its branch file gets it again from its branch (ticket
     // local-only-deletes-task-files, user decision 2); the file then counts below.
     // One list of the task branches for the whole read (ticket one-list-of-the-task-branches-for-each).
-    let names = if project.in_git { task_branch_names(project) } else { None };
-    if project.in_git {
-        restore_branch_files(project, &mut look, names.as_ref(), &tasks);
+    // The branch step of a small read (ticket the-git-ticket-action-and-save-steps-run): with the
+    // git mark it runs for each task, the copies of the kept tasks too, as a branch can change with
+    // no change of a task file. Without it it runs for the tasks to build, and not at all with none.
+    let branch_step = |name: &str| git_changed || !copied.contains(name);
+    let asked: Vec<String> = tasks.iter().filter(|task| branch_step(&task.name)).map(|task| task.name.clone()).collect();
+    if small && git_changed {
+        // A copy has the branch of the read that kept it; this read finds it again or not.
+        for task in tasks.iter_mut().filter(|task| copied.contains(&task.name)) {
+            task.branch = None;
+        }
     }
-    if project.in_git && (options.task_branches || tasks.iter().any(|task| look.is_file(&project.branch_file(&task.name)))) {
+    let names = if project.in_git && !asked.is_empty() { task_branch_names(project) } else { None };
+    if project.in_git && !asked.is_empty() {
+        restore_branch_files(project, &mut look, names.as_ref(), &asked);
+    }
+    if project.in_git && !asked.is_empty() && (options.task_branches || tasks.iter().any(|task| look.is_file(&project.branch_file(&task.name)))) {
         let current = if merging.is_none() { current_branch(&project).unwrap_or_default() } else { String::new() };
-        for task in tasks.iter_mut().filter(|task| !copied.contains(&task.name)) {
+        for task in tasks.iter_mut().filter(|task| asked.contains(&task.name)) {
             part_mark!(if tests::kept_finished(&project.root, &task.name) { "branches finished" } else { "branches" });
             // Only a branch whose card shows Merge is checked for an outside merge (ticket
             // merged-outside): a report that waits for nobody, or a stopped task. A worker that asked
@@ -11640,19 +11758,29 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
     // finished-tasks-leave-the-live-picture-of).
     keep_finished(project, &tasks, &tickets);
     // The changes of the project outside the task files; each task gets those that touch its files.
+    // A small read asks git only with the git mark (ticket the-git-ticket-action-and-save-steps-run,
+    // user decision 1: after a change of a task file the lines can be up to one minute old, and a
+    // commit still shows at once). Else it takes the lines of the kept list; rule 6 of the answer
+    // asks git 60 seconds after the last real answer.
     part_mark!("dirty");
-    let dirty: Vec<String> = if project.in_git {
-        git(&project.root, &["status", "--porcelain", "--", ".", NOT_TASKS]).unwrap_or_default().lines().map(str::to_string).collect()
-    } else {
-        Vec::new()
+    let status = git_changed;
+    let dirty: Vec<String> = match kept_list.as_ref().filter(|_| !status) {
+        Some(kept) => kept.dirty.clone(),
+        None if project.in_git => git(&project.root, &["status", "--porcelain", "--", ".", NOT_TASKS]).unwrap_or_default().lines().map(str::to_string).collect(),
+        None => Vec::new(),
     };
-    if !dirty.is_empty() {
+    // The leftovers of each task when `git status` ran; else only of the tasks to build, from the
+    // kept lines: a copy has the leftovers of these lines already.
+    let leftovers_of = |name: &str| status || !copied.contains(name);
+    if !dirty.is_empty() && !tasks.iter().any(|task| leftovers_of(&task.name)) {
+        // Each task is a copy with the leftovers of the kept lines.
+    } else if !dirty.is_empty() {
         // A script of an older version refuses an approval on any change, until Apply.
         let current = fs::read_to_string(project.script()).is_ok_and(|text| text.replace("\r\n", "\n") == WORKER_SCRIPT);
         // "Work folder" (ticket work-run-in-the-work-folder): the work run uses its own folder, so an
         // uncommitted change of the user in the project folder holds no task.
         let work_folders = project.work_folders_with(&options);
-        for task in tasks.iter_mut() {
+        for task in tasks.iter_mut().filter(|task| leftovers_of(&task.name)) {
             task.leftovers = if work_folders {
                 Vec::new()
             } else if current {
@@ -11707,6 +11835,7 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
         chats,
         look,
         small,
+        status,
     })
 }
 
@@ -11715,8 +11844,8 @@ fn read_tasks(project: &Project, small: Option<SmallRead>) -> Result<TasksRead, 
 /// checkout or a sync could delete the file, and the Merge card needs it. The base is the branch of
 /// the oldest reflog entry `branch: Created from <base>` when that branch exists; else the current
 /// branch when it is no task branch; else no file. No git start while no task lost its file.
-fn restore_branch_files(project: &Project, look: &mut TaskLook, names: Option<&std::collections::HashSet<String>>, tasks: &[TaskInfo]) {
-    let missing: Vec<&str> = tasks.iter().map(|task| task.name.as_str()).filter(|name| !look.is_file(&project.branch_file(name))).collect();
+fn restore_branch_files(project: &Project, look: &mut TaskLook, names: Option<&std::collections::HashSet<String>>, tasks: &[String]) {
+    let missing: Vec<&str> = tasks.iter().map(String::as_str).filter(|name| !look.is_file(&project.branch_file(name))).collect();
     if missing.is_empty() {
         return;
     }
@@ -12627,14 +12756,18 @@ fn keep_second_side(text: &str) -> (String, usize) {
 /// (ticket board-in-progress, user decision 5). Writes each such file once and gives one note per
 /// file. Does nothing during an unfinished git merge: git still needs the markers then.
 /// A file whose stamp has a kept count of 0 blocks is not read again (ticket
-/// the-task-list-reads-only-the-task-files).
-fn repair_conflicts(project: &Project, look: &mut TaskLook) -> Vec<String> {
+/// the-task-list-reads-only-the-task-files). With `only` (a small read, ticket
+/// the-git-ticket-action-and-save-steps-run) it looks at these reports and logs alone.
+fn repair_conflicts(project: &Project, look: &mut TaskLook, only: Option<&[PathBuf]>) -> Vec<String> {
     let mut notes = Vec::new();
     if unfinished_git(project) {
         return notes;
     }
     let logs = project.reports.join("logs");
-    let files: Vec<PathBuf> = look.files_with(&project.reports, "md").into_iter().chain(look.files_with(&logs, "md")).map(|(_, path, _)| path).collect();
+    let files: Vec<PathBuf> = match only {
+        Some(paths) => paths.iter().filter(|path| look.is_file(path)).cloned().collect(),
+        None => look.files_with(&project.reports, "md").into_iter().chain(look.files_with(&logs, "md")).map(|(_, path, _)| path).collect(),
+    };
     for path in files {
         if look.part(&path, |text| ConflictBlocks(keep_second_side(text).1)).is_none_or(|blocks| blocks.0 == 0) {
             continue;
@@ -12758,7 +12891,7 @@ fn tasks_message(paths: &[&str], notes: usize) -> String {
 /// When the commit or the join moved the branch, it goes to the remote with a copy of it, in the
 /// background and never with force (`start_tasks_push`, ticket dispatch-pushes-the-task-branch).
 fn keep_tasks_committed(project: &Project) -> Result<usize, String> {
-    commit_and_join_tasks(project, &project.options()).map(|(count, _)| count)
+    commit_and_join_tasks(project, &project.options(), None).map(|(count, _)| count)
 }
 
 /// The last logged error of the commit of the task files, per project root.
@@ -12787,7 +12920,9 @@ fn task_commit_failure_line(root: &Path, result: Result<(), &str>) -> Option<Str
 /// The disk commit comes first, so a file that the join writes never covers an uncommitted local
 /// change. A failure of the join is logged here and does not hold the notes commit.
 /// `options`: the settings that the caller read (ticket the-task-list-reads-only-the-task-files).
-fn commit_and_join_tasks(project: &Project, options: &Options) -> Result<(usize, bool), String> {
+/// `changed`: the first names of the changed paths of a small read, for the walk of
+/// `commit_tasks_branch`; none for a read of the whole project.
+fn commit_and_join_tasks(project: &Project, options: &Options, changed: Option<&[String]>) -> Result<(usize, bool), String> {
     if !project.in_git || options.ignore_tasks {
         return Ok((0, false));
     }
@@ -12809,7 +12944,7 @@ fn commit_and_join_tasks(project: &Project, options: &Options) -> Result<(usize,
         return Ok((commit_in_checkout(project, true)?, false));
     }
     let before = branch_hash(project, TASKS_BRANCH);
-    let tasks = commit_tasks_branch(project)?;
+    let tasks = commit_tasks_branch(project, changed)?;
     // A settle of the archive that failed at an earlier join runs again (ticket
     // two-computers-the-archive-joins-like-the).
     let settled = settle_again(project);
@@ -12842,7 +12977,11 @@ fn commit_and_join_tasks(project: &Project, options: &Options) -> Result<(usize,
 fn commit_in_checkout(project: &Project, with_tasks: bool) -> Result<usize, String> {
     // "Project notes in git" (ticket project-notes-in-git): the status also names the notes that
     // Dispatch commits with the task files.
-    let mut status_args = vec!["status", "--porcelain", "--untracked-files=all", "--"];
+    // `--no-optional-locks` (ticket the-git-ticket-action-and-save-steps-run): without it the status
+    // writes `.git/index` again while a tracked file is as new as the index, by the second. Each
+    // such write is a signal of git, so each read after a commit of the save caused the next one
+    // (4 reads in a row, measured 2026-12-14). The add and the commit below still take the lock.
+    let mut status_args = vec!["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--"];
     if with_tasks {
         status_args.push(TASKS_DIR);
     }
@@ -12853,7 +12992,7 @@ fn commit_in_checkout(project: &Project, with_tasks: bool) -> Result<usize, Stri
         return Ok(0);
     }
     // `--untracked-files=all`: a new folder shows its files, not only the folder.
-    let status = run_git(&project.root, &status_args)?;
+    let status = run_git(&project.root, &status_args).map_err(|error| error.replacen("git --no-optional-locks failed", "git status failed", 1))?;
     let paths: Vec<&str> = status.lines().filter_map(|line| line.get(3..)).map(|path| path.trim().trim_matches('"')).filter(|path| !path.is_empty()).collect();
     // `git add` of an ignored untracked path fails, so only the notes that the status listed go in.
     let notes: Vec<&str> = NOTES_WITH_TASKS.iter().copied().filter(|note| paths.contains(note)).collect();
@@ -13112,7 +13251,12 @@ static TASKS_JOINS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashM
 /// the tip as parent. The message names the changed paths as `tasks_message` does. `update-ref`
 /// takes the old tip, so a branch that moved meanwhile is not overwritten; the first commit has no
 /// parent. Gives the number of changed paths, 0 when the tree equals the tip.
-fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
+/// `changed` (ticket the-git-ticket-action-and-save-steps-run): the first names of the changed paths
+/// of a small read. The walk of the other half then lists only the folders that such a name names,
+/// and takes the kept files of each other folder at any age; the moment of the kept other half
+/// stays, so the minute rule of a read of the whole project still holds. With no kept other half,
+/// and with none (a read of the whole project), the walk lists each folder.
+fn commit_tasks_branch(project: &Project, changed: Option<&[String]>) -> Result<usize, String> {
     let Some(repo) = project.repo() else { return Ok(0) };
     let root = &project.root;
     let tip = branch_hash(project, TASKS_BRANCH);
@@ -13140,9 +13284,31 @@ fn commit_tasks_branch(project: &Project) -> Result<usize, String> {
         part_mark!("commit git");
         return Ok(0);
     }
-    let other_half = tasks_other_files(project, &excludes, &other_dirs);
+    let kept_half = changed.and_then(|names| halves.lock().ok().and_then(|map| map.get(root).cloned()).map(|kept| (names, kept)));
+    let (walked, other_half) = match kept_half {
+        Some((names, (at, kept_files))) => {
+            // The path of each folder of the other half from the top folder, with `/` at its end,
+            // and whether a changed path names the folder.
+            let folders: Vec<(String, bool, &PathBuf)> = other_dirs
+                .iter()
+                .map(|dir| {
+                    let name = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    let named = names.iter().any(|changed| look_key(Path::new(changed)) == look_key(Path::new(&name)));
+                    (format!("{}/", dir.strip_prefix(root).map(|rel| rel.to_string_lossy().replace('\\', "/")).unwrap_or_default()), named, dir)
+                })
+                .collect();
+            // The kept files of the folders that no path names; a folder that left loses its files.
+            let mut files: Vec<DiskFile> = kept_files.into_iter().filter(|file| folders.iter().any(|(prefix, named, _)| !named && file.0.starts_with(prefix.as_str()))).collect();
+            for (_, _, dir) in folders.iter().filter(|(_, named, _)| *named) {
+                walk_tasks_dir(root, dir, &excludes, &mut files);
+            }
+            files.sort_by(|one, two| one.0.cmp(&two.0));
+            (at, files)
+        }
+        None => (std::time::Instant::now(), tasks_other_files(project, &excludes, &other_dirs)),
+    };
     if let Ok(mut map) = halves.lock() {
-        map.insert(root.clone(), (std::time::Instant::now(), other_half.clone()));
+        map.insert(root.clone(), (walked, other_half.clone()));
     }
     part_mark!("commit git");
     if same(&tip, &other_half) {
@@ -20665,12 +20831,12 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let (project, bare) = tasks_branch_push_project("tasks-push-thread", true);
         let running = || TASKS_PUSHES.get().and_then(|map| map.lock().ok().map(|map| map.contains_key(&project.root))).unwrap_or(false);
         write_report(&project, "t-1");
-        assert!(commit_tasks_branch(&project).unwrap() > 0);
+        assert!(commit_tasks_branch(&project, None).unwrap() > 0);
         start_tasks_push(&project);
         // A second commit while the first push may still run: its request sets "again", or starts a
         // new push when the first one ended.
         write_report(&project, "t-2");
-        assert!(commit_tasks_branch(&project).unwrap() > 0);
+        assert!(commit_tasks_branch(&project, None).unwrap() > 0);
         start_tasks_push(&project);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(TASKS_PUSH_LIMIT * 2 + 10);
         while running() && std::time::Instant::now() < deadline {
@@ -28568,6 +28734,340 @@ The second words.
         }
     }
 
+    /// The text of a run file of the action `a-1` of `own_change_project`: one Claude step for the
+    /// task `t-1` with "Approve the plan by itself", in the state `state` (`done` or `running`).
+    fn own_change_run(number: u64, state: &str) -> String {
+        let ended = if state == "done" { format!("{}", number * 1_000 + 500) } else { "null".to_string() };
+        format!(
+            "{{\n  \"id\": \"a-1-2026010{number}-000000\",\n  \"action\": \"a-1\",\n  \"name\": \"One\",\n  \"started\": {},\n  \"ended\": {ended},\n  \"state\": \"{state}\",\n  \"step\": 0,\n  \"values\": {{}},\n  \"steps\": [{{ \"kind\": \"claude\", \"text\": \"The brief.\", \"ticket\": \"t-1\", \"auto\": true, \"state\": \"{state}\", \"started\": {} }}],\n  \"note\": \"\"\n}}\n",
+            number * 1_000,
+            number * 1_000
+        )
+    }
+
+    /// The run file `number` (1 to 3) of the action of `own_change_project`.
+    fn own_change_run_file(project: &Project, number: u64) -> PathBuf {
+        project.actions_dir().join(format!("a-1-2026010{number}-000000.json"))
+    }
+
+    /// A watched scratch project with git for the tests of ticket
+    /// the-git-ticket-action-and-save-steps-run: the tasks `t-1` and `t-2` (a state file, a plan, a
+    /// report and a brief each, two hours old), a tickets file with one ticket that has no task,
+    /// one action with three run files, and the committed file `README.md` of the user. The task
+    /// files go onto the branch `dispatch/tasks`; with `in_checkout` the checkout tracks them, as
+    /// in a project of the version before that branch. The project is quiet. Gives the project,
+    /// its folder text and the time of the files.
+    fn own_change_project(name: &str, in_checkout: bool) -> (Project, String, u64) {
+        let mut project = scratch(name);
+        copy_tree(&ready_project("applied"), &project.root);
+        project.set_repo();
+        // No chat file of the user is read: the chat folder is an empty folder of the test.
+        set_chat_folder(Some(project.root.parent().unwrap().join("claude-projects")));
+        let cwd = project.root.to_string_lossy().into_owned();
+        let hours_ago = now_millis() - 2 * 3600 * 1000;
+        for (from, to) in old_task_files(&project, hours_ago).iter().zip(small_read_files(&project, "t-2")) {
+            write_file(&to, &read(from).replace("t-1", "t-2")).unwrap();
+            set_file_millis(&to, hours_ago);
+        }
+        crate::core::tickets::ticket_add(cwd.clone(), "A ticket with no task".to_string(), None, None, None).unwrap();
+        let definitions = project.actions_file();
+        write_file(&definitions, "{\n  \"actions\": [{ \"id\": \"a-1\", \"name\": \"One\", \"steps\": [{ \"kind\": \"claude\", \"brief\": \"The brief.\", \"ticket\": \"t-1\", \"auto\": true }] }]\n}\n").unwrap();
+        set_file_millis(&definitions, hours_ago);
+        for number in 1..=3 {
+            let run = own_change_run_file(&project, number);
+            write_file(&run, &own_change_run(number, "done")).unwrap();
+            set_file_millis(&run, hours_ago);
+        }
+        write_file(&project.root.join("README.md"), "the project\n").unwrap();
+        run_git(&project.root, &["add", "README.md"]).unwrap();
+        run_git(&project.root, &["commit", "-q", "-m", "the project"]).unwrap();
+        if in_checkout {
+            old_path(&project);
+            git_out(&project, &["commit", "-q", "-m", "the task files"]);
+        }
+        assert_eq!(project.git_sets().tasks_tracked(), in_checkout);
+        small_read_rest(&project, &cwd);
+        (project, cwd, hours_ago)
+    }
+
+    /// Waits for the start of a second of the clock. Git compares the time of a file with the time
+    /// of its index by the second: a file that is written and committed in one second is as new as
+    /// the index for the rest of that second.
+    fn own_change_second_start() {
+        while now_millis() % 1000 > 100 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The text of a done report of a task of `own_change_project`.
+    const OWN_CHANGE_REPORT: &str = "state: done\nneeds: nothing\nfiles: none\nplan: p\n\n## What changed\n- The work.\n";
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: after one changed report, with no wait
+    /// before the next request, the project is quiet after 4 small reads at most and no read of the
+    /// whole project. This holds in a project that saves the task files on the branch
+    /// `dispatch/tasks` and in a project with the task files in the checkout. The last reply is
+    /// the reply of a read of the whole project.
+    #[test]
+    fn own_change_of_one_report_is_quiet_after_small_reads() {
+        for in_checkout in [false, true] {
+            let place = if in_checkout { "in the checkout" } else { "on the branch" };
+            let (project, cwd, _) = own_change_project(if in_checkout { "own-quiet-checkout" } else { "own-quiet-branch" }, in_checkout);
+            let before = small_read_counts(&project);
+            own_change_second_start();
+            fs::write(project.reports.join("t-1.md"), OWN_CHANGE_REPORT).unwrap();
+            small_read_signal(&project);
+            let quiet = settled_list(&project, &cwd);
+            let after = small_read_counts(&project);
+            assert_eq!(after.0 - before.0, 0, "the task files {place}: reads of the whole project after one changed report ({} small reads)", after.1 - before.1);
+            assert!((1..=4).contains(&(after.1 - before.1)), "the task files {place}: {} small reads after one changed report", after.1 - before.1);
+            let task = quiet.tasks.iter().find(|task| task.name == "t-1").unwrap();
+            assert_eq!(task.header.as_ref().map(|header| header.state.as_str()), Some("done"));
+            assert_eq!(small_read_text(&quiet), list_text(&project), "the task files {place}: the reply differs from a read of the whole project");
+            clean_watched(&project);
+        }
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: the save of a project with the task files
+    /// in the checkout asks `git status` at each read. With nothing to commit, that start writes
+    /// no file of the git folder, also while a task file is as new as the index: a `status` that
+    /// may take the lock of the index writes the index again then, and each such write is a signal
+    /// of the git folder that starts the next read.
+    #[test]
+    fn own_change_save_in_the_checkout_writes_no_index_with_nothing_to_commit() {
+        let (project, _, _) = own_change_project("own-index", true);
+        let index = project.root.join(".git").join("index");
+        let stamp = || fs::metadata(&index).map(|meta| (meta.modified().ok(), meta.len())).unwrap();
+        own_change_second_start();
+        fs::write(project.reports.join("t-1.md"), OWN_CHANGE_REPORT).unwrap();
+        assert_eq!(commit_in_checkout(&project, true), Ok(1), "the save commits the changed report");
+        let committed = stamp();
+        let (count, all, _) = git_starts(|| commit_in_checkout(&project, true));
+        assert_eq!((count, all), (Ok(0), 1), "nothing to commit: one git start, the status");
+        eprintln!("own_change: the index after the commit {committed:?}, after the status of the save {:?}", stamp());
+        assert_eq!(stamp(), committed, "the status of the save wrote the index again");
+        clean_watched(&project);
+    }
+
+    /// The request after a change of `own_change_project` (ticket
+    /// the-git-ticket-action-and-save-steps-run): waits for the signal, asks for the task list and
+    /// checks that the request was one small read and no read of the whole project. Gives the
+    /// reply, the files that the read opened, the reads of the tickets file, and the git starts of
+    /// the request: all of them, and those with `--no-optional-locks`.
+    fn own_change_request(project: &Project, cwd: &str, before: (u64, u64), what: &str) -> (shared::Shared<TaskList>, Vec<PathBuf>, usize, (usize, usize)) {
+        small_read_signal(project);
+        let _ = (take_task_reads(), crate::core::tickets::take_text_reads());
+        let (reply, all, asks) = git_starts(|| task_list_shared(cwd.to_string()).unwrap());
+        let (opened, tickets) = (take_task_reads(), crate::core::tickets::take_text_reads());
+        assert_eq!(small_read_counts(project), (before.0, before.1 + 1), "the request after {what} is one small read and no read of the whole project");
+        (reply, opened, tickets, (all, asks))
+    }
+
+    /// The end of a test of one change: the reply of the small read is, as JSON text, the reply of
+    /// a read of the whole project, and the project had no read of the whole project.
+    fn own_change_same(project: &Project, reply: &TaskList, before: (u64, u64), what: &str) {
+        assert_eq!(small_read_text(reply), list_text(project), "the small read after {what} differs from a read of the whole project");
+        assert_eq!(small_read_counts(project).0, before.0, "{what} gives no read of the whole project");
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: after a changed report of one task the next
+    /// request is a small read. It opens only files of that task: no run file of the action and no
+    /// file of the other task. It does not read the tickets file. Each git start belongs to the
+    /// save of the task files: no start asks git with `--no-optional-locks`. A second request with
+    /// no change starts no git. The log and the cost file of the other task keep their times.
+    #[test]
+    fn own_change_of_a_report_runs_the_task_and_the_save_only() {
+        let (project, cwd, hours_ago) = own_change_project("own-report", false);
+        let report = project.reports.join("t-1.md");
+        let of_task_1 = |path: &PathBuf| path.file_stem().is_some_and(|stem| stem == "t-1");
+        let times = || [project.log_file("t-2"), project.cost_file("t-2")].map(|file| fs::metadata(&file).and_then(|facts| facts.modified()).ok());
+        let other = times();
+        assert!(other[0].is_some(), "the task t-2 has a log");
+        let before = small_read_counts(&project);
+        // The new time stays older than the log of the task, so the log is not written again.
+        fs::write(&report, OWN_CHANGE_REPORT).unwrap();
+        set_file_millis(&report, hours_ago + 1_000);
+        let (reply, opened, tickets, (all, asks)) = own_change_request(&project, &cwd, before, "a changed report");
+        let task = reply.tasks.iter().find(|task| task.name == "t-1").unwrap();
+        assert_eq!(task.header.as_ref().map(|header| header.state.as_str()), Some("done"));
+        assert!(opened.contains(&report) && opened.iter().all(of_task_1), "the read after a changed report opened {opened:?}");
+        assert_eq!(tickets, 0, "the read after a changed report read the tickets file");
+        assert!(all >= 1, "the save of the changed report started no git");
+        assert_eq!(asks, 0, "a git start of the read after a changed report is not of the save");
+        let (_, all, _) = git_starts(|| task_list_shared(cwd.clone()).unwrap());
+        assert_eq!(all, 0, "a second request with no change started git");
+        assert_eq!(times(), other, "the log or the cost file of the other task changed");
+        own_change_same(&project, &reply, before, "a changed report");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: after a changed run file of an action the
+    /// next request is a small read. The mark "Approve the plan by itself" of the task changes, and
+    /// the actions of the reply hold the new run. The read opens no file of a task and does not
+    /// read the tickets file.
+    #[test]
+    fn own_change_of_a_run_file_runs_the_action_step_only() {
+        let (project, cwd, _) = own_change_project("own-run", false);
+        let auto = |list: &TaskList, name: &str| list.tasks.iter().find(|task| task.name == name).unwrap().auto;
+        let quiet = small_read_rest(&project, &cwd);
+        assert!(!auto(&quiet, "t-1") && !auto(&quiet, "t-2"));
+        let before = small_read_counts(&project);
+        fs::write(own_change_run_file(&project, 3), own_change_run(3, "running")).unwrap();
+        let (reply, opened, tickets, _) = own_change_request(&project, &cwd, before, "a changed run file");
+        assert!(auto(&reply, "t-1") && !auto(&reply, "t-2"), "the running step approves the plan of the task t-1");
+        let actions = serde_json::to_value(&reply.actions).unwrap();
+        let run = actions["runs"].as_array().unwrap().iter().find(|run| run["id"] == "a-1-20260103-000000").expect("the reply holds the run");
+        assert_eq!(run["state"], "running");
+        let runs = project.actions_dir();
+        assert!(!opened.is_empty() && opened.iter().all(|path| path.starts_with(&runs)), "the read after a changed run file opened {opened:?}");
+        assert_eq!(tickets, 0, "the read after a changed run file read the tickets file");
+        own_change_same(&project, &reply, before, "a changed run file");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: after a new line in the tickets file,
+    /// written by another program, the next request is a small read. The reply holds the ticket.
+    /// The read opens no file of a task and no run file.
+    #[test]
+    fn own_change_of_the_tickets_file_runs_the_ticket_step_only() {
+        let (project, cwd, _) = own_change_project("own-ticket", false);
+        let file = project.tickets_file();
+        let first = read(&file).lines().next().unwrap().to_string();
+        let id = serde_json::from_str::<serde_json::Value>(&first).unwrap()["id"].as_str().unwrap().to_string();
+        let before = small_read_counts(&project);
+        append_line(&file, &first.replace(&id, "by-hand"));
+        let (reply, opened, tickets, _) = own_change_request(&project, &cwd, before, "a new line in the tickets file");
+        let listed = serde_json::to_value(&reply.tickets).unwrap();
+        assert!(listed.as_array().unwrap().iter().any(|ticket| ticket["id"] == "by-hand"), "{listed}");
+        assert!(tickets >= 1, "the read after a new ticket line did not read the tickets file");
+        assert_eq!(opened, Vec::<PathBuf>::new(), "the read after a new ticket line opened a task file or a run file");
+        own_change_same(&project, &reply, before, "a new line in the tickets file");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: after a commit by hand of a changed file of
+    /// the project the next request is a small read. It asks git, and the line of the file leaves
+    /// the changed files of the reply. The read opens no file of a task and no run file, and does
+    /// not read the tickets file.
+    #[test]
+    fn own_change_of_git_runs_the_git_steps_only() {
+        let (project, cwd, _) = own_change_project("own-commit", false);
+        fs::write(project.root.join("README.md"), "the project, changed\n").unwrap();
+        // No watched folder holds the file: the mark of the whole project gives the read that asks git.
+        crate::core::watch::mark(&project.root);
+        let old = small_read_rest(&project, &cwd);
+        assert!(old.dirty.iter().any(|line| line.contains("README.md")), "{:?}", old.dirty);
+        let before = small_read_counts(&project);
+        git_out(&project, &["commit", "-q", "-m", "by hand", "--", "README.md"]);
+        let (reply, opened, tickets, (_, asks)) = own_change_request(&project, &cwd, before, "a commit by hand");
+        assert!(!reply.dirty.iter().any(|line| line.contains("README.md")), "the committed file stayed in {:?}", reply.dirty);
+        assert!(asks >= 1, "the read after a commit by hand did not ask git");
+        assert_eq!(opened, Vec::<PathBuf>::new(), "the read after a commit by hand opened a task file or a run file");
+        assert_eq!(tickets, 0, "the read after a commit by hand read the tickets file");
+        own_change_same(&project, &reply, before, "a commit by hand");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: the options are no file of a task, of the
+    /// tickets or of the actions. A changed `options.json` gives one read of the whole project.
+    #[test]
+    fn own_change_of_the_options_reads_the_whole_project() {
+        let (project, cwd, _) = own_change_project("own-options", false);
+        let file = project.options_file();
+        let text = fs::read_to_string(&file).unwrap_or_else(|_| "{}\n".to_string());
+        let before = small_read_counts(&project);
+        fs::write(&file, text).unwrap();
+        small_read_signal(&project);
+        task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(small_read_counts(&project), (before.0 + 1, before.1), "a changed options.json gives one read of the whole project");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: after a changed report the walk of the save
+    /// lists no folder below `proof`; the save keeps the files below `proof` and takes the new
+    /// report. A new file below `proof` gives no signal: it is in the save after the next full
+    /// look, when the other half is one minute old.
+    #[test]
+    fn own_change_of_a_report_walks_no_folder_below_proof() {
+        let (project, cwd, hours_ago) = own_change_project("own-walk", false);
+        set_other_half_every(OTHER_HALF_EVERY);
+        let proof = project.reports.join("proof").join("t-1");
+        let saved = || git_out(&project, &["ls-tree", "-r", "--name-only", TASKS_BRANCH]);
+        fs::create_dir_all(&proof).unwrap();
+        fs::write(proof.join("a.txt"), "a proof\n").unwrap();
+        age_other_half(&project.root);
+        crate::core::watch::mark(&project.root);
+        small_read_rest(&project, &cwd);
+        assert!(saved().contains("proof/t-1/a.txt"), "{}", saved());
+        assert!(take_walk_dirs().iter().any(|dir| dir.contains("proof")), "the read of the whole project walked no folder below proof");
+        // A changed report: the small read saves it, and walks only the task half.
+        let before = small_read_counts(&project);
+        let report = project.reports.join("t-1.md");
+        fs::write(&report, OWN_CHANGE_REPORT).unwrap();
+        set_file_millis(&report, hours_ago + 1_000);
+        let (reply, ..) = own_change_request(&project, &cwd, before, "a changed report");
+        let walked = take_walk_dirs();
+        assert!(!walked.is_empty() && !walked.iter().any(|dir| dir.contains("proof")), "the walk of the save after a changed report listed {walked:?}");
+        let on_branch = saved();
+        assert!(on_branch.contains("proof/t-1/a.txt"), "the save lost the file below proof: {on_branch}");
+        let name = on_branch.lines().find(|line| line.ends_with("/t-1.md") && !line.contains("/plans/") && !line.contains("/briefs/") && !line.contains("/logs/")).expect("the report is on the branch").to_string();
+        assert_eq!(git_out(&project, &["show", &format!("{TASKS_BRANCH}:{name}")]), OWN_CHANGE_REPORT.trim(), "the save has the old report");
+        own_change_same(&project, &reply, before, "a changed report");
+        // A new file below proof: no folder there is watched, so the list answers from memory.
+        settled_list(&project, &cwd);
+        let before = small_read_counts(&project);
+        fs::write(proof.join("b.txt"), "a second proof\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(small_read_counts(&project), before, "a new file below proof gave a read; the trail of the project: {:#?}", crate::core::watch::test_trail(&project.root));
+        assert!(!saved().contains("proof/t-1/b.txt"));
+        // The next full look, one minute after the last walk of the other half.
+        age_other_half(&project.root);
+        crate::core::watch::test_full_look_due(&project.root);
+        task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(small_read_counts(&project), (before.0 + 1, before.1), "the request is a full look");
+        assert!(saved().contains("proof/t-1/b.txt"), "the full look did not save the new file below proof: {}", saved());
+        set_other_half_every(std::time::Duration::ZERO);
+        clean_watched(&project);
+    }
+
+    /// Ticket the-git-ticket-action-and-save-steps-run: a full look of a quiet project opens no run
+    /// file of an action. With the signals of the project dropped, a changed run file does not
+    /// show before the full look; the full look opens that run file alone and shows the change.
+    #[test]
+    fn own_change_full_look_opens_only_a_changed_run_file() {
+        let (project, cwd, _) = own_change_project("own-full", false);
+        let runs = project.actions_dir();
+        let auto = |list: &TaskList| list.tasks.iter().find(|task| task.name == "t-1").unwrap().auto;
+        let counts = || crate::core::watch::counts(&project.root).map(|counts| (counts.reads, counts.small_reads, counts.full_looks)).unwrap();
+        let before = counts();
+        crate::core::watch::test_full_look_due(&project.root);
+        let _ = take_task_reads();
+        let quiet = task_list_shared(cwd.clone()).unwrap();
+        let opened = take_task_reads();
+        assert_eq!(counts(), (before.0 + 1, before.1, before.2 + 1), "the request is a full look");
+        assert!(!opened.iter().any(|path| path.starts_with(&runs)), "the full look of a quiet project opened {opened:?}");
+        assert!(!auto(&quiet));
+        // The signals of the project are lost from now on.
+        settled_list(&project, &cwd);
+        crate::core::watch::test_drop_signals_of(&project.root, true);
+        let changed = own_change_run_file(&project, 3);
+        fs::write(&changed, own_change_run(3, "running")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let before = counts();
+        let old = task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(counts(), before, "a change with no signal gave a read before the full look");
+        assert!(!auto(&old), "the list stays old while the full look is not due");
+        crate::core::watch::test_full_look_due(&project.root);
+        let _ = take_task_reads();
+        let new = task_list_shared(cwd.clone()).unwrap();
+        let opened = take_task_reads();
+        crate::core::watch::test_drop_signals_of(&project.root, false);
+        assert_eq!(counts(), (before.0 + 1, before.1, before.2 + 1), "the request is a full look");
+        assert!(auto(&new), "the full look shows the changed run file");
+        assert_eq!(opened.iter().filter(|path| path.starts_with(&runs)).collect::<Vec<_>>(), [&changed], "the full look opened {opened:?}");
+        clean_watched(&project);
+    }
+
     /// Ticket the-task-list-reads-only-the-task-files: two writes of a state file in one clock tick
     /// give the same time and the same length (`planning` and `approved`); the read after the second
     /// write shows its text, as the first read kept a file younger than 5 seconds.
@@ -29141,6 +29641,23 @@ The second words.
         named(path.file_stem()) || named(path.parent().and_then(Path::file_name))
     }
 
+    /// Ends the record of the part marks of this thread: the operations of each part, in the order
+    /// of the first mark of each (ticket the-git-ticket-action-and-save-steps-run).
+    #[cfg(windows)]
+    fn change_parts() -> Vec<(&'static str, u64)> {
+        part_mark("end");
+        let marks = PART_MARKS.with(|marks| marks.borrow_mut().take()).unwrap_or_default();
+        let mut parts: Vec<(&'static str, u64)> = Vec::new();
+        for pair in marks.windows(2) {
+            let ops = pair[1].1 - pair[0].1;
+            match parts.iter_mut().find(|(name, _)| *name == pair[0].0) {
+                Some(part) => part.1 += ops,
+                None => parts.push((pair[0].0, ops)),
+            }
+        }
+        parts
+    }
+
     /// Ticket a-change-of-a-task-file-lists-only-its: the load of one change of a task file on the
     /// copies that `measure-change.ps1` made, named in `DISPATCH_LOAD_PROJECTS` (separated by `;`).
     /// For each copy it asks for the task list as a window does (`task_list_shared`) until the
@@ -29152,6 +29669,14 @@ The second words.
     /// the last reply with a read of the whole project (`task_list`). No full look falls into the
     /// measure: the time between two full looks is one hour here. It fails for a folder without
     /// the marker file of the script.
+    ///
+    /// Ticket the-git-ticket-action-and-save-steps-run: before the change of the brief it measures
+    /// one full look of the quiet copy (`full_look_*`): its operations, its milliseconds, its git
+    /// starts, the files that it opened and the operations of each part of the read (`part_mark!`).
+    /// One full look runs before it with no measure, and the other half of the save is older than
+    /// its minute, as in the app 2 minutes after the last look. The first answer after the change
+    /// of the brief also prints its git starts, those with `--no-optional-locks`
+    /// (`first_answer_git_asks`) and the operations of each part.
     #[cfg(windows)]
     #[test]
     #[ignore]
@@ -29186,6 +29711,38 @@ The second words.
                 continue;
             };
             println!("brief: {name}");
+            // A kept result holds from the second look at a file that is 5 seconds old: the first
+            // full look has no measure.
+            for measured in [false, true] {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+                age_other_half(&root);
+                crate::core::watch::test_full_look(Some(std::time::Duration::from_millis(1)));
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let before = counts();
+                let _ = take_task_reads();
+                gitfiles::STARTS.with(|starts| starts.set((0, 0)));
+                PART_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
+                let (at, first) = (std::time::Instant::now(), io_operations());
+                part_mark("before the read");
+                task_list_shared(folder.clone()).unwrap();
+                let (ms, end) = (at.elapsed().as_millis(), io_operations());
+                let parts = change_parts();
+                crate::core::watch::test_full_look(Some(std::time::Duration::from_secs(3600)));
+                let (git_starts, _) = gitfiles::STARTS.with(|starts| starts.get());
+                let opened = take_task_reads();
+                let after = counts();
+                if measured {
+                    println!("full_looks: {}", after.full_looks - before.full_looks);
+                    println!("full_look_ops: {}", end.0 - first.0);
+                    println!("full_look_ms: {ms}");
+                    println!("full_look_git_starts: {git_starts}");
+                    println!("full_look_opened_files: {}", opened.len());
+                    for (part, ops) in &parts {
+                        println!("full_look_part: {part}: {ops}");
+                    }
+                }
+                change_settle(&root, folder);
+            }
             std::thread::sleep(std::time::Duration::from_secs(6));
             append_line(&project.briefs().join(format!("{name}.md")), "");
             let waited = std::time::Instant::now();
@@ -29197,9 +29754,14 @@ The second words.
             // The next request.
             let before = counts();
             let _ = (take_task_reads(), take_folder_lists());
+            gitfiles::STARTS.with(|starts| starts.set((0, 0)));
+            PART_MARKS.with(|marks| *marks.borrow_mut() = Some(Vec::new()));
             let (at, first) = (std::time::Instant::now(), io_operations());
+            part_mark("before the read");
             task_list_shared(folder.clone()).unwrap();
             let (ms, end) = (at.elapsed().as_millis(), io_operations());
+            let parts = change_parts();
+            let (git_starts, git_asks) = gitfiles::STARTS.with(|starts| starts.get());
             let (opened, listed) = (take_task_reads(), take_folder_lists());
             let after = counts();
             let answer = if after.reads > before.reads {
@@ -29221,6 +29783,11 @@ The second words.
                 println!("opened_of_another_task: {}", path.strip_prefix(&root).unwrap_or(path).display());
             }
             println!("folders_listed: {}", listed.len());
+            println!("first_answer_git_starts: {git_starts}");
+            println!("first_answer_git_asks: {git_asks}");
+            for (part, ops) in &parts {
+                println!("first_answer_part: {part}: {ops}");
+            }
             // The requests after it, until the project is quiet again.
             let (before, first) = (counts(), io_operations());
             let reply = change_settle(&root, folder);

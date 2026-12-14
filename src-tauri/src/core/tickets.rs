@@ -585,8 +585,10 @@ fn append(project: &Project, events: &[Value]) -> Result<(), String> {
     }
     locked.file.write_all(text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     // Dispatch itself changed the file: the next task list of the project must not wait for the
-    // signal of the system (ticket the-host-learns-of-a-change-from-the).
-    crate::core::watch::mark(&project.root);
+    // signal of the system (ticket the-host-learns-of-a-change-from-the). The mark names the file:
+    // a ticket line is a change of the tickets, not of each task (ticket
+    // the-git-ticket-action-and-save-steps-run).
+    crate::core::watch::mark_path(&path);
     Ok(())
 }
 
@@ -628,10 +630,24 @@ fn bak_file(project: &Project) -> std::path::PathBuf {
     project.tickets_file().with_file_name("tickets.jsonl.bak")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The reads of the tickets file on this thread, for the tests of the task read.
+    static TEXT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Takes the count of the reads of the tickets file on this thread.
+#[cfg(test)]
+pub(crate) fn take_text_reads() -> usize {
+    TEXT_READS.with(|reads| reads.replace(0))
+}
+
 /// The text of the tickets file, read under the shared lock: on Windows the lock of a write
 /// refuses the reads of each other handle. A leftover bak file is put back first: it means a stop
 /// in the middle of a rewrite. No file: an empty text.
 fn locked_text(project: &Project) -> String {
+    #[cfg(test)]
+    TEXT_READS.with(|reads| reads.set(reads.get() + 1));
     let path = project.tickets_file();
     for _ in 0..2 {
         if let Ok(file) = fs::File::open(&path) {

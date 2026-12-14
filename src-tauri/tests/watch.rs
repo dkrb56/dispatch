@@ -3,7 +3,8 @@
 //! changed, a file signal of the system starts one read of that project, and the full look finds
 //! a change whose signal was lost. After a signal for a file of a task that read is a small read
 //! (ticket a-change-of-a-task-file-lists-only-its): the watch counts it apart from the reads of the
-//! whole project.
+//! whole project. A change of the tickets or of a run file of an action is a small read too (ticket
+//! the-git-ticket-action-and-save-steps-run).
 //!
 //! The projects are scratch folders in the temp folder, with no git and no chat files, so the
 //! tests run on Windows, on a Mac and on Linux. The watcher, its test switches and the home folder
@@ -15,6 +16,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dispatch_lib::core::pipeline::task_list_shared;
+use dispatch_lib::core::tickets::ticket_add;
 use dispatch_lib::core::watch;
 use serde_json::Value;
 
@@ -170,6 +172,45 @@ fn a_changed_task_file_reaches_the_list_within_two_seconds() {
     assert_eq!(other_after.reads, other_before.reads, "a change of one project reads no other project");
     assert_eq!(other_after.small_reads, other_before.small_reads, "and gives it no small read");
     assert_eq!(other_after.memory, other_before.memory + 5);
+}
+
+/// Ticket the-git-ticket-action-and-save-steps-run: a new run file of an action and a new line in
+/// the tickets file, each written by another program, reach the task list within 2 seconds. Each
+/// is a small read: the project has no read of the whole project.
+#[test]
+fn a_new_run_file_and_a_new_ticket_line_reach_the_list_with_no_project_read() {
+    let _held = start();
+    let root = project("own-steps");
+    let tasks = root.join(".dispatch");
+    let run = |number: u32| {
+        format!(
+            "{{\"id\":\"a-1-2026010{number}-000000\",\"action\":\"a-1\",\"name\":\"One\",\"started\":{number}000,\"ended\":{number}500,\"state\":\"done\",\"step\":0,\"values\":{{}},\"steps\":[{{\"kind\":\"claude\",\"text\":\"The brief.\",\"state\":\"done\",\"started\":{number}000}}],\"note\":\"\"}}\n"
+        )
+    };
+    write(&tasks.join("actions.json"), "{\"actions\":[{\"id\":\"a-1\",\"name\":\"One\",\"steps\":[{\"kind\":\"claude\",\"brief\":\"The brief.\",\"ticket\":\"t-1\",\"auto\":false}]}]}\n");
+    write(&tasks.join("actions").join("a-1-20260101-000000.json"), &run(1));
+    ticket_add(root.to_string_lossy().into_owned(), "A first ticket".to_string(), None, None, None).unwrap();
+    let has_run = |list: &Value, id: &str| list["actions"]["runs"].as_array().is_some_and(|runs| runs.iter().any(|run| run["id"] == id));
+    let has_ticket = |list: &Value, id: &str| list["tickets"].as_array().is_some_and(|tickets| tickets.iter().any(|ticket| ticket["id"] == id));
+    let (old, _) = settle(&root);
+    assert!(has_run(&old, "a-1-20260101-000000") && !has_run(&old, "a-1-20260102-000000"), "{}", old["actions"]);
+    assert!(!has_ticket(&old, "by-hand"));
+    let before = counts(&root);
+    // A new run file.
+    write(&tasks.join("actions").join("a-1-20260102-000000.json"), &run(2));
+    within_two_seconds(&root, "the new run file", |list| has_run(list, "a-1-20260102-000000"));
+    // A new line in the tickets file: the first line again, with another id.
+    let file = tasks.join("tickets.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let first = text.lines().next().unwrap();
+    let id = serde_json::from_str::<Value>(first).unwrap()["id"].as_str().unwrap().to_string();
+    write(&file, &format!("{}\n{}\n", text.trim_end(), first.replace(&id, "by-hand")));
+    within_two_seconds(&root, "the new ticket line", |list| has_ticket(list, "by-hand"));
+    let (reply, _) = settle(&root);
+    assert!(has_run(&reply, "a-1-20260102-000000") && has_ticket(&reply, "by-hand"));
+    let after = counts(&root);
+    assert_eq!(after.reads, before.reads, "a new run file and a new ticket line give no read of the whole project");
+    assert!(after.small_reads >= before.small_reads + 2, "{} small reads after two changes", after.small_reads - before.small_reads);
 }
 
 #[test]
