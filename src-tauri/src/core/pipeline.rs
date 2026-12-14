@@ -616,6 +616,8 @@ fn work_folder_project(top: &Path) -> Option<PathBuf> {
 impl Project {
     /// `cwd` is a folder in the project. In a git repository, the project is the top folder.
     pub(crate) fn find(cwd: &str) -> Result<Project, String> {
+        #[cfg(test)]
+        tests::count_find();
         let cwd = Path::new(cwd);
         if !cwd.is_dir() {
             return Err(format!("not a folder: {}", cwd.display()));
@@ -5705,6 +5707,46 @@ fn plan(project: &Project) -> Result<Plan, String> {
     Ok(Plan { root: show(project.root.clone()), git: project.in_git, options, steps, measure_commands, merge_gate, work_setup, checks, checks_all, full_checks: read_full_run(project), plan_levels: plan_levels(project), archive_run: read_archive_run(project) })
 }
 
+/// The paths that `plan` reads, for the watch (ticket the-setup-read-answers-from-memory): its
+/// files in the task folder, in the root and in `.claude`; the folder of the full run, whose entries
+/// it reads; the folders whose presence it asks; and the root and `.claude` as the folders to watch.
+/// The git facts come from the git folder, which the watch of the task list holds. No signal covers
+/// the folder of the old layout next to the project, the files that `find_tests` reads, the gate
+/// words of `judge_paths`, `info/exclude` and the global ignore file of git: the kept setup is built
+/// again after the full look time.
+fn setup_paths(project: &Project) -> crate::core::watch::SetupPaths {
+    let claude = project.root.join(".claude");
+    let files = vec![
+        project.options_file(),
+        project.checks_file(),
+        project.checks_all_file(),
+        project.measure_commands_file(),
+        project.merge_gate_file(),
+        project.work_setup_file(),
+        project.plan_flags(),
+        project.work_flags(),
+        project.worker_settings(),
+        project.script(),
+        project.plan_levels_file(),
+        project.judge_paths_file(),
+        project.tasks_ignore(),
+        project.tasks_attributes(),
+        project.archive_stamp(),
+        project.instructions(),
+        project.root_ignore(),
+        project.settings(),
+        project.local_settings(),
+        project.triage_prompt(),
+        claude.join(".gitignore"),
+    ];
+    crate::core::watch::SetupPaths {
+        files,
+        presence: vec![project.reports.clone(), project.briefs(), project.plans(), claude.clone()],
+        content: vec![project.full_dir()],
+        folders: vec![project.root.clone(), claude],
+    }
+}
+
 /// The plan choice of each ticket level, Simple, Medium and Hard.
 fn plan_levels(project: &Project) -> Vec<PlanLevel> {
     PLAN_LEVELS
@@ -7033,7 +7075,17 @@ fn kept_files_size(kept: &std::collections::HashMap<PathBuf, KeptFiles>) -> crat
 pub(crate) fn kept_sizes() -> Vec<crate::core::KeptSize> {
     let facts = task_facts_size(&TASK_FACTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     let files = kept_files_size(&kept_files());
-    vec![facts, files, kept_lists_size()]
+    vec![facts, files, kept_lists_size(), kept_setups_size()]
+}
+
+/// The size of the kept setups of `pipeline_plan_shared` (ticket
+/// the-setup-read-answers-from-memory): as bytes the length of the reply text of each, which only
+/// this call computes.
+fn kept_setups_size() -> crate::core::KeptSize {
+    let plans: Vec<shared::Shared<Plan>> = kept_setups().values().map(|kept| kept.plan.clone()).collect();
+    let bytes = plans.iter().map(|plan| serde_json::to_string(&**plan).map_or(0, |text| text.len())).sum();
+    let note = "the setup of each watched project as its reply text; it leaves with the task list of its project".to_string();
+    crate::core::KeptSize { name: "setups", entries: plans.len(), bytes, note }
 }
 
 /// The size of the kept lists of `task_list_shared`: as bytes the length of the reply text of each
@@ -8013,6 +8065,7 @@ struct FullRunMark(PathBuf);
 impl Drop for FullRunMark {
     fn drop(&mut self) {
         full_runs().lock().unwrap_or_else(|poison| poison.into_inner()).remove(&self.0);
+        crate::core::watch::mark_setup(&self.0);
     }
 }
 
@@ -8150,6 +8203,8 @@ fn full_check_run_at(project: &Project, now: u64, offset: i32) -> Result<String,
         return Ok("running".to_string());
     }
     let _mark = FullRunMark(project.root.clone());
+    // The setup shows `running` from memory, with no file (ticket the-setup-read-answers-from-memory).
+    crate::core::watch::mark_setup(&project.root);
     let started = read_millis(&dir.join("started"));
     // A run that ended before its tickets opened (Dispatch closed during the run) opens them now.
     if let Some(started) = started {
@@ -10171,7 +10226,10 @@ pub struct ArchiveDaily {
 /// driver loop of the window calls it for a project whose task list says `archive_due`.
 pub fn archive_daily(cwd: String) -> Result<ArchiveDaily, String> {
     let project = Project::find(&cwd)?;
-    let reply = archive_daily_at(&project, now_millis())?;
+    let reply = archive_daily_at(&project, now_millis());
+    // The setup shows the last daily run (ticket the-setup-read-answers-from-memory).
+    crate::core::watch::mark_setup(&project.root);
+    let reply = reply?;
     // A test build never calls the real `claude`.
     #[cfg(not(test))]
     if reply.state == "ran" {
@@ -10641,10 +10699,11 @@ fn living_fact(project: &Project, list: &TaskList) -> bool {
 }
 
 /// Takes what the host keeps of a project for `task_list_shared`: its record and its folders in the
-/// watch, and its kept list.
+/// watch, and its kept list; its kept setup too (ticket the-setup-read-answers-from-memory).
 fn forget_kept_list(root: &Path) {
     crate::core::watch::drop_project(root);
     kept_lists().remove(root);
+    kept_setups().remove(root);
 }
 
 /// The reply of `task_list_shared`, inside the shared read: the caller holds the read lock of the
@@ -10734,6 +10793,7 @@ fn kept_task_list(cwd: &str, mut project: Project, found_now: bool) -> Result<sh
         // The projects that no window asked for 30 minutes leave the memory.
         for idle in watch::drop_idle() {
             kept_lists().remove(&idle);
+            kept_setups().remove(&idle);
             found_projects().retain(|_, known| known.root != idle);
         }
     }
@@ -12432,10 +12492,97 @@ static PLAN_READS: shared::Reads<Plan> = shared::Reads::new();
 /// `pipeline_plan` for the command of a window or the phone (ticket
 /// the-host-starts-no-read-of-its-own-for-a): one setup read of a project at a time, and the
 /// requests that wait while it runs share the next one, as `task_list_shared` does.
+///
+/// The reply comes from memory while no setup file changed (ticket
+/// the-setup-read-answers-from-memory): `kept_setup` holds the rules. The project of the folder
+/// text comes from the memory of `task_list_shared` too, so such an answer asks the disk nothing.
 pub fn pipeline_plan_shared(cwd: String) -> Result<shared::Shared<Plan>, String> {
-    let project = Project::find(&cwd)?;
+    let known = found_projects().get(&cwd).cloned();
+    let project = match known {
+        Some(project) => project,
+        None => {
+            let project = Project::find(&cwd)?;
+            found_projects().insert(cwd, project.clone());
+            project
+        }
+    };
     let lock = plan_lock(&project.root);
-    PLAN_READS.share(&project.root, &lock, || plan(&project))
+    PLAN_READS.share_kept(&project.root, &lock, || kept_setup(&project))
+}
+
+/// What `pipeline_plan_shared` keeps of the last setup build of a watched project (ticket
+/// the-setup-read-answers-from-memory): the setup as the shared reply, the time when its build
+/// began, and whether it is keepable. A setup with the folder of the old layout next to the project
+/// is not: its plan asks the list of workers, a process.
+struct KeptSetup {
+    plan: shared::Shared<Plan>,
+    at: std::time::Instant,
+    keepable: bool,
+}
+
+/// The kept setups of `pipeline_plan_shared` by project root. The setup lock of a project guards
+/// its entry.
+fn kept_setups() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, KeptSetup>> {
+    static SETUPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, KeptSetup>>> = std::sync::OnceLock::new();
+    SETUPS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The reply of `pipeline_plan_shared`, inside the shared read: the caller holds the setup lock of
+/// the project. It answers from the kept setup, with no file open and no git start, when all of
+/// these hold:
+/// 1. The watch has a record of the project (a task list read made it), and the project is watched.
+/// 2. A kept setup exists, and it is keepable.
+/// 3. The setup mark of the project is not set.
+/// 4. The kept setup is younger than the full look time of the watch (user decision 1: 2 minutes):
+///    some facts of the setup send no signal.
+///
+/// Else it takes and clears the setup mark, builds the setup with `plan`, gives the watch the setup
+/// paths, and keeps the setup when the project is watched. A build that fails keeps nothing.
+fn kept_setup(project: &Project) -> Result<shared::Shared<Plan>, String> {
+    use crate::core::watch;
+    let start = std::time::Instant::now();
+    let root = &project.root;
+    let ask = watch::setup_ask(root);
+    let kept = kept_setups().get(root).map(|kept| (kept.plan.clone(), kept.at, kept.keepable));
+    let reason = if !ask.known {
+        "unknown"
+    } else if ask.not_watched {
+        "unwatched"
+    } else {
+        match &kept {
+            None => "first",
+            Some((_, _, false)) => "old_layout",
+            Some(_) if ask.mark => "signal",
+            Some((_, at, _)) if at.elapsed() >= watch::full_look() => "full",
+            Some((plan, ..)) => {
+                watch::note_setup_memory(root);
+                watch::log_setup(root, "memory", "none", start.elapsed());
+                return Ok(plan.clone());
+            }
+        }
+    };
+    // The mark goes before the build: a write during the build sets it again and causes the next one.
+    watch::take_setup_mark(root);
+    let at = std::time::Instant::now();
+    #[cfg(test)]
+    tests::count_setup_build();
+    let plan = match plan(project) {
+        Ok(plan) => shared::Shared::new(plan),
+        Err(error) => {
+            kept_setups().remove(root);
+            return Err(error);
+        }
+    };
+    let watched = watch::setup_built(root, &setup_paths(project));
+    if watched {
+        let keepable = !project.old_reports().is_some_and(|old| old.is_dir());
+        kept_setups().insert(root.clone(), KeptSetup { plan: plan.clone(), at, keepable });
+    } else {
+        kept_setups().remove(root);
+    }
+    watch::note_setup_read(root);
+    watch::log_setup(root, if watched { "read" } else { "unwatched" }, reason, start.elapsed());
+    Ok(plan)
 }
 
 /// The lock of the setup reads of `pipeline_plan_shared` of a project folder: a second read waits
@@ -12559,7 +12706,11 @@ pub(crate) fn apply(project: &Project, rules: &[usize]) -> Result<(), String> {
 /// of the checked working rules.
 pub fn pipeline_apply(cwd: String, rules: Vec<usize>) -> Result<Plan, String> {
     let project = Project::find(&cwd)?;
-    apply(&project, &rules)?;
+    let applied = apply(&project, &rules);
+    // Apply changes the setup with git too, also when it stops half way: the next setup request
+    // builds again (ticket the-setup-read-answers-from-memory).
+    crate::core::watch::mark_setup(&project.root);
+    applied?;
     plan(&project)
 }
 
@@ -13942,7 +14093,11 @@ fn restore_tasks_branch(project: &Project) -> Result<bool, String> {
 
 /// Commits the setup files of the project of a folder on the current branch. It makes no push.
 pub fn pipeline_commit(cwd: String) -> Result<String, String> {
-    commit_setup(&Project::find(&cwd)?)
+    let project = Project::find(&cwd)?;
+    let committed = commit_setup(&project);
+    // The commit changes the tracked files of the setup (ticket the-setup-read-answers-from-memory).
+    crate::core::watch::mark_setup(&project.root);
+    committed
 }
 
 /// What the Commit files window of a plan card shows (ticket i-need-a-button-here-which-would-commit):
@@ -16437,6 +16592,179 @@ Blockers: none
         assert!(!replies[0].steps.is_empty());
         assert_eq!(PLAN_READS.waiting(&project.root), 0);
         clean(&project);
+    }
+
+    /// A watched project for the kept setup of `pipeline_plan_shared` (ticket
+    /// the-setup-read-answers-from-memory): a scratch project after Apply with the task `t-1`, read
+    /// by the task list until it is quiet, as each window does first. Gives the project and its
+    /// folder text.
+    fn setup_memory_project(name: &str) -> (Project, String) {
+        let project = scratch(name);
+        apply(&project, &[]).unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        let cwd = project.root.to_string_lossy().into_owned();
+        settled_list(&project, &cwd);
+        (project, cwd)
+    }
+
+    /// The setup builds of a project as the watch counts them.
+    fn setup_reads_of(project: &Project) -> u64 {
+        crate::core::watch::counts(&project.root).map_or(0, |counts| counts.setup_reads)
+    }
+
+    /// Asks for the setup until three requests in a row build nothing: the signals of the writes of
+    /// the first builds have arrived. Gives the last reply.
+    fn settled_setup(project: &Project, cwd: &str) -> shared::Shared<Plan> {
+        let start = std::time::Instant::now();
+        let mut quiet = 0;
+        loop {
+            let before = setup_reads_of(project);
+            let reply = pipeline_plan_shared(cwd.to_string()).unwrap();
+            quiet = if setup_reads_of(project) == before { quiet + 1 } else { 0 };
+            if quiet == 3 {
+                return reply;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(30), "the setup does not settle: {} builds; the trail: {:#?}", setup_reads_of(project), crate::core::watch::test_trail(&project.root));
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+
+    /// The setup as the reply text of a window.
+    fn setup_text(plan: &Plan) -> String {
+        serde_json::to_string(plan).unwrap()
+    }
+
+    /// The kept setup of a project is as old as the full look time: the next request builds.
+    fn age_kept_setup(root: &Path) {
+        if let Some(kept) = kept_setups().get_mut(root) {
+            kept.at = std::time::Instant::now().checked_sub(crate::core::watch::full_look() + std::time::Duration::from_secs(1)).unwrap_or(kept.at);
+        }
+    }
+
+    /// Ticket the-setup-read-answers-from-memory: 10 setup requests of a quiet watched project build
+    /// nothing, find no project and start no git. Each reply is the setup of a fresh build.
+    #[test]
+    fn setup_memory_a_quiet_project_answers_from_memory() {
+        let (project, cwd) = setup_memory_project("setup-quiet");
+        settled_setup(&project, &cwd);
+        let before = crate::core::watch::counts(&project.root).unwrap();
+        take_setup_counts();
+        let (replies, starts, _) = git_starts(|| (0..10).map(|_| pipeline_plan_shared(cwd.clone()).unwrap()).collect::<Vec<_>>());
+        assert_eq!(take_setup_counts(), (0, 0), "10 setup requests of a quiet project build the setup and find the project 0 times");
+        assert_eq!(starts, 0, "10 setup requests of a quiet project start git 0 times");
+        let after = crate::core::watch::counts(&project.root).unwrap();
+        assert_eq!(after.setup_reads, before.setup_reads);
+        assert_eq!(after.setup_memory, before.setup_memory + 10);
+        let fresh = setup_text(&pipeline_plan(cwd.clone()).unwrap());
+        for reply in &replies {
+            assert_eq!(setup_text(reply), fresh, "the kept setup is the setup of a fresh build");
+        }
+        clean_watched(&project);
+    }
+
+    /// Ticket the-setup-read-answers-from-memory: a save of the checks through `set_checks` shows at
+    /// the next setup request, with no wait for the signal.
+    #[test]
+    fn setup_memory_saved_checks_show_at_the_next_request() {
+        let (project, cwd) = setup_memory_project("setup-checks");
+        settled_setup(&project, &cwd);
+        let before = setup_reads_of(&project);
+        set_checks(cwd.clone(), "unit | cargo test --lib\n".to_string()).unwrap();
+        take_setup_counts();
+        let reply = pipeline_plan_shared(cwd.clone()).unwrap();
+        assert_eq!(take_setup_counts().0, 1, "the request after the save builds the setup");
+        assert_eq!(setup_reads_of(&project), before + 1);
+        assert!(reply.checks.contains("unit | cargo test --lib"), "{}", reply.checks);
+        clean_watched(&project);
+    }
+
+    /// Ticket the-setup-read-answers-from-memory, user decision 1: with the signals of the project
+    /// dropped, a file that another program writes shows only after the full look time.
+    #[test]
+    fn setup_memory_a_change_with_no_signal_shows_after_the_full_look_time() {
+        let (project, cwd) = setup_memory_project("setup-lost");
+        let old = settled_setup(&project, &cwd);
+        crate::core::watch::test_drop_signals_of(&project.root, true);
+        fs::write(project.checks_file(), "lint | cargo clippy\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let before = setup_reads_of(&project);
+        let still = pipeline_plan_shared(cwd.clone()).unwrap();
+        assert_eq!(setup_reads_of(&project), before, "a change with no signal gives no build before the full look time");
+        assert_eq!(still.checks, old.checks);
+        age_kept_setup(&project.root);
+        let new = pipeline_plan_shared(cwd.clone()).unwrap();
+        crate::core::watch::test_drop_signals_of(&project.root, false);
+        assert_eq!(setup_reads_of(&project), before + 1, "the request after the full look time builds");
+        assert!(new.checks.contains("lint | cargo clippy"), "{}", new.checks);
+        clean_watched(&project);
+    }
+
+    /// Ticket the-setup-read-answers-from-memory: the full run of the checks marks the setup at its
+    /// start and at its end (`running` is a fact in memory); the next setup request builds one time.
+    #[test]
+    fn setup_memory_the_full_run_marks_the_setup_at_its_start_and_its_end() {
+        let (project, cwd) = setup_memory_project("setup-full-run");
+        write_file(&project.checks_file(), "ok | echo ok\n").unwrap();
+        set_full(&project, true, 120);
+        settled_setup(&project, &cwd);
+        let marks = || crate::core::watch::test_trail(&project.root).iter().filter(|line| line.ends_with(" mark_setup")).count();
+        let before = (marks(), setup_reads_of(&project));
+        assert_eq!(full_check_run_at(&project, 20_000 * 86_400_000 + 60 * 60_000, 0).unwrap(), "waiting");
+        assert_eq!(marks(), before.0 + 2, "one mark at the start and one at the end of the call");
+        pipeline_plan_shared(cwd.clone()).unwrap();
+        assert_eq!(setup_reads_of(&project), before.1 + 1, "the next setup request builds");
+        // The end alone marks the setup too.
+        settled_setup(&project, &cwd);
+        let before = setup_reads_of(&project);
+        drop(FullRunMark(project.root.clone()));
+        pipeline_plan_shared(cwd.clone()).unwrap();
+        pipeline_plan_shared(cwd.clone()).unwrap();
+        assert_eq!(setup_reads_of(&project), before + 1, "the end of a run gives one build");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-setup-read-answers-from-memory: with the folder of the old layout next to the
+    /// project the setup asks the list of workers, a process: each request builds it.
+    #[test]
+    fn setup_memory_a_project_in_the_old_layout_builds_at_each_request() {
+        let (project, cwd) = setup_memory_project("setup-old");
+        fs::create_dir_all(project.old_reports().unwrap()).unwrap();
+        pipeline_plan_shared(cwd.clone()).unwrap();
+        take_setup_counts();
+        for _ in 0..3 {
+            pipeline_plan_shared(cwd.clone()).unwrap();
+        }
+        assert_eq!(take_setup_counts().0, 3, "each request builds the setup");
+        clean_watched(&project);
+    }
+
+    /// Ticket the-setup-read-answers-from-memory: after one change of a setup file by another
+    /// program, the project settles: 2 builds at most, then the memory answers.
+    #[test]
+    fn setup_memory_a_project_settles_after_one_change() {
+        let (project, cwd) = setup_memory_project("setup-settles");
+        settled_setup(&project, &cwd);
+        let before = setup_reads_of(&project);
+        let rules = project.instructions();
+        let text = fs::read_to_string(&rules).unwrap();
+        fs::write(&rules, format!("{text}\nA line by hand.\n")).unwrap();
+        let start = std::time::Instant::now();
+        while !crate::core::watch::test_setup_marked(&project.root) {
+            assert!(start.elapsed() < std::time::Duration::from_secs(2), "the change of CLAUDE.md set no setup mark in 2 s");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        for _ in 0..12 {
+            pipeline_plan_shared(cwd.clone()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let settled = setup_reads_of(&project);
+        assert!((1..=2).contains(&(settled - before)), "{} builds after one change; the trail: {:#?}", settled - before, crate::core::watch::test_trail(&project.root));
+        take_setup_counts();
+        for _ in 0..10 {
+            pipeline_plan_shared(cwd.clone()).unwrap();
+        }
+        assert_eq!(take_setup_counts(), (0, 0), "then the memory answers");
+        clean_watched(&project);
     }
 
     #[test]
@@ -29253,6 +29581,31 @@ The second words.
         /// The time between two compares of the chat files of a kept list for the requests of this
         /// thread (ticket the-host-learns-of-a-change-from-the); the 5 seconds without it.
         static CHAT_EVERY_HERE: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+        /// The setup builds of `kept_setup` and the calls of `Project::find` on this thread (ticket
+        /// the-setup-read-answers-from-memory). The leader of a shared read runs on the thread of
+        /// its request.
+        static SETUP_COUNTS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    }
+
+    /// Counts a setup build on this thread.
+    pub(super) fn count_setup_build() {
+        SETUP_COUNTS.with(|counts| {
+            let (builds, finds) = counts.get();
+            counts.set((builds + 1, finds));
+        });
+    }
+
+    /// Counts a call of `Project::find` on this thread.
+    pub(super) fn count_find() {
+        SETUP_COUNTS.with(|counts| {
+            let (builds, finds) = counts.get();
+            counts.set((builds, finds + 1));
+        });
+    }
+
+    /// The setup builds and the calls of `Project::find` on this thread since the last call.
+    fn take_setup_counts() -> (u64, u64) {
+        SETUP_COUNTS.with(|counts| counts.replace((0, 0)))
     }
 
     /// The time between two compares of the chat files that a test set for this thread.

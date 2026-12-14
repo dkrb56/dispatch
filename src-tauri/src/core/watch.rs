@@ -14,6 +14,12 @@
 //! signal of git, a lost signal and a burst. The read takes them with the mark, and `pipeline`
 //! reads only the tasks of these paths again when the flag is not set.
 //!
+//! The watch also keeps the setup mark of each project (ticket the-setup-read-answers-from-memory):
+//! a signal for a file that the setup read reads, a counted signal of git, a lost signal and a mark
+//! by hand set it. `pipeline_plan_shared` answers from its kept setup while the mark is not set. The
+//! setup read gives the watch its paths, and the watch adds the project root and `.claude` as
+//! folders of the kind `Setup`, each without its subfolders: their signals set only the setup mark.
+//!
 //! This module knows no type of `pipeline`. `pipeline` gives it the folders and asks for the mark.
 
 use std::collections::HashMap;
@@ -73,6 +79,12 @@ pub fn test_folder_limit(limit: Option<usize>) {
 #[doc(hidden)]
 pub fn test_marked(root: &Path) -> bool {
     state().records.get(root).is_some_and(|record| record.mark)
+}
+
+/// A test asks whether the setup mark of a project is set; false without a record.
+#[doc(hidden)]
+pub fn test_setup_marked(root: &Path) -> bool {
+    state().records.get(root).is_some_and(|record| record.setup)
 }
 
 /// The projects whose signals a lib test drops. The lib tests run side by side in one process, so
@@ -147,6 +159,10 @@ enum Kind {
     Git,
     /// `refs` of the common git folder, watched with its subfolders.
     Refs,
+    /// The project root or `.claude` (ticket the-setup-read-answers-from-memory): its signals set
+    /// only the setup mark, never the change mark of the task list. The root of a project gets many
+    /// signals (a build, a code edit).
+    Setup,
 }
 
 impl Kind {
@@ -164,8 +180,60 @@ impl Kind {
             Kind::Plain => true,
             Kind::Git => !matches!(name, "objects" | "logs" | "worktrees" | "dispatch-tasks.index") && !name.ends_with(".lock"),
             Kind::Refs => refs_counts(name),
+            Kind::Setup => false,
         }
     }
+}
+
+/// How a signal for a setup path counts (ticket the-setup-read-answers-from-memory).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SetupRule {
+    /// A file that the setup read reads: each signal counts.
+    File,
+    /// A folder whose presence the setup read asks: only a make, a removal or a rename counts. On
+    /// Windows a folder entry gets a signal at each new entry in it.
+    Presence,
+    /// A folder whose entries the setup read reads: a signal for the folder or for an entry directly
+    /// in it counts.
+    Content,
+}
+
+/// The paths of the setup read of a project, as `pipeline` builds them from the paths of `Project`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SetupPaths {
+    /// The files that the setup read reads.
+    pub(crate) files: Vec<PathBuf>,
+    /// The folders whose presence the setup read asks.
+    pub(crate) presence: Vec<PathBuf>,
+    /// The folders whose entries the setup read reads.
+    pub(crate) content: Vec<PathBuf>,
+    /// The folders to watch for the setup, each without its subfolders: the root and `.claude`.
+    pub(crate) folders: Vec<PathBuf>,
+}
+
+/// The event is a make, a removal or a rename: the presence of a folder can have changed.
+fn presence_changed(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_)))
+}
+
+/// The projects whose setup mark a signal for the path with this key sets, by the setup paths of
+/// the watch and the kind of the event.
+fn setup_roots(setup: &HashMap<String, Vec<(PathBuf, SetupRule)>>, path: &str, kind: &EventKind) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for (root, rule) in setup.get(path).into_iter().flatten() {
+        if *rule != SetupRule::Presence || presence_changed(kind) {
+            roots.push(root.clone());
+        }
+    }
+    if let Some((parent, _)) = path.rsplit_once(MAIN_SEPARATOR) {
+        for (root, rule) in setup.get(parent).into_iter().flatten() {
+            if *rule == SetupRule::Content {
+                roots.push(root.clone());
+            }
+        }
+    }
+    roots.dedup();
+    roots
 }
 
 /// A signal for the path with the key `below` under `refs` counts as a change of git. Not a lock
@@ -339,6 +407,10 @@ pub struct Counts {
     /// The small reads: the requests that read only the tasks of the changed paths again (ticket
     /// a-change-of-a-task-file-lists-only-its). No project read.
     pub small_reads: u64,
+    /// The setup requests that built the setup (ticket the-setup-read-answers-from-memory).
+    pub setup_reads: u64,
+    /// The setup requests that got the kept setup with no file open.
+    pub setup_memory: u64,
 }
 
 /// What the watch knows of one project.
@@ -363,6 +435,16 @@ struct Record {
     git: bool,
     /// The next read lists and watches the folders again: a signal was lost or a watch ended.
     relist: bool,
+    /// The setup mark (ticket the-setup-read-answers-from-memory): a signal for a setup path, a
+    /// counted signal of git, a lost signal or a mark by hand since the last setup build took it.
+    setup: bool,
+    /// The keys of the setup paths that the last setup build gave, in `State::setup`.
+    setup_keys: Vec<String>,
+    /// The keys of the folders that the watch holds for the setup (the root and `.claude`), apart
+    /// from `folders`: the full look of the task list rebuilds `folders`.
+    setup_folders: Vec<String>,
+    /// The next setup build watches its folders again: a signal was lost or a setup folder left.
+    setup_relist: bool,
     read: Option<Instant>,
     full: Option<Instant>,
     asked: Instant,
@@ -383,6 +465,10 @@ impl Record {
             more: false,
             git: false,
             relist: false,
+            setup: false,
+            setup_keys: Vec::new(),
+            setup_folders: Vec::new(),
+            setup_relist: false,
             read: None,
             full: None,
             asked: Instant::now(),
@@ -420,6 +506,13 @@ impl Record {
         self.more = true;
         self.paths = Vec::new();
     }
+
+    /// A signal was lost: the task list and the setup read again, and each watches its folders again.
+    fn lost(&mut self) {
+        (self.mark, self.relist) = (true, true);
+        self.all_changed();
+        (self.setup, self.setup_relist) = (true, true);
+    }
 }
 
 /// The part of a path below a folder whose key has `len` bytes, in the letters of the path: the
@@ -448,6 +541,9 @@ fn below(path: &Path, len: usize) -> Option<String> {
 struct State {
     records: HashMap<PathBuf, Record>,
     folders: HashMap<String, Watched>,
+    /// The key of each setup path and the projects that it counts for, with its rule (ticket
+    /// the-setup-read-answers-from-memory): `on_event` finds them under the lock at once.
+    setup: HashMap<String, Vec<(PathBuf, SetupRule)>>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -530,8 +626,7 @@ fn on_event(result: notify::Result<Event>) {
                 trail(root, format!("signal lost: {other:?}"));
             }
             for record in state.records.values_mut() {
-                (record.mark, record.relist) = (true, true);
-                record.all_changed();
+                record.lost();
             }
             return;
         }
@@ -541,8 +636,20 @@ fn on_event(result: notify::Result<Event>) {
     }
     for path in &event.paths {
         let path_key = key(path);
-        let Some(folder) = counting(&state.folders, &path_key) else { continue };
+        on_setup_signal(&mut state, path, &path_key, &event.kind);
+        // A signal of the root watch for an entry of the root or of `.claude` sets only the setup
+        // mark. The removal of a watched folder of the task list (the task folder, the git folder)
+        // counts as before.
+        let in_setup_folder = path_key.rsplit_once(MAIN_SEPARATOR).and_then(|(parent, _)| state.folders.get(parent)).is_some_and(|folder| folder.kind == Kind::Setup);
+        let folder = if in_setup_folder {
+            if matches!(event.kind, EventKind::Remove(_)) { state.folders.get(&path_key).filter(|folder| folder.kind != Kind::Setup) } else { None }
+        } else {
+            counting(&state.folders, &path_key).filter(|folder| folder.kind != Kind::Setup)
+        };
+        let Some(folder) = folder else { continue };
         let (roots, git) = (folder.roots.clone(), matches!(folder.kind, Kind::Git | Kind::Refs));
+        // The tracked files of the setup come from `index` (ticket the-setup-read-answers-from-memory).
+        let setup_git = folder.kind == Kind::Git;
         // A watched folder that left: its watch ended with it, so the next read watches again.
         let left = matches!(event.kind, EventKind::Remove(_)) && state.folders.contains_key(&path_key);
         for root in &roots {
@@ -556,6 +663,7 @@ fn on_event(result: notify::Result<Event>) {
                 record.mark = true;
                 record.relist |= left;
                 record.git |= git;
+                record.setup |= setup_git;
                 if left {
                     record.all_changed();
                 } else if !git {
@@ -566,6 +674,38 @@ fn on_event(result: notify::Result<Event>) {
         if log_on() {
             eprintln!("watch: t={} signal path={}", unix_millis(), path.display());
         }
+    }
+}
+
+/// The setup part of a signal (ticket the-setup-read-answers-from-memory), under the lock of the
+/// state: a signal for a setup path sets the setup mark of its projects. A setup folder that left
+/// goes out of the watch and of its records: its watch ended with it, so the next setup build
+/// watches it again.
+fn on_setup_signal(state: &mut State, path: &Path, path_key: &str, kind: &EventKind) {
+    let mut roots = setup_roots(&state.setup, path_key, kind);
+    let left = matches!(kind, EventKind::Remove(_)) && state.folders.get(path_key).is_some_and(|folder| folder.kind == Kind::Setup);
+    if left {
+        if let Some(folder) = state.folders.remove(path_key) {
+            roots.extend(folder.roots);
+        }
+    }
+    for root in &roots {
+        #[cfg(test)]
+        if DROP_ROOTS.lock().unwrap_or_else(PoisonError::into_inner).contains(root) {
+            continue;
+        }
+        #[cfg(test)]
+        trail(root, format!("setup signal {} kind={kind:?} left={left}", path.display()));
+        if let Some(record) = state.records.get_mut(root) {
+            record.setup = true;
+            if left {
+                record.setup_folders.retain(|known| known != path_key);
+                record.setup_relist = true;
+            }
+        }
+    }
+    if !roots.is_empty() && log_on() {
+        eprintln!("watch: t={} setup signal path={}", unix_millis(), path.display());
     }
 }
 
@@ -673,7 +813,7 @@ fn refuse(root: &Path, cause: &str) -> String {
     let reason = refusal(cause);
     let unused = {
         let mut state = state();
-        let keys = state.records.get_mut(root).map(|record| std::mem::take(&mut record.folders)).unwrap_or_default();
+        let keys = state.records.get_mut(root).map(|record| [std::mem::take(&mut record.folders), std::mem::take(&mut record.setup_folders)].concat()).unwrap_or_default();
         let unused = forget_folders(&mut state, root, &keys);
         if let Some(record) = state.records.get_mut(root) {
             if record.not_watched.as_deref() != Some(reason.as_str()) {
@@ -759,7 +899,9 @@ fn watch_new(root: &Path, tasks: &Path, git: Option<(&Path, &Path)>, all: bool, 
     if fresh.is_empty() && !all {
         return None;
     }
-    let total = if all { wanted.len() } else { known.len() + fresh.len() };
+    // The folders of the setup count too (ticket the-setup-read-answers-from-memory).
+    let setup_folders = state().records.get(root).map_or(0, |record| record.setup_folders.len());
+    let total = if all { wanted.len() } else { known.len() + fresh.len() } + setup_folders;
     if let Some(cause) = over_limit(total, folder_limit()) {
         return Some(refuse(root, &cause));
     }
@@ -866,11 +1008,12 @@ pub(crate) fn mark(root: &Path) {
     if let Some(record) = state().records.get_mut(root) {
         record.mark = true;
         record.all_changed();
+        record.setup = true;
     }
 }
 
-/// Marks each project changed that holds the path, and keeps the path as a signal does. Each
-/// `write_file` calls it.
+/// Marks each project changed that holds the path, and keeps the path as a signal does; its setup
+/// mark too (ticket the-setup-read-answers-from-memory). Each `write_file` calls it.
 pub(crate) fn mark_path(path: &Path) {
     if !ANY_RECORD.load(Ordering::SeqCst) {
         return;
@@ -882,7 +1025,199 @@ pub(crate) fn mark_path(path: &Path) {
             trail(_root, format!("mark_path {}", path.display()));
             record.mark = true;
             record.changed(path, &path_key);
+            record.setup = true;
         }
+    }
+}
+
+/// What a setup request learns of its project from the watch (ticket
+/// the-setup-read-answers-from-memory).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SetupAsk {
+    /// The watch has a record of the project: a task list read of it began before.
+    pub(crate) known: bool,
+    /// The project is not watched.
+    pub(crate) not_watched: bool,
+    /// The setup mark is set.
+    pub(crate) mark: bool,
+}
+
+/// A setup request arrived: gives what the watch knows of the project. It makes no record and
+/// changes nothing.
+pub(crate) fn setup_ask(root: &Path) -> SetupAsk {
+    let state = state();
+    let Some(record) = state.records.get(root) else { return SetupAsk::default() };
+    SetupAsk { known: true, not_watched: record.not_watched.is_some(), mark: record.setup }
+}
+
+/// A setup build begins: takes and clears the setup mark. A write during the build sets it again
+/// and causes the next build. Gives the mark as it was.
+pub(crate) fn take_setup_mark(root: &Path) -> bool {
+    state().records.get_mut(root).is_some_and(|record| std::mem::take(&mut record.setup))
+}
+
+/// Takes the setup paths of a project out of the map of the state.
+fn forget_setup_keys(state: &mut State, root: &Path, keys: &[String]) {
+    for path_key in keys {
+        if let Some(entries) = state.setup.get_mut(path_key) {
+            entries.retain(|(known, _)| known != root);
+            if entries.is_empty() {
+                state.setup.remove(path_key);
+            }
+        }
+    }
+}
+
+/// A setup build ended: the watch takes the setup paths of the project in place of the old ones,
+/// and watches each folder of `paths.folders` that it does not watch for the project yet, each
+/// without its subfolders. After a lost signal or a setup folder that left it watches them again.
+/// The guard of the folder limit counts them with the folders of the task list. Gives true when
+/// the project is watched: then the caller can keep the setup. A project with no record, or one
+/// that is not watched, gets nothing.
+pub(crate) fn setup_built(root: &Path, paths: &SetupPaths) -> bool {
+    // The paths as the signals name them: macOS and Linux give the real path.
+    let (plain_root, real_root) = (root.to_path_buf(), resolved(root));
+    let rebased = |path: &PathBuf| -> Vec<String> {
+        let mut keys = vec![key(path)];
+        if real_root != plain_root {
+            if let Ok(rest) = path.strip_prefix(&plain_root) {
+                let real = key(&real_root.join(rest));
+                if real != keys[0] {
+                    keys.push(real);
+                }
+            }
+        }
+        keys
+    };
+    let mut entries: Vec<(String, SetupRule)> = Vec::new();
+    for (list, rule) in [(&paths.files, SetupRule::File), (&paths.presence, SetupRule::Presence), (&paths.content, SetupRule::Content)] {
+        for path in list {
+            entries.extend(rebased(path).into_iter().map(|path_key| (path_key, rule)));
+        }
+    }
+    let folders: Vec<(String, PathBuf)> = paths.folders.iter().map(|folder| resolved(folder)).map(|folder| (key(&folder), folder)).collect();
+    let (fresh, total) = {
+        let mut state = state();
+        let Some(record) = state.records.get_mut(root) else { return false };
+        if record.not_watched.is_some() {
+            return false;
+        }
+        let old_keys = std::mem::replace(&mut record.setup_keys, entries.iter().map(|(path_key, _)| path_key.clone()).collect());
+        let all = std::mem::take(&mut record.setup_relist);
+        let known = if all { Vec::new() } else { record.setup_folders.clone() };
+        let task_folders = record.folders.len();
+        forget_setup_keys(&mut state, root, &old_keys);
+        for (path_key, rule) in &entries {
+            let list = state.setup.entry(path_key.clone()).or_default();
+            if !list.iter().any(|(known, known_rule)| known == root && known_rule == rule) {
+                list.push((root.to_path_buf(), *rule));
+            }
+        }
+        let fresh: Vec<(String, PathBuf)> = folders.iter().filter(|(folder_key, _)| !known.contains(folder_key)).cloned().collect();
+        let total = task_folders + known.len() + fresh.len();
+        (fresh, total)
+    };
+    if fresh.is_empty() {
+        return true;
+    }
+    if let Some(cause) = over_limit(total, folder_limit()) {
+        refuse(root, &cause);
+        return false;
+    }
+    // The folders go into the list before their watch starts: a signal that comes at once counts.
+    {
+        let mut state = state();
+        for (folder_key, folder) in &fresh {
+            let watched = state.folders.entry(folder_key.clone()).or_insert_with(|| Watched { path: folder.clone(), kind: Kind::Setup, roots: Vec::new() });
+            if !watched.roots.iter().any(|known| known == root) {
+                watched.roots.push(root.to_path_buf());
+            }
+        }
+        if let Some(record) = state.records.get_mut(root) {
+            for (folder_key, _) in &fresh {
+                if !record.setup_folders.contains(folder_key) {
+                    record.setup_folders.push(folder_key.clone());
+                }
+            }
+        }
+    }
+    // A folder that does not exist (a project with no `.claude`) is no error: the presence rule of
+    // the root watch sees it come, and the next setup build watches it.
+    let mut ops: Vec<PathOp> = fresh.iter().filter(|(_, folder)| folder.is_dir()).map(|(_, folder)| PathOp::watch_non_recursive(folder)).collect();
+    let mut missing: Vec<PathBuf> = fresh.iter().filter(|(_, folder)| !folder.is_dir()).map(|(_, folder)| folder.clone()).collect();
+    let watched = with_watcher(|watcher| {
+        loop {
+            match watcher.update_paths(std::mem::take(&mut ops)) {
+                Ok(()) => return Ok(()),
+                Err(error) => match (&error.source.kind, error.origin) {
+                    (ErrorKind::PathNotFound, Some(origin)) => {
+                        missing.push(origin.into_path());
+                        ops = error.remaining;
+                    }
+                    (_, origin) => return Err(match origin {
+                        Some(origin) => format!("the system refused the watch of {}: {}", origin.as_path().display(), error.source),
+                        None => format!("the system refused the watch: {}", error.source),
+                    }),
+                },
+            }
+        }
+    });
+    let cause = match watched {
+        Ok(Ok(())) => None,
+        Ok(Err(cause)) => Some(cause),
+        Err(error) => Some(format!("the system gave no watcher: {error}")),
+    };
+    if let Some(cause) = cause {
+        refuse(root, &cause);
+        return false;
+    }
+    let mut state = state();
+    let missing: Vec<String> = missing.iter().map(|path| key(path)).collect();
+    let _ = forget_folders(&mut state, root, &missing);
+    if let Some(record) = state.records.get_mut(root) {
+        record.setup_folders.retain(|folder_key| !missing.contains(folder_key));
+    }
+    true
+}
+
+/// Sets the setup mark of a project by hand (ticket the-setup-read-answers-from-memory): Dispatch
+/// changed its setup with git, with the clock or with a fact in memory, not only through
+/// `write_file`. The change mark of the task list stays as it is.
+pub(crate) fn mark_setup(root: &Path) {
+    if !ANY_RECORD.load(Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(test)]
+    trail(root, "mark_setup".to_string());
+    if let Some(record) = state().records.get_mut(root) {
+        record.setup = true;
+    }
+}
+
+/// A setup request built the setup: counts it.
+pub(crate) fn note_setup_read(root: &Path) {
+    if let Some(record) = state().records.get_mut(root) {
+        record.counts.setup_reads += 1;
+    }
+}
+
+/// A setup request got the kept setup with no file open: counts it.
+pub(crate) fn note_setup_memory(root: &Path) {
+    if let Some(record) = state().records.get_mut(root) {
+        record.counts.setup_memory += 1;
+    }
+}
+
+/// With `DISPATCH_WATCH_LOG`: one line for a setup request with its answer (`memory`, `read` or
+/// `unwatched`), its reason and its milliseconds. The word `setup` keeps it apart from the lines
+/// `request` of the task list. The project folder ends the line.
+pub(crate) fn log_setup(root: &Path, answer: &str, reason: &str, total: Duration) {
+    #[cfg(test)]
+    if answer != "memory" {
+        trail(root, format!("setup answer={answer} reason={reason} ms={}", total.as_millis()));
+    }
+    if log_on() {
+        eprintln!("watch: t={} setup answer={answer} reason={reason} ms={} project={}", unix_millis(), total.as_millis(), root.display());
     }
 }
 
@@ -891,7 +1226,8 @@ pub(crate) fn drop_project(root: &Path) {
     let unused = {
         let mut state = state();
         let Some(record) = state.records.remove(root) else { return };
-        forget_folders(&mut state, root, &record.folders)
+        forget_setup_keys(&mut state, root, &record.setup_keys);
+        forget_folders(&mut state, root, &[record.folders, record.setup_folders].concat())
     };
     if !unused.is_empty() {
         let _ = with_watcher(|watcher| unused.iter().for_each(|path| drop(watcher.unwatch(path))));
@@ -934,7 +1270,19 @@ pub(crate) fn log_request(root: &Path, answer: &str, reason: &str, total: Durati
     if record.counts_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
         record.counts_logged = Some(Instant::now());
         let counts = record.counts;
-        eprintln!("watch: t={} counts reads={} chat_updates={} memory={} full_looks={} folders={} small_reads={} project={}", unix_millis(), counts.reads, counts.chat_updates, counts.memory, counts.full_looks, counts.folders, counts.small_reads, root.display());
+        eprintln!(
+            "watch: t={} counts reads={} chat_updates={} memory={} full_looks={} folders={} small_reads={} setup_reads={} setup_memory={} project={}",
+            unix_millis(),
+            counts.reads,
+            counts.chat_updates,
+            counts.memory,
+            counts.full_looks,
+            counts.folders,
+            counts.small_reads,
+            counts.setup_reads,
+            counts.setup_memory,
+            root.display()
+        );
     }
 }
 
@@ -1307,6 +1655,180 @@ mod tests {
         let (folders, asked) = after(&[kept(&["checks"])]);
         assert_eq!(asked, [tasks.clone(), tasks.join("checks")]);
         assert!(folders.contains(&tasks.join("checks").join("t-1")));
+    }
+
+    /// Gives the made-up project of `record_of` its setup paths, as a setup build does, with the
+    /// root and `.claude` as setup folders, with no real watch. Gives the root.
+    fn setup_record_of(name: &str) -> PathBuf {
+        let root = record_of(name);
+        let tasks = root.join(".dispatch");
+        let claude = root.join(".claude");
+        let paths = SetupPaths {
+            files: vec![tasks.join("checks.txt"), tasks.join("options.json"), root.join("CLAUDE.md"), claude.join("settings.json")],
+            presence: vec![tasks.clone(), tasks.join("briefs"), claude.clone()],
+            content: vec![tasks.join("checks").join("full")],
+            folders: Vec::new(),
+        };
+        let mut state = state();
+        for (list, rule) in [(&paths.files, SetupRule::File), (&paths.presence, SetupRule::Presence), (&paths.content, SetupRule::Content)] {
+            for path in list {
+                state.setup.entry(key(path)).or_default().push((root.clone(), rule));
+                state.records.get_mut(&root).unwrap().setup_keys.push(key(path));
+            }
+        }
+        for folder in [root.clone(), claude] {
+            state.folders.insert(key(&folder), Watched { path: folder.clone(), kind: Kind::Setup, roots: vec![root.clone()] });
+            state.records.get_mut(&root).unwrap().setup_folders.push(key(&folder));
+        }
+        root
+    }
+
+    /// The change mark, the setup mark and the git mark of a project.
+    fn marks_of(root: &Path) -> (bool, bool, bool) {
+        let state = state();
+        let record = &state.records[root];
+        (record.mark, record.setup, record.git)
+    }
+
+    /// Takes the made-up project of `setup_record_of` out of the watch again.
+    fn forget_setup(root: &Path) {
+        let mut state = state();
+        state.setup.retain(|_, entries| {
+            entries.retain(|(known, _)| known != root);
+            !entries.is_empty()
+        });
+        drop(state);
+        forget(root);
+    }
+
+    fn event(kind: EventKind, path: PathBuf) {
+        on_event(Ok(Event::new(kind).add_path(path)));
+    }
+
+    #[test]
+    fn setup_memory_a_signal_for_a_setup_file_sets_the_setup_mark_and_not_the_change_mark() {
+        let root = setup_record_of("setup-files");
+        for path in [root.join("CLAUDE.md"), root.join(".claude").join("settings.json")] {
+            signal(path.clone());
+            assert_eq!(marks_of(&root), (false, true, false), "{}", path.display());
+            assert_eq!(changes_of(&root), (false, vec![], false), "{}", path.display());
+            state().records.get_mut(&root).unwrap().setup = false;
+        }
+        // A setup file in the task folder: the task list keeps its path as before, and the setup mark.
+        signal(root.join(".dispatch").join("checks.txt"));
+        assert_eq!(marks_of(&root), (true, true, false));
+        assert_eq!(changes_of(&root).1, [kept(&["checks.txt"])]);
+        forget_setup(&root);
+        // An entry of the content folder counts; a deeper path and another file of the root do not.
+        let root = setup_record_of("setup-content");
+        signal(root.join("src").join("main.rs"));
+        signal(root.join("README.md"));
+        signal(root.join(".claude").join("memory.md"));
+        signal(root.join(".dispatch").join("checks").join("full").join("deep").join("1.log"));
+        assert_eq!(marks_of(&root), (false, false, false), "no setup path");
+        signal(root.join(".dispatch").join("checks").join("full").join("started"));
+        assert!(marks_of(&root).1);
+        forget_setup(&root);
+    }
+
+    #[test]
+    fn setup_memory_a_folder_entry_in_the_root_counts_only_when_it_comes_or_goes() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+        let root = setup_record_of("setup-presence");
+        // Windows gives a changed content for the entry `.dispatch` at each new task file.
+        for path in [root.join(".dispatch"), root.join(".claude")] {
+            event(EventKind::Modify(ModifyKind::Any), path.clone());
+            assert_eq!(marks_of(&root), (false, false, false), "{}", path.display());
+        }
+        // The entry `briefs` of the task folder: the task list counts it as before, the setup does not.
+        event(EventKind::Modify(ModifyKind::Any), root.join(".dispatch").join("briefs"));
+        assert!(!marks_of(&root).1);
+        state().records.get_mut(&root).unwrap().mark = false;
+        for kind in [EventKind::Create(CreateKind::Folder), EventKind::Remove(RemoveKind::Folder), EventKind::Modify(ModifyKind::Name(RenameMode::Any))] {
+            event(kind, root.join(".claude"));
+            assert!(marks_of(&root).1, "{kind:?}");
+            state().records.get_mut(&root).unwrap().setup = false;
+        }
+        // The removal of the task folder: the setup mark, and the task list sees a watched folder that left.
+        event(EventKind::Remove(RemoveKind::Folder), root.join(".dispatch"));
+        assert_eq!(marks_of(&root), (true, true, false));
+        assert_eq!(changes_of(&root), (true, vec![], true));
+        forget_setup(&root);
+    }
+
+    #[test]
+    fn setup_memory_a_git_signal_sets_both_marks() {
+        let root = setup_record_of("setup-git");
+        signal(root.join(".git").join("index"));
+        assert_eq!(marks_of(&root), (true, true, true));
+        forget_setup(&root);
+        // Below `refs` only the change mark and the git mark of the task list.
+        let root = setup_record_of("setup-refs");
+        signal(root.join(".git").join("refs").join("heads").join("main"));
+        assert_eq!(marks_of(&root), (true, false, true));
+        forget_setup(&root);
+    }
+
+    #[test]
+    fn setup_memory_a_lost_signal_sets_the_setup_mark_of_each_project() {
+        // `on_event` gives a lost signal to each record of the process; the lib tests run side by
+        // side, so this test calls the part of one record on a record of its own.
+        let mut record = Record::new(&at(&["setup-lost"]));
+        record.lost();
+        assert!(record.mark && record.relist && record.more, "the task list reads the whole project again");
+        assert!(record.setup, "the setup mark");
+        assert!(record.setup_relist, "the next setup build watches its folders again");
+    }
+
+    #[test]
+    fn setup_memory_a_setup_folder_that_left_leaves_the_record() {
+        use notify::event::RemoveKind;
+        let root = setup_record_of("setup-left");
+        let claude = key(&root.join(".claude"));
+        event(EventKind::Remove(RemoveKind::Folder), root.join(".claude"));
+        let state_now = state();
+        let record = &state_now.records[&root];
+        assert!(record.setup && record.setup_relist && !record.mark);
+        assert!(!record.setup_folders.contains(&claude));
+        assert!(!state_now.folders.contains_key(&claude));
+        drop(state_now);
+        forget_setup(&root);
+    }
+
+    #[test]
+    fn setup_memory_a_full_look_keeps_the_setup_folders_watched() {
+        let root = setup_record_of("setup-full");
+        let tasks = root.join(".dispatch");
+        // The made-up folders do not exist: the full look lists none, and forgets each task folder.
+        begin_read(&root, &tasks, None, true);
+        let state_now = state();
+        let record = &state_now.records[&root];
+        assert!(record.folders.is_empty());
+        assert_eq!(record.setup_folders, [key(&root), key(&root.join(".claude"))]);
+        assert!(state_now.folders.get(&key(&root)).is_some_and(|folder| folder.kind == Kind::Setup));
+        drop(state_now);
+        // A setup signal still counts after the full look.
+        signal(root.join("CLAUDE.md"));
+        assert!(marks_of(&root).1);
+        forget_setup(&root);
+    }
+
+    #[test]
+    fn setup_memory_mark_and_mark_path_set_the_setup_mark() {
+        let root = record_of("setup-marks");
+        mark_path(&root.join(".dispatch").join("checks.txt"));
+        assert!(marks_of(&root).1);
+        state().records.get_mut(&root).unwrap().setup = false;
+        mark(&root);
+        assert!(marks_of(&root).1);
+        state().records.get_mut(&root).unwrap().setup = false;
+        // The mark of the setup by hand leaves the change mark of the task list as it is.
+        state().records.get_mut(&root).unwrap().mark = false;
+        mark_setup(&root);
+        assert_eq!(marks_of(&root), (false, true, false));
+        assert!(take_setup_mark(&root));
+        assert!(!take_setup_mark(&root));
+        forget(&root);
     }
 
     #[test]

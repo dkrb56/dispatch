@@ -6,6 +6,9 @@
 //! whole project. A change of the tickets or of a run file of an action is a small read too (ticket
 //! the-git-ticket-action-and-save-steps-run).
 //!
+//! The setup read answers from memory too while no setup file changed (ticket
+//! the-setup-read-answers-from-memory).
+//!
 //! The projects are scratch folders in the temp folder, with no git and no chat files, so the
 //! tests run on Windows, on a Mac and on Linux. The watcher, its test switches and the home folder
 //! are of the whole process: the tests run one at a time, under one lock.
@@ -15,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dispatch_lib::core::pipeline::task_list_shared;
+use dispatch_lib::core::pipeline::{pipeline_plan_shared, task_list_shared};
 use dispatch_lib::core::tickets::ticket_add;
 use dispatch_lib::core::watch;
 use serde_json::Value;
@@ -103,6 +106,46 @@ fn settle(root: &Path) -> (Value, u64) {
         }
         assert!(start.elapsed() < Duration::from_secs(30), "the project does not settle: {} reads", after - first);
         std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// The setup of a project as a window gets it (ticket the-setup-read-answers-from-memory).
+fn setup(root: &Path) -> Value {
+    let reply = pipeline_plan_shared(root.to_string_lossy().into_owned()).expect("the setup");
+    serde_json::to_value(&*reply).unwrap()
+}
+
+/// A step of a setup by its title.
+fn step<'a>(setup: &'a Value, title: &str) -> Option<&'a Value> {
+    setup["steps"].as_array()?.iter().find(|step| step["title"] == title)
+}
+
+/// Asks for the setup until three requests in a row build nothing. Gives the setup.
+fn settle_setup(root: &Path) -> Value {
+    let start = Instant::now();
+    let builds = |root: &Path| watch::counts(root).map_or(0, |counts| counts.setup_reads);
+    let mut quiet = 0;
+    loop {
+        let before = builds(root);
+        let reply = setup(root);
+        quiet = if builds(root) == before { quiet + 1 } else { 0 };
+        if quiet == 3 {
+            return reply;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "the setup does not settle: {} builds", builds(root));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// Asks for the setup until it shows the change, and fails after 2 seconds.
+fn setup_within_two_seconds(root: &Path, what: &str, shows: impl Fn(&Value) -> bool) {
+    let start = Instant::now();
+    loop {
+        if shows(&setup(root)) {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "{what} did not reach the setup within 2 seconds");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -359,4 +402,88 @@ fn a_project_settles_after_one_change() {
     let after = counts(&root);
     assert_eq!((after.reads, after.small_reads), (settled.reads, settled.small_reads), "then the memory answers");
     assert_eq!(after.memory, settled.memory + 10);
+}
+
+/// Ticket the-setup-read-answers-from-memory: 10 setup requests of a quiet project build nothing.
+#[test]
+fn a_quiet_project_answers_the_setup_from_memory() {
+    let _held = start();
+    let root = project("setup-quiet");
+    settle(&root);
+    let reply = settle_setup(&root);
+    let before = counts(&root);
+    for _ in 0..10 {
+        assert_eq!(setup(&root), reply);
+    }
+    let after = counts(&root);
+    assert_eq!(after.setup_reads, before.setup_reads, "10 setup requests of a quiet project add no setup build");
+    assert_eq!(after.setup_memory, before.setup_memory + 10);
+}
+
+/// Ticket the-setup-read-answers-from-memory: a change of `.dispatch/checks.txt`, of `CLAUDE.md`
+/// and of `.claude/settings.json` by another program reaches the setup within 2 seconds. The
+/// other project builds nothing.
+#[test]
+fn a_changed_setup_file_reaches_the_setup_within_two_seconds() {
+    let _held = start();
+    let (root, other) = (project("setup-changes"), project("setup-changes-other"));
+    for root in [&root, &other] {
+        settle(root);
+        settle_setup(root);
+    }
+    let other_before = counts(&other);
+    write(&root.join(".dispatch").join("checks.txt"), "unit | cargo test\n");
+    setup_within_two_seconds(&root, "the changed checks.txt", |setup| setup["checks"].as_str().is_some_and(|checks| checks.contains("unit | cargo test")));
+    write(&root.join("CLAUDE.md"), "# The project\n\n## Working rules\n- One rule.\n");
+    setup_within_two_seconds(&root, "the changed CLAUDE.md", |setup| step(setup, "Working rules").is_some_and(|step| step["done"] == true));
+    write(&root.join(".claude").join("settings.json"), "{ \"worktree\": { \"bgIsolation\": \"none\" } }\n");
+    setup_within_two_seconds(&root, "the changed .claude/settings.json", |setup| step(setup, "Worktree isolation off").is_some_and(|step| step["done"] == true));
+    for _ in 0..5 {
+        setup(&other);
+    }
+    let other_after = counts(&other);
+    assert_eq!(other_after.setup_reads, other_before.setup_reads, "a change of one project builds the setup of no other project");
+    assert_eq!(other_after.setup_memory, other_before.setup_memory + 5);
+}
+
+/// Ticket the-setup-read-answers-from-memory: a new brief and a new file in a code folder give no
+/// setup build, and no read of the whole project to the task list.
+#[test]
+fn a_new_brief_or_code_file_gives_no_setup_build() {
+    let _held = start();
+    let root = project("setup-quiet-files");
+    settle(&root);
+    settle_setup(&root);
+    let before = counts(&root);
+    write(&root.join(".dispatch").join("briefs").join("t-1.md"), "# t-1: the brief\n\n## The user's words\nA test.\n");
+    write(&root.join("src").join("a.txt"), "code\n");
+    std::thread::sleep(Duration::from_millis(700));
+    settle(&root);
+    for _ in 0..5 {
+        setup(&root);
+    }
+    let after = counts(&root);
+    assert_eq!(after.setup_reads, before.setup_reads, "a new brief and a new code file give no setup build");
+    assert_eq!(after.reads, before.reads, "and no read of the whole project");
+}
+
+/// Ticket the-setup-read-answers-from-memory: a project that is not watched builds the setup at each
+/// request.
+#[test]
+fn a_project_that_is_not_watched_builds_the_setup_at_each_request() {
+    let _held = start();
+    let root = project("setup-limit");
+    for folder in ["logs", "merge", "work", "new-tickets"] {
+        fs::create_dir_all(root.join(".dispatch").join(folder)).unwrap();
+    }
+    watch::test_folder_limit(Some(3));
+    assert!(list(&root)["notWatched"].is_string());
+    let before = counts(&root);
+    for _ in 0..3 {
+        setup(&root);
+    }
+    let after = counts(&root);
+    watch::test_folder_limit(None);
+    assert_eq!(after.setup_reads, before.setup_reads + 3, "each setup request of a project that is not watched builds it");
+    assert_eq!(after.setup_memory, before.setup_memory);
 }
