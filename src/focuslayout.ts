@@ -75,6 +75,14 @@ export function shareField(split: FocusSplit): "grow" | "rowGrow" {
 }
 
 /**
+ * The flex-grow of a column (ticket only-product-scanner-app-doesnt-fill): a strip takes none, a
+ * maximized column takes 1 so that it fills the row also when its stored share is below 1.
+ */
+export function columnGrow(state: ColumnState, share: number): string {
+  return state === "min" ? "0" : state === "max" ? "1" : String(share);
+}
+
+/**
  * Scales the shares so that the smallest is at least 1; their proportions stay. Flex items whose
  * shares add up to less than 1 leave the rest of the room empty, so a row that stays alone beside
  * bars would not fill the view with a share such as 0.8.

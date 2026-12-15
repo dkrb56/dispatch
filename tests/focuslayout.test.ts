@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyAction, type ColumnChoices, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
+import { applyAction, type ColumnChoices, columnGrow, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
 
 const KEYS = ["a", "b", "c"];
 
@@ -114,6 +114,13 @@ test("the share field: widths and heights are stored apart", () => {
   assert.equal(shareField("rows"), "rowGrow");
 });
 
+test("column grow: a maximized column takes 1, a strip 0, a normal column its share", () => {
+  assert.equal(columnGrow("min", 0.57), "0");
+  assert.equal(columnGrow("max", 0.57), "1");
+  assert.equal(columnGrow("max", 2), "1");
+  assert.equal(columnGrow("normal", 0.57), "0.57");
+});
+
 test("row shares: the smallest becomes 1 and the proportions stay, so one row alone fills the view", () => {
   const lifted = liftShares({ a: 1.2, b: 0.8, c: 1 });
   assert.deepEqual(lifted, { a: 1.5, b: 1, c: 1.25 });
@@ -220,6 +227,7 @@ test("the page: the stacked layout has its rules, its button and its Help item",
   const main = read("../src/main.ts");
   assert.match(main, /size\[shareField\(focusSplit\)\]/);
   assert.match(main, /liftShares\(shares\)/);
+  assert.match(main, /columnGrow\(state, 1\)/);
   assert.match(main, /localStorage\.getItem\(FOCUS_SPLIT_KEY\)/);
 });
 

@@ -32,7 +32,7 @@ import { Terminal } from "@xterm/xterm";
 import { onReturn } from "./chatend";
 import { barHost, markedProject, showMark, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
-import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
+import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnGrow, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
 import { chatSlotStep, type FoldPart, type Folds, foldOpen, parseFolds, setFold, splitNewest } from "./focuslists";
 import {
   arrowDiff,
@@ -16140,7 +16140,8 @@ function focusChoices(): Record<string, ColumnChoice | undefined> {
 /**
  * Draws the state of each column (focus-column-size): the classes `min` and `max`, the share of a
  * column that comes back from a strip, the drag handle, and the two buttons in the head. A normal
- * column keeps the share that it has, so a render during a drag changes nothing.
+ * column keeps the share that it has, so a render during a drag changes nothing. A maximized column
+ * takes the share 1, so it fills the row; it gets its own share back at restore.
  */
 function applyFocusLayout(): void {
   const keys = focusProjects.map(refKey);
@@ -16156,12 +16157,13 @@ function applyFocusLayout(): void {
     const state = states[key];
     const name = projectName(column);
     const wasMin = column.el.classList.contains("min");
+    const wasMax = column.el.classList.contains("max");
     column.el.classList.toggle("min", state === "min");
     column.el.classList.toggle("max", state === "max");
     // Show only this project (ticket currently-i-can-minimize-and-maximise): the hidden columns keep the state min.
     column.el.classList.toggle("gone", gone.includes(key));
-    if (state === "min") column.el.style.flexGrow = "0";
-    else if (wasMin) column.el.style.flexGrow = String(focusSizes()[key]?.[shareField(focusSplit)] ?? 1);
+    if (state !== "normal") column.el.style.flexGrow = columnGrow(state, 1);
+    else if (wasMin || wasMax) column.el.style.flexGrow = columnGrow(state, focusSizes()[key]?.[shareField(focusSplit)] ?? 1);
     const takesOver = state === "min" && openAction(keys, choices, key) !== "restore";
     const stripHint = takesOver ? `Click to give ${name} the whole ${stacked ? "height" : "width"}` : `Click to bring back the ${place} of ${name}`;
     column.el.title = state === "min" ? stripHint : "";
