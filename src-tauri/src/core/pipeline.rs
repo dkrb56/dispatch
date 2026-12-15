@@ -4227,6 +4227,40 @@ function Plan-Files([string]$Ticket = $Id) {
   $files.ToArray()
 }
 
+# Whether a line of git status touches one of $Files (ticket the-plan-card-blames-a-plan-run-for): the
+# match rule of the loop in Task-Leftovers. Both paths of a rename, without case, a folder covers its files.
+function Line-Touches([string]$Line, [string[]]$Files) {
+  $files = @($Files | Where-Object { $_ } | ForEach-Object { $_.Replace('\', '/').ToLowerInvariant() })
+  if ($files.Count -eq 0) { return $false }
+  $paths = @($Line.Substring([Math]::Min(3, $Line.Length)) -split ' -> ' | ForEach-Object { $_.Trim().Trim('"').Replace('\', '/').ToLowerInvariant() } | Where-Object { $_ })
+  foreach ($path in $paths) {
+    foreach ($file in $files) {
+      if ($path -eq $file -or ($file.EndsWith('/') -and $path.StartsWith($file)) -or ($path.EndsWith('/') -and $file.StartsWith($path))) { return $true }
+    }
+  }
+  $false
+}
+
+# The plan files of each other task whose work run writes in the project folder (ticket
+# the-plan-card-blames-a-plan-run-for): its state is working and no work folder record names it with
+# use work. One object per task: ticket and files.
+function Other-Work-Files {
+  $inFolders = @()
+  for ($n = 1; $n -le (Folder-Count); $n++) {
+    $record = Read-Record $n
+    if ($record -and $record.use -eq 'work' -and $record.ticket) { $inFolders += $record.ticket }
+  }
+  foreach ($stateFile in @(Get-ChildItem -LiteralPath $Reports -Filter '*.state' -File -ErrorAction SilentlyContinue)) {
+    $ticket = [IO.Path]::GetFileNameWithoutExtension($stateFile.Name)
+    if ($ticket -eq $Id -or $inFolders -contains $ticket) { continue }
+    $state = ''
+    try { $state = ([IO.File]::ReadAllText($stateFile.FullName)).Trim() } catch { continue }
+    if ($state -ne 'working') { continue }
+    $files = @(Plan-Files $ticket)
+    if ($files.Count -gt 0) { [pscustomobject]@{ ticket = $ticket; files = $files } }
+  }
+}
+
 # The lines of git status outside .dispatch that touch a file of the task (ticket
 # leftover-files-block-tasks): the path, or one of the two paths of a rename, is a task file, lies in a
 # task folder, or is an untracked folder that holds a task file. Without case. The task files are the
@@ -5032,6 +5066,17 @@ switch ($Verb) {
     }
     # The working tree must stay as it was; a change is noted for the task card of Dispatch.
     $changed = @($after | Where-Object { $_ -and $before -notcontains $_ }) + @($before | Where-Object { $_ -and $after -notcontains $_ })
+    # A file of the plan of another task whose work run runs in this folder is not counted (ticket
+    # the-plan-card-blames-a-plan-run-for): that run can write it while the command runs.
+    if ($changed.Count -gt 0) {
+      $others = @(Other-Work-Files)
+      $kept = @()
+      foreach ($line in $changed) {
+        $owner = $others | Where-Object { Line-Touches $line $_.files } | Select-Object -First 1
+        if ($owner) { [Console]::Error.WriteLine("note: not counted: $line (a file of the plan of $($owner.ticket), whose work run runs in this folder)") } else { $kept += $line }
+      }
+      $changed = $kept
+    }
     if ($changed.Count -gt 0) {
       $note = Join-Path $folder 'changed.txt'
       $known = if (Test-Path -LiteralPath $note) { @(Get-Content -LiteralPath $note) } else { @() }
@@ -17280,6 +17325,60 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(code, 0, "{out}");
         assert!(last_call(&fake)[0].ends_with("Edit nothing. Then end your turn."), "{:?}", last_call(&fake));
         assert_eq!(read(&project.plans().join("t-1.md")), "plan\n");
+        clean(&project);
+    }
+
+    #[test]
+    fn a_running_work_run_in_the_folder_is_not_blamed() {
+        // Ticket the-plan-card-blames-a-plan-run-for: a work run in the project folder writes a file of
+        // its plan while the measuring command runs; the card names only the file of the command.
+        let project = git_scratch("measure-other-run");
+        apply(&project, &[0]).unwrap();
+        set_measure(&project, true);
+        write_file(
+            &project.measure_commands_file(),
+            shell(
+                "echo started> \"{measure}\\started.txt\" & ping -n 4 127.0.0.1 > nul & echo made> made.txt\necho third> third.txt\n",
+                "echo started > \"{measure}/started.txt\"; sleep 3; echo made > made.txt\necho third > third.txt\n",
+            ),
+        )
+        .unwrap();
+        apply(&project, &[]).unwrap();
+        let fake = fake_claude(project.root.parent().unwrap());
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        write_file(&project.reports.join("t-2.state"), "working\n").unwrap();
+        write_file(&project.plans().join("t-2.md"), "# Plan: t-2\n\n## Files to change\n- `other.txt` — the work of t-2.\n- `third.txt` — also t-2.\n").unwrap();
+        let changed = project.measure_dir().join("t-1").join("changed.txt");
+
+        // The second writer: it waits until the command runs, then writes a file of the plan of t-2.
+        let started = project.measure_dir().join("t-1").join("started.txt");
+        let other = project.root.join("other.txt");
+        let writer = std::thread::spawn(move || {
+            for _ in 0..300 {
+                if started.exists() {
+                    fs::write(&other, "other\n").unwrap();
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            false
+        });
+        let (code, out) = run_script(&project, &fake, "done", &["measure", "t-1", "1"]);
+        assert!(writer.join().unwrap(), "the command never wrote started.txt: {out}");
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(read(&changed), "?? made.txt\n", "{out}");
+        assert!(out.contains("note: not counted: ?? other.txt (a file of the plan of t-2, whose work run runs in this folder)"), "{out}");
+        assert!(out.contains("warning: command 1 changed files of the project outside .dispatch") && !out.contains("outside .dispatch:\n?? other.txt"), "{out}");
+        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+        let task = list.tasks.iter().find(|task| task.name == "t-1").unwrap();
+        assert_eq!(task.measure_changed, ["?? made.txt"]);
+
+        // A work run in a work folder writes there: a file of its plan in the project folder still shows.
+        write_file(&project.reports.join("work").join("1.record"), "ticket: t-2\nuse: work\npid: 1\njob: -\nsince: -\n").unwrap();
+        let (code, out) = run_script(&project, &fake, "done", &["measure", "t-1", "2"]);
+        assert_eq!(code, 0, "{out}");
+        assert!(read(&changed).lines().any(|line| line == "?? third.txt"), "{out}");
+        assert!(!out.contains("note: not counted"), "{out}");
         clean(&project);
     }
 
