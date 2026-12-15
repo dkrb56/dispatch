@@ -70,3 +70,39 @@ export function watchArea(area: Watchable, key: string, action: (key: string) =>
   });
   area.addEventListener("focusin", () => action(key));
 }
+
+/** A project as the compatibility test sees it: its key, its computer and its folder. */
+export interface TestProject<H> {
+  key: string;
+  host: H;
+  root: string;
+}
+
+/** The messages of a click on "not tested" that cannot start the test (a-click-on-not-tested-in-the-bar-does). */
+export const TEST_NO_PROJECT = "Open a project first";
+export const TEST_NO_TERMINAL = "No terminal can take the test";
+export const TEST_NOT_STARTED = "The test did not start";
+
+/**
+ * The folder where the compatibility test runs, or the message that says why it cannot. In a view that
+ * goes by project (Focus, Map, Overview): the project of the bar (the remembered one, else the first)
+ * when it is on `host`. Else: the focused terminal when it is on `host`, else the project worked in
+ * last, else the first open project of `host`. No project on `host` gives `TEST_NO_PROJECT`.
+ */
+export function testFolder<H>(
+  host: H,
+  projects: readonly TestProject<H>[],
+  remembered: string,
+  focused: { host: H; root: string } | null,
+  workspaces: readonly TestProject<H>[],
+  byProject: boolean,
+): { root: string } | { message: string } {
+  if (byProject) {
+    const project = projects.find((known) => known.key === remembered) ?? projects[0];
+    if (project) return project.host === host ? { root: project.root } : { message: TEST_NO_PROJECT };
+  }
+  if (focused && focused.host === host && focused.root) return { root: focused.root };
+  const open = workspaces.filter((known) => known.host === host);
+  const project = open.find((known) => known.key === remembered) ?? open[0];
+  return project ? { root: project.root } : { message: TEST_NO_PROJECT };
+}

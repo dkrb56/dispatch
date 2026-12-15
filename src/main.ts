@@ -28,7 +28,7 @@ import { SerializeAddon } from "@xterm/addon-serialize";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import { onReturn } from "./chatend";
-import { barHost, markedProject, showMark, watchArea } from "./focusmark";
+import { barHost, markedProject, showMark, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
 import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
 import { chatSlotStep, type FoldPart, type Folds, foldOpen, parseFolds, setFold, splitNewest } from "./focuslists";
@@ -14924,12 +14924,14 @@ function commandPanes(host: HostId, project: string): Pane[] {
  * Runs commands from the triage chat in a Commands terminal of the project, below the triage
  * pane, one after the other: each line goes in at the prompt after the line before. A terminal
  * where a program still runs keeps it; the commands then get a new terminal. A command without
- * `enter` waits in the terminal for the user to finish it, and the lines after it do not run.
+ * `enter` waits in the terminal for the user to finish it, and the lines after it do not run. With
+ * `fresh` the lines always go into a new terminal. A project with no triage pane gets it below
+ * its Workers pane.
  */
-async function runCommands(host: HostId, project: string, lines: RunLine[]): Promise<Pane | undefined> {
+async function runCommands(host: HostId, project: string, lines: RunLine[], fresh = false): Promise<Pane | undefined> {
   if (!project || lines.length === 0) return;
   let target: Pane | undefined;
-  for (const pane of commandPanes(host, project)) {
+  for (const pane of fresh ? [] : commandPanes(host, project)) {
     // A cmdlet like Start-Sleep runs inside the shell, without a process of its own: the
     // terminal is busy from its line until its next prompt.
     if (!pane.lineOpen && !pane.sequence && !(await call<boolean>(pane.host, "pane_busy", { id: pane.id }))) {
@@ -14938,9 +14940,9 @@ async function runCommands(host: HostId, project: string, lines: RunLine[]): Pro
     }
   }
   if (!target) {
-    const { triage } = workspacePanes({ host, root: project });
+    const { triage, agents } = workspacePanes({ host, root: project });
     const last = commandPanes(host, project).slice(-1)[0] as Pane | undefined;
-    const source = last ?? triage;
+    const source = last ?? triage ?? agents;
     if (!source) return;
     target = await splitPane(source, last ? "row" : "column", { id: crypto.randomUUID(), shell: "powershell", cwd: project, runs: project, host });
   }
@@ -14971,23 +14973,54 @@ async function runCommands(host: HostId, project: string, lines: RunLine[]): Pro
 /** The Commands terminal of the last compatibility test that a click on the Claude Code part started. */
 let claudeTestPane: Pane | undefined;
 
+const statusNoteEl = document.querySelector<HTMLElement>("#status-note")!;
+let statusNoteTimer: number | undefined;
+
+/** Shows a short message in the bar for 8 seconds; a new message restarts the time. */
+function showStatusNote(text: string): void {
+  statusNoteEl.textContent = text;
+  statusNoteEl.hidden = false;
+  window.clearTimeout(statusNoteTimer);
+  statusNoteTimer = window.setTimeout(() => {
+    statusNoteEl.hidden = true;
+  }, 8000);
+}
+
 /**
- * A click on the Claude Code part of the bar when it offers the compatibility test (ticket
- * the-bar-offers-the-compatibility-test): the test line runs in the Commands terminal of the current
- * project. While the terminal of the last test still runs, the click only shows it (user decision 3).
+ * A click on the Claude Code part of the bar when it offers the compatibility test (tickets
+ * the-bar-offers-the-compatibility-test and a-click-on-not-tested-in-the-bar-does): the test line
+ * runs in a new Commands terminal of the project of the bar (`testFolder`), or a message in the bar
+ * says why it cannot. From the Map and the Overview, Focus shows the terminal. While the terminal of
+ * the last test still runs, the click only shows it (user decision 3 of the first ticket).
  */
 async function runClaudeTest(): Promise<void> {
   const test = claudeTest();
-  const pane = focusedPane();
-  const project = pane?.project ?? pane?.cwd;
-  if (!test || !pane || !project || pane.host !== test.host) return;
+  if (!test) return;
+  const byProject = focusOn || mapOn || overviewOn;
+  const shown = focusOn ? focusProjects : mapOn ? mapProjects() : overviewOn ? overviewProjects() : [];
+  const pane = byProject ? undefined : focusedPane();
+  const found = testFolder(
+    test.host,
+    shown.map((ref) => ({ key: refKey(ref), host: ref.host, root: ref.root })),
+    focusCurrent,
+    pane ? { host: pane.host, root: pane.project ?? pane.cwd ?? "" } : null,
+    workspaceRefs().map((ref) => ({ key: refKey(ref), host: ref.host, root: ref.root })),
+    byProject,
+  );
+  if ("message" in found) {
+    showStatusNote(found.message);
+    return;
+  }
   const last = claudeTestPane;
   if (last && panes.has(last.id) && (last.lineOpen || last.sequence || (await call<boolean>(last.host, "pane_busy", { id: last.id })))) {
+    if (mapOn || overviewOn) await toFocusColumn({ host: last.host, root: last.runs ?? found.root });
     if (!focusOn && activeId !== last.tabId) activate(last.tabId);
     focusPane(last);
     return;
   }
-  claudeTestPane = await runCommands(test.host, project, [{ command: test.line, enter: true }]);
+  if (mapOn || overviewOn) await toFocusColumn({ host: test.host, root: found.root });
+  claudeTestPane = await runCommands(test.host, found.root, [{ command: test.line, enter: true }], true);
+  if (!claudeTestPane) showStatusNote(TEST_NO_TERMINAL);
 }
 
 /** The bar of a Commands terminal: its name and a button that closes it. */
@@ -21989,7 +22022,10 @@ async function start(): Promise<void> {
   document.querySelector<HTMLElement>("#status-limit")?.addEventListener("click", openFirstLimitStop);
   document.querySelector<HTMLElement>("#status-claude")?.addEventListener("click", (event) => {
     if (!(event.currentTarget as HTMLElement).classList.contains("runs-test")) return;
-    void runClaudeTest().catch((error) => console.error("compatibility test failed to start", error));
+    void runClaudeTest().catch((error) => {
+      console.error("compatibility test failed to start", error);
+      showStatusNote(TEST_NOT_STARTED);
+    });
   });
   initDecisions();
   initCommit();

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { barHost, EDGES, MARK, markedProject, showMark, watchArea } from "../src/focusmark.ts";
+import { barHost, EDGES, MARK, markedProject, showMark, TEST_NO_PROJECT, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "../src/focusmark.ts";
 
 // ---- Stand-ins ---------------------------------------------------------------------------------
 
@@ -270,4 +270,53 @@ test("the bar meets the page: main.ts redraws it when the project changes and th
   assert.match(MAIN, /initStatusBar\(\(\) =>\s*barHost\(/);
   assert.match(MAIN, /watchArea\(section, key, setFocusCurrent\)/);
   assert.match(MAIN, /el\.dataset\.project = key;\n  watchArea\(el, key, setFocusCurrent\);/);
+});
+
+// ---- The click on "not tested" (ticket a-click-on-not-tested-in-the-bar-does) -------------------
+
+const OPEN = [
+  { key: "local|a", host: "local", root: "a" },
+  { key: "h1|b", host: "h1", root: "b" },
+  { key: "h1|c", host: "h1", root: "c" },
+];
+
+test("the test runs in the project of the bar in Focus, Map and Overview", () => {
+  assert.deepEqual(testFolder("h1", OPEN, "h1|c", null, OPEN, true), { root: "c" });
+  assert.deepEqual(testFolder("local", OPEN, "local|a", { host: "h1", root: "b" }, OPEN, true), { root: "a" });
+  assert.deepEqual(testFolder("local", OPEN, "gone|x", null, OPEN, true), { root: "a" });
+});
+
+test("the test runs in the focused terminal in Tabs", () => {
+  assert.deepEqual(testFolder("h1", [], "", { host: "h1", root: "c" }, OPEN, false), { root: "c" });
+});
+
+test("with no terminal in front, the test runs in the project worked in last, else the first of the computer", () => {
+  assert.deepEqual(testFolder("h1", [], "h1|c", null, OPEN, false), { root: "c" });
+  assert.deepEqual(testFolder("h1", [], "local|a", null, OPEN, false), { root: "b" });
+  assert.deepEqual(testFolder("h1", [], "", { host: "local", root: "a" }, OPEN, false), { root: "b" });
+  assert.deepEqual(testFolder("h1", [], "", { host: "h1", root: "" }, OPEN, false), { root: "b" });
+});
+
+test("a view with no project falls back to the terminal in front, then to the open projects", () => {
+  assert.deepEqual(testFolder("h1", [], "", { host: "h1", root: "c" }, OPEN, true), { root: "c" });
+  assert.deepEqual(testFolder("h1", [], "", null, OPEN, true), { root: "b" });
+});
+
+test("a computer with no open project gives the message", () => {
+  assert.deepEqual(testFolder("h2", [], "", null, OPEN, false), { message: TEST_NO_PROJECT });
+  assert.deepEqual(testFolder("h1", [], "", null, [], false), { message: TEST_NO_PROJECT });
+  assert.deepEqual(testFolder("local", [OPEN[1]], "h1|b", null, OPEN, true), { message: TEST_NO_PROJECT });
+  assert.equal(TEST_NO_PROJECT, "Open a project first");
+  assert.ok(TEST_NO_TERMINAL.length > 0 && TEST_NOT_STARTED.length > 0);
+});
+
+test("the click meets the page: runClaudeTest asks testFolder, opens a new terminal and shows each message", () => {
+  const run = MAIN.slice(MAIN.indexOf("async function runClaudeTest"));
+  const body = run.slice(0, run.indexOf("\n}\n"));
+  assert.match(body, /testFolder\(/);
+  assert.match(body, /runCommands\(test\.host, [^\n]*, true\)/);
+  assert.match(body, /showStatusNote\(TEST_NO_TERMINAL\)/);
+  assert.match(MAIN, /showStatusNote\(TEST_NOT_STARTED\)/);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /<span id="status-note" hidden><\/span>\s*<span id="status-claude">/);
 });

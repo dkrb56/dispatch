@@ -365,6 +365,12 @@ body.focus-mode #bar #focus-split {
   cursor: pointer;
 }
 
+/* The message of a click on "not tested" that cannot start the test (a-click-on-not-tested-in-the-bar-does). */
+#status-note {
+  flex: none;
+  color: var(--wait);
+}
+
 /* The count of runs that stopped at a usage limit (ticket if-claude-hourly-or-weekly-limits-are): it
    never shrinks away, and it flashes while a stop is left; still with Pulse off or reduced motion. */
 #status-limit {
