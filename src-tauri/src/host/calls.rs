@@ -150,6 +150,8 @@ pub fn run(
         "pty_write" => {
             let id: String = a.req("id")?;
             clients.check_writer(window, &id)?;
+            // Its output goes first to this window (ticket a-typed-key-does-not-wait-behind-old).
+            clients.typed(window, &id);
             json(pty::pty_write(core, id, a.req("data")?)?)
         }
         "pty_resize" => {

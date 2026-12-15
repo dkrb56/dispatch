@@ -180,8 +180,27 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
     let serial = host.clients.register(&window, tx.clone(), &host.version, &host.name);
     println!("{peer}: window {window} connected");
     let window_id = window.clone();
+    let writer_host = host.clone();
     let writer = tokio::spawn(async move {
-        while let Some(out) = rx.recv().await {
+        // The last frame was a piece of the terminal that the window typed in last.
+        let mut typed_last = false;
+        loop {
+            // The terminal that the window types in goes first, every other frame: the replies and
+            // the other terminals still take turns (ticket a-typed-key-does-not-wait-behind-old).
+            let typed = if typed_last { None } else { writer_host.clients.take_typed(&window_id, serial) };
+            typed_last = typed.is_some();
+            let out = match typed {
+                Some(text) => Out::Text(text),
+                None => match rx.recv().await {
+                    None => break,
+                    // The output of a terminal is framed only now, when the link is free.
+                    Some(Out::Output(id, mark)) => match writer_host.clients.take_output(&window_id, serial, &id, mark) {
+                        Some(text) => Out::Text(text),
+                        None => continue,
+                    },
+                    Some(out) => out,
+                },
+            };
             // The sent bytes record counts each frame that the writer sent (ticket
             // the-host-counts-the-bytes-it-sends-to).
             let bytes = out.size();
@@ -192,6 +211,7 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
                     let _ = write.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
                     break;
                 }
+                Out::Output(..) => continue,
             };
             if sent.is_err() {
                 break;
@@ -326,7 +346,7 @@ fn start_call(
         let bytes = match &out {
             Out::Text(text) => text.len(),
             Out::Binary(data) => data.len(),
-            Out::Close(..) => 0,
+            Out::Close(..) | Out::Output(..) => 0,
         };
         let project = args.get("cwd").and_then(Value::as_str).unwrap_or("-");
         eprintln!(

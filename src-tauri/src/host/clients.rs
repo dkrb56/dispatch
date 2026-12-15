@@ -21,6 +21,7 @@
 //! report for `DRIVER_STALE`, takes it at its next report.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,10 @@ pub enum Out {
     Binary(Vec<u8>),
     /// Ends the connection with a close code and a reason.
     Close(CloseCode, String),
+    /// The terminal `id` has output that waits in the connection, with this mark (ticket
+    /// a-typed-key-does-not-wait-behind-old). The writer takes it with `Clients::take_output` when
+    /// the link is free; a marker whose output went another way finds nothing.
+    Output(String, u64),
 }
 
 impl Out {
@@ -57,7 +62,7 @@ impl Out {
         match self {
             Out::Text(text) => text.len(),
             Out::Binary(bytes) => bytes.len(),
-            Out::Close(..) => 0,
+            Out::Close(..) | Out::Output(..) => 0,
         }
     }
 }
@@ -71,12 +76,80 @@ pub fn send_counted(tx: &Sender, window: &str, kind: &str, name: &str, text: Str
     let _ = tx.send(Out::Text(text));
 }
 
+/// The largest output frame that the writer sends at once: at 32 KB/s a piece on the link delays a
+/// typed key by about 0.5 s.
+pub const PIECE: usize = 16 * 1024;
+
+/// The marks of `Out::Output`, unique in the host.
+static MARKS: AtomicU64 = AtomicU64::new(0);
+
 struct Window {
     /// Tells this connection from a later one with the same window id.
     serial: u64,
     tx: Sender,
     /// The last `driver_state` call of this window, or its hello.
     seen: Instant,
+    /// The output of each terminal that waits for the link, merged; its marker is in the channel.
+    pending: HashMap<String, Pending>,
+    /// The terminal of the last `pty_write` of this window: its output goes first.
+    typed: Option<String>,
+    /// Terminals that have another frame in the channel: their next output waits for its marker.
+    fenced: HashSet<String>,
+}
+
+/// The output of one terminal that waits for the link of one window.
+struct Pending {
+    /// The mark of its `Out::Output`.
+    mark: u64,
+    /// The newest `REPLAY_LIMIT` bytes.
+    text: String,
+    /// No other frame of the terminal waits before it: `take_typed` may send it at once.
+    free: bool,
+}
+
+impl Window {
+    fn new(serial: u64, tx: Sender) -> Self {
+        Window { serial, tx, seen: Instant::now(), pending: HashMap::new(), typed: None, fenced: HashSet::new() }
+    }
+
+    /// Adds output of the terminal `id` to the output that waits; a new wait queues its marker.
+    fn add_output(&mut self, id: &str, data: &str) {
+        if let Some(pending) = self.pending.get_mut(id) {
+            pending.text.push_str(data);
+            trim(&mut pending.text);
+            return;
+        }
+        let mark = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut text = data.to_string();
+        trim(&mut text);
+        let free = !self.fenced.remove(id);
+        self.pending.insert(id.to_string(), Pending { mark, text, free });
+        let _ = self.tx.send(Out::Output(id.to_string(), mark));
+    }
+
+    /// Queues the output of `id` that waits, in pieces, before another frame of `id` to this window:
+    /// the output of a terminal keeps its order before its exit, its size and its replay.
+    fn flush(&mut self, window: &str, id: &str) {
+        self.fenced.insert(id.to_string());
+        let Some(mut pending) = self.pending.remove(id) else { return };
+        while !pending.text.is_empty() {
+            let data = cut_piece(&mut pending.text);
+            send_counted(&self.tx, window, sent::PTY_OUTPUT, id, output_frame(id, &data));
+        }
+    }
+
+    /// The frame of the next piece of the output of `id` that waits, counted, and whether more waits.
+    fn piece(&mut self, window: &str, id: &str) -> Option<(String, bool)> {
+        let pending = self.pending.get_mut(id)?;
+        let data = cut_piece(&mut pending.text);
+        let rest = !pending.text.is_empty();
+        if !rest {
+            self.pending.remove(id);
+        }
+        let frame = output_frame(id, &data);
+        sent::named(window, sent::PTY_OUTPUT, id, frame.len());
+        Some((frame, rest))
+    }
 }
 
 struct Terminal {
@@ -168,7 +241,7 @@ impl Clients {
             send_counted(&tx, window, sent::PTY_EXIT, &id, protocol::event(PTY_EXIT, &Value::String(id.clone())));
         }
         // A new connection of the driver keeps the lease: the lease belongs to the window id.
-        inner.windows.insert(window.to_string(), Window { serial, tx, seen: Instant::now() });
+        inner.windows.insert(window.to_string(), Window::new(serial, tx));
         serial
     }
 
@@ -204,6 +277,45 @@ impl Clients {
                 terminal.attached = false;
             }
             terminal.viewers.remove(window);
+        }
+    }
+
+    /// The writer of the connection `serial` of `window` sends the marker `Out::Output(id, mark)`:
+    /// the frame of the next piece of that output. The marker goes to the tail again when more
+    /// waits. `None` for another connection or a marker whose output went another way.
+    pub fn take_output(&self, window: &str, serial: u64, id: &str, mark: u64) -> Option<String> {
+        let mut inner = self.lock();
+        let known = inner.windows.get_mut(window).filter(|known| known.serial == serial)?;
+        if known.pending.get(id)?.mark != mark {
+            return None;
+        }
+        let (frame, rest) = known.piece(window, id)?;
+        if let (true, Some(pending)) = (rest, known.pending.get_mut(id)) {
+            // The frames before its marker went out: from now on it may go first.
+            pending.free = true;
+            let _ = known.tx.send(Out::Output(id.to_string(), mark));
+        }
+        Some(frame)
+    }
+
+    /// The frame of the next piece of the output of the terminal that the connection `serial` of
+    /// `window` typed in last, when that output may go first. Its marker stays in the channel.
+    pub fn take_typed(&self, window: &str, serial: u64) -> Option<String> {
+        let mut inner = self.lock();
+        let known = inner.windows.get_mut(window).filter(|known| known.serial == serial)?;
+        let id = known.typed.clone()?;
+        if !known.pending.get(&id)?.free {
+            return None;
+        }
+        known.piece(window, &id).map(|(frame, _)| frame)
+    }
+
+    /// `pty_write` of `window` into the terminal `id`: its output goes first to `window`.
+    pub fn typed(&self, window: &str, id: &str) {
+        if let Some(known) = self.lock().windows.get_mut(window) {
+            if known.typed.as_deref() != Some(id) {
+                known.typed = Some(id.to_string());
+            }
         }
     }
 
@@ -249,14 +361,15 @@ impl Clients {
     /// `pty_spawn` of `window` for the terminal `id`.
     pub fn spawn(&self, window: &str, id: &str) -> Result<Spawn, String> {
         let mut inner = self.lock();
-        let tx = inner.windows.get(window).map(|known| known.tx.clone());
-        match inner.terminals.get_mut(id) {
+        let Inner { windows, terminals, .. } = &mut *inner;
+        match terminals.get_mut(id) {
             Some(terminal) if terminal.owner != window => Err(OTHER_WINDOW.into()),
             Some(terminal) if !terminal.killed && !terminal.ended => {
                 let replay = std::mem::take(&mut terminal.replay);
                 terminal.attached = true;
-                if let (Some(tx), false) = (tx, replay.is_empty()) {
-                    send_counted(&tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": replay })));
+                if let (Some(known), false) = (windows.get_mut(window), replay.is_empty()) {
+                    known.flush(window, id);
+                    send_counted(&known.tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": replay })));
                 }
                 Ok(Spawn::Attached)
             }
@@ -272,7 +385,7 @@ impl Clients {
                     size: (0, 0),
                     label: None,
                 };
-                inner.terminals.insert(id.to_string(), terminal);
+                terminals.insert(id.to_string(), terminal);
                 Ok(Spawn::New)
             }
         }
@@ -323,6 +436,9 @@ impl Clients {
             terminal.replay.clear();
         } else {
             terminal.viewers.insert(window.to_string());
+        }
+        if let Some(known) = windows.get_mut(window) {
+            known.flush(window, &id);
         }
         let (cols, rows) = terminal.size;
         if cols > 0 && rows > 0 {
@@ -379,7 +495,8 @@ impl Clients {
         terminal.size = (cols, rows);
         let payload = json!({ "id": id, "cols": cols, "rows": rows });
         for viewer in &terminal.viewers {
-            if let Some(known) = windows.get(viewer) {
+            if let Some(known) = windows.get_mut(viewer) {
+                known.flush(viewer, id);
                 send_counted(&known.tx, viewer, sent::PTY_SIZE, id, protocol::event(PTY_SIZE, &payload));
             }
         }
@@ -390,19 +507,21 @@ impl Clients {
     pub fn join(&self, window: &str, id: &str) -> Result<(u16, u16), String> {
         let mut inner = self.lock();
         let Inner { windows, terminals, .. } = &mut *inner;
-        let tx = windows.get(window).map(|known| known.tx.clone()).ok_or("the window is not connected")?;
+        let known = windows.get_mut(window).ok_or("the window is not connected")?;
         let terminal = terminals.get_mut(id).filter(|terminal| !terminal.killed && !terminal.ended).ok_or(NO_TERMINAL)?;
         if terminal.owner == window {
             return Err(OWN_TERMINAL.into());
         }
         terminal.viewers.insert(window.to_string());
+        known.flush(window, id);
+        let tx = &known.tx;
         // The size first: the page draws the last output at the size of the terminal.
         let (cols, rows) = terminal.size;
         if cols > 0 && rows > 0 {
-            send_counted(&tx, window, sent::PTY_SIZE, id, protocol::event(PTY_SIZE, &json!({ "id": id, "cols": cols, "rows": rows })));
+            send_counted(tx, window, sent::PTY_SIZE, id, protocol::event(PTY_SIZE, &json!({ "id": id, "cols": cols, "rows": rows })));
         }
         if !terminal.tail.is_empty() {
-            send_counted(&tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": terminal.tail })));
+            send_counted(tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": terminal.tail })));
         }
         Ok(terminal.size)
     }
@@ -448,6 +567,24 @@ fn trim(replay: &mut String) {
     replay.drain(..cut);
 }
 
+/// Takes the first `PIECE` bytes of `text`, cut at a character boundary, or all of it.
+fn cut_piece(text: &mut String) -> String {
+    if text.len() <= PIECE {
+        return std::mem::take(text);
+    }
+    let mut cut = PIECE;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let rest = text.split_off(cut);
+    std::mem::replace(text, rest)
+}
+
+/// The `pty-output` frame of `data` of the terminal `id`.
+fn output_frame(id: &str, data: &str) -> String {
+    protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": data }))
+}
+
 /// The event sink of the core in the host: each event goes to the window that owns its terminal.
 /// A `task-push` goes to the windows of its field `windows` (ticket
 /// the-host-tells-the-window-what-changed), without that field.
@@ -471,16 +608,15 @@ impl EventSink for Clients {
                 let data = payload.get("data").and_then(Value::as_str).unwrap_or_default();
                 terminal.tail.push_str(data);
                 trim(&mut terminal.tail);
+                // The output waits merged in each connection, the newest `REPLAY_LIMIT` bytes (ticket
+                // a-typed-key-does-not-wait-behind-old); the writer frames it when the link is free.
                 for viewer in &terminal.viewers {
-                    if let Some(known) = windows.get(viewer) {
-                        send_counted(&known.tx, viewer, sent::PTY_OUTPUT, id, protocol::event(event, &payload));
+                    if let Some(known) = windows.get_mut(viewer) {
+                        known.add_output(id, data);
                     }
                 }
-                let tx = windows.get(&terminal.owner).filter(|_| terminal.attached).map(|known| &known.tx);
-                match tx {
-                    Some(tx) => {
-                        send_counted(tx, &terminal.owner, sent::PTY_OUTPUT, id, protocol::event(event, &payload));
-                    }
+                match windows.get_mut(&terminal.owner).filter(|_| terminal.attached) {
+                    Some(known) => known.add_output(id, data),
                     None => {
                         terminal.replay.push_str(data);
                         trim(&mut terminal.replay);
@@ -491,13 +627,15 @@ impl EventSink for Clients {
                 let Some(id) = payload.as_str() else { return };
                 let Some(terminal) = terminals.get_mut(id) else { return };
                 for viewer in std::mem::take(&mut terminal.viewers) {
-                    if let Some(known) = windows.get(&viewer) {
+                    if let Some(known) = windows.get_mut(&viewer) {
+                        known.flush(&viewer, id);
                         send_counted(&known.tx, &viewer, sent::PTY_EXIT, id, protocol::event(event, &payload));
                     }
                 }
                 terminal.tail.clear();
-                match windows.get(&terminal.owner) {
+                match windows.get_mut(&terminal.owner) {
                     Some(known) => {
+                        known.flush(&terminal.owner, id);
                         send_counted(&known.tx, &terminal.owner, sent::PTY_EXIT, id, protocol::event(event, &payload));
                         terminals.remove(id);
                     }
@@ -520,12 +658,36 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
-    fn texts(rx: &mut UnboundedReceiver<Out>) -> Vec<String> {
-        let mut out = Vec::new();
-        while let Ok(Out::Text(text)) = rx.try_recv() {
-            out.push(text);
+    impl Clients {
+        /// The window and the connection whose output waits with the mark `mark`.
+        fn marked(&self, id: &str, mark: u64) -> Option<(String, u64)> {
+            let inner = self.lock();
+            let (window, known) = inner.windows.iter().find(|(_, known)| known.pending.get(id).is_some_and(|pending| pending.mark == mark))?;
+            Some((window.clone(), known.serial))
         }
-        out
+    }
+
+    /// The text frames in the channel, as the writer sends them: a marker gives the frame of its
+    /// output through `take_output`, a marker whose output went another way gives nothing.
+    fn texts(clients: &Clients, rx: &mut UnboundedReceiver<Out>) -> Vec<String> {
+        let mut out = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(Out::Text(text)) => out.push(text),
+                Ok(Out::Output(id, mark)) => {
+                    let found = clients.marked(&id, mark);
+                    out.extend(found.and_then(|(window, serial)| clients.take_output(&window, serial, &id, mark)));
+                }
+                _ => return out,
+            }
+        }
+    }
+
+    /// The terminal id and the data of a `pty-output` frame.
+    fn data_of(frame: &str) -> (String, String) {
+        let frame: Value = serde_json::from_str(frame).unwrap();
+        assert_eq!(frame["event"], PTY_OUTPUT, "{frame}");
+        (frame["payload"]["id"].as_str().unwrap().into(), frame["payload"]["data"].as_str().unwrap().into())
     }
 
     fn output(id: &str, data: &str) -> Value {
@@ -544,19 +706,19 @@ mod tests {
         clients.register("w-2", tx2, "0.0.0", "");
         clients.register("w-3", tx3, "0.0.0", "");
         for rx in [&mut rx1, &mut rx2, &mut rx3] {
-            texts(rx);
+            texts(&clients, rx);
         }
         clients.emit(TASK_PUSH, json!({ "windows": ["w-1", "w-3", "gone"], "cwd": "d:/p", "seq": 1 }));
         for rx in [&mut rx1, &mut rx3] {
-            let got = texts(rx);
+            let got = texts(&clients, rx);
             assert_eq!(got.len(), 1, "{got:?}");
             let frame: Value = serde_json::from_str(&got[0]).unwrap();
             assert_eq!(frame["event"], TASK_PUSH);
             assert_eq!(frame["payload"], json!({ "cwd": "d:/p", "seq": 1 }));
         }
-        assert!(texts(&mut rx2).is_empty(), "a window that it does not name gets nothing");
+        assert!(texts(&clients, &mut rx2).is_empty(), "a window that it does not name gets nothing");
         clients.emit(TASK_PUSH, json!({ "cwd": "d:/p" }));
-        assert!(texts(&mut rx1).is_empty(), "a push without windows goes nowhere");
+        assert!(texts(&clients, &mut rx1).is_empty(), "a push without windows goes nowhere");
     }
 
     /// Ticket the-host-tells-the-window-what-changed: the late end of a replaced connection does
@@ -568,10 +730,10 @@ mod tests {
         let old = clients.register("w-1", tx1, "0.0.0", "");
         let (tx2, mut rx2) = unbounded_channel();
         let new = clients.register("w-1", tx2, "0.0.0", "");
-        texts(&mut rx2);
+        texts(&clients, &mut rx2);
         assert!(!clients.unregister("w-1", old), "the old connection removes nothing");
         clients.emit(TASK_PUSH, json!({ "windows": ["w-1"], "seq": 2 }));
-        assert_eq!(texts(&mut rx2).len(), 1, "the new connection still gets its pushes");
+        assert_eq!(texts(&clients, &mut rx2).len(), 1, "the new connection still gets its pushes");
         assert!(clients.unregister("w-1", new));
         assert!(!clients.unregister("w-1", new), "a second end removes nothing");
     }
@@ -595,22 +757,22 @@ mod tests {
         let clients = Clients::new("k".into());
         let (tx, mut rx) = unbounded_channel();
         let serial = clients.register("w-1", tx, "0.0.0", "");
-        assert_eq!(texts(&mut rx).len(), 1, "the hello reply");
+        assert_eq!(texts(&clients, &mut rx).len(), 1, "the hello reply");
         assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::New));
         clients.emit(PTY_OUTPUT, output("t-1", "live"));
-        assert!(texts(&mut rx)[0].contains("live"));
+        assert!(texts(&clients, &mut rx)[0].contains("live"));
         clients.unregister("w-1", serial);
         clients.emit(PTY_OUTPUT, output("t-1", "kept-1 "));
         clients.emit(PTY_OUTPUT, output("t-1", "kept-2"));
 
         let (tx, mut rx) = unbounded_channel();
         clients.register("w-1", tx, "0.0.0", "");
-        let hello = texts(&mut rx);
+        let hello = texts(&clients, &mut rx);
         assert!(hello[0].contains(r#""terminals":["t-1"]"#), "{hello:?}");
         clients.emit(PTY_OUTPUT, output("t-1", " before-attach"));
-        assert!(texts(&mut rx).is_empty(), "no output before the attach");
+        assert!(texts(&clients, &mut rx).is_empty(), "no output before the attach");
         assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::Attached));
-        let replay = texts(&mut rx);
+        let replay = texts(&clients, &mut rx);
         assert_eq!(replay.len(), 1);
         assert!(replay[0].contains("kept-1 kept-2 before-attach"), "{replay:?}");
     }
@@ -642,7 +804,7 @@ mod tests {
         clients.emit(PTY_EXIT, Value::String("t-1".into()));
         let (tx, mut rx) = unbounded_channel();
         clients.register("w-1", tx, "0.0.0", "");
-        let frames = texts(&mut rx);
+        let frames = texts(&clients, &mut rx);
         assert!(frames[0].contains(r#""terminals":[]"#), "{frames:?}");
         assert!(frames[1].contains("pty-exit") && frames[1].contains("t-1"), "{frames:?}");
         assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::New), "the id is free again");
@@ -691,33 +853,33 @@ mod tests {
         let (tx2, mut rx2) = unbounded_channel();
         clients.register("w-1", tx1, "0.0.0", "");
         clients.register("w-2", tx2, "0.0.0", "");
-        texts(&mut rx1);
-        texts(&mut rx2);
+        texts(&clients, &mut rx1);
+        texts(&clients, &mut rx2);
         assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::New));
         clients.sized("t-1", 120, 40);
         clients.emit(PTY_OUTPUT, output("t-1", "before-join"));
         assert_eq!(clients.check_writer("w-2", "t-1"), Err(OTHER_WINDOW.into()), "no write before the join");
 
         assert_eq!(clients.join("w-2", "t-1"), Ok((120, 40)));
-        let joined = texts(&mut rx2);
+        let joined = texts(&clients, &mut rx2);
         assert_eq!(joined.len(), 2, "{joined:?}");
         assert!(joined[0].contains(PTY_SIZE) && joined[0].contains("120"), "the size first: {joined:?}");
         assert!(joined[1].contains("before-join"), "then the tail: {joined:?}");
         clients.emit(PTY_OUTPUT, output("t-1", "shared"));
-        assert!(texts(&mut rx1).iter().any(|text| text.contains("shared")), "the owner");
-        assert!(texts(&mut rx2).iter().any(|text| text.contains("shared")), "the window that joined");
+        assert!(texts(&clients, &mut rx1).iter().any(|text| text.contains("shared")), "the owner");
+        assert!(texts(&clients, &mut rx2).iter().any(|text| text.contains("shared")), "the window that joined");
         assert_eq!(clients.check_writer("w-2", "t-1"), Ok(()), "the window that joined may type");
         assert_eq!(clients.check_owner("w-2", "t-1"), Err(OTHER_WINDOW.into()), "size and end stay with the owner");
         assert_eq!(clients.foreign_terminals("w-2"), HashSet::from(["t-1".to_string()]), "chat_list still gives no pane");
 
         clients.sized("t-1", 100, 30);
-        let sizes = texts(&mut rx2);
+        let sizes = texts(&clients, &mut rx2);
         assert!(sizes.iter().any(|text| text.contains(PTY_SIZE) && text.contains("100") && text.contains("30")), "{sizes:?}");
-        assert!(texts(&mut rx1).is_empty(), "the owner set the size itself");
+        assert!(texts(&clients, &mut rx1).is_empty(), "the owner set the size itself");
 
         clients.emit(PTY_EXIT, Value::String("t-1".into()));
-        assert!(texts(&mut rx1).iter().any(|text| text.contains("pty-exit")));
-        assert!(texts(&mut rx2).iter().any(|text| text.contains("pty-exit")));
+        assert!(texts(&clients, &mut rx1).iter().any(|text| text.contains("pty-exit")));
+        assert!(texts(&clients, &mut rx2).iter().any(|text| text.contains("pty-exit")));
         assert_eq!(clients.join("w-2", "t-1"), Err(NO_TERMINAL.into()), "the terminal is gone");
     }
 
@@ -730,17 +892,17 @@ mod tests {
         clients.register("w-2", tx2, "0.0.0", "");
         clients.spawn("w-1", "t-1").unwrap();
         clients.join("w-2", "t-1").unwrap();
-        texts(&mut rx2);
+        texts(&clients, &mut rx2);
         clients.unregister("w-1", serial1);
         clients.emit(PTY_OUTPUT, output("t-1", "after-the-owner"));
-        assert!(texts(&mut rx2).iter().any(|text| text.contains("after-the-owner")));
+        assert!(texts(&clients, &mut rx2).iter().any(|text| text.contains("after-the-owner")));
         assert_eq!(clients.check_writer("w-2", "t-1"), Ok(()));
         // The owner comes back: its terminal is still there, and it attaches with the kept output.
         let (tx1, mut rx1) = unbounded_channel();
         clients.register("w-1", tx1, "0.0.0", "");
-        assert!(texts(&mut rx1)[0].contains(r#""terminals":["t-1"]"#));
+        assert!(texts(&clients, &mut rx1)[0].contains(r#""terminals":["t-1"]"#));
         assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::Attached));
-        assert!(texts(&mut rx1).iter().any(|text| text.contains("after-the-owner")));
+        assert!(texts(&clients, &mut rx1).iter().any(|text| text.contains("after-the-owner")));
     }
 
     #[test]
@@ -755,9 +917,9 @@ mod tests {
         assert_eq!(clients.join("w-2", "t-2"), Err(NO_TERMINAL.into()));
         clients.join("w-2", "t-1").unwrap();
         clients.leave("w-2", "t-1");
-        texts(&mut rx2);
+        texts(&clients, &mut rx2);
         clients.emit(PTY_OUTPUT, output("t-1", "after-leave"));
-        assert!(texts(&mut rx2).is_empty());
+        assert!(texts(&clients, &mut rx2).is_empty());
         assert_eq!(clients.check_writer("w-2", "t-1"), Err(OTHER_WINDOW.into()));
         clients.join("w-2", "t-1").unwrap();
         clients.unregister("w-2", serial2);
@@ -771,8 +933,8 @@ mod tests {
         let (tx2, mut rx2) = unbounded_channel();
         clients.register("w-1", tx1, "0.0.0", "");
         let serial = clients.register("phone-1", tx2, "0.0.0", "");
-        texts(&mut rx1);
-        texts(&mut rx2);
+        texts(&clients, &mut rx1);
+        texts(&clients, &mut rx2);
         assert_eq!(clients.open_labeled("phone-1", "project-terminal:d:\\a"), None, "no terminal yet");
         clients.spawn("w-1", "t-1").unwrap();
         clients.sized("t-1", 120, 40);
@@ -780,10 +942,10 @@ mod tests {
         assert_eq!(clients.open_labeled("phone-1", "project-terminal:d:\\a"), None, "no label yet");
         clients.label("t-1", "project-terminal:d:\\a");
         assert_eq!(clients.open_labeled("phone-1", "project-terminal:d:\\a"), Some(("t-1".into(), (120, 40), false)));
-        let joined = texts(&mut rx2);
+        let joined = texts(&clients, &mut rx2);
         assert!(joined[0].contains(PTY_SIZE) && joined[1].contains("desk"), "{joined:?}");
         clients.emit(PTY_OUTPUT, output("t-1", "more"));
-        assert!(texts(&mut rx2).iter().any(|text| text.contains("more")), "the phone is a viewer");
+        assert!(texts(&clients, &mut rx2).iter().any(|text| text.contains("more")), "the phone is a viewer");
         assert!(clients.phone_may_write("phone-1", "t-1"));
         assert_eq!(clients.check_owner("phone-1", "t-1"), Err(OTHER_WINDOW.into()), "size and end stay with the owner");
 
@@ -796,12 +958,12 @@ mod tests {
         clients.emit(PTY_OUTPUT, output("p-1", "away"));
         let (tx2, mut rx2) = unbounded_channel();
         clients.register("phone-1", tx2, "0.0.0", "");
-        texts(&mut rx2);
+        texts(&clients, &mut rx2);
         assert_eq!(clients.open_labeled("phone-1", "project-terminal:d:\\b"), Some(("p-1".into(), (120, 40), true)));
-        let attached = texts(&mut rx2);
+        let attached = texts(&clients, &mut rx2);
         assert!(attached.iter().any(|text| text.contains("first away")), "{attached:?}");
         clients.emit(PTY_OUTPUT, output("p-1", "live"));
-        assert_eq!(texts(&mut rx2).iter().filter(|text| text.contains("live")).count(), 1, "once, as the owner");
+        assert_eq!(texts(&clients, &mut rx2).iter().filter(|text| text.contains("live")).count(), 1, "once, as the owner");
         assert!(clients.phone_may_write("phone-1", "p-1"));
         assert!(!clients.phone_may_write("phone-1", "t-1"), "the reconnect left t-1");
         assert_eq!(clients.open_labeled("phone-2", "project-terminal:d:\\b"), None, "a window that is not connected");
@@ -838,22 +1000,22 @@ mod tests {
         let (tx2, mut rx2) = unbounded_channel();
         clients.register("w-1", tx1, "0.0.0", "");
         clients.register("phone-1", tx2, "0.0.0", "");
-        texts(&mut rx2);
+        texts(&clients, &mut rx2);
         clients.spawn("w-1", "t-1").unwrap();
         clients.label("t-1", "project-terminal:d:\\a");
         clients.join("phone-1", "t-1").unwrap();
         clients.spawn("phone-1", "p-1").unwrap();
         clients.label("p-1", "project-terminal:d:\\b");
-        texts(&mut rx2);
+        texts(&clients, &mut rx2);
         clients.leave_all("phone-1");
         clients.emit(PTY_OUTPUT, output("t-1", "joined"));
         clients.emit(PTY_OUTPUT, output("p-1", "own"));
-        assert!(texts(&mut rx2).is_empty(), "no output of the joined or the own terminal");
+        assert!(texts(&clients, &mut rx2).is_empty(), "no output of the joined or the own terminal");
         assert!(!clients.phone_may_write("phone-1", "t-1"), "left");
         assert!(clients.live_windows().contains("phone-1"), "the connection stays");
         // After the PIN the page opens its terminal again and gets the kept output.
         assert_eq!(clients.open_labeled("phone-1", "project-terminal:d:\\b").map(|(id, _, own)| (id, own)), Some(("p-1".into(), true)));
-        assert!(texts(&mut rx2).iter().any(|text| text.contains("own")), "the kept output comes with the attach");
+        assert!(texts(&clients, &mut rx2).iter().any(|text| text.contains("own")), "the kept output comes with the attach");
     }
 
     #[test]
@@ -927,6 +1089,142 @@ mod tests {
         assert_eq!(clients.live_windows_at(late), ids(&["w-1", "w-2"]), "the next report brings w-2 back");
         clients.unregister("w-1", serial1);
         assert_eq!(clients.live_windows_at(late), ids(&["w-2"]), "a closed connection leaves at once");
+    }
+
+    /// A connection of `w-1` with the terminal `t-1`, its hello read.
+    fn one_window() -> (Clients, UnboundedReceiver<Out>, u64) {
+        let clients = Clients::new("k".into());
+        let (tx, mut rx) = unbounded_channel();
+        let serial = clients.register("w-1", tx, "0.0.0", "");
+        texts(&clients, &mut rx);
+        clients.spawn("w-1", "t-1").unwrap();
+        (clients, rx, serial)
+    }
+
+    /// The marker at the head of the channel.
+    fn marker(rx: &mut UnboundedReceiver<Out>) -> (String, u64) {
+        match rx.try_recv() {
+            Ok(Out::Output(id, mark)) => (id, mark),
+            other => panic!("no marker: {other:?}"),
+        }
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old: output that waits merges into one frame.
+    #[test]
+    fn outputs_that_wait_merge_into_one_frame_in_their_order() {
+        let (clients, mut rx, _) = one_window();
+        for part in ["one ", "two ", "three"] {
+            clients.emit(PTY_OUTPUT, output("t-1", part));
+        }
+        let frames = texts(&clients, &mut rx);
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(data_of(&frames[0]), ("t-1".into(), "one two three".into()));
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old, user decision 1: the output that waits keeps the
+    /// newest `REPLAY_LIMIT` bytes.
+    #[test]
+    fn the_output_that_waits_keeps_the_newest_256_kb() {
+        let (clients, mut rx, _) = one_window();
+        clients.emit(PTY_OUTPUT, output("t-1", &"old".repeat(REPLAY_LIMIT)));
+        clients.emit(PTY_OUTPUT, output("t-1", &"n".repeat(REPLAY_LIMIT - 3)));
+        clients.emit(PTY_OUTPUT, output("t-1", "end"));
+        let data: String = texts(&clients, &mut rx).iter().map(|frame| data_of(frame).1).collect();
+        assert_eq!(data.len(), REPLAY_LIMIT);
+        assert!(data.ends_with("end") && !data.contains('o'), "only the newest output");
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old, user decision 2: the output of the terminal that
+    /// the window typed in last goes before the output of another terminal that waits.
+    #[test]
+    fn the_typed_terminal_goes_first() {
+        let (clients, mut rx, serial) = one_window();
+        clients.spawn("w-1", "t-2").unwrap();
+        clients.emit(PTY_OUTPUT, output("t-1", &"x".repeat(3 * PIECE)));
+        assert_eq!(clients.take_typed("w-1", serial), None, "no typed terminal yet");
+        clients.typed("w-1", "t-2");
+        assert_eq!(clients.take_typed("w-1", serial), None, "the typed terminal has no output");
+        clients.emit(PTY_OUTPUT, output("t-2", "echo"));
+        assert_eq!(clients.take_typed("w-1", serial + 1), None, "another connection");
+        let first = clients.take_typed("w-1", serial).expect("the typed output");
+        assert_eq!(data_of(&first), ("t-2".into(), "echo".into()));
+        assert_eq!(clients.take_typed("w-1", serial), None, "nothing more waits");
+        let rest = texts(&clients, &mut rx);
+        assert_eq!(rest.len(), 3, "t-1 in pieces, the marker of t-2 gives nothing: {rest:?}");
+        assert!(rest.iter().all(|frame| data_of(frame).0 == "t-1"));
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old: a long output goes in pieces of at most `PIECE`
+    /// bytes, in its order, cut at a character boundary; the marker goes to the tail again.
+    #[test]
+    fn a_long_output_goes_in_pieces_in_its_order() {
+        let (clients, mut rx, serial) = one_window();
+        let whole = format!("a{}", "é".repeat(PIECE));
+        clients.emit(PTY_OUTPUT, output("t-1", &whole));
+        let (id, mark) = marker(&mut rx);
+        let first = data_of(&clients.take_output("w-1", serial, &id, mark).unwrap()).1;
+        assert_eq!(first.len(), PIECE - 1, "the cut moves before the 2-byte character");
+        assert_eq!(marker(&mut rx), (id.clone(), mark), "the marker is at the tail again");
+        clients.emit(PTY_OUTPUT, output("t-1", "z"));
+        let mut rest = vec![data_of(&clients.take_output("w-1", serial, &id, mark).unwrap()).1];
+        rest.extend(texts(&clients, &mut rx).iter().map(|frame| data_of(frame).1));
+        assert_eq!(rest.len(), 2, "{}", rest.len());
+        assert!(rest.iter().all(|data| data.len() <= PIECE));
+        assert_eq!(format!("{first}{}", rest.concat()), format!("{whole}z"));
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old: the output of a terminal comes before its exit,
+    /// also when its marker went to the tail after a piece.
+    #[test]
+    fn the_output_comes_before_the_exit_after_a_piece() {
+        let (clients, mut rx, serial) = one_window();
+        let whole = "y".repeat(PIECE + 100);
+        clients.emit(PTY_OUTPUT, output("t-1", &whole));
+        let (id, mark) = marker(&mut rx);
+        let first = data_of(&clients.take_output("w-1", serial, &id, mark).unwrap()).1;
+        clients.emit(PTY_EXIT, Value::String("t-1".into()));
+        let frames = texts(&clients, &mut rx);
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        assert_eq!(format!("{first}{}", data_of(&frames[0]).1), whole);
+        assert!(frames[1].contains("pty-exit"), "{frames:?}");
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old: a marker of a replaced connection gives nothing.
+    #[test]
+    fn a_marker_of_a_replaced_connection_gives_nothing() {
+        let (clients, mut rx, serial) = one_window();
+        clients.emit(PTY_OUTPUT, output("t-1", "old"));
+        let (id, mark) = marker(&mut rx);
+        let (tx, _rx) = unbounded_channel();
+        let new = clients.register("w-1", tx, "0.0.0", "");
+        assert_eq!(clients.take_output("w-1", serial, &id, mark), None, "the old connection");
+        assert_eq!(clients.take_output("w-1", new, &id, mark), None, "the new connection has no such output");
+    }
+
+    /// Ticket a-typed-key-does-not-wait-behind-old: the output of the typed terminal that comes after
+    /// another frame of that terminal waits for that frame.
+    #[test]
+    fn the_typed_output_does_not_pass_a_size_of_its_terminal() {
+        let (clients, mut rx1, _) = one_window();
+        let (tx2, mut rx2) = unbounded_channel();
+        let serial2 = clients.register("w-2", tx2, "0.0.0", "");
+        texts(&clients, &mut rx2);
+        clients.join("w-2", "t-1").unwrap();
+        clients.typed("w-2", "t-1");
+        // The join fences the terminal: the first output after it waits for its marker.
+        clients.emit(PTY_OUTPUT, output("t-1", "joined"));
+        assert_eq!(clients.take_typed("w-2", serial2), None);
+        assert_eq!(texts(&clients, &mut rx2).len(), 1);
+        clients.emit(PTY_OUTPUT, output("t-1", "before"));
+        assert!(clients.take_typed("w-2", serial2).is_some_and(|frame| data_of(&frame).1 == "before"));
+        clients.sized("t-1", 90, 20);
+        clients.emit(PTY_OUTPUT, output("t-1", "after"));
+        assert_eq!(clients.take_typed("w-2", serial2), None, "the size frame waits in the channel");
+        let frames = texts(&clients, &mut rx2);
+        assert!(frames[0].contains(PTY_SIZE) && data_of(&frames[1]).1 == "after", "{frames:?}");
+        clients.emit(PTY_OUTPUT, output("t-1", "free"));
+        assert!(clients.take_typed("w-2", serial2).is_some_and(|frame| data_of(&frame).1 == "free"));
+        texts(&clients, &mut rx1);
     }
 
     #[test]
