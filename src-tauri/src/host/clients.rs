@@ -31,6 +31,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use dispatch_lib::core::{EventSink, PTY_EXIT, PTY_OUTPUT, TASK_PUSH};
 
 use crate::protocol;
+use crate::sent;
 
 /// The output that the host keeps of a terminal while nobody watches it.
 pub const REPLAY_LIMIT: usize = 256 * 1024;
@@ -50,7 +51,25 @@ pub enum Out {
     Close(CloseCode, String),
 }
 
+impl Out {
+    /// The bytes of the frame body; a close frame counts nothing.
+    pub fn size(&self) -> usize {
+        match self {
+            Out::Text(text) => text.len(),
+            Out::Binary(bytes) => bytes.len(),
+            Out::Close(..) => 0,
+        }
+    }
+}
+
 pub type Sender = UnboundedSender<Out>;
+
+/// Counts a text frame in the sent bytes record (ticket the-host-counts-the-bytes-it-sends-to), then
+/// queues it for `window`. Off, the count costs one atomic read.
+pub fn send_counted(tx: &Sender, window: &str, kind: &str, name: &str, text: String) {
+    sent::named(window, kind, name, text.len());
+    let _ = tx.send(Out::Text(text));
+}
 
 struct Window {
     /// Tells this connection from a later one with the same window id.
@@ -127,7 +146,7 @@ impl Clients {
         inner.serial += 1;
         let serial = inner.serial;
         if let Some(old) = inner.windows.remove(window) {
-            let _ = old.tx.send(Out::Text(protocol::refused(protocol::REPLACED)));
+            send_counted(&old.tx, window, sent::REFUSED, "-", protocol::refused(protocol::REPLACED));
             let _ = old.tx.send(Out::Close(CloseCode::Policy, protocol::REPLACED.into()));
         }
         let mut alive: Vec<String> = Vec::new();
@@ -143,10 +162,10 @@ impl Clients {
         }
         alive.sort();
         ended.sort();
-        let _ = tx.send(Out::Text(protocol::hello(app, &alive, name)));
+        send_counted(&tx, window, sent::HELLO, "-", protocol::hello(app, &alive, name));
         for id in ended {
             inner.terminals.remove(&id);
-            let _ = tx.send(Out::Text(protocol::event(PTY_EXIT, &Value::String(id))));
+            send_counted(&tx, window, sent::PTY_EXIT, &id, protocol::event(PTY_EXIT, &Value::String(id.clone())));
         }
         // A new connection of the driver keeps the lease: the lease belongs to the window id.
         inner.windows.insert(window.to_string(), Window { serial, tx, seen: Instant::now() });
@@ -237,7 +256,7 @@ impl Clients {
                 let replay = std::mem::take(&mut terminal.replay);
                 terminal.attached = true;
                 if let (Some(tx), false) = (tx, replay.is_empty()) {
-                    let _ = tx.send(Out::Text(protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": replay }))));
+                    send_counted(&tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": replay })));
                 }
                 Ok(Spawn::Attached)
             }
@@ -307,10 +326,10 @@ impl Clients {
         }
         let (cols, rows) = terminal.size;
         if cols > 0 && rows > 0 {
-            let _ = tx.send(Out::Text(protocol::event(PTY_SIZE, &json!({ "id": id, "cols": cols, "rows": rows }))));
+            send_counted(&tx, window, sent::PTY_SIZE, &id, protocol::event(PTY_SIZE, &json!({ "id": id, "cols": cols, "rows": rows })));
         }
         if !terminal.tail.is_empty() {
-            let _ = tx.send(Out::Text(protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": terminal.tail }))));
+            send_counted(&tx, window, sent::PTY_REPLAY, &id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": terminal.tail })));
         }
         Some((id, (cols, rows), own.is_some()))
     }
@@ -361,7 +380,7 @@ impl Clients {
         let payload = json!({ "id": id, "cols": cols, "rows": rows });
         for viewer in &terminal.viewers {
             if let Some(known) = windows.get(viewer) {
-                let _ = known.tx.send(Out::Text(protocol::event(PTY_SIZE, &payload)));
+                send_counted(&known.tx, viewer, sent::PTY_SIZE, id, protocol::event(PTY_SIZE, &payload));
             }
         }
     }
@@ -380,10 +399,10 @@ impl Clients {
         // The size first: the page draws the last output at the size of the terminal.
         let (cols, rows) = terminal.size;
         if cols > 0 && rows > 0 {
-            let _ = tx.send(Out::Text(protocol::event(PTY_SIZE, &json!({ "id": id, "cols": cols, "rows": rows }))));
+            send_counted(&tx, window, sent::PTY_SIZE, id, protocol::event(PTY_SIZE, &json!({ "id": id, "cols": cols, "rows": rows })));
         }
         if !terminal.tail.is_empty() {
-            let _ = tx.send(Out::Text(protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": terminal.tail }))));
+            send_counted(&tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": terminal.tail })));
         }
         Ok(terminal.size)
     }
@@ -442,7 +461,7 @@ impl EventSink for Clients {
                 let text = protocol::event(event, &payload);
                 for name in names.as_array().into_iter().flatten().filter_map(Value::as_str) {
                     if let Some(known) = windows.get(name) {
-                        let _ = known.tx.send(Out::Text(text.clone()));
+                        send_counted(&known.tx, name, sent::TASK_PUSH, "-", text.clone());
                     }
                 }
             }
@@ -454,13 +473,13 @@ impl EventSink for Clients {
                 trim(&mut terminal.tail);
                 for viewer in &terminal.viewers {
                     if let Some(known) = windows.get(viewer) {
-                        let _ = known.tx.send(Out::Text(protocol::event(event, &payload)));
+                        send_counted(&known.tx, viewer, sent::PTY_OUTPUT, id, protocol::event(event, &payload));
                     }
                 }
                 let tx = windows.get(&terminal.owner).filter(|_| terminal.attached).map(|known| &known.tx);
                 match tx {
                     Some(tx) => {
-                        let _ = tx.send(Out::Text(protocol::event(event, &payload)));
+                        send_counted(tx, &terminal.owner, sent::PTY_OUTPUT, id, protocol::event(event, &payload));
                     }
                     None => {
                         terminal.replay.push_str(data);
@@ -473,13 +492,13 @@ impl EventSink for Clients {
                 let Some(terminal) = terminals.get_mut(id) else { return };
                 for viewer in std::mem::take(&mut terminal.viewers) {
                     if let Some(known) = windows.get(&viewer) {
-                        let _ = known.tx.send(Out::Text(protocol::event(event, &payload)));
+                        send_counted(&known.tx, &viewer, sent::PTY_EXIT, id, protocol::event(event, &payload));
                     }
                 }
                 terminal.tail.clear();
                 match windows.get(&terminal.owner) {
                     Some(known) => {
-                        let _ = known.tx.send(Out::Text(protocol::event(event, &payload)));
+                        send_counted(&known.tx, &terminal.owner, sent::PTY_EXIT, id, protocol::event(event, &payload));
                         terminals.remove(id);
                     }
                     None if terminal.killed => {

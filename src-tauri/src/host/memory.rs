@@ -125,6 +125,7 @@ fn numbers_now() -> Numbers {
 fn lists_now() -> Vec<KeptSize> {
     let mut lists = dispatch_lib::core::kept_sizes();
     lists.push(crate::load::kept_size());
+    lists.push(crate::sent::kept_size());
     lists
 }
 

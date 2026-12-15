@@ -12,6 +12,7 @@ mod load;
 mod memory;
 mod phone;
 mod protocol;
+mod sent;
 mod server;
 mod unlock;
 
@@ -191,6 +192,8 @@ fn main() {
     dispatch_lib::core::push::start(sink);
     // The memory record (ticket measure-the-memory-of-the-host-and-name): off, one look a minute.
     memory::start(data_dir.clone());
+    // The sent bytes record (ticket the-host-counts-the-bytes-it-sends-to): off, one atomic read a frame.
+    sent::start(data_dir.clone());
 
     let at_stop = core.clone();
     let dir_at_stop = data_dir.clone();

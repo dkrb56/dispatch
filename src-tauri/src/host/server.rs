@@ -25,10 +25,11 @@ use tokio_tungstenite::WebSocketStream;
 use dispatch_lib::core::{hostrun, store, watch, Core};
 
 use crate::calls::{self, Reply};
-use crate::clients::{Clients, Out, Sender};
+use crate::clients::{send_counted, Clients, Out, Sender};
 use crate::load;
 use crate::phone;
 use crate::protocol::{self, Incoming};
+use crate::sent;
 use crate::unlock;
 
 /// The first frame must come within this time.
@@ -178,8 +179,12 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
     let (tx, mut rx) = unbounded_channel::<Out>();
     let serial = host.clients.register(&window, tx.clone(), &host.version, &host.name);
     println!("{peer}: window {window} connected");
+    let window_id = window.clone();
     let writer = tokio::spawn(async move {
         while let Some(out) = rx.recv().await {
+            // The sent bytes record counts each frame that the writer sent (ticket
+            // the-host-counts-the-bytes-it-sends-to).
+            let bytes = out.size();
             let sent = match out {
                 Out::Text(text) => write.send(Message::text(text)).await,
                 Out::Binary(bytes) => write.send(Message::binary(bytes)).await,
@@ -191,6 +196,7 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
             if sent.is_err() {
                 break;
             }
+            sent::written(&window_id, bytes);
         }
         // Sends the answer to the window's close frame, or a close frame of its own.
         let _ = write.close().await;
@@ -217,7 +223,7 @@ async fn calls_loop(mut read: SplitStream<Socket>, host: &Arc<Host>, window: &st
         match message {
             Message::Text(text) => match protocol::parse(&text) {
                 Ok(Incoming::Call { id, command, .. }) if is_phone && !phone::phone_call(&command) => {
-                    let _ = tx.send(Out::Text(protocol::reply_error(id, phone::NOT_ALLOWED)));
+                    send_counted(tx, window, sent::REPLY, &command, protocol::reply_error(id, phone::NOT_ALLOWED));
                 }
                 Ok(Incoming::Call { id, command, args }) => {
                     let args = args.unwrap_or_default();
@@ -228,24 +234,24 @@ async fn calls_loop(mut read: SplitStream<Socket>, host: &Arc<Host>, window: &st
                     }
                 }
                 Ok(Incoming::Hello { .. }) => {
-                    let _ = tx.send(Out::Text(protocol::refused("this connection already said hello")));
+                    send_counted(tx, window, sent::REFUSED, "-", protocol::refused("this connection already said hello"));
                 }
                 Err(text) => {
-                    let _ = tx.send(Out::Text(protocol::refused(&text)));
+                    send_counted(tx, window, sent::REFUSED, "-", protocol::refused(&text));
                 }
             },
             Message::Binary(_) if is_phone => {
-                let _ = tx.send(Out::Text(protocol::refused(phone::NO_BINARY)));
+                send_counted(tx, window, sent::REFUSED, "-", protocol::refused(phone::NO_BINARY));
             }
             Message::Binary(frame) => match protocol::split_binary(&frame) {
                 Ok((id, body)) => match waiting.remove(&id) {
                     Some(args) => start_call(host, &lanes, window, role, tx, id, "image_save".into(), args, Some(body.to_vec())),
                     None => {
-                        let _ = tx.send(Out::Text(protocol::reply_error(id, "no call waits for these bytes")));
+                        send_counted(tx, window, sent::REPLY, "image_save", protocol::reply_error(id, "no call waits for these bytes"));
                     }
                 },
                 Err(text) => {
-                    let _ = tx.send(Out::Text(protocol::refused(&text)));
+                    send_counted(tx, window, sent::REFUSED, "-", protocol::refused(&text));
                 }
             },
             Message::Close(_) => break,
@@ -269,7 +275,8 @@ fn start_call(
     let window = window.to_string();
     let role = role.clone();
     let lane = command.clone();
-    lanes.run(&lane, id, tx, Box::new(move || {
+    let counted = (window.clone(), command.clone());
+    let mut job = move || {
         // A new phone key ends the old one at its next call, without a restart of the host.
         if let Role::Phone { key, token } = &role {
             if !hostrun::phone_key_ok(&host.data_dir, key) {
@@ -330,6 +337,12 @@ fn start_call(
             cpu_between(start.1, called.1),
             cpu_between(called.1, framed.1),
         );
+        out
+    };
+    // The sent bytes record (ticket the-host-counts-the-bytes-it-sends-to): the reply frame, by command.
+    lanes.run(&lane, id, tx, Box::new(move || {
+        let out = job();
+        sent::named(&counted.0, sent::REPLY, &counted.1, out.size());
         out
     }));
 }
