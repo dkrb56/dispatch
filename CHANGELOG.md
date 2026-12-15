@@ -2,6 +2,24 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.17 (2026-12-15)
+- The tab and switch bar stands in its own line at the top of the focus column, above Chats, the terminal and the board; strip hides it; Help sentence.
+- The task list of a window answers from memory; task_list_shared keeps the list of each project and reads only after a signal, at the full look each 2 minutes, with a fact of a living process, or with other lines of git status; a growing chat file of a live task updates only its chat facts, at most once in 5 seconds; a project that cannot be watched says so in notWatched and reads at each request; Reads::share_kept; marks in write_file, task_opened, run_script and tickets::append; kept_sizes names the kept lists.
+- Help sentence.
+- Failed start restores the tickets; the read after the start takes the new tickets.
+- Show only this project in the name menu and the rail menu.
+- A project that Dispatch cannot watch shows a ⚠ after its name in Focus, Overview and Map, with the reason on hover (watchSign, watchSignLabel).
+- After a signal for a file of a task, the task list does a small read: the watch keeps the changed paths below the task folder (32 at most, then the flag for the whole project; a git signal, a lost signal and mark set the flag, mark_path keeps the path); task_of_path names the task of a path; the kept list keeps its look (TaskLook::again, list_again); read_tasks with a SmallRead lists only the folders of the paths again, builds only their tasks and copies each other task from the kept list in the order of a project read; kept_task_list counts it as small_reads and logs the answer small; each other case stays a read of the whole project; the ignored measure test load_of_one_change.
+- A small read runs the git, ticket, action and save steps only after their own change.
+- The setup read answers from memory while no setup file changed.
+- The chat list and the chat folder index learn of a change from the system.
+- The task list reply is turned into text once for each kept list.
+- A board card folds to its title, tags and state; a column head button folds or opens all cards of the column; the folds are kept per project in localStorage; Help line; test card folds.
+- Each terminal of the panel has its own header with its name, model, effort, context tokens, session time and ×; the name buttons leave the panel head; the panel terminals are polled with Details off; pane_info sends the effort setting and the start of the Claude process.
+- The new workflow Mac tests runs the watch tests on macos-latest at each push to main that changes src-tauri and by hand, with ulimit -n 256 and DISPATCH_WATCH_LOG=1; on macOS with_watcher raises the soft open-file limit once to min(hard, 10240), as notify 9 watches at most soft/12 FSEvents roots; libc for macOS only.
+- The watch of macOS no longer crashes when the open files run out.
+- The message for the Windows session.
+
 ## 0.2.16 (2026-12-13)
 - Remove the Tickets, + Ticket and Map buttons from the head of a Focus column; help, README and tests follow.
 - Core/claude owns each start of the claude program by the backend; chats, context, rules_check, status and pipeline call it with the same arguments and error texts; tests only_this_module_starts_claude and the_list_names_each_flag_of_the_calls.
