@@ -770,7 +770,8 @@ test("board in progress: the dispatcher adopts running tasks after the plan lane
   assert.match(body, /if \(!pendingCards\.some\(\(card\) => card\.project === key\) && !settling\.has\(key\)\) await adoptTasks\(key, record\);/);
   assert.ok(body.indexOf("startTicketPlan(") < body.indexOf("adoptTasks("));
   assert.equal(MAIN.split('"ticket_adopt"').length - 1, 1);
-  assert.equal(MAIN.split('call<TaskListReply>').length - 1, MAIN.split("tellRepairs(host, ").length - 1, "each task list read tells its repairs");
+  // A pushed list (ticket the-window-takes-the-messages-of-the) tells its repairs like a read.
+  assert.equal(MAIN.split('call<TaskListReply>').length - 1 + MAIN.split("applyPush(").length - 1, MAIN.split("tellRepairs(host, ").length - 1, "each task list read tells its repairs");
 });
 
 // Ticket no-triage-a-project-switch-no-triage-in: the switch "No triage".

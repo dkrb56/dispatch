@@ -104,7 +104,7 @@ test("main.ts: the branch row, the task lists and the refusal rule use the modul
   assert.match(store, /outsideLine\(info\.name, branch\)/);
   // Every place that keeps a task list goes through the check.
   assert.equal(MAIN.match(/projectTasks\.set\(/g)?.length, 1);
-  assert.equal(MAIN.match(/storeProjectTasks\(/g)?.length, 4);
+  assert.equal(MAIN.match(/storeProjectTasks\(/g)?.length, 5);
 });
 
 // Ticket leftover-files-block-tasks (user decision 3): the merge waits only for changes in files

@@ -268,7 +268,9 @@ test("main.ts: each stored task list draws the open Actions panel of its project
   assert.match(store, /record = \{ \.\.\.record, actions: keepEndedRuns\(before\?\.actions, record\.actions\) \};\n  projectTasks\.set\(key, record\);/);
   assert.match(store, /if \(actionsDialog\.open && actionsRef && refKey\(actionsRef\) === key\) renderActions\(\);/);
   const poll = MAIN.slice(MAIN.indexOf("async function refreshFocusTasks("), MAIN.indexOf("approvePlans();", MAIN.indexOf("async function refreshFocusTasks(")));
-  assert.match(poll, /if \(actionsDialog\.open && actionsRef\) roots\.set\(refKey\(actionsRef\), actionsRef\);/);
+  assert.match(poll, /const roots = shownProjects\(\);/);
+  const shown = MAIN.slice(MAIN.indexOf("function shownProjects("), MAIN.indexOf("return roots;", MAIN.indexOf("function shownProjects(")));
+  assert.match(shown, /if \(actionsDialog\.open && actionsRef\) roots\.set\(refKey\(actionsRef\), actionsRef\);/);
 });
 
 test("a show step: the rules, the words, and Run from step N (ticket actions-a-step-that-opens-a-viewer)", () => {

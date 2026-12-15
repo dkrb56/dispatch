@@ -72,6 +72,8 @@ interface Link {
   entry: HostEntry;
   port: number;
   hostVersion: string | null;
+  /** The hello of the host had `push: true`: it sends `task-push` to a window that calls `task_watch` (ticket the-window-takes-the-messages-of-the). */
+  pushes: boolean;
   socket: WebSocket | null;
   connection: Connection;
   attempts: number;
@@ -150,6 +152,7 @@ export async function initBackend(): Promise<void> {
       entry,
       port: entry.port ?? DEFAULT_PORT,
       hostVersion: null,
+      pushes: false,
       socket: null,
       connection: { state: "connecting" },
       attempts: 0,
@@ -232,6 +235,12 @@ export function connectionOf(host: HostId): Connection {
   return links.get(host)?.connection ?? { state: "connected", terminals: [], first: true };
 }
 
+/** Whether `host` sends `task-push` (ticket the-window-takes-the-messages-of-the): `local` when this PC works, a host when its last hello said so. */
+export function pushes(host: HostId): boolean {
+  if (host === LOCAL) return localWorks();
+  return links.get(host)?.pushes ?? false;
+}
+
 /** Calls `handler` now with the state of the connection of every host and then at each change. */
 export function onConnection(handler: (host: HostId, connection: Connection) => void): void {
   connectionHandlers.add(handler);
@@ -286,6 +295,7 @@ function connect(link: Link): void {
         clearTimeout(wait);
         hello = true;
         link.hostVersion = typeof frame.app === "string" ? frame.app : null;
+        link.pushes = frame.push === true;
         link.retryWait = RETRY_FIRST_MS;
         link.everConnected = true;
         setConnection(link, { state: "connected", terminals: Array.isArray(frame.terminals) ? frame.terminals.map(String) : [], first });

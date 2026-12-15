@@ -2,6 +2,7 @@ import {
   backendName,
   backends,
   call,
+  connectionOf,
   firstBackend,
   type HostId,
   type HostSettings,
@@ -12,6 +13,7 @@ import {
   localWorks,
   onConnection,
   onEvent,
+  pushes,
   usesHosts,
   windowCall,
 } from "./backend";
@@ -150,6 +152,7 @@ import { agentViewLine, choiceFlags, triageLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
+import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
 import { terminalHeadText } from "./terminalhead";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
@@ -3264,6 +3267,8 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
   const focused = focusedPane();
   const cwd = focused?.cwd ?? null;
   const host = focused?.host ?? firstBackend();
+  // A pushing host gets a poll read only at the safety repeat; this skip does not count as a skipped read (ticket the-window-takes-the-messages-of-the).
+  if (poll && cwd && !taskReadDue(readFacts(host, projectKey(host, cwd)), Date.now())) return;
   if (poll && cwd && !readIsDue(host, `tasks:${projectKey(host, cwd)}`)) return;
   let reply: TaskListReply = { tasks: [], dirty: [], autoApprove: false, setup: null, tickets: [] };
   // The time the read began: a read that began during a start shows the state before it (ticket one-work-run-race).
@@ -3281,8 +3286,17 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
       // A folder that is no project has no tasks.
     }
   }
+  if (!showPanelTasks(host, cwd, reply)) return;
+  if (cwd) storeProjectTasks(tasksFolder, tasksRecord(host, cwd, reply), readAt);
+  requestDraw();
+  approvePlans();
+  updateAlerts();
+}
+
+/** Puts the task list `reply` of the focused project into the side panel; false when the panel shows it already. A read and a push both use it. */
+function showPanelTasks(host: HostId, cwd: string | null, reply: TaskListReply): boolean {
   const shown = JSON.stringify([host, cwd, reply]);
-  if (shown === tasksShown) return;
+  if (shown === tasksShown) return false;
   tasksShown = shown;
   taskInfos = hostedTasks(host, reply.tasks);
   dirtyLines = reply.dirty;
@@ -3295,10 +3309,7 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
   tasksFolder = projectKey(host, cwd);
   tasksCwd = cwd ?? "";
   tasksHost = host;
-  if (cwd) storeProjectTasks(tasksFolder, tasksRecord(host, cwd, reply), readAt);
-  requestDraw();
-  approvePlans();
-  updateAlerts();
+  return true;
 }
 
 /**
@@ -4303,7 +4314,101 @@ async function pollTasks(): Promise<void> {
     console.error("task list refresh failed", error);
   }
   settlePending(readAt);
+  syncTaskWatch();
   setTimeout(() => void pollTasks(), REPORTS_REFRESH_MS);
+}
+
+/** The last task push of each project since the connect of its host, by project key (ticket the-window-takes-the-messages-of-the). */
+const keptPushes = new Map<string, KeptPush<TaskListReply>>();
+/** The folders that the window named last to each pushing host with `task_watch`. */
+const watchSent = new Map<HostId, string[]>();
+/** The hosts whose `task_watch` with `full` is in flight: a missed push asks again only after it. */
+const rewatching = new Set<HostId>();
+
+/** The facts of the poll read of the project `key` of `host`: a pushing host gets a read only at the safety repeat. */
+function readFacts(host: HostId, key: string): { pushes: boolean; known: boolean; lastList: number | undefined } {
+  return { pushes: pushes(host), known: keptPushes.has(key), lastList: taskReadTimes.get(key) };
+}
+
+/** The folders of `host` that the window shows: the shown projects and the folder of the focused pane. */
+function watchedCwds(host: HostId, roots: Map<string, ProjectRef>): string[] {
+  const cwds = new Set<string>();
+  for (const ref of roots.values()) if (ref.host === host) cwds.add(ref.root);
+  const focused = focusedPane();
+  if (focused?.cwd && focused.host === host) cwds.add(focused.cwd);
+  return [...cwds];
+}
+
+/** Forgets the kept pushes of `host`, apart from the project keys of `keep`. */
+function forgetPushes(host: HostId, keep?: ReadonlySet<string>): void {
+  for (const key of [...keptPushes.keys()]) if (keyHost(key, LOCAL) === host && !keep?.has(key)) keptPushes.delete(key);
+}
+
+/** Names `cwds` to `host` with `task_watch`; a failed call sends again at the next poll round. */
+function sendWatch(host: HostId, cwds: string[], full: boolean): Promise<void> {
+  watchSent.set(host, cwds);
+  return call<void>(host, "task_watch", full ? { cwds, full: true } : { cwds }).catch((error) => {
+    if (watchSent.get(host) === cwds) watchSent.delete(host);
+    console.warn("task watch failed", error);
+  });
+}
+
+/** Names the shown folders to each connected pushing host when their set changed. */
+function syncTaskWatch(): void {
+  const roots = shownProjects();
+  for (const host of backends()) {
+    if (!pushes(host) || connectionOf(host).state !== "connected") continue;
+    const cwds = watchedCwds(host, roots);
+    if (!watchChanged(watchSent.get(host), cwds)) continue;
+    // A folder that leaves the watch gets no more pushes: when it shows again, the poll reads it until its full list comes.
+    forgetPushes(host, new Set(cwds.map((cwd) => projectKey(host, cwd))));
+    void sendWatch(host, cwds, false);
+  }
+}
+
+/** After a connect or a missed push: forgets the pushes of `host` and asks it for the full list of each shown folder (user decision 1). */
+function rewatch(host: HostId): void {
+  forgetPushes(host);
+  watchSent.delete(host);
+  if (!pushes(host)) return;
+  rewatching.add(host);
+  void sendWatch(host, watchedCwds(host, shownProjects()), true).finally(() => rewatching.delete(host));
+}
+
+/** Takes a task list that the host pushed like a task read of its project. */
+function applyTaskPush(host: HostId, push: TaskPush<TaskListReply>): void {
+  if (!push || typeof push.cwd !== "string") return;
+  const cwd = push.cwd;
+  const key = projectKey(host, cwd);
+  const result = applyPush(keptPushes.get(key), push);
+  if (result.kind === "read-again") {
+    if (!rewatching.has(host)) rewatch(host);
+    return;
+  }
+  // The host and the window clocks can differ: `age` is a duration.
+  const readAt = Date.now() - (Number(push.age) || 0);
+  if (result.kind === "error") {
+    // Like a failed read of the poll: a folder that is no project has no tasks.
+    keptPushes.set(key, { seq: result.seq, reply: null });
+    projectTasks.delete(key);
+    projectReadFailed.add(key);
+    focusReplies.delete(key);
+    requestDraw();
+    updateAlerts();
+    return;
+  }
+  const reply = result.reply;
+  keptPushes.set(key, { seq: result.seq, reply });
+  tellRepairs(host, cwd, reply);
+  storeProjectTasks(key, tasksRecord(host, cwd, reply), readAt);
+  taskReadTimes.set(key, readAt);
+  focusReplies.set(key, JSON.stringify(reply));
+  const focused = focusedPane();
+  if (focused?.cwd && focused.host === host && projectKey(host, focused.cwd) === key) showPanelTasks(host, focused.cwd, reply);
+  settlePending(readAt);
+  requestDraw();
+  approvePlans();
+  updateAlerts();
 }
 
 // The tickets and the temporary task cards (ticket tickets, pending-task-card): a message of the
@@ -17454,12 +17559,8 @@ async function refreshSetupStates(roots: Iterable<ProjectRef>): Promise<void> {
 /** The last task reply of each project, as text: the poll draws only when one changed (ticket dispatch-lags). */
 const focusReplies = new Map<string, string>();
 
-/**
- * Reads the tasks of every project of focus mode. With `onlyWhenChanged` (the poll), the screens are
- * drawn when a reply changed, a read failed, or the last draw is `DRAW_STALE_MS` old; else always.
- * `round`: the reads of this poll round; the side panel takes the same read of a project (ticket the-window-sends-one-task-read-for-each).
- */
-async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<TaskListReply>): Promise<void> {
+/** The projects whose task lists the window shows or uses, by project key: the poll reads them and the host pushes them (ticket the-window-takes-the-messages-of-the). */
+function shownProjects(): Map<string, ProjectRef> {
   // Focus mode shows its projects; night mode takes the defaults of every project with a workspace.
   const roots = new Map<string, ProjectRef>();
   if (focusOn || mapOn) for (const root of mapProjects()) roots.set(refKey(root), root);
@@ -17483,7 +17584,18 @@ async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<Task
   for (const pane of panes.values()) {
     if (pane.role === "triage" && pane.project && nightOf(pane.host, pane.project)) roots.set(paneKey(pane), { host: pane.host, root: pane.project });
   }
+  return roots;
+}
+
+/**
+ * Reads the tasks of every project of focus mode. With `onlyWhenChanged` (the poll), the screens are
+ * drawn when a reply changed, a read failed, or the last draw is `DRAW_STALE_MS` old; else always.
+ * `round`: the reads of this poll round; the side panel takes the same read of a project (ticket the-window-sends-one-task-read-for-each).
+ */
+async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<TaskListReply>): Promise<void> {
+  const roots = shownProjects();
   if (roots.size === 0) return;
+  const planned = planOn ? planProject() : undefined;
   let changed = false;
   // The comments and groups of the Plan view, beside the task reads (ticket plan-view-selection-comments-and-groups).
   const groupsKnown = planned ? planGroupsRead.has(refKey(planned)) : true;
@@ -17507,6 +17619,7 @@ async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<Task
     descriptionsRead,
     ...[...roots.values()].map(async ({ host, root }) => {
       const key = projectKey(host, root);
+      if (onlyWhenChanged && !taskReadDue(readFacts(host, key), Date.now())) return;
       if (onlyWhenChanged && !readIsDue(host, `focus:${key}`)) return;
       try {
         // The time the read began (ticket one-work-run-race); a read of the round that the side panel sent keeps its start time.
@@ -21870,6 +21983,8 @@ async function start(): Promise<void> {
   await onEvent<string>("pty-exit", (host, payload) => {
     if (panes.get(payload)?.host === host) void closePane(payload);
   });
+  // The host pushes each changed task list of the shown projects (ticket the-window-takes-the-messages-of-the).
+  await onEvent<TaskPush<TaskListReply>>("task-push", (host, payload) => applyTaskPush(host, payload));
   // The owner window of a joined terminal changed its size (why-are-there-two-chats).
   await onEvent<{ id: string; cols: number; rows: number }>("pty-size", (host, payload) => {
     const pane = panes.get(payload.id);
@@ -22013,6 +22128,11 @@ async function start(): Promise<void> {
     void call(host, "shared_load")
       .then((reply) => applyShared(host, parseShared(reply)))
       .catch((error) => console.warn("shared state read failed", error));
+  });
+  // A connect gives the full list of each shown folder; until it comes the poll reads (ticket the-window-takes-the-messages-of-the).
+  onConnection((host, connection) => {
+    if (connection.state === "connected") rewatch(host);
+    else if (connection.state === "lost" || connection.state === "refused") forgetPushes(host);
   });
   // The bar shows the computer of the project that the user works in (this-line-should-reflect-which-project).
   initStatusBar(() =>
