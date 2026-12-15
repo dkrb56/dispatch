@@ -2,6 +2,8 @@
 # Rust code, and by hand (Actions > Mac tests > Run workflow). It builds and uploads nothing; the
 # release workflow stays apart. The shell starts with 256 open files, as a Mac app from the
 # Finder, so the run also tests the raise of that limit in core/watch.rs.
+# -S sets only the soft limit, as the Finder does: without it bash lowers the hard limit too, and
+# Dispatch cannot raise it. watch_limit.rs tests a low hard limit, in a process of its own.
 name: Mac tests
 
 on:
@@ -33,7 +35,7 @@ jobs:
       - run: npm run build
       - name: Open-file limit of the test shell
         run: |
-          ulimit -n 256
+          ulimit -S -n 256
           ulimit -n
       # ulimit holds only in its own shell: the tests run in the same step.
       - name: Watch tests
@@ -41,6 +43,6 @@ jobs:
         env:
           DISPATCH_WATCH_LOG: "1"
         run: |
-          ulimit -n 256
+          ulimit -S -n 256
           ulimit -n
-          cargo test --test watch
+          cargo test --test watch --test watch_limit
