@@ -147,8 +147,8 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
         Ok(Some(Ok(_))) | Err(_) => Err(protocol::BEFORE_HELLO.to_string()),
         Ok(None) | Ok(Some(Err(_))) => return,
     };
-    let (protocol_version, window, key) = match first {
-        Ok(Incoming::Hello { protocol, window, key, .. }) => (protocol, window, key),
+    let (protocol_version, window, key, deflate) = match first {
+        Ok(Incoming::Hello { protocol, window, key, deflate, .. }) => (protocol, window, key, deflate),
         Ok(Incoming::Call { .. }) => {
             return refuse(socket, peer, CloseCode::Policy, protocol::BEFORE_HELLO, "hello first").await;
         }
@@ -175,6 +175,9 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
         return refuse(socket, peer, CloseCode::Policy, text, "bad window id").await;
     }
 
+    // A window that asks gets its large text frames packed; a phone never (ticket
+    // the-connection-to-a-host-is-compressed).
+    let deflate = deflate && !matches!(role, Role::Phone { .. });
     let (mut write, read) = socket.split();
     let (tx, mut rx) = unbounded_channel::<Out>();
     let serial = host.clients.register(&window, tx.clone(), &host.version, &host.name);
@@ -184,6 +187,8 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
     let writer = tokio::spawn(async move {
         // The last frame was a piece of the terminal that the window typed in last.
         let mut typed_last = false;
+        // One compressor for the life of the connection, only when the window unpacks.
+        let mut compress = deflate.then(|| flate2::Compress::new(flate2::Compression::fast(), false));
         loop {
             // The terminal that the window types in goes first, every other frame: the replies and
             // the other terminals still take turns (ticket a-typed-key-does-not-wait-behind-old).
@@ -202,10 +207,16 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
                 },
             };
             // The sent bytes record counts each frame that the writer sent (ticket
-            // the-host-counts-the-bytes-it-sends-to).
-            let bytes = out.size();
+            // the-host-counts-the-bytes-it-sends-to), packed or not.
+            let mut bytes = out.size();
             let sent = match out {
-                Out::Text(text) => write.send(Message::text(text)).await,
+                Out::Text(text) => match compress.as_mut().and_then(|compress| protocol::pack(&text, compress)) {
+                    Some(packed) => {
+                        bytes = packed.len();
+                        write.send(Message::binary(packed)).await
+                    }
+                    None => write.send(Message::text(text)).await,
+                },
                 Out::Binary(bytes) => write.send(Message::binary(bytes)).await,
                 Out::Close(code, reason) => {
                     let _ = write.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;

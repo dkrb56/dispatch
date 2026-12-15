@@ -10,6 +10,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { invoke, type InvokeArgs } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { cleanAddress, completeHosts, type HostEntry, type HostId, type HostSettings, isLoopback, LOCAL, ownHostToStart, parseHostSettings, retriesAtStart, workBackends } from "./hosts";
+import { inbox, isPacked, unpack } from "./packed";
 
 export { cleanAddress, LOCAL, type HostEntry, type HostId, type HostSettings };
 
@@ -274,18 +275,28 @@ function connect(link: Link): void {
   let hello = false;
   // No open socket or no hello reply in this time: the try ends.
   const wait = setTimeout(() => ws.close(), CONNECT_WAIT_MS);
+  // A host on another computer packs the large text frames (ticket the-connection-to-a-host-is-compressed).
+  const deflate = !isLoopback(link.entry.address);
+  // The unpack of a packed frame waits: every frame and the close keep their order through this queue.
+  const queue = inbox();
 
   ws.onopen = () => {
-    ws.send(JSON.stringify({ type: "hello", protocol: PROTOCOL, app: appVersion, window: settings.window, key: link.entry.key }));
+    ws.send(JSON.stringify({ type: "hello", protocol: PROTOCOL, app: appVersion, window: settings.window, key: link.entry.key, ...(deflate ? { deflate: true } : {}) }));
   };
   ws.onmessage = (message) => {
-    if (typeof message.data !== "string") {
-      binaryReply(link, message.data as ArrayBuffer);
-      return;
+    const data = message.data;
+    if (typeof data === "string") {
+      queue(() => textFrame(data));
+    } else if (isPacked(data as ArrayBuffer)) {
+      queue(async () => textFrame(await unpack(data as ArrayBuffer)));
+    } else {
+      queue(() => binaryReply(link, data as ArrayBuffer));
     }
+  };
+  const textFrame = (text: string): void => {
     let frame: Record<string, unknown>;
     try {
-      frame = JSON.parse(message.data);
+      frame = JSON.parse(text);
     } catch {
       console.error("host frame is not JSON");
       return;
@@ -323,8 +334,11 @@ function connect(link: Link): void {
   ws.onclose = (event) => {
     clearTimeout(wait);
     if (link.socket === ws) link.socket = null;
-    const refusal = refusedText ?? (event.code === 1002 || event.code === 1008 ? event.reason || "the host refused the connection" : null);
-    ended(link, first, hello ? "the connection to the host ended" : `no connection to the host ${label(link)}`, refusal);
+    // The frames before the close are handled first: a refusal text, the last replies.
+    queue(() => {
+      const refusal = refusedText ?? (event.code === 1002 || event.code === 1008 ? event.reason || "the host refused the connection" : null);
+      ended(link, first, hello ? "the connection to the host ended" : `no connection to the host ${label(link)}`, refusal);
+    });
   };
 }
 

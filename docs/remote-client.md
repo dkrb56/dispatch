@@ -61,6 +61,7 @@ User decision 5: one WebSocket connection per window.
 - **Bytes.** A binary frame carries the image of `image_save` (window to host) and the bytes of `file_read` (host to window). A short header in the frame names the call id.
 - **Hello.** The first message of a window carries the protocol version, the app version, the window id and the pairing key. The host answers with its own versions. A different protocol version ends the connection with a clear text, which the window shows.
 - **Order.** The host keeps the order of the output of one terminal. Calls can answer out of order, as `invoke` can today.
+- **Packing.** A window that connects to a host on another computer says `deflate: true` in its hello. The host then sends each text frame of 256 bytes or more as a binary frame with the call id 0, then the raw deflate of the text, when that frame is smaller. The window unpacks it and handles all frames in their arrival order. The host of this PC, an old window and the phone page get text frames as before (ticket the-connection-to-a-host-is-compressed).
 
 ## Finding the desktop and trusting the caller
 

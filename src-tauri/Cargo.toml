@@ -53,6 +53,8 @@ ctrlc = "3"
 notify = "9"
 # The token and the cache key of the voice alert (`core/voice.rs`).
 sha2 = "0.10"
+# The host packs the large text frames with raw deflate for a window that asks (ticket the-connection-to-a-host-is-compressed).
+flate2 = "1"
 
 # Windows only: the registry (saved variables) and the process tools (ToolHelp, TerminateProcess).
 [target.'cfg(windows)'.dependencies]

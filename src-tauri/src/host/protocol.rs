@@ -13,6 +13,8 @@
 //!
 //! A binary frame is the call id as 4 bytes big-endian, then the body: the image of an
 //! `image_save` call (window to host, after its text call), or the bytes of a `file_read` reply.
+//! A packed frame (host to window) is a binary frame with the call id 0, then the raw deflate of a
+//! text frame: only to a window whose hello said `deflate: true` (ticket the-connection-to-a-host-is-compressed).
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -34,6 +36,9 @@ pub enum Incoming {
         app: String,
         window: String,
         key: String,
+        /// The window unpacks packed frames (`pack`).
+        #[serde(default)]
+        deflate: bool,
     },
     Call {
         id: u32,
@@ -95,6 +100,38 @@ pub fn binary(id: u32, body: &[u8]) -> Vec<u8> {
     frame.extend_from_slice(&id.to_be_bytes());
     frame.extend_from_slice(body);
     frame
+}
+
+/// The call id of a packed frame; the window never gives a call this id.
+pub const PACKED_ID: u32 = 0;
+/// A shorter text frame stays text: its packed frame is hardly smaller.
+pub const PACK_MIN: usize = 256;
+
+/// The packed frame of a text frame: the id `PACKED_ID`, then the raw deflate of the text. `None` when
+/// the text is shorter than `PACK_MIN` or its packed frame is not smaller; then the text goes as it is.
+pub fn pack(text: &str, compress: &mut flate2::Compress) -> Option<Vec<u8>> {
+    use flate2::{FlushCompress, Status};
+    let input = text.as_bytes();
+    if input.len() < PACK_MIN {
+        return None;
+    }
+    compress.reset();
+    let mut frame = Vec::with_capacity(4 + input.len() / 2 + 64);
+    frame.extend_from_slice(&PACKED_ID.to_be_bytes());
+    loop {
+        // `compress_vec` writes only into the spare capacity of the frame.
+        let done = compress.total_in() as usize;
+        match compress.compress_vec(&input[done..], &mut frame, FlushCompress::Finish).ok()? {
+            Status::StreamEnd => break,
+            Status::Ok | Status::BufError => {
+                if frame.len() >= input.len() {
+                    return None;
+                }
+                frame.reserve(input.len() / 2 + 64);
+            }
+        }
+    }
+    (frame.len() < input.len()).then_some(frame)
 }
 
 /// The call id and the body of a binary frame.
@@ -169,6 +206,77 @@ mod tests {
             assert_eq!(reply_text(id, &text), reply_value(id, value));
         }
         assert_eq!(reply_text(u32::MAX, "{}"), reply_value(u32::MAX, json!({})));
+    }
+
+    /// Raw inflate of the body of a packed frame, as the window does it.
+    fn unpack(frame: &[u8]) -> String {
+        let (id, body) = split_binary(frame).unwrap();
+        assert_eq!(id, PACKED_ID);
+        let mut text = Vec::with_capacity(body.len() * 20 + 64);
+        let mut inflate = flate2::Decompress::new(false);
+        loop {
+            let done = inflate.total_in() as usize;
+            let status = inflate.decompress_vec(&body[done..], &mut text, flate2::FlushDecompress::None).unwrap();
+            if status == flate2::Status::StreamEnd {
+                break;
+            }
+            text.reserve(text.capacity());
+        }
+        String::from_utf8(text).unwrap()
+    }
+
+    #[test]
+    fn pack_round_trips() {
+        let mut compress = flate2::Compress::new(flate2::Compression::fast(), false);
+        let screen = "\u{1b}[2J\u{1b}[1;1H\u{1b}[38;5;214mŽluťoučký kůň\u{1b}[0m ".repeat(400);
+        let frame = event("pty-output", &json!({ "id": "t-1", "data": screen }));
+        let packed = pack(&frame, &mut compress).expect("a long repeating frame packs");
+        assert_eq!(&packed[..4], &[0, 0, 0, 0]);
+        assert!(packed.len() * 10 < frame.len(), "packed {} of {}", packed.len(), frame.len());
+        assert_eq!(unpack(&packed), frame);
+        // The same compressor packs the next frame on its own.
+        let next = reply_text(3, &serde_json::to_string(&vec!["task"; 200]).unwrap());
+        assert_eq!(unpack(&pack(&next, &mut compress).unwrap()), next);
+        // Letters with no order pack to more than half: the frame grows while it packs.
+        let mut seed: u32 = 777;
+        let letters: String = (0..4000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                char::from(b'a' + ((seed >> 16) % 26) as u8)
+            })
+            .collect();
+        let packed = pack(&letters, &mut compress).expect("26 letters pack smaller");
+        assert!(packed.len() > letters.len() / 2 + 64, "packed {} of {}", packed.len(), letters.len());
+        assert_eq!(unpack(&packed), letters);
+    }
+
+    #[test]
+    fn pack_leaves_a_short_frame() {
+        let mut compress = flate2::Compress::new(flate2::Compression::fast(), false);
+        assert_eq!(pack(&"a".repeat(PACK_MIN - 1), &mut compress), None);
+        assert!(pack(&"a".repeat(PACK_MIN), &mut compress).is_some());
+    }
+
+    #[test]
+    fn pack_leaves_a_frame_that_does_not_get_smaller() {
+        let mut compress = flate2::Compress::new(flate2::Compression::fast(), false);
+        // Bytes 0 to 127 with no order: deflate gives no shorter frame.
+        let mut seed: u32 = 12345;
+        let text: String = (0..PACK_MIN)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                char::from(((seed >> 16) % 128) as u8)
+            })
+            .collect();
+        assert_eq!(pack(&text, &mut compress), None);
+    }
+
+    #[test]
+    fn a_hello_asks_for_packed_frames() {
+        let hello = parse(r#"{"type":"hello","protocol":1,"app":"0.2.18","window":"w-1","key":"k","deflate":true}"#).unwrap();
+        assert!(matches!(hello, Incoming::Hello { deflate: true, .. }));
+        let old = parse(r#"{"type":"hello","protocol":1,"app":"0.2.18","window":"w-1","key":"k"}"#).unwrap();
+        assert!(matches!(old, Incoming::Hello { deflate: false, .. }));
     }
 
     #[test]
