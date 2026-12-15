@@ -197,6 +197,70 @@ export function keysOfHost(keys: readonly string[], host: HostId, firstHost: Hos
   return keys.filter((key) => keyHost(key, firstHost) === host);
 }
 
+/** A saved project whose host id this run does not have: its saved host, its folder and its place in the saved list. */
+export interface WaitingProject {
+  host: HostId;
+  root: string;
+  place: number;
+}
+
+/**
+ * Reads a saved project list (ticket projects-of-a-remote-host-are-read-from): the projects of a host
+ * that `known` accepts, and apart the projects of an unknown host id, which wait for the host that
+ * has their folder. A folder alone (before remote-multi-host) belongs to `firstHost`. Each key once.
+ */
+export function splitSavedProjects(
+  saved: unknown,
+  known: (host: HostId) => boolean,
+  firstHost: HostId,
+): { refs: ProjectRef[]; waiting: WaitingProject[] } {
+  const refs = new Map<string, ProjectRef>();
+  const waiting = new Map<string, WaitingProject>();
+  if (!Array.isArray(saved)) return { refs: [], waiting: [] };
+  saved.forEach((item: unknown, place) => {
+    const fields = item && typeof item === "object" ? (item as { host?: unknown; root?: unknown }) : null;
+    const root = typeof item === "string" ? item : typeof fields?.root === "string" ? fields.root : "";
+    if (root === "") return;
+    const host = typeof fields?.host === "string" && fields.host !== "" ? fields.host : firstHost;
+    const key = projectKey(host, root);
+    if (host === firstHost || known(host)) {
+      if (!refs.has(key)) refs.set(key, { host, root });
+    } else if (!waiting.has(key)) {
+      waiting.set(key, { host, root, place });
+    }
+  });
+  return { refs: [...refs.values()], waiting: [...waiting.values()] };
+}
+
+/** The answer of one backend to the question whether it has a folder. */
+export type FolderAnswer = "has" | "none" | "unreachable";
+
+/**
+ * The host of a waiting project: the first backend in its order that has the folder; else "wait"
+ * when a backend is not reachable; else `null` (no backend has the folder).
+ */
+export function pickFolderHost(answers: readonly { host: HostId; answer: FolderAnswer }[]): HostId | "wait" | null {
+  const found = answers.find((item) => item.answer === "has");
+  if (found) return found.host;
+  return answers.some((item) => item.answer === "unreachable") ? "wait" : null;
+}
+
+/**
+ * The list to save: the shown projects with the waiting projects at their saved places, so a
+ * project of a host that is off keeps its entry. Each key once; the shown project wins.
+ */
+export function withWaiting(refs: readonly ProjectRef[], waiting: readonly WaitingProject[]): ProjectRef[] {
+  const list = refs.map((ref) => ({ host: ref.host, root: ref.root }));
+  const keys = new Set(list.map((ref) => projectKey(ref.host, ref.root)));
+  for (const item of [...waiting].sort((a, b) => a.place - b.place)) {
+    const key = projectKey(item.host, item.root);
+    if (keys.has(key)) continue;
+    keys.add(key);
+    list.splice(Math.min(Math.max(item.place, 0), list.length), 0, { host: item.host, root: item.root });
+  }
+  return list;
+}
+
 /** A folder that a tab or a project uses on a computer. */
 export interface FolderItem {
   host: HostId;

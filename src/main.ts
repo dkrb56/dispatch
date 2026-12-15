@@ -19,7 +19,24 @@ import {
 } from "./backend";
 import { chooseFolder } from "./folderchooser";
 import { initHostMode, initOwnHostBar, reachable, showStrayBar, titleBase } from "./hostmode";
-import { type FolderItem, keyHost, keyPath, mergeLists, pathKey, projectFolderOf, projectKey, projectLabel, type ProjectRef, readDue, strayItems } from "./hosts";
+import {
+  type FolderAnswer,
+  type FolderItem,
+  keyHost,
+  keyPath,
+  mergeLists,
+  pathKey,
+  pickFolderHost,
+  projectFolderOf,
+  projectKey,
+  projectLabel,
+  type ProjectRef,
+  readDue,
+  splitSavedProjects,
+  strayItems,
+  type WaitingProject,
+  withWaiting,
+} from "./hosts";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { open as openDialog, message as messageBox } from "@tauri-apps/plugin-dialog";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -15755,10 +15772,16 @@ const railAddEl = document.querySelector<HTMLButtonElement>("#rail-add")!;
  */
 let railProjects: ProjectRef[] = [];
 const RAIL_PROJECTS_KEY = "rail-projects";
+/**
+ * The saved projects of a host id that this run does not have: not shown and not read until a
+ * backend has their folder; each save keeps them (ticket projects-of-a-remote-host-are-read-from).
+ */
+const railWaiting: WaitingProject[] = [];
+const focusWaiting: WaitingProject[] = [];
 
 function saveRailProjects(): void {
   try {
-    localStorage.setItem(RAIL_PROJECTS_KEY, JSON.stringify(railProjects));
+    localStorage.setItem(RAIL_PROJECTS_KEY, JSON.stringify(withWaiting(railProjects, railWaiting)));
   } catch {
     // The list then holds until the app closes.
   }
@@ -15989,7 +16012,7 @@ function saveFocus(): void {
   try {
     // + Add project calls this in the Overview too: the Overview stays the saved view.
     localStorage.setItem("view-mode", overviewOn ? "overview" : planOn ? "plan" : mapOn ? "map" : "focus");
-    localStorage.setItem("focus-projects", JSON.stringify(focusProjects));
+    localStorage.setItem("focus-projects", JSON.stringify(withWaiting(focusProjects, focusWaiting)));
   } catch {
     // The choice then applies until the app closes.
   }
@@ -17855,7 +17878,7 @@ function showMap(on: boolean): void {
   if (focusProjects.length === 0) focusProjects = mapProjects();
   try {
     localStorage.setItem("view-mode", "map");
-    localStorage.setItem("focus-projects", JSON.stringify(focusProjects));
+    localStorage.setItem("focus-projects", JSON.stringify(withWaiting(focusProjects, focusWaiting)));
   } catch {
     // The choice then applies until the app closes.
   }
@@ -21831,22 +21854,14 @@ function tickRunTimes(): void {
 
 /**
  * The focus projects from the browser store: a project with its host, or a folder alone (before
- * remote-multi-host), which belongs to the first backend. A host that this run does not have goes
- * to the first backend too; a project that two entries name stays once.
+ * remote-multi-host), which belongs to the first backend; a project that two entries name stays once.
+ * A host that this run does not have gives no project: it waits in `waiting` for the host that has
+ * its folder (ticket projects-of-a-remote-host-are-read-from).
  */
-function parseFocusProjects(saved: unknown): ProjectRef[] {
-  if (!Array.isArray(saved)) return [];
-  const refs = new Map<string, ProjectRef>();
-  for (const item of saved) {
-    const ref: ProjectRef | null =
-      typeof item === "string"
-        ? { host: firstBackend(), root: item }
-        : item && typeof item === "object" && typeof item.root === "string"
-          ? { host: knownBackend(typeof item.host === "string" ? item.host : null), root: item.root }
-          : null;
-    if (ref && ref.root !== "" && !refs.has(refKey(ref))) refs.set(refKey(ref), ref);
-  }
-  return [...refs.values()];
+function parseFocusProjects(saved: unknown, waiting: WaitingProject[]): ProjectRef[] {
+  const split = splitSavedProjects(saved, (host) => knownBackend(host) === host, firstBackend());
+  waiting.splice(0, waiting.length, ...split.waiting);
+  return split.refs;
 }
 
 /** The prefixes of the browser store whose rest is a project key. */
@@ -21949,6 +21964,77 @@ async function moveStrayTabs(items: readonly FolderItem[]): Promise<void> {
  * The bar of the tabs on a host whose folder is on this PC (ticket this-pc-runs-twice, decision 3).
  * Only in the mode "This PC and hosts"; a folder can exist on both computers, so the user decides.
  */
+/** The waiting projects whose folder no backend had in this run: they wait for the next start (user decision 1 of ticket projects-of-a-remote-host-are-read-from). */
+const waitingAbsent = new Set<string>();
+let hostSearch: Promise<void> | null = null;
+let hostSearchAgain = false;
+
+/** The host of the folder `root`: the first backend that has it, "wait" while a backend is not reachable, else `null`. */
+async function folderHost(root: string): Promise<HostId | "wait" | null> {
+  const answers = await Promise.all(
+    backends().map(async (host) => ({
+      host,
+      // A folder that a backend cannot list is not a folder of that backend; a failed call of a host that is not connected says nothing.
+      answer: await call(host, "dir_list", { path: root }).then(
+        (): FolderAnswer => "has",
+        (): FolderAnswer => (connectionOf(host).state === "connected" ? "none" : "unreachable"),
+      ),
+    })),
+  );
+  return pickFolderHost(answers);
+}
+
+/**
+ * Gives each waiting project of Focus and of the rail the backend that has its folder: the project
+ * then shows at its saved place with that host (ticket projects-of-a-remote-host-are-read-from).
+ */
+async function searchWaitingHosts(): Promise<void> {
+  const lists = [focusWaiting, railWaiting];
+  const items = lists.flat().filter((item) => !waitingAbsent.has(projectKey(item.host, item.root)));
+  if (items.length === 0) return;
+  const hosts = new Map<string, Promise<HostId | "wait" | null>>();
+  for (const item of items) if (!hosts.has(pathKey(item.root))) hosts.set(pathKey(item.root), folderHost(item.root));
+  const found: WaitingProject[][] = [[], []];
+  for (const [index, waiting] of lists.entries()) {
+    for (const item of [...waiting]) {
+      const host = await hosts.get(pathKey(item.root));
+      if (host === undefined || host === "wait") continue;
+      if (host === null) {
+        waitingAbsent.add(projectKey(item.host, item.root));
+        continue;
+      }
+      waiting.splice(waiting.indexOf(item), 1);
+      found[index].push({ ...item, host });
+    }
+  }
+  if (found[0].length > 0) {
+    focusProjects = withWaiting(focusProjects, found[0]);
+    saveFocus();
+  }
+  if (found[1].length > 0) {
+    railProjects = withWaiting(railProjects, found[1]);
+    saveRailProjects();
+  }
+  if (found[0].length > 0 || found[1].length > 0) requestDraw();
+}
+
+/** Starts `searchWaitingHosts`; a call while one runs searches once more after it. */
+function findWaitingHosts(): void {
+  if (focusWaiting.length === 0 && railWaiting.length === 0) return;
+  if (hostSearch) {
+    hostSearchAgain = true;
+    return;
+  }
+  hostSearch = searchWaitingHosts()
+    .catch((error) => console.warn("the search of the hosts of saved projects failed", error))
+    .finally(() => {
+      hostSearch = null;
+      if (!hostSearchAgain) return;
+      hostSearchAgain = false;
+      findWaitingHosts();
+    });
+}
+
 async function offerStrayTabs(): Promise<void> {
   if (hostSettings().mode !== "mixed") return;
   const items: FolderItem[] = [
@@ -22313,7 +22399,7 @@ async function start(): Promise<void> {
   try {
     mode = localStorage.getItem("view-mode") ?? "focus";
     focusSplit = parseSplit(localStorage.getItem(FOCUS_SPLIT_KEY));
-    focusProjects = parseFocusProjects(JSON.parse(localStorage.getItem("focus-projects") ?? "[]"));
+    focusProjects = parseFocusProjects(JSON.parse(localStorage.getItem("focus-projects") ?? "[]"), focusWaiting);
   } catch {
     focusProjects = [];
   }
@@ -22322,7 +22408,7 @@ async function start(): Promise<void> {
   let knownSaved: string | null = null;
   try {
     knownSaved = localStorage.getItem(RAIL_PROJECTS_KEY);
-    railProjects = parseFocusProjects(JSON.parse(knownSaved ?? "[]"));
+    railProjects = parseFocusProjects(JSON.parse(knownSaved ?? "[]"), railWaiting);
   } catch {
     railProjects = [];
   }
@@ -22358,6 +22444,11 @@ async function start(): Promise<void> {
   // The title names the host from the start, before the first worker read.
   updateWorkerAlert();
   void offerStrayTabs().catch((error) => console.warn("the check of the tabs on the hosts failed", error));
+  // A saved project of an unknown host id goes to the backend that has its folder, now and when a host connects.
+  findWaitingHosts();
+  onConnection((_host, connection) => {
+    if (connection.state === "connected") findWaitingHosts();
+  });
 }
 
 void start();

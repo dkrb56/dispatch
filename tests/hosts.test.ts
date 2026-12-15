@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { completeHosts, IDLE_READ_MS, ownHostToStart, keyHost, keyPath, LOCAL, mergeLists, nightSwitch, parseHostSettings, pathKey, projectFolderOf, projectKey, projectLabel, windowTitle, workBackends, readDue, UNUSED_AFTER_MS, retriesAtStart, START_WAIT_MS } from "../src/hosts.ts";
+import { completeHosts, IDLE_READ_MS, ownHostToStart, keyHost, keyPath, LOCAL, mergeLists, nightSwitch, parseHostSettings, pathKey, projectFolderOf, projectKey, projectLabel, windowTitle, workBackends, readDue, UNUSED_AFTER_MS, retriesAtStart, START_WAIT_MS, splitSavedProjects, pickFolderHost, withWaiting } from "../src/hosts.ts";
 
 const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -240,4 +240,70 @@ test("the window starts the host of this PC when it uses it and the host does no
   const test = { id: "t", name: "test", address: "127.0.0.1", port: 7479, key: "another" };
   assert.equal(ownHostToStart({ mode: "hosts", window: "w", hosts: [other, test] }, "mine", false), null, "a 127.0.0.1 row with another key is a normal host");
   assert.equal(ownHostToStart({ mode: "hosts", window: "w", hosts }, null, false), null, "no key of this PC");
+});
+
+// Ticket projects-of-a-remote-host-are-read-from: a saved project of a host id that the run does not have.
+test("a saved project with an unknown host id is never given the first backend: it waits for the host with its folder", () => {
+  const known = (host: string) => host === "pc" || host === "b";
+  const saved = [
+    { host: "pc", root: "D:\dev\dispatch" },
+    { host: "old", root: "e:\dev\dispatch" },
+    "D:\alone",
+    { host: "b", root: "E:\games\rock" },
+    { host: "old", root: "e:\games\star" },
+    { host: "old", root: "E:\games\star" },
+    { root: "D:\no-host" },
+    { host: "pc", root: "" },
+    42,
+  ];
+  const { refs, waiting } = splitSavedProjects(saved, known, "pc");
+  assert.deepEqual(refs, [
+    { host: "pc", root: "D:\dev\dispatch" },
+    { host: "pc", root: "D:\alone" },
+    { host: "b", root: "E:\games\rock" },
+    { host: "pc", root: "D:\no-host" },
+  ]);
+  assert.ok(!refs.some((ref) => ref.root.toLowerCase().startsWith("e:\dev") || ref.root.toLowerCase().startsWith("e:\games\star")), "no unknown project on the first backend");
+  assert.deepEqual(waiting, [
+    { host: "old", root: "e:\dev\dispatch", place: 1 },
+    { host: "old", root: "e:\games\star", place: 4 },
+  ]);
+  assert.deepEqual(splitSavedProjects({}, known, "pc"), { refs: [], waiting: [] });
+  // `local` of a run in which this PC does not work is an unknown host too.
+  assert.deepEqual(splitSavedProjects([{ host: LOCAL, root: "d:\p" }], known, "pc").waiting, [{ host: LOCAL, root: "d:\p", place: 0 }]);
+});
+
+test("a waiting project goes to the first computer that has its folder, waits while one is not reachable, else stays hidden", () => {
+  assert.equal(pickFolderHost([{ host: "pc", answer: "none" }, { host: "b", answer: "has" }, { host: "c", answer: "has" }]), "b");
+  assert.equal(pickFolderHost([{ host: "pc", answer: "unreachable" }, { host: "b", answer: "has" }]), "b", "a found folder does not wait");
+  assert.equal(pickFolderHost([{ host: "pc", answer: "none" }, { host: "b", answer: "unreachable" }]), "wait");
+  assert.equal(pickFolderHost([{ host: "pc", answer: "none" }, { host: "b", answer: "none" }]), null);
+  assert.equal(pickFolderHost([]), null);
+});
+
+test("the saved list keeps each waiting project at its saved place, each key once", () => {
+  const shown = [
+    { host: "pc", root: "D:\a" },
+    { host: "pc", root: "D:\b" },
+    { host: "b", root: "E:\c" },
+  ];
+  const waiting = [
+    { host: "old", root: "e:\w2", place: 3 },
+    { host: "old", root: "e:\w1", place: 1 },
+  ];
+  assert.deepEqual(withWaiting(shown, waiting), [
+    { host: "pc", root: "D:\a" },
+    { host: "old", root: "e:\w1" },
+    { host: "pc", root: "D:\b" },
+    { host: "old", root: "e:\w2" },
+    { host: "b", root: "E:\c" },
+  ]);
+  assert.deepEqual(withWaiting([], [{ host: "old", root: "e:\w", place: 9 }]), [{ host: "old", root: "e:\w" }], "a place past the end goes last");
+  assert.deepEqual(withWaiting([{ host: "old", root: "E:\W" }], [{ host: "old", root: "e:\w", place: 0 }]), [{ host: "old", root: "E:\W" }], "a shown project wins");
+  assert.deepEqual(shown.length, 3, "the shown list stays as it was");
+  // The round trip: a list saved with its waiting projects reads back the same.
+  const saved = withWaiting(shown, waiting);
+  const again = splitSavedProjects(saved, (host) => host !== "old", "pc");
+  assert.deepEqual(again.refs, shown);
+  assert.deepEqual(withWaiting(again.refs, again.waiting), saved);
 });
