@@ -9047,7 +9047,7 @@ body.chats-sized .focus-side {
 /* The header of each terminal of the panel (ticket each-terminal-should-have-its-own-header): one
    line, so a narrow panel keeps the × in view; the info gives way first. */
 .pane-bar.terminal {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 2px 4px;
   color: var(--muted);
@@ -9069,6 +9069,36 @@ body.chats-sized .focus-side {
 
 .terminal-head-time {
   flex: none;
+}
+
+/* The second line: the chat title and the time since the last reply (ticket add-another-line-to-terminal-header-with). */
+.terminal-head-chat {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 6px;
+  min-width: 0;
+}
+
+.terminal-head-chat[hidden],
+.terminal-head-chat > [hidden] {
+  display: none;
+}
+
+.terminal-head-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-head-reply {
+  flex: none;
+  white-space: nowrap;
+}
+
+.terminal-head-reply.expired {
+  color: #f0b34a;
 }
 
 /* The Details switch of a pane (tickets title-project-rail-focus-as-the-only, no-details-mode,

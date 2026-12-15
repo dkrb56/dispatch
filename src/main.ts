@@ -171,7 +171,7 @@ import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTi
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
-import { terminalHeadText } from "./terminalhead";
+import { replyCounter, terminalChatTitle, terminalHeadText } from "./terminalhead";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
 import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
@@ -390,6 +390,10 @@ interface PaneInfo {
     effort?: string | null;
     /** The start of the Claude Code process in ms since 1970; null where the backend cannot read it. Absent from an older host. */
     startedAt?: number | null;
+    /** The title of the chat, as the Chats list shows it. Absent from an older host. */
+    title?: string | null;
+    /** The time of the last reply, RFC 3339. Absent from an older host. */
+    lastReplyAt?: string | null;
   } | null;
   /** The files of the session, as the backend gives them: without their host. */
   outputs: FileInfo[];
@@ -16900,7 +16904,10 @@ function fillTerminalBar(pane: Pane, name: string, key: string): void {
       renderFocus();
     });
   });
-  bar.replaceChildren(nameEl, info, time, spacer, close);
+  // The second line: the chat title and the time since the last reply (ticket add-another-line-to-terminal-header-with).
+  const chat = mapElement("div", "terminal-head-chat");
+  chat.append(mapElement("span", "terminal-head-title"), mapElement("span", "terminal-head-reply"));
+  bar.replaceChildren(nameEl, info, time, spacer, close, chat);
   bar.classList.add("terminal");
   bar.hidden = false;
   renderTerminalHead(pane);
@@ -16937,6 +16944,34 @@ function renderTerminalHead(pane: Pane): void {
     time.title = "Time since the Claude session in this terminal started";
     time.hidden = false;
   }
+  renderTerminalChat(pane, session);
+}
+
+/** Writes the chat title and the reply counter into the second line of a header; `tickRunTimes` moves the counter on. */
+function renderTerminalChat(pane: Pane, session: PaneInfo["session"]): void {
+  const chat = pane.barEl.querySelector<HTMLElement>(".terminal-head-chat");
+  const titleEl = chat?.querySelector<HTMLElement>(".terminal-head-title");
+  const reply = chat?.querySelector<HTMLElement>(".terminal-head-reply");
+  if (!chat || !titleEl || !reply) return;
+  const title = terminalChatTitle(session);
+  titleEl.textContent = title ?? "";
+  titleEl.title = title ?? "";
+  titleEl.hidden = !title;
+  const at = session?.lastReplyAt ? Date.parse(session.lastReplyAt) : NaN;
+  if (Number.isNaN(at)) {
+    delete reply.dataset.replyAt;
+    reply.textContent = "";
+    reply.classList.remove("expired");
+    reply.hidden = true;
+  } else {
+    reply.dataset.replyAt = String(at);
+    const counter = replyCounter(Date.now() - at);
+    reply.textContent = counter.text;
+    reply.classList.toggle("expired", counter.expired);
+    reply.title = "Claude keeps its cache one hour after the last reply";
+    reply.hidden = false;
+  }
+  chat.hidden = !title && Number.isNaN(at);
 }
 
 /**
@@ -21912,6 +21947,11 @@ function tickRunTimes(): void {
   for (const time of document.querySelectorAll<HTMLElement>("[data-run-since]")) {
     const text = durationText(now - Number(time.dataset.runSince));
     if (time.textContent !== text) time.textContent = text;
+  }
+  for (const reply of document.querySelectorAll<HTMLElement>("[data-reply-at]")) {
+    const counter = replyCounter(now - Number(reply.dataset.replyAt));
+    if (reply.textContent !== counter.text) reply.textContent = counter.text;
+    reply.classList.toggle("expired", counter.expired);
   }
   for (const line of document.querySelectorAll<HTMLElement>("[data-blocks-at]")) {
     const text = promptCountdownLine(Number(line.dataset.blocksAt) - now);

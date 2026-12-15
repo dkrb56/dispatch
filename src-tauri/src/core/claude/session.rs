@@ -74,6 +74,12 @@ struct Entry {
     #[serde(default)]
     is_compact_summary: bool,
     cwd: Option<String>,
+    /// The time of the line, RFC 3339.
+    timestamp: Option<String>,
+    /// The title lines (kinds `custom-title`, `ai-title` and `last-prompt`).
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    last_prompt: Option<String>,
     message: Option<Message>,
     attachment: Option<Attachment>,
 }
@@ -149,6 +155,12 @@ pub(crate) struct Transcript {
     /// The MCP servers that did not connect, as the last attachment gave them.
     pending_servers: Vec<String>,
     failed_servers: Vec<String>,
+    /// The newest title lines of the chat. `title()` picks one, as the Chats list does.
+    custom_title: Option<String>,
+    ai_title: Option<String>,
+    last_prompt: Option<String>,
+    /// The time of the last reply of the main session (RFC 3339). Each reply renews the cache.
+    pub(crate) last_reply_at: Option<String>,
 }
 
 #[derive(Default)]
@@ -185,7 +197,18 @@ impl Transcript {
         connectors
     }
 
+    /// The title of the chat: the custom title, else the AI title, else the last prompt.
+    pub(crate) fn title(&self) -> Option<String> {
+        self.custom_title.clone().or_else(|| self.ai_title.clone()).or_else(|| self.last_prompt.clone())
+    }
+
     fn read(&mut self, entry: Entry) {
+        if matches!(entry.kind.as_str(), "custom-title" | "ai-title" | "last-prompt") {
+            self.custom_title = entry.custom_title.or(self.custom_title.take());
+            self.ai_title = entry.ai_title.or(self.ai_title.take());
+            self.last_prompt = entry.last_prompt.or(self.last_prompt.take());
+            return;
+        }
         if let Some(delta) = entry.attachment {
             if delta.kind == "deferred_tools_delta" && !entry.is_sidechain {
                 for name in delta.added_names.into_iter().chain(delta.readded_names) {
@@ -212,6 +235,10 @@ impl Transcript {
         let (true, Some(message)) = (entry.kind == "assistant", entry.message) else {
             return;
         };
+        // Each reply of the main session renews the cache of Claude.
+        if !entry.is_sidechain && entry.timestamp.is_some() {
+            self.last_reply_at = entry.timestamp.clone();
+        }
         // A subagent has its own context. The panel shows the context of the main session.
         if let (false, Some(usage)) = (entry.is_sidechain, &message.usage) {
             let tokens = usage.input_tokens
@@ -302,6 +329,9 @@ impl Transcript {
             if !line.contains("\"type\":\"assistant\"")
                 && !line.contains("\"deferred_tools_delta\"")
                 && !line.contains("\"isCompactSummary\":true")
+                && !line.contains("\"type\":\"custom-title\"")
+                && !line.contains("\"type\":\"ai-title\"")
+                && !line.contains("\"type\":\"last-prompt\"")
             {
                 continue;
             }
@@ -335,6 +365,31 @@ mod tests {
         assert_eq!(transcript.context_tokens, Some(12007));
         transcript.update(&root, "s1");
         assert_eq!(transcript.compactions, 1, "no new lines keep the count");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_gives_the_title_and_the_time_of_the_last_main_reply() {
+        let root = std::env::temp_dir().join(format!("dispatch-title-{}", std::process::id()));
+        let dir = root.join("projects").join("D--x");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s2.jsonl");
+        let lines = [
+            r#"{"type":"last-prompt","lastPrompt":"fix the head…","sessionId":"s2"}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-15T10:00:00.000Z","message":{"model":"m","content":[]}}"#,
+            r#"{"type":"ai-title","aiTitle":"Fix the header","sessionId":"s2"}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-15T10:05:00.000Z","message":{"model":"m","usage":{"input_tokens":5},"content":[]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"timestamp":"2026-12-15T10:09:00.000Z","message":{"model":"m","content":[]}}"#,
+        ];
+        fs::write(&file, format!("{}\n", lines.join("\n"))).unwrap();
+        let mut transcript = Transcript::default();
+        transcript.update(&root, "s2");
+        assert_eq!(transcript.title().as_deref(), Some("Fix the header"), "the AI title beats the prompt");
+        assert_eq!(transcript.last_reply_at.as_deref(), Some("2026-12-15T10:05:00.000Z"));
+        let more = r#"{"type":"custom-title","customTitle":"My chat","sessionId":"s2"}"#;
+        fs::write(&file, format!("{}\n{more}\n", lines.join("\n"))).unwrap();
+        transcript.update(&root, "s2");
+        assert_eq!(transcript.title().as_deref(), Some("My chat"), "the custom title beats the AI title");
         fs::remove_dir_all(&root).unwrap();
     }
 }

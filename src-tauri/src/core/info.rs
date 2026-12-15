@@ -85,6 +85,10 @@ struct SessionInfo {
     /// The start of the Claude Code process of the session, in milliseconds since 1970. None on
     /// systems other than Windows (`process_started_ms`).
     started_at: Option<u64>,
+    /// The title of the chat, as the Chats list shows it (ticket add-another-line-to-terminal-header-with).
+    title: Option<String>,
+    /// The time of the last reply of the main session (RFC 3339). Each reply renews the cache.
+    last_reply_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -651,6 +655,8 @@ pub fn pane_info(core: &Core, id: String, cwd: Option<String>) -> PaneInfo {
         connectors: transcript.connectors(),
         effort: effort_setting(&claude, cwd.as_deref().map(Path::new)),
         started_at: process_started_ms(session.pid),
+        title: transcript.title(),
+        last_reply_at: transcript.last_reply_at.clone(),
     });
     info
 }
