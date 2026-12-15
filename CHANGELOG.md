@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.18 (2026-12-15)
+- A click on not tested in the bar opens a new terminal in the project of the bar and runs the test, or shows a short message.
+- A click on a strip while one project has the whole width moves the whole width to the clicked project.
+- The host pushes the changed tasks of a project to each window that watches it (host side).
+- The window applies each task push of the host and reads a pushing host only at the 30 s safety repeat.
+
 ## 0.2.17 (2026-12-15)
 - The tab and switch bar stands in its own line at the top of the focus column, above Chats, the terminal and the board; strip hides it; Help sentence.
 - The task list of a window answers from memory; task_list_shared keeps the list of each project and reads only after a signal, at the full look each 2 minutes, with a fact of a living process, or with other lines of git status; a growing chat file of a live task updates only its chat facts, at most once in 5 seconds; a project that cannot be watched says so in notWatched and reads at each request; Reads::share_kept; marks in write_file, task_opened, run_script and tickets::append; kept_sizes names the kept lists.
