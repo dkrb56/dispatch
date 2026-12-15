@@ -186,7 +186,9 @@ fn main() {
     let clients = Arc::new(Clients::new(key));
     let sink: Arc<dyn EventSink> = clients.clone();
     let home = dirs::home_dir().ok_or_else(|| "the home folder of the user is not known".to_string());
-    let core = Arc::new(Core::new(Ok(data_dir.clone()), home, version.clone(), sink));
+    let core = Arc::new(Core::new(Ok(data_dir.clone()), home, version.clone(), sink.clone()));
+    // The push of the changed task lists to the windows (ticket the-host-tells-the-window-what-changed).
+    dispatch_lib::core::push::start(sink);
     // The memory record (ticket measure-the-memory-of-the-host-and-name): off, one look a minute.
     memory::start(data_dir.clone());
 

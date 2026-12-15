@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-use dispatch_lib::core::{EventSink, PTY_EXIT, PTY_OUTPUT};
+use dispatch_lib::core::{EventSink, PTY_EXIT, PTY_OUTPUT, TASK_PUSH};
 
 use crate::protocol;
 
@@ -154,10 +154,11 @@ impl Clients {
     }
 
     /// The connection `serial` of `window` ended. Its terminals keep running and keep their output.
-    pub fn unregister(&self, window: &str, serial: u64) {
+    /// Gives whether it removed the window: false for a connection that a newer one replaced.
+    pub fn unregister(&self, window: &str, serial: u64) -> bool {
         let mut inner = self.lock();
         if inner.windows.get(window).is_none_or(|known| known.serial != serial) {
-            return;
+            return false;
         }
         inner.windows.remove(window);
         for terminal in inner.terminals.values_mut() {
@@ -171,6 +172,7 @@ impl Clients {
             // The next report of another window takes the lease.
             inner.driver = None;
         }
+        true
     }
 
     /// The unlock of the phone `window` ended (ticket a-pin-unlocks-the-phone-page): it gets no more
@@ -428,11 +430,22 @@ fn trim(replay: &mut String) {
 }
 
 /// The event sink of the core in the host: each event goes to the window that owns its terminal.
+/// A `task-push` goes to the windows of its field `windows` (ticket
+/// the-host-tells-the-window-what-changed), without that field.
 impl EventSink for Clients {
-    fn emit(&self, event: &str, payload: Value) {
+    fn emit(&self, event: &str, mut payload: Value) {
         let mut inner = self.lock();
         let Inner { windows, terminals, .. } = &mut *inner;
         match event {
+            TASK_PUSH => {
+                let Some(names) = payload.as_object_mut().and_then(|payload| payload.remove("windows")) else { return };
+                let text = protocol::event(event, &payload);
+                for name in names.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if let Some(known) = windows.get(name) {
+                        let _ = known.tx.send(Out::Text(text.clone()));
+                    }
+                }
+            }
             PTY_OUTPUT => {
                 let Some(id) = payload.get("id").and_then(Value::as_str) else { return };
                 let Some(terminal) = terminals.get_mut(id) else { return };
@@ -498,6 +511,50 @@ mod tests {
 
     fn output(id: &str, data: &str) -> Value {
         json!({ "id": id, "data": data })
+    }
+
+    /// Ticket the-host-tells-the-window-what-changed: a `task-push` goes only to the windows that
+    /// it names, without the field `windows`.
+    #[test]
+    fn clients_a_task_push_goes_only_to_the_windows_that_it_names() {
+        let clients = Clients::new("k".into());
+        let (tx1, mut rx1) = unbounded_channel();
+        let (tx2, mut rx2) = unbounded_channel();
+        let (tx3, mut rx3) = unbounded_channel();
+        clients.register("w-1", tx1, "0.0.0", "");
+        clients.register("w-2", tx2, "0.0.0", "");
+        clients.register("w-3", tx3, "0.0.0", "");
+        for rx in [&mut rx1, &mut rx2, &mut rx3] {
+            texts(rx);
+        }
+        clients.emit(TASK_PUSH, json!({ "windows": ["w-1", "w-3", "gone"], "cwd": "d:/p", "seq": 1 }));
+        for rx in [&mut rx1, &mut rx3] {
+            let got = texts(rx);
+            assert_eq!(got.len(), 1, "{got:?}");
+            let frame: Value = serde_json::from_str(&got[0]).unwrap();
+            assert_eq!(frame["event"], TASK_PUSH);
+            assert_eq!(frame["payload"], json!({ "cwd": "d:/p", "seq": 1 }));
+        }
+        assert!(texts(&mut rx2).is_empty(), "a window that it does not name gets nothing");
+        clients.emit(TASK_PUSH, json!({ "cwd": "d:/p" }));
+        assert!(texts(&mut rx1).is_empty(), "a push without windows goes nowhere");
+    }
+
+    /// Ticket the-host-tells-the-window-what-changed: the late end of a replaced connection does
+    /// not remove the window, so the host keeps the watches of the new connection.
+    #[test]
+    fn clients_a_late_end_of_an_old_connection_removes_nothing() {
+        let clients = Clients::new("k".into());
+        let (tx1, _rx1) = unbounded_channel();
+        let old = clients.register("w-1", tx1, "0.0.0", "");
+        let (tx2, mut rx2) = unbounded_channel();
+        let new = clients.register("w-1", tx2, "0.0.0", "");
+        texts(&mut rx2);
+        assert!(!clients.unregister("w-1", old), "the old connection removes nothing");
+        clients.emit(TASK_PUSH, json!({ "windows": ["w-1"], "seq": 2 }));
+        assert_eq!(texts(&mut rx2).len(), 1, "the new connection still gets its pushes");
+        assert!(clients.unregister("w-1", new));
+        assert!(!clients.unregister("w-1", new), "a second end removes nothing");
     }
 
     #[test]

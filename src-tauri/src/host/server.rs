@@ -198,7 +198,10 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
 
     calls_loop(read, &host, &window, &role, &tx).await;
 
-    host.clients.unregister(&window, serial);
+    // The late end of a replaced connection keeps the watches of the new one.
+    if host.clients.unregister(&window, serial) {
+        dispatch_lib::core::push::forget(&window);
+    }
     drop(tx);
     let _ = writer.await;
     println!("{peer}: window {window} gone");

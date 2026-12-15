@@ -3,10 +3,12 @@
 //! A text frame is a JSON object with a field `type`:
 //! - `hello` from the window: `protocol`, `app`, `window`, `key`. The host answers `hello` with
 //!   `protocol`, `app`, `terminals` (the terminals of this window that still run) and `name` (the
-//!   name of the computer, empty when it is not known; the phone page shows it next to a project).
+//!   name of the computer, empty when it is not known; the phone page shows it next to a project)
+//!   and `push: true` (the host sends `task-push` to a window that calls `task_watch`).
 //! - `call` from the window: `id`, `command`, `args` (the object that the page gives to `invoke`).
 //! - `reply` from the host: `id`, then `value` or `error`.
-//! - `event` from the host: `event`, `payload` (`pty-output` and `pty-exit`, as in the app).
+//! - `event` from the host: `event`, `payload` (`pty-output`, `pty-exit` and `task-push`, as in the
+//!   app; `task-push` goes to the windows that watch its project, see `core/push.rs`).
 //! - `refused` from the host: `text`, just before it closes the connection.
 //!
 //! A binary frame is the call id as 4 bytes big-endian, then the body: the image of an
@@ -56,7 +58,7 @@ pub fn valid_window(window: &str) -> bool {
 }
 
 pub fn hello(app: &str, terminals: &[String], name: &str) -> String {
-    json!({ "type": "hello", "protocol": PROTOCOL, "app": app, "terminals": terminals, "name": name }).to_string()
+    json!({ "type": "hello", "protocol": PROTOCOL, "app": app, "terminals": terminals, "name": name, "push": true }).to_string()
 }
 
 pub fn reply_value(id: u32, value: Value) -> String {

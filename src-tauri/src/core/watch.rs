@@ -568,6 +568,28 @@ static WATCHER: Mutex<Option<Result<RecommendedWatcher, String>>> = Mutex::new(N
 /// A record exists: `mark_path` asks this before it builds a key, as each `write_file` calls it.
 static ANY_RECORD: AtomicBool = AtomicBool::new(false);
 
+/// The wake of the push thread (ticket the-host-tells-the-window-what-changed): the number of the
+/// change marks set so far, and its condition variable. A waiter keeps the last number that it saw,
+/// so each of several push threads (the lib tests run some side by side) sees each wake.
+static WAKES: Mutex<u64> = Mutex::new(0);
+static WAKE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// A change mark of a project was set: the push thread reads the watched folders now.
+pub(crate) fn wake_push() {
+    *WAKES.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+    WAKE.notify_all();
+}
+
+/// The push thread waits for a change mark after `seen`, at most `most`. Gives whether a mark
+/// came, and keeps the new number in `seen`.
+pub(crate) fn wait_push(seen: &mut u64, most: Duration) -> bool {
+    let wakes = WAKES.lock().unwrap_or_else(PoisonError::into_inner);
+    let (wakes, _) = WAKE.wait_timeout_while(wakes, most, |wakes| *wakes == *seen).unwrap_or_else(PoisonError::into_inner);
+    let woke = *wakes != *seen;
+    *seen = *wakes;
+    woke
+}
+
 struct Held(MutexGuard<'static, Option<State>>);
 
 impl std::ops::Deref for Held {
@@ -724,6 +746,8 @@ fn on_event(result: notify::Result<Event>) {
     if matches!(event.kind, EventKind::Access(_)) {
         return;
     }
+    // A change mark of a project wakes the push thread after the loop; a Claude folder does not.
+    let mut marked = false;
     for path in &event.paths {
         let path_key = key(path);
         // A path below a Claude folder goes to the rule of the Claude signals and to nothing else.
@@ -758,6 +782,7 @@ fn on_event(result: notify::Result<Event>) {
             trail(root, format!("signal {} kind={:?} git={git} left={left}", path.display(), event.kind));
             if let Some(record) = state.records.get_mut(root) {
                 record.mark = true;
+                marked = true;
                 record.relist |= left;
                 record.git |= git;
                 record.setup |= setup_git;
@@ -771,6 +796,9 @@ fn on_event(result: notify::Result<Event>) {
         if log_on() {
             eprintln!("watch: t={} signal path={}", unix_millis(), path.display());
         }
+    }
+    if marked {
+        wake_push();
     }
 }
 

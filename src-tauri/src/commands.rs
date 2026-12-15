@@ -288,6 +288,13 @@ pub fn task_list(cwd: String) -> Result<Response, String> {
     pipeline::task_list_shared(cwd)?.text().map(|text| Response::new(text.to_string()))
 }
 
+/// The projects that the window shows: the app pushes their changes to the window `local` (ticket
+/// the-host-tells-the-window-what-changed). `full`: each list again.
+#[tauri::command(async)]
+pub fn task_watch(cwds: Vec<String>, full: Option<bool>) {
+    crate::core::push::watch("local", cwds, full.unwrap_or(false));
+}
+
 #[tauri::command(async)]
 pub fn task_evidence(cwd: String, id: String) -> Result<Vec<flow::Evidence>, String> {
     pipeline::task_evidence(cwd, id)

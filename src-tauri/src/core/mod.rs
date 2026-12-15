@@ -21,6 +21,7 @@ pub mod plandescriptions;
 pub mod plangroups;
 pub mod power;
 pub mod pty;
+pub mod push;
 pub mod rules;
 pub mod rules_check;
 pub mod shared;
@@ -45,6 +46,9 @@ use serde_json::Value;
 pub const PTY_OUTPUT: &str = "pty-output";
 /// The event of a terminal whose shell ended. Its payload is the id of the terminal.
 pub const PTY_EXIT: &str = "pty-exit";
+/// The event with the changed tasks of a project (ticket the-host-tells-the-window-what-changed).
+/// Its payload is described in `push.rs`; the host sends it to the windows in its field `windows`.
+pub const TASK_PUSH: &str = "task-push";
 
 /// Where the core sends its events: to the window in the app, to the connected windows in the
 /// host. An event is its name and a JSON payload.

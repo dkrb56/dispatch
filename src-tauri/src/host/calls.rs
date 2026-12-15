@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use dispatch_lib::core::{actions, archive, builds, chats, context, decisioncount, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, rules, rules_check, status, store, tickets, tokens, Core};
+use dispatch_lib::core::{actions, archive, builds, chats, context, decisioncount, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, push, rules, rules_check, status, store, tickets, tokens, Core};
 
 use crate::clients::{Clients, Spawn, PROJECT_TERMINAL};
 
@@ -216,6 +216,12 @@ pub fn run(
         "find_checks" => json(pipeline::find_checks(a.req("cwd")?, a.req("text")?)?),
         // The kept list gives its text, built once (ticket the-host-stays-under-2-percent-of-one).
         "task_list" => pipeline::task_list_shared(a.req("cwd")?)?.text().map(Reply::Text),
+        // The projects that the window shows: the host pushes their changes (ticket
+        // the-host-tells-the-window-what-changed). `full`: each list again, after a connect.
+        "task_watch" => {
+            push::watch(window, a.req("cwds")?, a.opt("full")?.unwrap_or(false));
+            json(())
+        }
         "task_evidence" => json(pipeline::task_evidence(a.req("cwd")?, a.req("id")?)?),
         "task_opened" => json(pipeline::task_opened(a.req("cwd")?, a.req("id")?)?),
         "archive_old" => json(pipeline::archive_old(a.req("cwd")?)?),

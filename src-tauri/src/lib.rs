@@ -83,6 +83,7 @@ pub fn run() {
             commands::set_checks_all,
             commands::find_checks,
             commands::task_list,
+            commands::task_watch,
             commands::task_evidence,
             commands::task_opened,
             commands::archive_old,
@@ -167,12 +168,15 @@ pub fn run() {
             commands::app_restart
         ])
         .setup(|app| {
+            let sink: Arc<dyn EventSink> = Arc::new(WindowSink(app.handle().clone()));
             let core = Core::new(
                 app.path().app_data_dir().map_err(err),
                 app.path().home_dir().map_err(err),
                 app.package_info().version.to_string(),
-                Arc::new(WindowSink(app.handle().clone())),
+                sink.clone(),
             );
+            // The push of the changed task lists to the window (ticket the-host-tells-the-window-what-changed).
+            core::push::start(sink);
             app.manage(core);
             if let Ok(dir) = app.state::<Core>().app_data_dir() {
                 open_app_log(&dir, &app.package_info().version.to_string());
