@@ -2,6 +2,15 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.19 (2026-12-15)
+- A maximized column takes the share 1 and fills the whole width.
+- The measure verb does not count a file of the plan of a work run in the project folder.
+- A saved project of an unknown host id waits for the host that has its folder, never the first backend.
+- The host counts frames and bytes sent to each window per kind into sent-bytes.txt while sent-bytes.on exists.
+- The host merges the waiting output of each terminal, frames it in 16 KB pieces when the link is free, and sends the typed terminal first.
+- The host packs large text frames with raw deflate for a window of another computer that asks in its hello; the window unpacks them in arrival order.
+- A window sends pty_shown with the terminals that show; the host sends live output only for those and sends the kept output of a hidden terminal in one frame when it shows again.
+
 ## 0.2.18 (2026-12-15)
 - A click on not tested in the bar opens a new terminal in the project of the bar and runs the test, or shows a short message.
 - A click on a strip while one project has the whole width moves the whole width to the clicked project.
