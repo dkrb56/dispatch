@@ -424,9 +424,10 @@ type Job = Box<dyn FnOnce() -> Out + Send + 'static>;
 
 /// The calls that type into a terminal or change its size. They run one after the other, in the
 /// order of their frames, as the commands of the app do on its main thread (ticket
-/// terminal-first-letter-stuck: one task per call let a Backspace overtake its letter).
+/// terminal-first-letter-stuck: one task per call let a Backspace overtake its letter). Two lists
+/// of `pty_shown` keep their order too (ticket the-host-sends-live-output-only-for).
 fn in_order(command: &str) -> bool {
-    matches!(command, "pty_write" | "pty_resize")
+    matches!(command, "pty_write" | "pty_resize" | "pty_shown")
 }
 
 /// Starts the calls of one connection on the blocking pool of tokio and sends each reply: the

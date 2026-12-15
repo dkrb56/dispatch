@@ -1,7 +1,7 @@
 //! The calls of a window: the command name and the arguments exactly as the page gives them to
-//! `invoke` (`commands.rs` of the app has the same list, without `pty_join`, `pty_leave` and
-//! `pty_find`: only a host has terminals of other windows, and without `phone_terminal`: only a
-//! host serves the phone page). The app gives the page the argument
+//! `invoke` (`commands.rs` of the app has the same list, without `pty_join`, `pty_leave`,
+//! `pty_find` and `pty_shown`: only a host has terminals of other windows and sends output over a
+//! link, and without `phone_terminal`: only a host serves the phone page). The app gives the page the argument
 //! names in camelCase: `new_text` is `newText`; the other names are one word.
 
 use std::collections::HashMap;
@@ -16,6 +16,8 @@ use crate::clients::{Clients, Spawn, PROJECT_TERMINAL};
 
 /// The size of a terminal that the phone starts: the phone shows it in a box that scrolls sideways.
 const PHONE_TERMINAL_SIZE: (u16, u16) = (120, 40);
+/// The most terminal ids that one `pty_shown` names.
+const SHOWN_LIMIT: usize = 1000;
 /// One `phone_terminal` at a time starts a session.
 static PHONE_START: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -145,6 +147,16 @@ pub fn run(
         }
         "pty_leave" => {
             clients.leave(window, &a.req::<String>("id")?);
+            json(())
+        }
+        // The terminals that show on the screen of the window (ticket
+        // the-host-sends-live-output-only-for): the host sends live output only for them.
+        "pty_shown" => {
+            let ids: Vec<String> = a.req("ids")?;
+            if ids.len() > SHOWN_LIMIT {
+                return Err(format!("argument ids: more than {SHOWN_LIMIT} terminals"));
+            }
+            clients.shown(window, &ids);
             json(())
         }
         "pty_write" => {

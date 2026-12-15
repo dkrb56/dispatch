@@ -14,6 +14,14 @@
 //! the windows that joined keep it. A window that disconnects leaves the terminals that it joined;
 //! its page joins them again after the reconnect.
 //!
+//! A window tells the host which of its terminals show on its screen (`pty_shown`, ticket
+//! the-host-sends-live-output-only-for). The host sends live output only for those. It keeps the
+//! output of a hidden terminal (`REPLAY_LIMIT`: the owner in `replay`, a window that joined in its
+//! own buffer) and sends it as one `pty-output` when the terminal shows again, with `cut: true`
+//! when the kept output lost its oldest part. A window that never sends a list, as the phone page
+//! and a window of an older version, gets all output. A new connection starts without a list; a
+//! terminal that the window starts or joins is live until its next list.
+//!
 //! One window at a time is the driver (docs/remote-client.md, "One window drives the automatic
 //! actions"): only it writes the lines of Dispatch into the triage chats, approves plans by itself
 //! and sends the New tickets. The driver is the window that the user used last: a window takes
@@ -95,6 +103,9 @@ struct Window {
     typed: Option<String>,
     /// Terminals that have another frame in the channel: their next output waits for its marker.
     fenced: HashSet<String>,
+    /// The terminals that show on the screen of the window, from its last `pty_shown`; `None`
+    /// before the first list: all output goes out.
+    shown: Option<HashSet<String>>,
 }
 
 /// The output of one terminal that waits for the link of one window.
@@ -109,7 +120,19 @@ struct Pending {
 
 impl Window {
     fn new(serial: u64, tx: Sender) -> Self {
-        Window { serial, tx, seen: Instant::now(), pending: HashMap::new(), typed: None, fenced: HashSet::new() }
+        Window { serial, tx, seen: Instant::now(), pending: HashMap::new(), typed: None, fenced: HashSet::new(), shown: None }
+    }
+
+    /// The terminal `id` shows on the screen of the window, or the window sent no list.
+    fn shows(&self, id: &str) -> bool {
+        self.shown.as_ref().is_none_or(|ids| ids.contains(id))
+    }
+
+    /// The terminal `id` is live until the next list of the window.
+    fn show(&mut self, id: &str) {
+        if let Some(ids) = &mut self.shown {
+            ids.insert(id.to_string());
+        }
     }
 
     /// Adds output of the terminal `id` to the output that waits; a new wait queues its marker.
@@ -162,6 +185,11 @@ struct Terminal {
     /// Its shell ended while the owner was away.
     ended: bool,
     replay: String,
+    /// `replay` lost its oldest bytes since it went out last.
+    replay_cut: bool,
+    /// The output that each window that joined did not get while the terminal was hidden in it,
+    /// by window id.
+    held: HashMap<String, Held>,
     /// The windows that joined the terminal (viewers): they get its output and its exit.
     viewers: HashSet<String>,
     /// The last output, for a window that joins.
@@ -171,6 +199,14 @@ struct Terminal {
     /// The name that the page gave the terminal at its start (`pty_spawn` with `label`), for
     /// example the Open terminal of a project; another window finds it with `pty_find`.
     label: Option<String>,
+}
+
+/// The output of a terminal that one window that joined it did not get while it was hidden there.
+#[derive(Default)]
+struct Held {
+    text: String,
+    /// The text lost its oldest bytes.
+    cut: bool,
 }
 
 #[derive(Default)]
@@ -259,6 +295,7 @@ impl Clients {
             }
             // The page of the window joins again after its reconnect.
             terminal.viewers.remove(window);
+            terminal.held.remove(window);
         }
         if inner.driver.as_deref() == Some(window) {
             // The next report of another window takes the lease.
@@ -277,6 +314,7 @@ impl Clients {
                 terminal.attached = false;
             }
             terminal.viewers.remove(window);
+            terminal.held.remove(window);
         }
     }
 
@@ -365,11 +403,15 @@ impl Clients {
         match terminals.get_mut(id) {
             Some(terminal) if terminal.owner != window => Err(OTHER_WINDOW.into()),
             Some(terminal) if !terminal.killed && !terminal.ended => {
-                let replay = std::mem::take(&mut terminal.replay);
                 terminal.attached = true;
-                if let (Some(known), false) = (windows.get_mut(window), replay.is_empty()) {
-                    known.flush(window, id);
-                    send_counted(&known.tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": replay })));
+                // A terminal that does not show keeps its output until it shows (`shown`).
+                if windows.get(window).is_none_or(|known| known.shows(id)) {
+                    let replay = std::mem::take(&mut terminal.replay);
+                    terminal.replay_cut = false;
+                    if let (Some(known), false) = (windows.get_mut(window), replay.is_empty()) {
+                        known.flush(window, id);
+                        send_counted(&known.tx, window, sent::PTY_REPLAY, id, protocol::event(PTY_OUTPUT, &json!({ "id": id, "data": replay })));
+                    }
                 }
                 Ok(Spawn::Attached)
             }
@@ -380,12 +422,18 @@ impl Clients {
                     killed: false,
                     ended: false,
                     replay: String::new(),
+                    replay_cut: false,
+                    held: HashMap::new(),
                     viewers: HashSet::new(),
                     tail: String::new(),
                     size: (0, 0),
                     label: None,
                 };
                 terminals.insert(id.to_string(), terminal);
+                // ConPTY asks the window for the cursor position at its start: the terminal is live.
+                if let Some(known) = windows.get_mut(window) {
+                    known.show(id);
+                }
                 Ok(Spawn::New)
             }
         }
@@ -434,10 +482,13 @@ impl Clients {
             // The tail holds the kept output too: the view starts empty and gets the whole screen.
             terminal.attached = true;
             terminal.replay.clear();
+            terminal.replay_cut = false;
         } else {
             terminal.viewers.insert(window.to_string());
+            terminal.held.remove(window);
         }
         if let Some(known) = windows.get_mut(window) {
+            known.show(&id);
             known.flush(window, &id);
         }
         let (cols, rows) = terminal.size;
@@ -513,6 +564,9 @@ impl Clients {
             return Err(OWN_TERMINAL.into());
         }
         terminal.viewers.insert(window.to_string());
+        // The tail holds the kept output too.
+        terminal.held.remove(window);
+        known.show(id);
         known.flush(window, id);
         let tx = &known.tx;
         // The size first: the page draws the last output at the size of the terminal.
@@ -530,6 +584,47 @@ impl Clients {
     pub fn leave(&self, window: &str, id: &str) {
         if let Some(terminal) = self.lock().terminals.get_mut(id) {
             terminal.viewers.remove(window);
+            terminal.held.remove(window);
+        }
+    }
+
+    /// `pty_shown` of `window`: the terminals that show on its screen now (ticket
+    /// the-host-sends-live-output-only-for). Each terminal that shows again gets the output that the
+    /// host kept while it was hidden as one `pty-output`, with `cut: true` when that output lost its
+    /// oldest part. Under the lock of `emit`: no live output overtakes it.
+    pub fn shown(&self, window: &str, ids: &[String]) {
+        let mut inner = self.lock();
+        let Inner { windows, terminals, .. } = &mut *inner;
+        let Some(known) = windows.get_mut(window) else { return };
+        let ids: HashSet<String> = ids.iter().cloned().collect();
+        let mut again: Vec<String> = match &known.shown {
+            // Without a list every terminal was live: none kept output.
+            None => Vec::new(),
+            Some(before) => ids.difference(before).cloned().collect(),
+        };
+        again.sort();
+        known.shown = Some(ids);
+        for id in again {
+            let Some(terminal) = terminals.get_mut(&id) else { continue };
+            let (text, cut) = if terminal.owner == window {
+                // A terminal that waits for its attach gets its output from `spawn`.
+                if !terminal.attached {
+                    continue;
+                }
+                (std::mem::take(&mut terminal.replay), std::mem::replace(&mut terminal.replay_cut, false))
+            } else {
+                let Some(held) = terminal.held.remove(window) else { continue };
+                (held.text, held.cut)
+            };
+            if text.is_empty() {
+                continue;
+            }
+            known.flush(window, &id);
+            let mut payload = json!({ "id": id, "data": text });
+            if cut {
+                payload["cut"] = Value::Bool(true);
+            }
+            send_counted(&known.tx, window, sent::PTY_REPLAY, &id, protocol::event(PTY_OUTPUT, &payload));
         }
     }
 
@@ -555,16 +650,18 @@ pub const PROJECT_TERMINAL: &str = "project-terminal:";
 /// The event of a new size of a terminal, for the windows that joined it.
 pub const PTY_SIZE: &str = "pty-size";
 
-/// Keeps the last `REPLAY_LIMIT` bytes of `replay`, cut at a character boundary.
-fn trim(replay: &mut String) {
+/// Keeps the last `REPLAY_LIMIT` bytes of `replay`, cut at a character boundary. Gives whether it
+/// dropped bytes.
+fn trim(replay: &mut String) -> bool {
     if replay.len() <= REPLAY_LIMIT {
-        return;
+        return false;
     }
     let mut cut = replay.len() - REPLAY_LIMIT;
     while !replay.is_char_boundary(cut) {
         cut += 1;
     }
     replay.drain(..cut);
+    true
 }
 
 /// Takes the first `PIECE` bytes of `text`, cut at a character boundary, or all of it.
@@ -610,22 +707,31 @@ impl EventSink for Clients {
                 trim(&mut terminal.tail);
                 // The output waits merged in each connection, the newest `REPLAY_LIMIT` bytes (ticket
                 // a-typed-key-does-not-wait-behind-old); the writer frames it when the link is free.
+                // A window whose list hides the terminal gets nothing now: the host keeps the output
+                // until it shows (ticket the-host-sends-live-output-only-for).
                 for viewer in &terminal.viewers {
-                    if let Some(known) = windows.get_mut(viewer) {
-                        known.add_output(id, data);
+                    match windows.get_mut(viewer) {
+                        Some(known) if known.shows(id) => known.add_output(id, data),
+                        Some(_) => {
+                            let held = terminal.held.entry(viewer.clone()).or_default();
+                            held.text.push_str(data);
+                            held.cut |= trim(&mut held.text);
+                        }
+                        None => {}
                     }
                 }
                 match windows.get_mut(&terminal.owner).filter(|_| terminal.attached) {
-                    Some(known) => known.add_output(id, data),
-                    None => {
+                    Some(known) if known.shows(id) => known.add_output(id, data),
+                    _ => {
                         terminal.replay.push_str(data);
-                        trim(&mut terminal.replay);
+                        terminal.replay_cut |= trim(&mut terminal.replay);
                     }
                 }
             }
             PTY_EXIT => {
                 let Some(id) = payload.as_str() else { return };
                 let Some(terminal) = terminals.get_mut(id) else { return };
+                terminal.held.clear();
                 for viewer in std::mem::take(&mut terminal.viewers) {
                     if let Some(known) = windows.get_mut(&viewer) {
                         known.flush(&viewer, id);
@@ -645,6 +751,7 @@ impl EventSink for Clients {
                     None => {
                         terminal.ended = true;
                         terminal.replay.clear();
+                        terminal.replay_cut = false;
                     }
                 }
             }
@@ -1225,6 +1332,186 @@ mod tests {
         clients.emit(PTY_OUTPUT, output("t-1", "free"));
         assert!(clients.take_typed("w-2", serial2).is_some_and(|frame| data_of(&frame).1 == "free"));
         texts(&clients, &mut rx1);
+    }
+
+    /// The ids as `pty_shown` gives them.
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|id| id.to_string()).collect()
+    }
+
+    /// The payload of a `pty-output` frame.
+    fn payload_of(frame: &str) -> Value {
+        let frame: Value = serde_json::from_str(frame).unwrap();
+        assert_eq!(frame["event"], PTY_OUTPUT, "{frame}");
+        frame["payload"].clone()
+    }
+
+    /// Ticket the-host-sends-live-output-only-for: a hidden terminal sends nothing; when it shows,
+    /// its kept output comes as one frame in its order, then the output is live again.
+    #[test]
+    fn a_hidden_terminal_sends_nothing_until_it_shows() {
+        let (clients, mut rx, _) = one_window();
+        clients.shown("w-1", &ids(&[]));
+        for part in ["one ", "two ", "three"] {
+            clients.emit(PTY_OUTPUT, output("t-1", part));
+        }
+        assert!(texts(&clients, &mut rx).is_empty(), "no frame while hidden");
+        clients.shown("w-1", &ids(&["t-1"]));
+        let shown = texts(&clients, &mut rx);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(payload_of(&shown[0]), json!({ "id": "t-1", "data": "one two three" }), "no cut field");
+        clients.emit(PTY_OUTPUT, output("t-1", "live"));
+        assert_eq!(texts(&clients, &mut rx).iter().map(|frame| data_of(frame).1).collect::<Vec<_>>(), ["live"]);
+        clients.shown("w-1", &ids(&["t-1"]));
+        assert!(texts(&clients, &mut rx).is_empty(), "the same list sends nothing");
+    }
+
+    /// Ticket the-host-sends-live-output-only-for: a window that joined and hides the terminal keeps
+    /// its own output; the owner that shows it gets each output live.
+    #[test]
+    fn a_hidden_viewer_keeps_its_own_output() {
+        let (clients, mut rx1, _) = one_window();
+        let (tx2, mut rx2) = unbounded_channel();
+        clients.register("w-2", tx2, "0.0.0", "");
+        clients.join("w-2", "t-1").unwrap();
+        texts(&clients, &mut rx2);
+        clients.shown("w-1", &ids(&["t-1"]));
+        clients.shown("w-2", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "a"));
+        clients.emit(PTY_OUTPUT, output("t-1", "b"));
+        assert_eq!(texts(&clients, &mut rx1).iter().map(|frame| data_of(frame).1).collect::<String>(), "ab", "the owner shows it");
+        assert!(texts(&clients, &mut rx2).is_empty(), "the viewer hides it");
+        clients.shown("w-2", &ids(&["t-1"]));
+        let shown = texts(&clients, &mut rx2);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(data_of(&shown[0]), ("t-1".into(), "ab".into()));
+        assert!(texts(&clients, &mut rx1).is_empty(), "the owner gets nothing again");
+    }
+
+    /// Ticket the-host-sends-live-output-only-for: a window without a list (the phone page, an older
+    /// window) gets each output, as before.
+    #[test]
+    fn a_window_without_a_list_gets_all_output() {
+        let (clients, mut rx, _) = one_window();
+        clients.spawn("w-1", "t-2").unwrap();
+        clients.emit(PTY_OUTPUT, output("t-1", "one"));
+        clients.emit(PTY_OUTPUT, output("t-2", "two"));
+        let mut got: Vec<(String, String)> = texts(&clients, &mut rx).iter().map(|frame| data_of(frame)).collect();
+        got.sort();
+        assert_eq!(got, [("t-1".to_string(), "one".to_string()), ("t-2".to_string(), "two".to_string())]);
+    }
+
+    /// Ticket the-host-sends-live-output-only-for, user decision 2: kept output over `REPLAY_LIMIT`
+    /// says so at the show, with the newest `REPLAY_LIMIT` bytes at most; the next show is not cut.
+    #[test]
+    fn a_cut_buffer_says_so_at_the_show() {
+        let (clients, mut rx, _) = one_window();
+        clients.shown("w-1", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", &"o".repeat(REPLAY_LIMIT)));
+        clients.emit(PTY_OUTPUT, output("t-1", "end"));
+        clients.shown("w-1", &ids(&["t-1"]));
+        let shown = texts(&clients, &mut rx);
+        assert_eq!(shown.len(), 1);
+        let payload = payload_of(&shown[0]);
+        assert_eq!(payload["cut"], true);
+        let data = payload["data"].as_str().unwrap();
+        assert!(data.len() <= REPLAY_LIMIT && data.ends_with("end"), "{}", data.len());
+        clients.shown("w-1", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "small"));
+        clients.shown("w-1", &ids(&["t-1"]));
+        let shown = texts(&clients, &mut rx);
+        assert_eq!(payload_of(&shown[0]), json!({ "id": "t-1", "data": "small" }), "the cut went with the last show");
+    }
+
+    /// Ticket the-host-sends-live-output-only-for: a terminal that the window starts or joins is live
+    /// until the next list of the window.
+    #[test]
+    fn a_new_or_joined_terminal_is_live_until_the_next_list() {
+        let (clients, mut rx1, _) = one_window();
+        let (tx2, mut rx2) = unbounded_channel();
+        clients.register("w-2", tx2, "0.0.0", "");
+        texts(&clients, &mut rx2);
+        clients.shown("w-1", &ids(&[]));
+        clients.shown("w-2", &ids(&[]));
+        clients.spawn("w-1", "t-2").unwrap();
+        clients.join("w-2", "t-1").unwrap();
+        texts(&clients, &mut rx2);
+        clients.emit(PTY_OUTPUT, output("t-2", "cursor?"));
+        clients.emit(PTY_OUTPUT, output("t-1", "joined"));
+        assert_eq!(texts(&clients, &mut rx1).iter().map(|frame| data_of(frame)).collect::<Vec<_>>(), [("t-2".to_string(), "cursor?".to_string())], "t-1 stays hidden in w-1");
+        assert_eq!(texts(&clients, &mut rx2).iter().map(|frame| data_of(frame).1).collect::<Vec<_>>(), ["joined"]);
+        clients.shown("w-1", &ids(&[]));
+        clients.shown("w-2", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-2", "hidden"));
+        clients.emit(PTY_OUTPUT, output("t-1", "hidden"));
+        assert!(texts(&clients, &mut rx1).is_empty());
+        assert!(texts(&clients, &mut rx2).is_empty());
+    }
+
+    /// Ticket the-host-sends-live-output-only-for: after a reconnect the window has no list and gets
+    /// all output; the attach of a terminal that its list hides keeps the output until it shows.
+    #[test]
+    fn an_attach_of_a_hidden_terminal_keeps_its_output() {
+        let (clients, _rx, serial) = one_window();
+        clients.shown("w-1", &ids(&[]));
+        clients.unregister("w-1", serial);
+        clients.emit(PTY_OUTPUT, output("t-1", "away "));
+        let (tx, mut rx) = unbounded_channel();
+        clients.register("w-1", tx, "0.0.0", "");
+        texts(&clients, &mut rx);
+        clients.shown("w-1", &ids(&[]));
+        assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::Attached));
+        clients.emit(PTY_OUTPUT, output("t-1", "hidden"));
+        assert!(texts(&clients, &mut rx).is_empty(), "the attach of a hidden terminal sends nothing");
+        clients.shown("w-1", &ids(&["t-1"]));
+        let shown = texts(&clients, &mut rx);
+        assert_eq!(shown.iter().map(|frame| data_of(frame).1).collect::<Vec<_>>(), ["away hidden"]);
+
+        // A reconnect starts without a list: the attach sends the kept output and all output is live.
+        clients.shown("w-1", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "kept"));
+        let (tx, mut rx) = unbounded_channel();
+        clients.register("w-1", tx, "0.0.0", "");
+        texts(&clients, &mut rx);
+        assert_eq!(clients.spawn("w-1", "t-1"), Ok(Spawn::Attached));
+        clients.emit(PTY_OUTPUT, output("t-1", " live"));
+        assert_eq!(texts(&clients, &mut rx).iter().map(|frame| data_of(frame).1).collect::<String>(), "kept live");
+    }
+
+    /// Ticket the-host-sends-live-output-only-for: a window that leaves or disconnects drops the
+    /// output that it kept of a joined terminal.
+    #[test]
+    fn leave_and_unregister_drop_the_kept_output_of_a_viewer() {
+        let (clients, _rx1, _) = one_window();
+        let (tx2, mut rx2) = unbounded_channel();
+        let serial2 = clients.register("w-2", tx2, "0.0.0", "");
+        let held = |clients: &Clients| clients.lock().terminals["t-1"].held.contains_key("w-2");
+        clients.join("w-2", "t-1").unwrap();
+        clients.shown("w-2", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "kept"));
+        assert!(held(&clients));
+        clients.leave("w-2", "t-1");
+        assert!(!held(&clients), "leave");
+        clients.join("w-2", "t-1").unwrap();
+        clients.shown("w-2", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "kept"));
+        assert!(held(&clients));
+        clients.unregister("w-2", serial2);
+        assert!(!held(&clients), "unregister");
+        let (tx2, mut rx2b) = unbounded_channel();
+        clients.register("w-2", tx2, "0.0.0", "");
+        clients.join("w-2", "t-1").unwrap();
+        clients.shown("w-2", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "kept"));
+        clients.leave_all("w-2");
+        assert!(!held(&clients), "leave_all");
+        clients.join("w-2", "t-1").unwrap();
+        clients.shown("w-2", &ids(&[]));
+        clients.emit(PTY_OUTPUT, output("t-1", "kept"));
+        clients.emit(PTY_EXIT, Value::String("t-1".into()));
+        assert!(clients.lock().terminals.get("t-1").is_none_or(|terminal| terminal.held.is_empty()), "exit");
+        texts(&clients, &mut rx2);
+        texts(&clients, &mut rx2b);
     }
 
     #[test]

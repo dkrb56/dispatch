@@ -118,6 +118,17 @@ export function afterAttach(reply: { cols: number; rows: number } | null | undef
   return fresh ? "repaint" : "none";
 }
 
+/**
+ * The terminals of one host that the window shows on its screen (ticket
+ * the-host-sends-live-output-only-for): the host sends live output only for these. A hidden pane
+ * is out, and a minimized window (`pageShown` false) shows none (user decisions 1 and 3). The ids
+ * are sorted, so the same panes give the same list.
+ */
+export function liveTerminals(panes: Iterable<{ id: string; shown: boolean }>, pageShown: boolean): string[] {
+  if (!pageShown) return [];
+  return [...panes].filter((pane) => pane.shown).map((pane) => pane.id).sort();
+}
+
 /** A folder of Windows: a drive letter (`E:\`, `c:/`) or a share (`\\server`). */
 export function isWindowsPath(path: string | null | undefined): boolean {
   return !!path && /^([A-Za-z]:[\\/]|\\\\)/.test(path);

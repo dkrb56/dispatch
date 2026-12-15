@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import xterm from "@xterm/xterm";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, JOINED_GONE_MS, leaveJoined, mayDriveChat, maySendTicket, repaintSizes, type TicketWindow, type Trail, triagePlace, triageStart } from "../src/triageowner.ts";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, JOINED_GONE_MS, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, repaintSizes, type TicketWindow, type Trail, triagePlace, triageStart } from "../src/triageowner.ts";
 
 const CHAT = "5ab0c0de-7e57-4a11-9b0b-000000000001";
 const mine = (...ids: string[]) => (id: string) => ids.includes(id);
@@ -187,4 +187,19 @@ test("SI counts as one column only for a terminal of a Windows folder", () => {
   assert.equal(isWindowsPath("/Users/me/work"), false);
   assert.equal(isWindowsPath(null), false);
   assert.equal(isWindowsPath(undefined), false);
+});
+
+test("the host gets only the terminals that show (the-host-sends-live-output-only-for)", () => {
+  const panes = [
+    { id: "t-2", shown: true },
+    { id: "t-3", shown: false },
+    { id: "t-1", shown: true },
+  ];
+  // A pane of a hidden tab is out, also a triage pane (user decision 1).
+  assert.deepEqual(liveTerminals(panes, true), ["t-1", "t-2"]);
+  // A minimized window shows no terminal (user decision 3).
+  assert.deepEqual(liveTerminals(panes, false), []);
+  // The order of the panes does not change the list.
+  assert.deepEqual(liveTerminals([...panes].reverse(), true), ["t-1", "t-2"]);
+  assert.deepEqual(liveTerminals([], true), []);
 });

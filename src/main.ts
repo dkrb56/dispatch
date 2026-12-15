@@ -187,7 +187,7 @@ import { answerWait, type WaitFacts, type WaitReason, waitReason } from "./waitr
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
@@ -14993,6 +14993,7 @@ function activate(id: string): void {
   // triage panes stand in their columns, and `moveInto` puts their chats at the end.
   if (!focusOn) for (const pane of tabPanes(id)) pane.chat?.toEnd();
   renderProjects();
+  void syncShown();
 }
 
 /** Runs when a terminal gets the keyboard focus. */
@@ -15625,6 +15626,8 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     const reply = await call<HostSize | null>(pane.host, "pty_spawn", { id, shell, cwd: pane.cwd, ...sent, ...start });
     // A size change during the start finds no terminal yet and is refused: `sent` is the size that a new terminal has.
     matchHostSize(pane, reply ?? sent, !!reply);
+    // A new terminal is live on the host until the next list: the list goes again.
+    shownSent.delete(pane.host);
   } catch (error) {
     term.write(`\r\n\x1b[31mCould not start ${shell}: ${error}\x1b[0m\r\n`);
   }
@@ -15672,6 +15675,55 @@ async function repaintTerminal(pane: Pane): Promise<void> {
   await call(pane.host, "pty_resize", { id: pane.id, cols: pane.term.cols, rows: pane.term.rows });
 }
 
+/** The time between two checks of the terminals that show (the-host-sends-live-output-only-for). */
+const SHOWN_CHECK_MS = 250;
+/** The last list of `pty_shown` that each host got, as JSON text. */
+const shownSent = new Map<HostId, string>();
+/** The `pty_shown` call of each host that runs now: one at a time per host. */
+const shownCalls = new Map<HostId, Promise<void>>();
+/** The hosts that do not know `pty_shown` (an older host): they send all output until their next connection. */
+const shownUnknown = new Set<HostId>();
+
+/**
+ * Tells each host, or only `host`, which of its terminals show on the screen (`pty_shown`, ticket
+ * the-host-sends-live-output-only-for): the host sends live output only for these and keeps the
+ * output of the others until they show. A pane shows when it has a layout box: a pane of a hidden
+ * tab has none. A minimized window shows no terminal. The list goes only when it changed. The app
+ * of this PC has no such call.
+ */
+async function syncShown(host?: HostId): Promise<void> {
+  const pageShown = document.visibilityState === "visible";
+  const byHost = new Map<HostId, { id: string; shown: boolean }[]>();
+  for (const pane of panes.values()) {
+    if (pane.host === LOCAL || (host !== undefined && pane.host !== host)) continue;
+    const items = byHost.get(pane.host) ?? [];
+    items.push({ id: pane.id, shown: pane.el.getClientRects().length > 0 });
+    byHost.set(pane.host, items);
+  }
+  await Promise.all([...byHost].map(([target, items]) => sendShown(target, liveTerminals(items, pageShown))));
+}
+
+/** Sends `ids` to `host` as `pty_shown` when its last list was another one and no call of it runs. */
+async function sendShown(host: HostId, ids: string[]): Promise<void> {
+  const text = JSON.stringify(ids);
+  if (shownUnknown.has(host) || shownCalls.has(host) || shownSent.get(host) === text) return;
+  const sending = call(host, "pty_shown", { ids }).then(
+    () => {
+      shownSent.set(host, text);
+    },
+    (error) => {
+      // No connection: the next check sends the list again.
+      if (String(error).includes("unknown command: pty_shown")) shownUnknown.add(host);
+    },
+  );
+  shownCalls.set(host, sending);
+  try {
+    await sending;
+  } finally {
+    shownCalls.delete(host);
+  }
+}
+
 /**
  * After a reconnect to a host (remote-client-mode): each pane of that host whose terminal still
  * runs on it calls `pty_spawn` again, and the host attaches it and sends the output that the window
@@ -15681,6 +15733,18 @@ async function repaintTerminal(pane: Pane): Promise<void> {
  * hosts are not touched (remote-multi-host).
  */
 function reattach(host: HostId, alive: string[], restartAfterMs: number): void {
+  void reattachShown(host, alive, restartAfterMs);
+}
+
+/**
+ * `reattach` after the list of the shown terminals: a new connection starts without a list, and
+ * the attach of a hidden terminal keeps its output on the host (the-host-sends-live-output-only-for).
+ */
+async function reattachShown(host: HostId, alive: string[], restartAfterMs: number): Promise<void> {
+  shownSent.delete(host);
+  shownUnknown.delete(host);
+  await shownCalls.get(host);
+  await syncShown(host);
   const spawn = async (pane: Pane) => {
     if (!pane.spawnArgs || panes.get(pane.id) !== pane) return;
     // A joined pane joins again; a terminal that is gone closes the pane (why-are-there-two-chats).
@@ -15692,6 +15756,7 @@ function reattach(host: HostId, alive: string[], restartAfterMs: number): void {
       const sent: HostSize = { cols: pane.term.cols, rows: pane.term.rows };
       const reply = await call<HostSize | null>(pane.host, "pty_spawn", { ...pane.spawnArgs, cwd: pane.cwd, ...sent });
       matchHostSize(pane, reply ?? sent);
+      shownSent.delete(pane.host);
     } catch (error) {
       pane.term.write(`\r\n\x1b[31mCould not start ${pane.shell}: ${error}\x1b[0m\r\n`);
     }
@@ -15713,6 +15778,8 @@ function reattach(host: HostId, alive: string[], restartAfterMs: number): void {
 async function joinTerminal(pane: Pane): Promise<void> {
   try {
     const size = await call<{ cols: number; rows: number }>(pane.host, "pty_join", { id: pane.id });
+    // A joined terminal is live on the host until the next list: the list goes again.
+    shownSent.delete(pane.host);
     pane.ptySize = size;
     pane.goneSince = 0;
     fitPane(pane);
@@ -22060,14 +22127,22 @@ async function start(): Promise<void> {
   // The values of the browser store that a one-host window saved before remote-multi-host.
   migrateStoredKeys();
   // The one window of the mode "This PC does the work" drives (`driverOf`); a window of hosts waits for each lease.
-  await onEvent<{ id: string; data: string }>("pty-output", (host, payload) => {
+  await onEvent<{ id: string; data: string; cut?: boolean }>("pty-output", (host, payload) => {
     const pane = panes.get(payload.id);
     if (!pane || pane.host !== host) return;
     addToTrail(pane.trail, { at: Date.now(), kind: "out", data: payload.data });
+    // The kept output of a hidden terminal lost its oldest part (the-host-sends-live-output-only-for,
+    // user decision 2): the screen starts clean, and the program draws its screen again.
+    if (payload.cut) pane.term.reset();
     // The record keeps what the host sent; the screen gets SI of a Windows console as one column.
-    pane.term.write(hostOutput(payload.data, isWindowsPath(pane.project ?? pane.cwd)));
+    pane.term.write(hostOutput(payload.data, isWindowsPath(pane.project ?? pane.cwd)), () => {
+      if (payload.cut && !pane.joined) void repaintTerminal(pane);
+    });
     pane.dirty = true;
   });
+  // The host sends live output only for the terminals that show (the-host-sends-live-output-only-for).
+  setInterval(() => void syncShown(), SHOWN_CHECK_MS);
+  document.addEventListener("visibilitychange", () => void syncShown());
   await onEvent<string>("pty-exit", (host, payload) => {
     if (panes.get(payload)?.host === host) void closePane(payload);
   });
