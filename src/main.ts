@@ -30,7 +30,7 @@ import { Terminal } from "@xterm/xterm";
 import { onReturn } from "./chatend";
 import { barHost, markedProject, showMark, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
-import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
+import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
 import { chatSlotStep, type FoldPart, type Folds, foldOpen, parseFolds, setFold, splitNewest } from "./focuslists";
 import {
   arrowDiff,
@@ -16057,7 +16057,9 @@ function applyFocusLayout(): void {
     column.el.classList.toggle("gone", gone.includes(key));
     if (state === "min") column.el.style.flexGrow = "0";
     else if (wasMin) column.el.style.flexGrow = String(focusSizes()[key]?.[shareField(focusSplit)] ?? 1);
-    column.el.title = state === "min" ? `Click to bring back the ${place} of ${name}` : "";
+    const takesOver = state === "min" && openAction(keys, choices, key) !== "restore";
+    const stripHint = takesOver ? `Click to give ${name} the whole ${stacked ? "height" : "width"}` : `Click to bring back the ${place} of ${name}`;
+    column.el.title = state === "min" ? stripHint : "";
     column.colHandle.hidden = dragPartner(keys, states, key) === null;
     const maximized = state === "max";
     column.maxEl.classList.toggle("open", maximized);
@@ -16067,7 +16069,7 @@ function applyFocusLayout(): void {
     column.minEl.disabled = !may;
     column.minEl.title = may ? `Make ${name} a ${thin} with its name and state` : `One ${place} always shows its contents`;
     const hint = state === "max" ? "Click to give the layout of focus mode back"
-      : state === "min" ? `Click to bring back the ${place} of ${name}`
+      : state === "min" ? stripHint
       : may ? `Click to make ${name} a ${thin}` : `One ${place} always shows its contents`;
     column.nameEl.title = `${column.root}
 ${hint}`;
@@ -16310,7 +16312,8 @@ function focusColumn(ref: ProjectRef): FocusColumn {
     event.stopPropagation();
     const keys = focusProjects.map(refKey);
     const choices = focusChoices();
-    const action = titleAction(columnStates(keys, choices)[key] ?? "normal", mayMinimize(keys, choices, key));
+    const state = columnStates(keys, choices)[key] ?? "normal";
+    const action = state === "min" ? openAction(keys, choices, key) : titleAction(state, mayMinimize(keys, choices, key));
     if (action) setColumnSize(key, action);
   });
   // Right-click on the name: Show only this project, or Show all projects when it shows alone.
@@ -16540,7 +16543,8 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
     if (event.target instanceof Element && event.target.closest("button, .col-resize, .side-resize")) return;
-    setColumnSize(key, "restore");
+    const keys = focusProjects.map(refKey);
+    setColumnSize(key, openAction(keys, focusChoices(), key));
   });
   morningEl.addEventListener("click", () => {
     if (column.morning) void openViewer(column.morning);
@@ -17211,7 +17215,8 @@ function railGo(key: string): void {
   if (!ref) return;
   if (focusOn) {
     const keys = focusProjects.map(refKey);
-    if (columnStates(keys, focusChoices())[key] === "min") setColumnSize(key, "restore");
+    const choices = focusChoices();
+    if (columnStates(keys, choices)[key] === "min") setColumnSize(key, openAction(keys, choices, key));
     focusColumns.get(key)?.el.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
     setFocusCurrent(key);
     workspacePanes(ref).triage?.term.focus();

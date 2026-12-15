@@ -162,6 +162,16 @@ export function titleAction(state: ColumnState, mayMin: boolean): ColumnAction |
 }
 
 /**
+ * What a click on a strip does (ticket when-project-is-maximized-in-the): while another column has the
+ * whole width the click moves it to the clicked key (`maximize`, or `only` when that mode is on); else restore.
+ */
+export function openAction(keys: readonly string[], choices: ColumnChoices, key: string): ColumnAction {
+  const other = keys.find((known) => known !== key && (choices[known] === "max" || choices[known] === "only"));
+  if (other === undefined) return "restore";
+  return choices[other] === "only" ? "only" : "maximize";
+}
+
+/**
  * The column that a drag of the right edge of `key` resizes with it: the next column in order that
  * shows normal. None when `key` is not normal itself. A strip is never a partner.
  */

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyAction, type ColumnChoices, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
+import { applyAction, type ColumnChoices, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
 
 const KEYS = ["a", "b", "c"];
 
@@ -147,6 +147,20 @@ test("a click on the project name: strip, restore, or nothing", () => {
   assert.equal(titleAction("max", true), "restore");
 });
 
+test("a click on a strip of a maximized layout moves the whole width to its project", () => {
+  assert.equal(openAction(KEYS, {}, "b"), "restore");
+  const max = applyAction(KEYS, {}, "a", "maximize").choices;
+  assert.equal(openAction(KEYS, max, "b"), "maximize");
+  const moved = applyAction(KEYS, max, "b", openAction(KEYS, max, "b"));
+  assert.deepEqual(shown(moved.choices), ["min", "max", "min"]);
+  assert.deepEqual(moved.changed, ["a", "b"]);
+  const only = applyAction(KEYS, {}, "a", "only").choices;
+  assert.equal(openAction(KEYS, only, "c"), "only");
+  const alone = applyAction(KEYS, only, "c", openAction(KEYS, only, "c"));
+  assert.deepEqual(hiddenKeys(KEYS, alone.choices), ["a", "b"]);
+  assert.equal(openAction(KEYS, { a: "max", b: "min" }, "b"), "maximize");
+});
+
 test("show only: the others hide fully, a second click or a restore gives the layout back", () => {
   const only = applyAction(KEYS, {}, "b", "only");
   assert.deepEqual(shown(only.choices), ["min", "max", "min"]);
@@ -183,6 +197,7 @@ test("the page: a strip hides the body, main.ts uses the rule, the Help names bo
   assert.match(html, /<b>–<\/b>[^<]*narrow strip/);
   assert.match(html, /<b>⤢<\/b>[^<]*whole width/);
   assert.match(main, /titleAction\(/);
+  assert.match(main, /openAction\(/);
   assert.match(html, /<b>–<\/b>[\s\S]*?A click on the name of the project/);
   assert.match(html, /<b>Show only this project<\/b>: the other columns hide/);
 });
