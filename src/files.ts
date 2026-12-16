@@ -4,12 +4,12 @@ import { call, type HostId, LOCAL } from "./backend";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { linkBase, linkPath, reportFiles, viewKind } from "./filelinks";
+import { linkBase, linkPath, previewOf, reportFiles, steps, videoType, viewKind } from "./filelinks";
 
 /** A file as the backend gives it (`file_stat`, `pane_info`, `night_morning`). */
 export interface FileInfo {
   path: string;
-  kind: "image" | "markdown" | "text" | "other";
+  kind: "image" | "video" | "markdown" | "text" | "other";
   /** Milliseconds since the Unix epoch. */
   modified: number;
   size: number;
@@ -25,7 +25,6 @@ export function onHost(host: HostId, files: readonly FileInfo[]): FileEntry[] {
   return files.map((file) => ({ ...file, host }));
 }
 
-const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
 const SNIPPET_CHARS = 400;
 
 /** A modal dialog, so it lies above the Setup pipeline window and the Rules popup (ticket open-files-from-windows). */
@@ -84,14 +83,69 @@ function imageUrl(entry: FileEntry, bytes: ArrayBuffer): string {
   return URL.createObjectURL(new Blob([bytes], { type }));
 }
 
+/** The blob address of the bytes of a video file, with its type: a blob without a type can fail in a `video`. */
+function videoUrl(path: string, bytes: ArrayBuffer): string {
+  return URL.createObjectURL(new Blob([bytes], { type: videoType(path) }));
+}
+
+/**
+ * The first frame of a video as an `img`. The frame is drawn at `loadeddata`, with no seek: a WebM
+ * file of MediaRecorder has no duration, and a seek in it can hang. The video address is revoked.
+ */
+function videoFrame(path: string, bytes: ArrayBuffer): Promise<HTMLImageElement> {
+  const url = videoUrl(path, bytes);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.preload = "auto";
+  const frame = new Promise<Blob>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error("no frame")), 15000);
+    video.addEventListener(
+      "loadeddata",
+      () => {
+        window.clearTimeout(timer);
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const context = canvas.getContext("2d");
+        if (!context || canvas.width === 0 || canvas.height === 0) return reject(new Error("no frame"));
+        context.drawImage(video, 0, 0);
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("no frame"))), "image/png");
+      },
+      { once: true },
+    );
+    video.addEventListener("error", () => reject(new Error("not a video")), { once: true });
+    video.src = url;
+  });
+  return frame
+    .then((blob) => {
+      const image = new Image();
+      image.src = URL.createObjectURL(blob);
+      return image;
+    })
+    .finally(() => {
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+    });
+}
+
 async function fillPreview(preview: HTMLElement, entry: FileEntry): Promise<void> {
+  const shown = previewOf(entry.kind, entry.size);
+  if (shown === "too large") {
+    // A video over the limit of the viewer: no bytes are read.
+    preview.textContent = "Too large to show";
+    preview.classList.add("too-large");
+    return;
+  }
   try {
-    if (entry.size > MAX_THUMBNAIL_BYTES) throw new Error("too large");
+    if (shown === "none") throw new Error("too large");
     const bytes = await readFile(entry.host, entry.path);
     if (entry.kind === "image") {
       const image = new Image();
       image.src = imageUrl(entry, bytes);
       preview.append(image);
+    } else if (entry.kind === "video") {
+      preview.append(await videoFrame(entry.path, bytes));
     } else {
       const start = new TextDecoder().decode(bytes.slice(0, 4 * SNIPPET_CHARS));
       preview.textContent = start.slice(0, SNIPPET_CHARS);
@@ -258,6 +312,13 @@ async function renderContent(kind: string, path: string, bytes: ArrayBuffer, bas
     viewerUrls.push(image.src);
     return image;
   }
+  if (kind === "video") {
+    const video = document.createElement("video");
+    video.controls = true;
+    video.src = videoUrl(path, bytes);
+    viewerUrls.push(video.src);
+    return video;
+  }
   const text = new TextDecoder().decode(bytes);
   if (text.includes("\0")) throw new Error("this is not a text file");
   if (kind === "markdown") {
@@ -293,19 +354,28 @@ function startViewer(entry: FileEntry, title: string, openable: boolean): void {
  * `list` is the gallery of the file: the arrow keys then step through its pictures.
  */
 export async function openViewer(entry: FileEntry, list: FileEntry[] = []): Promise<void> {
-  viewerList = list.filter((item) => item.kind === "image");
+  viewerList = list.filter((item) => steps(item.kind));
   startViewer(entry, entry.path, entry.host === LOCAL);
 
   let content: HTMLElement;
-  try {
-    const bytes = await readFile(entry.host, entry.path);
-    content = await renderContent(viewKind(entry.kind, entry.path), entry.path, bytes);
-  } catch (error) {
+  if (previewOf(entry.kind, entry.size) === "too large") {
+    // `file_read` refuses a file over 50 MB; the program of the system plays it.
     content = document.createElement("p");
-    content.textContent = `Could not show the file: ${error}`;
+    content.textContent = "Too large to show. Open in editor plays it on this PC.";
+  } else {
+    try {
+      const bytes = await readFile(entry.host, entry.path);
+      content = await renderContent(viewKind(entry.kind, entry.path), entry.path, bytes);
+    } catch (error) {
+      content = document.createElement("p");
+      content.textContent = `Could not show the file: ${error}`;
+    }
   }
   // The user can open a second file before the first one is ready.
-  if (viewerEntry === entry) viewerBodyEl.replaceChildren(content);
+  if (viewerEntry !== entry) return;
+  viewerBodyEl.replaceChildren(content);
+  // A video plays at once (ticket show-videos-beside-the-pictures). The click can be spent after the read; the controls stay then.
+  if (content instanceof HTMLVideoElement) content.play().catch(() => {});
 }
 
 /** What a show step of an action gives the viewer (`RunStep` of src/actions.ts). */
@@ -493,10 +563,10 @@ export function initViewer(onClose: () => void): void {
     "keydown",
     (event) => {
       if (!viewerEl.open) return;
-      // The arrow keys step through the pictures of the gallery of the shown picture.
+      // The arrow keys step through the pictures and videos of the gallery of the shown one (ticket show-videos-beside-the-pictures).
       const arrow = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
       const plain = !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
-      if (arrow !== 0 && plain && viewerEntry?.kind === "image" && viewerList.length > 1) {
+      if (arrow !== 0 && plain && viewerEntry && steps(viewerEntry.kind) && viewerList.length > 1) {
         event.preventDefault();
         event.stopPropagation();
         stepViewer(arrow);

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { findingOpen, linkBase, linkPath, reportFiles, viewKind } from "../src/filelinks.ts";
+import { findingOpen, linkBase, linkPath, MAX_THUMBNAIL_BYTES, MAX_VIDEO_BYTES, previewOf, reportFiles, steps, videoType, viewKind } from "../src/filelinks.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -101,4 +101,21 @@ test("the view of a file: an html or htm file shows as a page, other kinds stay"
   assert.equal(viewKind("image", "a.svg"), "image");
   assert.equal(viewKind("other", "data.json"), "other");
   assert.equal(viewKind("other", "report.html.bak"), "other");
+});
+
+test("videos: the blob type, the arrow keys and the preview limits", () => {
+  assert.equal(videoType("D:\\x\\clip.MP4"), "video/mp4");
+  assert.equal(videoType("a/b.WebM"), "video/webm");
+  assert.equal(videoType("c.mov"), "");
+  assert.equal(videoType("mp4"), "");
+  assert.ok(steps("image"));
+  assert.ok(steps("video"));
+  assert.ok(!steps("markdown"));
+  assert.equal(MAX_VIDEO_BYTES, 50 * 1024 * 1024);
+  assert.equal(MAX_THUMBNAIL_BYTES, 20 * 1024 * 1024);
+  assert.equal(previewOf("video", MAX_VIDEO_BYTES), "video");
+  assert.equal(previewOf("video", MAX_VIDEO_BYTES + 1), "too large");
+  assert.equal(previewOf("image", MAX_THUMBNAIL_BYTES), "image");
+  assert.equal(previewOf("image", MAX_THUMBNAIL_BYTES + 1), "none");
+  assert.equal(previewOf("text", MAX_VIDEO_BYTES), "none");
 });

@@ -284,7 +284,8 @@ impl Transcript {
                     let Some(cwd) = &entry.cwd else { continue };
                     path = Path::new(cwd).join(path);
                 }
-                if file_kind(&path) == "other" {
+                // The side panel gallery shows no videos.
+                if matches!(file_kind(&path), "other" | "video") {
                     continue;
                 }
                 let path = path.to_string_lossy().into_owned();
@@ -365,6 +366,22 @@ mod tests {
         assert_eq!(transcript.context_tokens, Some(12007));
         transcript.update(&root, "s1");
         assert_eq!(transcript.compactions, 1, "no new lines keep the count");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_transcript_keeps_no_video_output() {
+        let root = std::env::temp_dir().join(format!("dispatch-video-output-{}", std::process::id()));
+        let dir = root.join("projects").join("D--x");
+        fs::create_dir_all(&dir).unwrap();
+        let clip = root.join("clip.mp4").to_string_lossy().into_owned();
+        let notes = root.join("notes.md").to_string_lossy().into_owned();
+        let write = |path: &str| serde_json::json!({"type": "tool_use", "name": "Write", "input": {"file_path": path, "content": "x"}});
+        let line = serde_json::json!({"type": "assistant", "message": {"model": "m", "content": [write(&clip), write(&notes)]}});
+        fs::write(dir.join("s1.jsonl"), format!("{line}\n")).unwrap();
+        let mut transcript = Transcript::default();
+        transcript.update(&root, "s1");
+        assert_eq!(transcript.outputs, vec![notes]);
         fs::remove_dir_all(&root).unwrap();
     }
 

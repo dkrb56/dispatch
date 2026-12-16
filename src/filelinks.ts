@@ -80,6 +80,28 @@ export function viewKind(kind: string, path: string): string {
   return (kind === "other" || kind === "text") && /\.html?$/i.test(path) ? "html" : kind;
 }
 
+/** The largest video that the viewer plays and whose first frame a card shows: the limit of `file_read`. */
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+/** The largest file of another kind that a card reads for its preview. */
+export const MAX_THUMBNAIL_BYTES = 20 * 1024 * 1024;
+
+/** The type of the blob of a video file, by its extension; empty for another file. */
+export function videoType(path: string): string {
+  const extension = /\.([^.\\/]+)$/.exec(path)?.[1].toLowerCase();
+  return extension === "mp4" ? "video/mp4" : extension === "webm" ? "video/webm" : "";
+}
+
+/** True for a kind that the arrow keys of the viewer step through: pictures and videos. */
+export function steps(kind: string): boolean {
+  return kind === "image" || kind === "video";
+}
+
+/** The preview of a card: `too large` for a video over 50 MB, `none` for another file over 20 MB, else the kind. */
+export function previewOf(kind: string, size: number): string {
+  if (kind === "video") return size > MAX_VIDEO_BYTES ? "too large" : "video";
+  return size > MAX_THUMBNAIL_BYTES ? "none" : kind;
+}
+
 /**
  * The folder that a relative path in a file counts from: the project for a file in its `.dispatch`
  * folder (a report, a plan, a brief), else the folder of the file.

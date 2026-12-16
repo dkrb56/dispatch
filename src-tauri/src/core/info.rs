@@ -50,7 +50,8 @@ const GIT_CACHE_TIME: Duration = Duration::from_secs(4);
 #[derive(Serialize, Clone)]
 pub struct FileEntry {
     pub(crate) path: String,
-    /// `image`, `markdown`, `text` or `other`. The gallery shows the first three.
+    /// `image`, `video`, `markdown`, `text` or `other`. The gallery shows all but `other`; the side
+    /// panel gallery of a pane also skips `video`.
     pub(crate) kind: &'static str,
     /// Milliseconds since the Unix epoch.
     pub(crate) modified: u64,
@@ -102,6 +103,7 @@ pub(crate) fn file_kind(path: &Path) -> &'static str {
     let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
     match extension.as_deref() {
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico") => "image",
+        Some("mp4" | "webm") => "video",
         Some("md" | "markdown") => "markdown",
         Some("txt" | "log") => "text",
         _ => "other",
@@ -810,6 +812,13 @@ fn drive_roots() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_kind_knows_videos() {
+        assert_eq!(file_kind(Path::new("a.MP4")), "video");
+        assert_eq!(file_kind(Path::new("b.webm")), "video");
+        assert_eq!(file_kind(Path::new("c.mov")), "other");
+    }
 
     #[test]
     fn effort_setting_takes_the_first_file_in_the_order_of_claude_code() {

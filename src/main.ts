@@ -756,7 +756,8 @@ function focusedPane(): Pane | undefined {
 function galleryEntries(pane: Pane): FileEntry[] {
   const byPath = new Map<string, FileEntry>();
   for (const entry of [...pane.outputs, ...pane.extra]) {
-    if (entry.kind !== "other") byPath.set(entry.path.toLowerCase(), entry);
+    // The side panel gallery shows no videos.
+    if (entry.kind !== "other" && entry.kind !== "video") byPath.set(entry.path.toLowerCase(), entry);
   }
   return [...byPath.values()].sort((a, b) => b.modified - a.modified);
 }

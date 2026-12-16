@@ -19,7 +19,7 @@ use crate::core::{gitfiles, Core};
 const MAX_PICTURES: usize = 30;
 /// The depth below a folder at which a bare name is searched.
 const BARE_DEPTH: usize = 3;
-const PICTURE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const PICTURE_EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "mp4", "webm"];
 
 /// The names of the pictures of a report and the folders for its bare names.
 #[derive(Debug, PartialEq, Default)]
@@ -664,6 +664,28 @@ mod tests {
         let reply = task_pictures(&project, "t1", "", "", &copies, None).unwrap();
         assert!(reply.plan.found.is_empty());
         assert_eq!(reply.work.found.iter().map(|found| found.name.as_str()).collect::<Vec<_>>(), vec!["a.png", "b.png", "c.png"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pictures_take_videos_from_the_text_and_the_proof_folder() {
+        assert_eq!(names("see demo.mp4 and clip.WEBM, not x.mov"), vec!["demo.mp4", "clip.WEBM"]);
+        let root = scratch("video");
+        let project = Project::scratch(root.clone(), root.join(".dispatch"));
+        let proof = root.join(".dispatch").join("proof").join("t1");
+        fs::create_dir_all(&proof).unwrap();
+        for name in ["a.png", "b.mp4", "c.webm", "d.mov"] {
+            fs::write(proof.join(name), name).unwrap();
+        }
+        let reply = task_pictures(&project, "t1", "", "", &root.join("copies"), None).unwrap();
+        let got = reply
+            .work
+            .found
+            .iter()
+            .map(|found| (found.name.clone(), serde_json::to_value(&found.file).unwrap()["kind"].as_str().unwrap().to_string()))
+            .collect::<Vec<_>>();
+        let pair = |name: &str, kind: &str| (name.to_string(), kind.to_string());
+        assert_eq!(got, vec![pair("a.png", "image"), pair("b.mp4", "video"), pair("c.webm", "video")], "no .mov");
         let _ = fs::remove_dir_all(&root);
     }
 
