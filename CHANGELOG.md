@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.20 (2026-12-16)
+- Each terminal header gets a second line with the chat title and the time since the last reply; the counter turns amber with cache expired after one hour.
+- Ticket details shows the pictures of a task as thumbnails in groups Plan run, Work run and one per part; the new call task_pictures finds the pictures of the plan, of the report and of the proof folder.
+- MP4 and WebM files of a task show as thumbnails with their first frame and a play mark in Ticket details and the Pictures window, play in the viewer, and the arrow keys step through them; a video over 50 MB shows Too large to show; the side panel gallery skips videos.
+- A click on a picture or video name in a report looks for it as the Pictures window does (proof folder, work folders, task branch) and opens it; a name with no file keeps the mark; MP4 and WebM names become links; the new call find_picture.
+
 ## 0.2.19 (2026-12-15)
 - A maximized column takes the share 1 and fills the whole width.
 - The measure verb does not count a file of the plan of a work run in the project folder.
