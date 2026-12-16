@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { findingOpen, linkBase, linkPath, MAX_THUMBNAIL_BYTES, MAX_VIDEO_BYTES, previewOf, reportFiles, steps, videoType, viewKind } from "../src/filelinks.ts";
+import { findingOpen, isPictureName, linkBase, linkPath, MAX_THUMBNAIL_BYTES, MAX_VIDEO_BYTES, previewOf, reportFiles, reportOf, steps, videoType, viewKind } from "../src/filelinks.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -68,6 +68,21 @@ test("a relative path counts from the project for a task file, else from the fol
   assert.equal(linkBase("D:\\p\\docs\\notes.md"), "D:\\p\\docs");
   assert.equal(linkBase("/home/u/p/README.md"), "/home/u/p");
   assert.equal(linkBase("notes.md"), "");
+});
+
+test("a picture name in the report of a task looks in the places of the task", () => {
+  assert.deepEqual(reportOf("D:\\p\\.dispatch\\t1.md"), { cwd: "D:\\p", id: "t1" });
+  assert.deepEqual(reportOf("/home/u/p/.dispatch/t1.md"), { cwd: "/home/u/p", id: "t1" });
+  assert.equal(reportOf("D:\\p\\.dispatch\\plans\\t1.md"), null);
+  assert.equal(reportOf("/home/u/p/.dispatch/archive/tasks/t1/t1.md"), null);
+  assert.equal(reportOf("D:\\p\\.dispatch\\work\\1\\.dispatch\\t1.md"), null);
+  assert.equal(reportOf("D:\\p\\docs\\a.md"), null);
+  assert.equal(isPictureName("a.PNG"), true);
+  assert.equal(isPictureName("x/b.webm"), true);
+  assert.equal(isPictureName("a.md"), false);
+  assert.equal(isPictureName("a.mov"), false);
+  assert.equal(linkPath("demo.mp4"), "demo.mp4");
+  assert.equal(linkPath("clip.WEBM"), "clip.WEBM");
 });
 
 test("the link of a finding: the file name; an outside finding names Open in editor", () => {

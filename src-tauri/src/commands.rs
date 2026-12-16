@@ -464,6 +464,13 @@ pub fn task_pictures(core: State<Core>, cwd: String, id: String) -> Result<TaskP
     pictures::task_pictures_call(&core, cwd, id)
 }
 
+/// One picture name of a report link, found as the Pictures window finds it (ticket
+/// a-picture-name-in-a-report-opens-its).
+#[tauri::command(async)]
+pub fn find_picture(core: State<Core>, cwd: String, id: String, name: String) -> Result<PicturesReply, String> {
+    pictures::find_picture_call(&core, cwd, id, name)
+}
+
 /// Opens a ticket in In progress for a running task without one (ticket board-in-progress).
 #[tauri::command(async)]
 pub fn ticket_adopt(cwd: String, id: String) -> Result<Ticket, String> {

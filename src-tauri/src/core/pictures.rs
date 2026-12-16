@@ -546,6 +546,33 @@ pub fn task_pictures_call(core: &Core, cwd: String, id: String) -> Result<TaskPi
     task_pictures(&project, &id, &plan, &report, &copies, Some(&data_dir))
 }
 
+/// Finds one picture name of a report link in the places of the task, with the folders of the report
+/// for a bare name (ticket a-picture-name-in-a-report-opens-its). A name without a picture extension
+/// is missing. The copy folder is not emptied: the Pictures window may show copies from it.
+fn find_picture(project: &Project, ticket: &str, report: &str, name: &str, copies: &Path, data_dir: Option<&Path>) -> PicturesReply {
+    let name = name.replace('\\', "/");
+    let name = name.strip_prefix("./").unwrap_or(&name).to_string();
+    if !has_picture_extension(&name) {
+        return PicturesReply { found: Vec::new(), missing: vec![name], unavailable: Vec::new() };
+    }
+    let pictures = ReportPictures { names: vec![name], folders: report_pictures(report, ticket).folders };
+    let (places, _) = places_of(project, ticket);
+    let mut search = search_in(project, copies);
+    search_names(&mut search, &places, project, data_dir, &pictures)
+}
+
+/// One picture name that the report of a ticket names as a link, found as the Pictures window finds
+/// it. A copy goes into the copy folder of `report_pictures_call`. The report is optional.
+pub fn find_picture_call(core: &Core, cwd: String, id: String, name: String) -> Result<PicturesReply, String> {
+    check_ticket(&id)?;
+    let project = Project::find(&cwd)?;
+    let report = fs::read_to_string(project.reports.join(format!("{id}.md"))).unwrap_or_default();
+    let data_dir = core.data_dir()?;
+    let folder_name = project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "project".to_string());
+    let copies = data_dir.join("report-pictures").join(format!("{folder_name}-{id}"));
+    Ok(find_picture(&project, &id, &report, &name, &copies, Some(&data_dir)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -788,5 +815,41 @@ mod tests {
         assert_eq!(reply.missing.len(), 2);
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn pictures_find_one_name_for_a_report_link() {
+        let root = scratch("one");
+        let project = Project::scratch(root.clone(), root.join(".dispatch"));
+        let proof = root.join(".dispatch").join("proof").join("t1");
+        fs::create_dir_all(&proof).unwrap();
+        fs::write(proof.join("shot.png"), b"shot bytes").unwrap();
+        let work = root.join(".dispatch").join("work");
+        let work_proof = work.join("1").join(".dispatch").join("proof").join("t1");
+        fs::create_dir_all(&work_proof).unwrap();
+        fs::write(work.join("1.record"), "ticket: t1\n").unwrap();
+        fs::write(work_proof.join("work-shot.png"), b"work bytes").unwrap();
+        let copies = root.join("copies");
+        fs::create_dir_all(&copies).unwrap();
+        fs::write(copies.join("old.png"), b"old").unwrap();
+        let report = "Done. The shots are in the proof folder.";
+        let one = |name: &str| find_picture(&project, "t1", report, name, &copies, None);
+        let reply = one("shot.png");
+        assert_eq!(reply.found.iter().map(|found| (found.name.as_str(), found.from.as_str())).collect::<Vec<_>>(), vec![("shot.png", "project")]);
+        assert_eq!(path_of(&reply.found[0].file), proof.join("shot.png"));
+        let reply = one("work-shot.png");
+        assert_eq!(reply.found.iter().map(|found| (found.name.as_str(), found.from.as_str())).collect::<Vec<_>>(), vec![("work-shot.png", "work folder 1")]);
+        let copy = copies.join(".dispatch/proof/t1/work-shot.png");
+        assert_eq!(path_of(&reply.found[0].file), copy, "a copy in the copy folder");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "work bytes");
+        let reply = one(".\\shot.png");
+        assert_eq!(reply.found.len(), 1, "a leading ./ goes");
+        assert_eq!(reply.found[0].name, "shot.png");
+        assert_eq!(one("gone.png").missing, vec!["gone.png"]);
+        let reply = one("notes.md");
+        assert!(reply.found.is_empty());
+        assert_eq!(reply.missing, vec!["notes.md"]);
+        assert!(copies.join("old.png").exists(), "the call does not empty the copy folder");
+        let _ = fs::remove_dir_all(&root);
     }
 }

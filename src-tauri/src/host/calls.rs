@@ -293,6 +293,7 @@ pub fn run(
         "task_reply_cancel" => json(pipeline::task_reply_cancel(a.req("cwd")?, a.req("id")?)?),
         "report_pictures" => json(pictures::report_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
         "task_pictures" => json(pictures::task_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
+        "find_picture" => json(pictures::find_picture_call(core, a.req("cwd")?, a.req("id")?, a.req("name")?)?),
         "ticket_plan" => json(pipeline::ticket_plan(a.req("cwd")?, a.req("id")?, a.opt::<bool>("hand")?.unwrap_or(false))?),
         "ticket_level_file" => json(pipeline::ticket_level_file(a.req("cwd")?, a.req("id")?)?),
         "task_work" => json(pipeline::task_work(a.req("cwd")?, a.req("id")?, a.req("model")?, a.req("effort")?)?),

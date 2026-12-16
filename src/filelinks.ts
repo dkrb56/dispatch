@@ -14,8 +14,18 @@ const FILE_EXTENSIONS = new Set([
   "md", "markdown", "txt", "log", "json", "jsonl", "toml", "yaml", "yml", "xml", "ini", "cfg", "conf", "csv", "lock",
   "ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "scss", "html", "htm", "svg",
   "rs", "py", "go", "java", "kt", "swift", "c", "h", "cpp", "hpp", "cs", "lua", "sql", "sh", "ps1", "psm1", "cmd", "bat",
-  "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pdf", "ipynb",
+  "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "pdf", "ipynb", "mp4", "webm",
 ]);
+
+/** The extensions of a picture or a video that `find_picture` looks for (the list of `pictures.rs`). */
+export const PICTURE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "mp4", "webm"]);
+
+/** True when the path ends in an extension of `PICTURE_EXTENSIONS`, in any case. */
+export function isPictureName(path: string): boolean {
+  const name = path.split(/[\\/]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && PICTURE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
 
 /**
  * The files of the `files:` line of a report: the header at its top (title lines and empty lines
@@ -111,6 +121,17 @@ export function linkBase(path: string): string {
   if (task) return task[1];
   const end = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return end < 0 ? "" : path.slice(0, end);
+}
+
+/**
+ * The project and the ticket of the report of a task, `<root>/.dispatch/<id>.md`, or null for each
+ * other file: a plan, a brief, an archived report, a file of a work folder.
+ */
+export function reportOf(path: string): { cwd: string; id: string } | null {
+  const match = /^(.*?)[\\/]\.dispatch[\\/]([A-Za-z0-9_.-]+)\.md$/.exec(path);
+  if (!match) return null;
+  const [, cwd, id] = match;
+  return cwd === linkBase(path) && cwd !== "" ? { cwd, id } : null;
 }
 
 /** The label and the tooltip of the link that opens the file of a finding. */

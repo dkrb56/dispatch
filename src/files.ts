@@ -4,7 +4,7 @@ import { call, type HostId, LOCAL } from "./backend";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { linkBase, linkPath, previewOf, reportFiles, steps, videoType, viewKind } from "./filelinks";
+import { isPictureName, linkBase, linkPath, previewOf, reportFiles, reportOf, steps, videoType, viewKind } from "./filelinks";
 
 /** A file as the backend gives it (`file_stat`, `pane_info`, `night_morning`). */
 export interface FileInfo {
@@ -519,6 +519,29 @@ async function followPathLink(link: HTMLElement): Promise<void> {
   if (target) {
     await openViewer(target);
     return;
+  }
+  // A picture name of a report: the places of the task, as the Pictures window looks (ticket
+  // a-picture-name-in-a-report-opens-its).
+  const report = reportOf(entry.path);
+  if (report && isPictureName(path)) {
+    let reply: { found: { file: FileInfo }[]; unavailable: string[] };
+    try {
+      reply = await call(entry.host, "find_picture", { cwd: report.cwd, id: report.id, name: path });
+    } catch (error) {
+      if (viewerEntry === entry) viewerNoteEl.textContent = `Could not look for ${path}: ${error}`;
+      return;
+    }
+    if (viewerEntry !== entry) return;
+    const found = reply.found[0];
+    if (found) {
+      await openViewer({ ...found.file, host: entry.host });
+      return;
+    }
+    if (reply.unavailable.length > 0) {
+      link.classList.add("missing");
+      link.title = `LFS picture not available: ${path}`;
+      return;
+    }
   }
   link.classList.add("missing");
   link.title = `Not found: ${path}`;
