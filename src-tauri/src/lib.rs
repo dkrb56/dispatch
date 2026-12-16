@@ -108,6 +108,7 @@ pub fn run() {
             commands::task_approve_mark,
             commands::task_reply_cancel,
             commands::report_pictures,
+            commands::task_pictures,
             commands::ticket_plan,
             commands::ticket_level_file,
             commands::task_work,

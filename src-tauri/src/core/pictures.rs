@@ -3,13 +3,14 @@
 //! the project folder, in a work folder or on the task branch, and copies a picture from outside the
 //! project folder into the data folder of Dispatch, where the viewer reads it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
 use serde::Serialize;
 
+use crate::core::archive::proof_files;
 use crate::core::info::{file_entry, FileEntry, NoWindow};
 use crate::core::pipeline::{check_ticket, read_branch_file, Project};
 use crate::core::{gitfiles, Core};
@@ -318,43 +319,130 @@ fn work_folders(project: &Project) -> Vec<(u8, PathBuf)> {
     list
 }
 
-/// Finds the pictures of a report text in the places of the task, in this order: the project
-/// folder, the work folder whose record names the ticket, the task branch, the other work folders.
-/// The copy folder is emptied first.
-fn resolve(project: &Project, ticket: &str, text: &str, copies: &Path, data_dir: Option<&Path>) -> Result<PicturesReply, String> {
+/// Empties the copy folder of a call, so no copy of an older call stays.
+fn empty_copies(copies: &Path) -> Result<(), String> {
     match fs::remove_dir_all(copies) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {error}", copies.display())),
-        _ => {}
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", copies.display())),
+        _ => Ok(()),
     }
-    let pictures = report_pictures(text, ticket);
+}
+
+/// The places of the pictures of a task, in the order of the search: the project folder, the work
+/// folder whose record names the ticket, the task branch, the other work folders. Also gives the
+/// own work folder with its number.
+fn places_of(project: &Project, ticket: &str) -> (Vec<Place>, Option<(u8, PathBuf)>) {
     let folders = work_folders(project);
     let mut places = vec![Place::Folder(project.root.clone(), "project".to_string())];
-    let own = folders.iter().find(|(n, _)| project.folder_user(*n).as_deref() == Some(ticket));
-    if let Some((n, path)) = own {
+    let own = folders.iter().find(|(n, _)| project.folder_user(*n).as_deref() == Some(ticket)).cloned();
+    if let Some((n, path)) = &own {
         places.push(Place::Folder(path.clone(), format!("work folder {n}")));
     }
     if let Some(branch) = read_branch_file(&project.branch_file(ticket)) {
         places.push(Place::Branch(branch.name));
     }
     for (n, path) in &folders {
-        if own.is_none_or(|(own, _)| own != n) {
+        if own.as_ref().is_none_or(|(own, _)| own != n) {
             places.push(Place::Folder(path.clone(), format!("work folder {n}")));
         }
     }
+    (places, own)
+}
+
+/// The search of one call, which copies into `copies`.
+fn search_in<'a>(project: &'a Project, copies: &'a Path) -> Search<'a> {
     let common_dir = gitfiles::Repo::find(&project.root).map(|repo| repo.common_dir);
-    let mut search = Search { root: &project.root, copies, common_dir, branch_lists: HashMap::new() };
+    Search { root: &project.root, copies, common_dir, branch_lists: HashMap::new() }
+}
+
+/// Finds each name of a text in the places.
+fn search_names(search: &mut Search, places: &[Place], project: &Project, data_dir: Option<&Path>, pictures: &ReportPictures) -> PicturesReply {
     let mut found = Vec::new();
     let mut missing = Vec::new();
     let mut unavailable = Vec::new();
     for name in &pictures.names {
-        let hit = find(&mut search, &places, project, data_dir, name, &pictures.folders);
+        let hit = find(search, places, project, data_dir, name, &pictures.folders);
         match hit {
             Hit::Found(from, file) => found.push(FoundPicture { name: name.clone(), from, file }),
             Hit::NotLocal => unavailable.push(name.clone()),
             Hit::Missing => missing.push(name.clone()),
         }
     }
-    Ok(PicturesReply { found, missing, unavailable })
+    PicturesReply { found, missing, unavailable }
+}
+
+/// Finds the pictures of a report text in the places of the task (`places_of`). The copy folder is
+/// emptied first.
+fn resolve(project: &Project, ticket: &str, text: &str, copies: &Path, data_dir: Option<&Path>) -> Result<PicturesReply, String> {
+    empty_copies(copies)?;
+    let (places, _) = places_of(project, ticket);
+    let mut search = search_in(project, copies);
+    Ok(search_names(&mut search, &places, project, data_dir, &report_pictures(text, ticket)))
+}
+
+/// The most pictures of the proof folder that one task gives. A guess against a proof folder with
+/// many shots (ticket i-need-to-see-images-or-videos-ticket).
+const MAX_PROOF_PICTURES: usize = 100;
+
+/// The reply of `task_pictures`: the pictures of the plan run and those of the work run.
+#[derive(Serialize)]
+pub struct TaskPicturesReply {
+    plan: PicturesReply,
+    work: PicturesReply,
+}
+
+/// A path for a compare: `/` between the parts, lower case.
+fn path_key(path: &str) -> String {
+    path.replace('\\', "/").to_lowercase()
+}
+
+/// The pictures of a task in two groups: `plan` with the names of the plan text; `work` with the
+/// names of the report text, then the pictures of the proof folder of the task (in the project and
+/// in the own work folder) that no group has yet, in path order, at most `MAX_PROOF_PICTURES`.
+/// The copy folder is emptied once.
+fn task_pictures(project: &Project, ticket: &str, plan: &str, report: &str, copies: &Path, data_dir: Option<&Path>) -> Result<TaskPicturesReply, String> {
+    empty_copies(copies)?;
+    let (places, own) = places_of(project, ticket);
+    let mut search = search_in(project, copies);
+    let plan = search_names(&mut search, &places, project, data_dir, &report_pictures(plan, ticket));
+    let mut work = search_names(&mut search, &places, project, data_dir, &report_pictures(report, ticket));
+    let mut seen: HashSet<String> = plan.found.iter().chain(&work.found).map(|found| path_key(&found.file.path)).collect();
+    let reports = project.reports.strip_prefix(&project.root).map_or_else(|_| ".dispatch".to_string(), |rel| rel.to_string_lossy().replace('\\', "/"));
+    let proof_rel = format!("{reports}/proof/{ticket}");
+    let mut bases = vec![Place::Folder(project.root.clone(), "project".to_string())];
+    if let Some((n, path)) = own {
+        bases.push(Place::Folder(path, format!("work folder {n}")));
+    }
+    // The pictures below each proof folder: the path below it, then the place. A path of the project
+    // goes before the same path of the work folder.
+    let mut listed: Vec<(String, usize)> = Vec::new();
+    for (at, base) in bases.iter().enumerate() {
+        let Place::Folder(folder, _) = base else { continue };
+        let dir = folder.join(&proof_rel);
+        let mut files = Vec::new();
+        proof_files(&dir, &mut files);
+        for file in files {
+            let Ok(rel) = file.strip_prefix(&dir) else { continue };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if has_picture_extension(&rel) {
+                listed.push((rel, at));
+            }
+        }
+    }
+    listed.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then(a.1.cmp(&b.1)));
+    listed.dedup_by(|b, a| a.0.eq_ignore_ascii_case(&b.0));
+    listed.truncate(MAX_PROOF_PICTURES);
+    for (rel, at) in listed {
+        match search.at(&bases[at], &format!("{proof_rel}/{rel}")) {
+            At::Found(file) => {
+                if seen.insert(path_key(&file.path)) {
+                    work.found.push(FoundPicture { name: rel, from: "proof folder".to_string(), file });
+                }
+            }
+            At::NotLocal => work.unavailable.push(rel),
+            At::Absent => {}
+        }
+    }
+    Ok(TaskPicturesReply { plan, work })
 }
 
 /// The paths of a name with a slash below one folder: the plain join, then the join that drops the
@@ -440,6 +528,22 @@ pub fn report_pictures_call(core: &Core, cwd: String, id: String) -> Result<Pict
     let folder_name = project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "project".to_string());
     let copies = data_dir.join("report-pictures").join(format!("{folder_name}-{id}"));
     resolve(&project, &id, &text, &copies, Some(&data_dir))
+}
+
+/// The pictures of a task for Ticket details (ticket i-need-to-see-images-or-videos-ticket): those
+/// that the plan names, those that the report names, and those of the proof folder. The plan and the
+/// report are optional. A picture from outside the project folder is copied into
+/// `<data folder>/task-pictures/<project folder name>-<ticket>`, apart from the copies of
+/// `report_pictures`, so the two windows do not empty the copies of each other.
+pub fn task_pictures_call(core: &Core, cwd: String, id: String) -> Result<TaskPicturesReply, String> {
+    check_ticket(&id)?;
+    let project = Project::find(&cwd)?;
+    let plan = fs::read_to_string(project.plans().join(format!("{id}.md"))).unwrap_or_default();
+    let report = fs::read_to_string(project.reports.join(format!("{id}.md"))).unwrap_or_default();
+    let data_dir = core.data_dir()?;
+    let folder_name = project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "project".to_string());
+    let copies = data_dir.join("task-pictures").join(format!("{folder_name}-{id}"));
+    task_pictures(&project, &id, &plan, &report, &copies, Some(&data_dir))
 }
 
 #[cfg(test)]
@@ -536,6 +640,30 @@ mod tests {
             assert_eq!(path_of(&reply.found[at].file), copies.join(rel), "a copy outside the project folder");
             assert_eq!(fs::read_to_string(copies.join(rel)).unwrap(), bytes);
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn task_pictures_group_plan_report_and_proof() {
+        let root = scratch("task");
+        let project = Project::scratch(root.clone(), root.join(".dispatch"));
+        let proof = root.join(".dispatch").join("proof").join("t1");
+        fs::create_dir_all(proof.join("EBWebView")).unwrap();
+        for name in ["a.png", "b.png", "c.png", "notes.txt", "EBWebView/d.png"] {
+            fs::write(proof.join(name), name).unwrap();
+        }
+        let copies = root.join("copies");
+        let reply = task_pictures(&project, "t1", "The plan shot is a.png.", "Done; see b.png and gone.png.", &copies, None).unwrap();
+        let got = |group: &PicturesReply| group.found.iter().map(|found| (found.name.clone(), found.from.clone())).collect::<Vec<_>>();
+        let pair = |name: &str, from: &str| (name.to_string(), from.to_string());
+        assert_eq!(got(&reply.plan), vec![pair("a.png", "project")]);
+        assert_eq!(got(&reply.work), vec![pair("b.png", "project"), pair("c.png", "proof folder")], "a.png stays in the plan group; no text file, no EBWebView");
+        assert_eq!(reply.work.missing, vec!["gone.png"]);
+        assert_eq!(path_of(&reply.work.found[1].file), proof.join("c.png"));
+        // No plan and no report: the proof folder alone.
+        let reply = task_pictures(&project, "t1", "", "", &copies, None).unwrap();
+        assert!(reply.plan.found.is_empty());
+        assert_eq!(reply.work.found.iter().map(|found| found.name.as_str()).collect::<Vec<_>>(), vec!["a.png", "b.png", "c.png"]);
         let _ = fs::remove_dir_all(&root);
     }
 

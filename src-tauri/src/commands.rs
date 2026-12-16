@@ -26,7 +26,7 @@ use crate::core::update::{self, Update};
 use crate::core::voice;
 use crate::core::hostrun::{self, HostRun};
 use crate::core::plandescriptions::{self, PlanDescriptions};
-use crate::core::pictures::{self, PicturesReply};
+use crate::core::pictures::{self, PicturesReply, TaskPicturesReply};
 use crate::core::plangroups::{self, PlanGroup, PlanGroups};
 use crate::core::{pty, store, Core};
 
@@ -455,6 +455,13 @@ pub fn task_reply_cancel(cwd: String, id: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn report_pictures(core: State<Core>, cwd: String, id: String) -> Result<PicturesReply, String> {
     pictures::report_pictures_call(&core, cwd, id)
+}
+
+/// The pictures of a task for Ticket details: those of the plan, of the report and of the proof
+/// folder (ticket i-need-to-see-images-or-videos-ticket).
+#[tauri::command(async)]
+pub fn task_pictures(core: State<Core>, cwd: String, id: String) -> Result<TaskPicturesReply, String> {
+    pictures::task_pictures_call(&core, cwd, id)
 }
 
 /// Opens a ticket in In progress for a running task without one (ticket board-in-progress).

@@ -167,7 +167,7 @@ import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./ag
 import { getVersion } from "@tauri-apps/api/app";
 import { agentViewLine, choiceFlags, triageLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
-import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME } from "./archive";
+import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME, type TaskPicturesReply } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
@@ -11196,6 +11196,8 @@ const ticketDetailsBodyEl = document.querySelector<HTMLElement>("#ticket-details
 let ticketDetails: { key: string; ticket: Ticket } | null = null;
 /** The pictures of the open window; the close frees them. */
 let ticketDetailsUrls: string[] = [];
+/** The galleries of the section Pictures of the open window; the close empties them, so their image URLs go. */
+let ticketDetailsGalleries: HTMLElement[] = [];
 
 /** Opens the Ticket details window of a ticket of a project (by its key). */
 function openTicketDetails(key: string, ticket: Ticket): void {
@@ -11208,6 +11210,8 @@ function openTicketDetails(key: string, ticket: Ticket): void {
 function freeTicketDetailsUrls(): void {
   for (const url of ticketDetailsUrls) URL.revokeObjectURL(url);
   ticketDetailsUrls = [];
+  for (const gallery of ticketDetailsGalleries) showGallery(gallery, [], () => undefined);
+  ticketDetailsGalleries = [];
 }
 
 /** Draws the details of the open ticket. The images load from their files on the host of the project. */
@@ -11269,7 +11273,67 @@ function renderTicketDetails(): void {
   const list = mapElement("div", "ticket-details-files");
   list.append(mapElement("div", "ticket-details-label", "Task files"), ...(rows.length > 0 ? rows : [mapElement("div", "ticket-details-text", "No task files.")]));
   body.push(list);
+  // The pictures of the task and of the task of each part (ticket i-need-to-see-images-or-videos-ticket).
+  const partTasks = partsOf(ticket.id, tickets).map((part) => ({ title: part.title, task: record ? projectTaskList(record).find((one) => one.name === (part.task || part.id)) : undefined }));
+  if (task || partTasks.some((part) => part.task)) {
+    const section = mapElement("div", "ticket-details-field ticket-details-pictures");
+    section.append(mapElement("div", "ticket-details-label", "Pictures"), mapElement("p", "pictures-line", "Looking for the pictures…"));
+    body.push(section);
+    void fillTicketPictures(section, shown, task, partTasks, paths);
+  }
   ticketDetailsBodyEl.replaceChildren(...body);
+}
+
+/** The pictures of one task, with the host that has their files; null for no task or a failed call. */
+async function taskPictures(task: Task | undefined): Promise<{ reply: TaskPicturesReply<FileEntry> | null; error?: string }> {
+  if (!task) return { reply: null };
+  const host = taskHost(task);
+  try {
+    const reply = await call<TaskPicturesReply>(host, "task_pictures", { cwd: taskCwd(task), id: task.name });
+    const run = (one: TaskPicturesReply["plan"]) => ({ ...one, found: one.found.map((item) => ({ ...item, file: onHost(host, [item.file])[0] })) });
+    return { reply: { plan: run(reply.plan), work: run(reply.work) } };
+  } catch (error) {
+    return { reply: null, error: String(error) };
+  }
+}
+
+/**
+ * Fills the section Pictures of Ticket details: one group per run of the ticket and one per part,
+ * each a gallery of thumbnails, then the names that did not show. A reply for a window that shows
+ * another ticket now goes. The section goes when no group has a picture or a name.
+ */
+async function fillTicketPictures(section: HTMLElement, shown: typeof ticketDetails, task: Task | undefined, parts: { title: string; task: Task | undefined }[], goalPaths: string[]): Promise<void> {
+  const [own, ...partReplies] = await Promise.all([taskPictures(task), ...parts.map((part) => taskPictures(part.task))]);
+  if (ticketDetails !== shown) return;
+  const groups = pictureGroups(own.reply, parts.map((part, at) => ({ title: part.title, reply: partReplies[at].reply })), goalPaths);
+  const errors = [own, ...partReplies].flatMap((one) => (one.error ? [one.error] : []));
+  if (groups.length === 0 && errors.length === 0) {
+    section.remove();
+    return;
+  }
+  const nodes: HTMLElement[] = [mapElement("div", "ticket-details-label", "Pictures")];
+  for (const group of groups) {
+    nodes.push(mapElement("div", "ticket-details-pictures-title", group.title));
+    if (group.pictures.length > 0) {
+      const gallery = mapElement("div", "thumbs");
+      ticketDetailsGalleries.push(gallery);
+      showGallery(gallery, group.pictures.map((picture) => picture.file), (entry, list) => void openViewer(entry, list));
+      group.pictures.forEach((picture, at) => {
+        const card = gallery.children[at] as HTMLElement | undefined;
+        if (card) card.title = `${picture.name}
+${picture.run} · from ${picture.from}`;
+      });
+      nodes.push(gallery);
+    }
+    for (const name of group.missing) nodes.push(mapElement("p", "pictures-line", `Not found: ${name}`));
+    for (const name of group.unavailable) {
+      const line = mapElement("p", "pictures-line", `LFS picture not available: ${name}`);
+      line.title = "The project keeps this picture in Git LFS, and this PC does not have it. Run git lfs pull in the project.";
+      nodes.push(line);
+    }
+  }
+  for (const error of errors) nodes.push(mapElement("p", "pictures-line error", `Dispatch could not read the pictures: ${error}`));
+  section.replaceChildren(...nodes);
 }
 
 /** Connects the close of the Ticket details window: ×, Esc and a click beside it. */

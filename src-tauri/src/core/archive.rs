@@ -610,7 +610,7 @@ fn task_in(project: &Project, name: &str, limit: usize) -> Result<ArchiveTask, S
 /// with thousands of files: the walk leaves it out. `archive_old` deletes these folders in the
 /// archive (`drop_waste`); the walk keeps its skip for a folder that a join of another computer
 /// brought back before the next call.
-fn proof_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn proof_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {

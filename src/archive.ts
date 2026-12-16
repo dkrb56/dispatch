@@ -115,6 +115,78 @@ export function splitProof<F extends Pick<FileInfo, "path" | "kind">>(files: rea
   return { pictures: named.filter((one) => one.file.kind === "image"), others: named.filter((one) => one.file.kind !== "image") };
 }
 
+// The section Pictures of Ticket details (ticket i-need-to-see-images-or-videos-ticket).
+
+/** A picture that the host found: the name of the text (or the path below the proof folder), where it came from, and its file. */
+export interface TaskPicture<F> {
+  name: string;
+  from: string;
+  file: F;
+}
+
+/** The pictures of one run: found, not found, and Git LFS pictures that this PC does not have. */
+export interface RunPictures<F> {
+  found: TaskPicture<F>[];
+  missing: string[];
+  unavailable?: string[];
+}
+
+/** The reply of `task_pictures`: the pictures of the plan run and those of the work run. */
+export interface TaskPicturesReply<F = FileInfo> {
+  plan: RunPictures<F>;
+  work: RunPictures<F>;
+}
+
+export const PLAN_RUN = "Plan run";
+export const WORK_RUN = "Work run";
+
+/** One group of the section Pictures: its title, its pictures with their run, and the names that did not show. */
+export interface PictureGroup<F> {
+  title: string;
+  pictures: (TaskPicture<F> & { run: string })[];
+  missing: string[];
+  unavailable: string[];
+}
+
+/** A path for a compare: `/` between the parts, lower case. */
+function pathKey(path: string): string {
+  return path.replace(/\\/g, "/").toLowerCase();
+}
+
+/**
+ * The groups of the section Pictures: "Plan run" and "Work run" of the ticket, then one group
+ * "Part N · <title>" per part with both runs together (user decision 1). A picture whose path the
+ * Goal images already show stays out, each path shows once (the first group keeps it), and a
+ * group without pictures and without names that did not show stays out. A null reply has no group.
+ */
+export function pictureGroups<F extends Pick<FileInfo, "path">>(
+  own: TaskPicturesReply<F> | null,
+  parts: readonly { title: string; reply: TaskPicturesReply<F> | null }[],
+  goalPaths: readonly string[],
+): PictureGroup<F>[] {
+  const seen = new Set(goalPaths.map(pathKey));
+  const group = (title: string, runs: [string, RunPictures<F>][]): PictureGroup<F> => {
+    const one: PictureGroup<F> = { title, pictures: [], missing: [], unavailable: [] };
+    for (const [run, pictures] of runs) {
+      for (const picture of pictures.found) {
+        const key = pathKey(picture.file.path);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        one.pictures.push({ ...picture, run });
+      }
+      for (const name of pictures.missing) if (!one.missing.includes(name)) one.missing.push(name);
+      for (const name of pictures.unavailable ?? []) if (!one.unavailable.includes(name)) one.unavailable.push(name);
+    }
+    return one;
+  };
+  const groups: PictureGroup<F>[] = [];
+  if (own) groups.push(group(PLAN_RUN, [[PLAN_RUN, own.plan]]), group(WORK_RUN, [[WORK_RUN, own.work]]));
+  parts.forEach((part, at) => {
+    if (part.reply) groups.push(group(`Part ${at + 1} · ${part.title}`, [[PLAN_RUN, part.reply.plan], [WORK_RUN, part.reply.work]]));
+  });
+  return groups.filter((one) => one.pictures.length + one.missing.length + one.unavailable.length > 0);
+}
+
 /**
  * The turns of the requests of one kind: `next` starts a request and gives its turn, and `current`
  * says whether a turn is still the newest one. The page drops the reply of an older request.

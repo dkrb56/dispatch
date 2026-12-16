@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ARCHIVE_AGE_DEFAULT, ARCHIVE_AGE_MAX, archiveAge, archiveButton, archiveCount, DAILY_CALL_EVERY_MS, dailyCallNow, dailyMoved, lastRunLine, monthName, monthOf, monthOrder, monthsToAsk, proofName, requestTurns, splitProof, TASKS_GROUP_NAME } from "../src/archive.ts";
+import { ARCHIVE_AGE_DEFAULT, ARCHIVE_AGE_MAX, archiveAge, archiveButton, archiveCount, DAILY_CALL_EVERY_MS, dailyCallNow, dailyMoved, lastRunLine, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, proofName, requestTurns, splitProof, TASKS_GROUP_NAME } from "../src/archive.ts";
 
 test("the name of a month is its English name and the year", () => {
   assert.equal(monthName("2026-11"), "November 2026");
@@ -87,6 +87,37 @@ test("the proof files split into pictures and other files, with their short name
   assert.equal(pictures[1].file, files[4]);
   assert.equal(others[0].file, files[0]);
   assert.deepEqual(splitProof([], dir), { pictures: [], others: [] });
+});
+
+test("the pictures of Ticket details stand in groups by run and by part", () => {
+  const found = (path: string, from = "project") => ({ name: path.slice(path.lastIndexOf("\\") + 1), from, file: { path } });
+  const own = {
+    plan: { found: [found("D:\\p\\.dispatch\\proof\\t\\plan.png")], missing: ["gone.png"] },
+    work: { found: [found("D:\\p\\.dispatch\\proof\\t\\b.png"), found("D:\\p\\goal.png"), found("D:\\p\\.dispatch\\proof\\t\\c.png", "proof folder")], missing: [], unavailable: ["lfs.png"] },
+  };
+  const parts = [
+    { title: "First part", reply: { plan: { found: [], missing: [] }, work: { found: [found("D:\\p\\.dispatch\\proof\\t1\\x.png")], missing: [] } } },
+    { title: "Archived part", reply: null },
+    { title: "Empty part", reply: { plan: { found: [], missing: [] }, work: { found: [], missing: [] } } },
+    { title: "Same file", reply: { plan: { found: [found("d:/p/.dispatch/proof/t/B.png")], missing: [] }, work: { found: [found("D:\\p\\.dispatch\\proof\\t4\\y.png")], missing: ["no.png"] } } },
+  ];
+  const groups = pictureGroups(own, parts, ["d:/P/goal.png"]);
+  assert.deepEqual(groups.map((one) => one.title), ["Plan run", "Work run", "Part 1 · First part", "Part 4 · Same file"]);
+  assert.deepEqual(groups.map((one) => one.pictures.map((picture) => `${picture.run}:${picture.name}`)), [
+    ["Plan run:plan.png"],
+    // The Goal image stays out.
+    ["Work run:b.png", "Work run:c.png"],
+    ["Work run:x.png"],
+    // b.png showed already under Work run, with another case and other slashes.
+    ["Work run:y.png"],
+  ]);
+  assert.deepEqual(groups[0].missing, ["gone.png"]);
+  assert.deepEqual(groups[1].unavailable, ["lfs.png"]);
+  assert.deepEqual(groups[3].missing, ["no.png"]);
+  assert.equal(groups[1].pictures[1].from, "proof folder");
+  // No reply and no parts: no group.
+  assert.deepEqual(pictureGroups(null, [], []), []);
+  assert.deepEqual(pictureGroups({ plan: { found: [], missing: [] }, work: { found: [], missing: [] } }, [], []), []);
 });
 
 test("the short name of a proof file is its path below the proof folder", () => {

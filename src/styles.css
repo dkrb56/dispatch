@@ -3454,6 +3454,27 @@ button.ticket-level {
   overflow-wrap: anywhere;
 }
 
+/* The section Pictures of Ticket details: one gallery per run and per part, as the proof of the
+   window Archive (ticket i-need-to-see-images-or-videos-ticket). */
+.ticket-details-pictures .thumbs {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+.ticket-details-pictures .card .preview {
+  height: 100px;
+}
+
+.ticket-details-pictures-title {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+}
+
+.ticket-details-pictures .pictures-line {
+  margin: 0;
+}
+
 /* The window Archive (ticket the-archive-list-in-the-window): the frame of the tickets window. The
    months with their tickets stand on the left, the details of one ticket on the right. */
 #archive {

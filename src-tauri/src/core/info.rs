@@ -49,7 +49,7 @@ const GIT_CACHE_TIME: Duration = Duration::from_secs(4);
 
 #[derive(Serialize, Clone)]
 pub struct FileEntry {
-    path: String,
+    pub(crate) path: String,
     /// `image`, `markdown`, `text` or `other`. The gallery shows the first three.
     pub(crate) kind: &'static str,
     /// Milliseconds since the Unix epoch.
