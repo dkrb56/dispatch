@@ -2,7 +2,18 @@
 // decisions-tldr). Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { contextBlocks, formatLines, sourceLine, tldrBlock } from "../src/decisions-context.ts";
+import { contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "../src/decisions-context.ts";
+
+test("wordPictures takes the picture lines out of the words", () => {
+  assert.deepEqual(
+    wordPictures(["mining laser beam", "C:\\Users\\d\\pasted\\paste-1.png", "\"C:/pics/a shot.PNG\"", "/home/u/p.jpg", "see shot.png here", "shot.png", ""]),
+    {
+      lines: ["mining laser beam", "see shot.png here", "shot.png"],
+      pictures: ["C:\\Users\\d\\pasted\\paste-1.png", "C:/pics/a shot.PNG", "/home/u/p.jpg"],
+    },
+  );
+  assert.deepEqual(wordPictures(["plain"]), { lines: ["plain"], pictures: [] });
+});
 
 test("formatLines sorts each line into its kind", () => {
   const parts = formatLines(["Goal:", "Level: hard", "", "1. Project rail", "2) Second", "- a bullet: not a field", "• dot", "plain words"]);

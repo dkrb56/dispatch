@@ -45,6 +45,22 @@ export function formatLines(lines: string[]): TextPart[] {
   });
 }
 
+/**
+ * Takes the lines that are the path of a pasted picture out of the user's words (ticket
+ * clickable-image-instead-of-image-path). The other lines stay in order; empty lines at the end go.
+ */
+export function wordPictures(lines: string[]): { lines: string[]; pictures: string[] } {
+  const kept: string[] = [];
+  const pictures: string[] = [];
+  for (const raw of lines) {
+    const line = raw.trim().replace(/^(["`])(.*)\1$/, "$2").trim();
+    if (/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(line) && /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(line)) pictures.push(line);
+    else kept.push(raw);
+  }
+  while (kept.length > 0 && kept[kept.length - 1].trim() === "") kept.pop();
+  return { lines: kept, pictures };
+}
+
 /** The label above the TL;DR of the plan (decision 3 of the plan decisions-tldr). */
 export const TLDR_LABEL = "TL;DR";
 

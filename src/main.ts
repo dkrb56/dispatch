@@ -193,7 +193,7 @@ import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseSta
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
-import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock } from "./decisions-context";
+import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
   type CheckInfo,
   type CheckRunInfo,
@@ -3030,6 +3030,46 @@ const answerDrafts = new Map<string, { modified: number; text: string; images: P
 const confirmImages = new Map<string, PastedImage[]>();
 /** The pasted pictures of the Ask box of the Decisions window. */
 let askImages: PastedImage[] = [];
+/**
+ * The galleries of the pictures of "Your words" in the Decisions window and in the Questions
+ * window; the close empties them, so their image URLs go.
+ */
+let decisionsGallery: HTMLElement | null = null;
+let questionsGallery: HTMLElement | null = null;
+
+/** Empties the gallery of a window, so its image URLs go; gives null for the variable. */
+function freeWordsGallery(gallery: HTMLElement | null): null {
+  if (gallery) showGallery(gallery, [], () => undefined);
+  return null;
+}
+
+/**
+ * The gallery under "Your words" for the picture paths of the brief (ticket
+ * clickable-image-instead-of-image-path). It stays hidden until a file is found; a path with no
+ * file goes back as a text line at the end of `text`. `current` says whether the window still
+ * shows this gallery when the reply comes.
+ */
+function wordsGallery(task: Task, text: HTMLElement, paths: string[], current: () => boolean): HTMLElement {
+  const gallery = document.createElement("div");
+  gallery.className = "thumbs decisions-pictures";
+  gallery.style.display = "none";
+  void Promise.all(paths.map((path) => statFile(taskHost(task), null, path).catch(() => null))).then((entries) => {
+    if (!current()) return;
+    const found = entries.filter((entry): entry is FileEntry => entry !== null);
+    if (found.length > 0) {
+      gallery.style.display = "";
+      showGallery(gallery, found, (entry, list) => void openViewer(entry, list));
+    }
+    paths.forEach((path, at) => {
+      if (entries[at]) return;
+      const line = document.createElement("div");
+      line.className = "ctx-text";
+      line.textContent = path;
+      text.append(line);
+    });
+  });
+  return gallery;
+}
 
 /** Frees the thumbnails of pasted pictures. */
 function freeImages(images: readonly PastedImage[]): void {
@@ -7023,6 +7063,7 @@ function fillFormatted(box: HTMLElement, lines: string[], allBullets = false): v
  */
 function openDecisions(task: Task, ask = false): void {
   decisionsTask = task;
+  decisionsGallery = freeWordsGallery(decisionsGallery);
   const stored = decisionPicks.get(queueKey(task));
   const picks = stored && stored.modified === task.info?.plan?.modified ? stored.picks : undefined;
   if (askTask !== task.name) clearAskBox();
@@ -7048,11 +7089,17 @@ function openDecisions(task: Task, ask = false): void {
     return [head, text];
   };
   for (const block of contextBlocks(task.info)) {
-    const [head, text] = contextText(block);
+    const words = block.label === "Your words" ? wordPictures(block.lines) : null;
+    const [head, text] = contextText(words ? { ...block, lines: words.lines } : block);
     // "Your words" stays visible and bold; the Goal folds behind Show more.
     if (block.label === "Your words") text.classList.add("decisions-words");
     else for (const part of [head, text]) part.classList.add("decisions-more");
     context.append(head, text);
+    if (words && words.pictures.length > 0) {
+      const gallery = wordsGallery(task, text, words.pictures, () => decisionsTask === task && decisionsDialog.open && decisionsGallery === gallery);
+      decisionsGallery = gallery;
+      context.append(gallery);
+    }
   }
   // The help text and the Goal stay hidden at each opening until the user clicks Show more.
   decisionsDialog.classList.remove("show-more");
@@ -7787,6 +7834,7 @@ function initDecisions(): void {
   document.querySelector("#decisions-close")!.addEventListener("click", () => decisionsDialog.close());
   decisionsDialog.addEventListener("close", () => {
     if (decisionsTask) saveDecisionPicks(decisionsTask);
+    decisionsGallery = freeWordsGallery(decisionsGallery);
   });
   document.querySelector("#decisions-ask")!.addEventListener("click", () => {
     if (decisionsTask) sendPlanQuestion(decisionsTask);
@@ -8236,6 +8284,7 @@ function openQuestionWindow(task: Task): void {
   if (questions.length === 0) return;
   const modified = task.info?.report?.modified ?? 0;
   questionsTask = task;
+  questionsGallery = freeWordsGallery(questionsGallery);
   questionsModified = modified;
   let saved = questionChoices.get(task.name);
   if (!saved || saved.modified !== modified) {
@@ -8258,8 +8307,18 @@ function openQuestionWindow(task: Task): void {
     head.textContent = label;
     const text = document.createElement("div");
     text.className = "decisions-context-text";
-    if (label === "Your words") fillFormatted(text, lines);
-    else text.textContent = lines.join("\n");
+    if (label === "Your words") {
+      const split = wordPictures(lines);
+      fillFormatted(text, split.lines);
+      context.append(head, text);
+      if (split.pictures.length > 0) {
+        const gallery = wordsGallery(task, text, split.pictures, () => questionsTask === task && questionsDialog.open && questionsGallery === gallery);
+        questionsGallery = gallery;
+        context.append(gallery);
+      }
+      continue;
+    }
+    text.textContent = lines.join("\n");
     context.append(head, text);
   }
   const pane = focusedPane();
@@ -8493,6 +8552,9 @@ function initPictures(): void {
 
 function initQuestions(): void {
   document.querySelector("#questions-close")!.addEventListener("click", () => questionsDialog.close());
+  questionsDialog.addEventListener("close", () => {
+    questionsGallery = freeWordsGallery(questionsGallery);
+  });
   questionsDialog.addEventListener("click", (event) => {
     if (event.target === questionsDialog && !questionsSending) questionsDialog.close();
   });

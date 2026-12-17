@@ -7554,6 +7554,15 @@ button.ticket-level {
   color: var(--text);
 }
 
+.decisions-pictures {
+  margin-top: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+.decisions-pictures .card .preview {
+  height: 100px;
+}
+
 .decisions-context-text .ctx-heading {
   margin-top: 6px;
   color: var(--text);
