@@ -2737,7 +2737,8 @@ button.task-head:hover {
   border-radius: 12px;
 }
 
-/* Ticket when-i-hover-over-one-of-the-tasks-which: the pointer on a card of a family fades every other card. */
+/* Ticket when-i-hover-over-one-of-the-tasks-which: the pointer on a card of a family fades every other card.
+   Ticket when-hovering-over-ticket-other-ticket: the family also comes to the top of each column (moveFamily in main.ts). */
 .ticket-card,
 .ticket-group {
   transition: opacity 120ms;
