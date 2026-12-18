@@ -13276,90 +13276,12 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     if (list) list.scrollTop = scrolls.get(column.dataset.status ?? "") ?? 0;
   }
   wireLinked(container);
-  // A re-draw makes the lists in their own order: the hovered family comes to the top again, and the
-  // scroll places of the hover start stay saved for the clear.
-  const family = ticketDragging ? "" : (hoverFamily.get(container) ?? "");
-  const places = linkPlaces.get(container);
-  if (family !== "" && places) {
-    places.moved = [];
-    moveFamily(container, family, container.querySelector<HTMLElement>(`.ticket-card[data-ticket="${CSS.escape(places.anchor)}"]`), places);
-  }
-  markLinked(container, family);
+  markLinked(container, ticketDragging ? "" : (hoverFamily.get(container) ?? ""));
 }
 
 /** The family under the pointer, per board container, and the containers that have the hover listeners. */
 const hoverFamily = new WeakMap<HTMLElement, string>();
 const linkWired = new WeakSet<HTMLElement>();
-
-/**
- * The hover places of a board container (ticket when-hovering-over-ticket-other-ticket): the card under the
- * pointer, the scroll place of each list at the hover start, and each moved child with the marker at its old place.
- */
-type LinkPlaces = { anchor: string; scrolls: Map<string, number>; moved: { marker: Comment; node: HTMLElement }[] };
-const linkPlaces = new WeakMap<HTMLElement, LinkPlaces>();
-
-/**
- * Moves the family to the top of each list: an empty comment marks the old place of each moved child. A list
- * without the anchor gets the family after an open part form and scrolls to its top; in the list of the anchor
- * the family gathers above and below the anchor, so the card under the pointer does not move.
- */
-function moveFamily(container: HTMLElement, family: string, anchor: HTMLElement | null, places: LinkPlaces): void {
-  for (const list of container.querySelectorAll<HTMLElement>(".tickets-list")) {
-    const children = [...list.children].filter(
-      (child): child is HTMLElement => child instanceof HTMLElement && (child.dataset.group === family || (child.classList.contains("ticket-card") && child.dataset.family === family)),
-    );
-    const own = anchor && list.contains(anchor) ? children.find((child) => child.contains(anchor)) : undefined;
-    const moving = children.filter((child) => child !== own);
-    for (const node of moving) {
-      const marker = document.createComment("");
-      node.before(marker);
-      places.moved.push({ marker, node });
-    }
-    if (own) {
-      const at = children.indexOf(own);
-      own.before(...moving.slice(0, at));
-      own.after(...moving.slice(at));
-      continue;
-    }
-    const form = list.querySelector<HTMLElement>(":scope > .ticket-new");
-    if (form) form.after(...moving);
-    else list.prepend(...moving);
-    list.scrollTop = 0;
-  }
-}
-
-/** Puts each moved child back at its marker and each list back at its scroll place of the hover start. */
-function unmoveFamily(container: HTMLElement): void {
-  const places = linkPlaces.get(container);
-  if (!places) return;
-  linkPlaces.delete(container);
-  for (const { marker, node } of places.moved) marker.replaceWith(node);
-  for (const column of container.querySelectorAll<HTMLElement>(".tickets-column")) {
-    const list = column.querySelector(".tickets-list");
-    if (list) list.scrollTop = places.scrolls.get(column.dataset.status ?? "") ?? 0;
-  }
-}
-
-/**
- * Links one family of a board container, or clears the link with an empty family: the family comes to the
- * top and the rest dims. A change from one family to another clears the first one before it links the next.
- */
-function setLinked(container: HTMLElement, family: string, anchor: HTMLElement | null = null): void {
-  if (ticketDragging) family = "";
-  if ((hoverFamily.get(container) ?? "") === family && container.classList.contains("linking") === (family !== "")) return;
-  unmoveFamily(container);
-  markLinked(container, "");
-  hoverFamily.set(container, family);
-  if (family === "") return;
-  const scrolls = new Map<string, number>();
-  for (const column of container.querySelectorAll<HTMLElement>(".tickets-column")) {
-    scrolls.set(column.dataset.status ?? "", column.querySelector(".tickets-list")?.scrollTop ?? 0);
-  }
-  const places: LinkPlaces = { anchor: anchor?.dataset.ticket ?? "", scrolls, moved: [] };
-  linkPlaces.set(container, places);
-  moveFamily(container, family, anchor, places);
-  markLinked(container, family);
-}
 
 /**
  * Dims every card outside one family: the container gets `linking`, the cards and the frame of the family
@@ -13372,15 +13294,21 @@ function markLinked(container: HTMLElement, family: string): void {
   }
 }
 
-/** Wires the hover of a board container once: the pointer on a card of a family brings it to the top and dims the rest. */
+/** Wires the hover of a board container once: the pointer on a card of a family dims the rest. */
 function wireLinked(container: HTMLElement): void {
   if (linkWired.has(container)) return;
   linkWired.add(container);
+  const set = (family: string) => {
+    if (ticketDragging) family = "";
+    if ((hoverFamily.get(container) ?? "") === family && container.classList.contains("linking") === (family !== "")) return;
+    hoverFamily.set(container, family);
+    markLinked(container, family);
+  };
   container.addEventListener("pointerover", (event) => {
     const card = event.target instanceof Element ? event.target.closest<HTMLElement>(".ticket-card[data-family]") : null;
-    setLinked(container, card?.dataset.family ?? "", card);
+    set(card?.dataset.family ?? "");
   });
-  container.addEventListener("pointerleave", () => setLinked(container, ""));
+  container.addEventListener("pointerleave", () => set(""));
 }
 
 /** The open right-click menu of a board and the listeners that close it. */
@@ -13964,9 +13892,6 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
       card.setPointerCapture(moved.pointerId);
       const box = card.getBoundingClientRect();
       offset = { x: from.x - box.left, y: from.y - box.top };
-      // The drop place comes from the order of the cards: the hovered family goes back to its places first.
-      const board = card.closest(".tickets-column")?.parentElement;
-      if (board) setLinked(board, "");
       copy = card.cloneNode(true) as HTMLElement;
       copy.classList.add("ticket-drag-copy");
       delete copy.dataset.ticket;

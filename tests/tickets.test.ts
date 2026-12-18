@@ -1323,7 +1323,7 @@ test("parent groups: the board wraps a family in a frame in its colour", () => {
   assert.match(MAIN, /ticketGroups\(/);
 });
 
-test("linked cards: the hovered family comes to the top, the rest dims", () => {
+test("linked cards: the hovered family stays, the rest dims", () => {
   const list = [ticket("P", "backlog", null, 1), part("p-1", "P", 1), part("p-2", "P", 2, "in-progress"), ticket("S", "backlog", null, 2)];
   const family = ["P", "p-1", "p-2"];
   assert.deepEqual([...linkedTickets("P", list)].sort(), [...family].sort(), "the parent gives its parts");
@@ -1334,10 +1334,6 @@ test("linked cards: the hovered family comes to the top, the rest dims", () => {
   assert.match(MAIN, /markLinked\(/);
   assert.match(MAIN, /dataset\.family/);
   assert.match(CSS, /\.linking [^{]*\{[^}]*opacity/);
-  // The unhover puts each moved child back at the marker of its old place.
-  assert.match(MAIN, /for \(const \{ marker, node \} of places\.moved\) marker\.replaceWith\(node\);/);
-  // A drag clears the hover first: the drop place comes from the order of the cards.
-  assert.match(MAIN, /function startTicketDrag[\s\S]*?offset = \{[^}]*\};[\s\S]{0,300}setLinked\(board, ""\);/);
 });
 
 test("subtickets: the parent counts its parts and shows where the chain stopped", () => {
