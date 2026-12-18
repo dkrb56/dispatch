@@ -182,6 +182,11 @@ pub fn worker_end(id: String) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
+pub fn worker_stop_command(core: State<Core>, job: String, task: String) -> Result<String, String> {
+    chats::stop_command(&core, job, task)
+}
+
+#[tauri::command(async)]
 pub fn pipeline_plan(cwd: String) -> Result<Shared<Plan>, String> {
     pipeline::pipeline_plan_shared(cwd)
 }

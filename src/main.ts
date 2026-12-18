@@ -223,6 +223,7 @@ import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersio
 import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
+import { type StuckWait, stuckStatus, stuckWorker } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
@@ -500,6 +501,11 @@ interface Worker {
    * task (ticket a-finished-work-run-that-claude-code). Absent from an older host.
    */
   superseded?: boolean;
+  /**
+   * For a working run that waits on a background command for 30 minutes with no new output and no
+   * new line of its transcript: that command (ticket 1-2). Null otherwise; absent from an older host.
+   */
+  stuck?: StuckWait | null;
 }
 
 /** The permission prompt of a worker (`WorkerPrompt` in chats.rs). */
@@ -10246,6 +10252,50 @@ function idleRow(task: Task): HTMLElement | null {
   return row;
 }
 
+/**
+ * The row of a run that hangs on a background command (ticket 1-2): the command, its output file,
+ * "Stop the command" (ends the command; the run gets its end notice and goes on) and "Stop the run"
+ * (arms the Stop row above, which keeps its confirmation).
+ */
+function stuckRow(task: Task): HTMLElement | null {
+  const worker = stuckWorker(task.workers);
+  if (!worker) return null;
+  const { stuck } = worker;
+  const busy = busyTasks.has(task.name);
+  const row = document.createElement("div");
+  row.className = "task-stop";
+  const facts = `Command: ${stuck.command}
+Output file: ${stuck.output ?? "not found"}
+Background task: ${stuck.task}`;
+  const line = (text: string) => {
+    const made = document.createElement("div");
+    made.className = "card-reason";
+    made.textContent = text;
+    made.title = facts;
+    return made;
+  };
+  const button = (text: string, title: string, click: () => void) => {
+    const made = document.createElement("button");
+    made.textContent = text;
+    made.title = title;
+    made.disabled = busy;
+    made.addEventListener("click", click);
+    return made;
+  };
+  const stopCommand = button("Stop the command", "End this background command. The run gets its end notice and goes on", () => {
+    const note = `Task ${task.name}: the user ended the hung background command ${stuck.task} of its run in Dispatch; the run goes on.`;
+    void taskAction(task, "worker_stop_command", { job: worker.id, task: stuck.task }, note);
+  });
+  const stopRun = button("Stop the run", `Stop the run of ${task.name}. The Stop row asks to confirm`, () => {
+    stopArmed.add(task.name);
+    renderChats();
+  });
+  row.append(line(`Waits on: ${stuck.command}`), line(stuck.output ? `Output: ${stuck.output}` : "Output file not found"), stopCommand, stopRun);
+  const error = actionError(task);
+  if (error) row.append(error);
+  return row;
+}
+
 /** The tasks that the user opened or closed, by `<project key>|<task>`, until the app closes. */
 const taskOpenChoice = new Map<string, boolean>();
 
@@ -10278,6 +10328,9 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (idle) return { kind: "waits", text: `${idle.run === "plan" ? "Plan run" : idle.run === "work" ? "Work run" : "Worker"} idle, no turn` };
   // A stop of a resumed run shows before the old report does (ticket a-run-that-stops-at-a-usage-limit-after).
   if (limit && (planLost(task) || workLostOf(task))) return { kind: "failed", text: limitStopText(limit.run) };
+  // A run that hangs on a background command says so, not "working" (ticket 1-2).
+  const stuck = stuckWorker(task.workers);
+  if (stuck) return { kind: "waits", text: stuckStatus(stuck.stuck.since, Date.now()) };
   const live = task.workers.find((worker) => worker.state === "working" || worker.state === "blocked");
   if (live) {
     const run = workerRun(task, live);
@@ -10322,6 +10375,9 @@ function taskAttentionWait(task: Task): AttentionWait | null {
   if (mergeWaitOf(task)?.kind === "problem") return { key, kind: "question", stamp: report };
   const blocked = task.workers.find((worker) => worker.state === "blocked");
   if (blocked) return { key, kind: "prompt", stamp: `${blocked.id}#${promptCounts.get(workerKey(blocked)) ?? 1}` };
+  // A run that hangs on a background command waits for the user (ticket 1-2, user decision 3).
+  const stuck = stuckWorker(task.workers);
+  if (stuck) return { key, kind: "stuck", stamp: `${stuck.id}#${stuck.stuck.task}` };
   if (task.workers.some((worker) => worker.state === "working")) return null;
   if (mergeWaits(task) && !mergeRunning(task) && !autoMergeComes(task)) return { key, kind: "merge", stamp: report || "stopped" };
   // Picked checks that wait for the click "Run checks" (ticket test-picker-an-agent-picks-the-checks).
@@ -14139,6 +14195,9 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     // Stop stands under the runs that it stops.
     const stop = stopRow(task);
     if (stop) body.append(stop);
+    // A run that hangs on a background command: its command and the two ways out (ticket 1-2).
+    const stuck = stuckRow(task);
+    if (stuck) body.append(stuck);
     // A stopped task has no Stop row, so its Resume row takes that place.
     const resume = resumeRow(task);
     if (resume) body.append(resume);

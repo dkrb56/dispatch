@@ -175,7 +175,7 @@ fn each_reader_reads_only_the_listed_fields() {
             "id": id, "name": name, "cwd": CWD, "sessionId": SESSION, "startedAt": started, "endedAt": null,
             "state": state, "status": status, "waitingFor": null, "prompt": null, "pid": pid, "held": true,
             "agents": 0, "agentsActive": 0, "result": null, "finished": null, "reason": null, "reportState": null,
-            "error": null, "errorKind": null, "reapedAt": null, "superseded": false, "idle": false,
+            "error": null, "errorKind": null, "reapedAt": null, "superseded": false, "idle": false, "stuck": null,
         })
     };
     assert_eq!(
@@ -199,6 +199,9 @@ fn each_reader_reads_only_the_listed_fields() {
     assert_eq!(chats::job_finished(&state), Some(false));
     assert_eq!(chats::job_needs(&state).as_deref(), Some("login required - run /login"));
     assert_eq!(chats::job_reaped(&state).as_deref(), Some("2026-12-13T10:05:00.000Z"));
+    let fan = chats::job_fan(&state);
+    assert_eq!(fan.len(), 1, "the open background commands");
+    assert_eq!((fan[0].id.as_str(), fan[0].label.as_str(), fan[0].started_at), ("bsleep14", "sleep 2400", 1797156030000));
     let timeline = fs::read_to_string(job.join("timeline.jsonl")).unwrap();
     assert_eq!(chats::timeline_end(&timeline), Some((at("03:00"), Some("blocked".to_string()))));
 
@@ -241,7 +244,9 @@ fn each_reader_reads_only_the_listed_fields() {
         tool("00:30", "toolu_10", "WebFetch", Some("https://example.com/docs")),
         tool("00:30", "toolu_11", "WebSearch", Some("chart colors")),
         tool("00:30", "toolu_12", "Agent", Some("Check the docs")),
+        tool("00:30", "toolu_14", "Bash", Some("sleep 2400")),
         tool("00:30", "toolu_13", "AskUserQuestion", None),
+        {"kind": "result", "time": at("00:35"), "id": "toolu_14"},
         {"kind": "result", "time": at("00:40"), "id": "toolu_13"},
         {"kind": "text", "time": at("03:00"), "text": "Usage limit reached, resets at 3pm"},
     ]);
@@ -292,7 +297,11 @@ fn each_reader_reads_only_the_listed_fields() {
         exit: exit.into(),
         output_tail: tail.iter().map(|line| line.to_string()).collect(),
     };
-    assert_eq!(flow::evidence_of(&projects, &runs), vec![evidence("toolu_1", "00:05", "1", &["Exit code 1", "failed: one test"]), evidence("toolu_20", "02:10", "unknown", &[])]);
+    assert_eq!(flow::evidence_of(&projects, &runs), vec![
+            evidence("toolu_1", "00:05", "1", &["Exit code 1", "failed: one test"]),
+            flow::Evidence { command: "sleep 2400".into(), ..evidence("toolu_14", "00:30", "0", &["Command running in background with ID: bsleep14. Output is being written to: /tmp/claude/tasks/bsleep14.output."]) },
+            evidence("toolu_20", "02:10", "unknown", &[]),
+        ]);
     let step = |number: u32, text: &str, clock: &str| flow::StepMark { number, text: text.into(), time: at(clock) };
     assert_eq!(flow::step_marks(&projects, &runs), vec![step(1, "Read the data.", "00:05"), step(2, "Draw the chart.", "00:20")]);
     assert_eq!(flow::work_waits(&projects, &runs), vec![(at("00:40"), at("01:00")), (at("01:00"), at("02:00"))]);
@@ -321,6 +330,7 @@ fn each_reader_reads_only_the_listed_fields() {
             item("tool", "WebFetch: https://example.com/docs"),
             item("tool", "WebSearch: chart colors"),
             item("tool", "Agent: Check the docs"),
+            item("tool", "Bash: sleep 2400"),
             {"kind": "question", "text": "", "id": "toolu_13", "questions": [{"question": "Which color?", "options": [{"label": "Blue"}, {"label": "Red"}]}]},
             {"kind": "answer", "text": "Blue", "id": "toolu_13"},
             item("note", "Claude Code made a summary of the earlier messages."),
@@ -329,6 +339,7 @@ fn each_reader_reads_only_the_listed_fields() {
         ]),
         "the items of the chat view"
     );
+    assert_eq!(chats::background_output(&transcript, "bsleep14"), Some(("sleep 2400".to_string(), Some("/tmp/claude/tasks/bsleep14.output".to_string()))));
     assert_eq!(chats::worker_error(&[project.clone()], SESSION), Some(("Usage limit reached, resets at 3pm".to_string(), Some("rate_limit".to_string()))));
 
     fs::remove_dir_all(&claude).unwrap();
