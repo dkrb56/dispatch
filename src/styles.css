@@ -670,6 +670,106 @@ body.rail-dragging * {
   color: var(--accent);
 }
 
+/* The button at the top of the rail (ticket add-extended-button-to-this-column-which): an arrow that
+   makes the rail 4 times wider (54px to 216px) and back. */
+#rail-wide {
+  flex: none;
+  width: 42px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+#rail-wide:hover {
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+/* The name and the detail line of a square show only in the wide rail. */
+.rail-text {
+  display: none;
+}
+
+#rail.wide {
+  align-items: stretch;
+  width: 216px;
+  padding: 8px 12px;
+}
+
+#rail.wide .rail-list {
+  align-items: stretch;
+}
+
+#rail.wide .rail-line {
+  width: 100%;
+}
+
+#rail.wide #rail-wide,
+#rail.wide #rail-add {
+  align-self: center;
+}
+
+#rail.wide .rail-square {
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 42px;
+  padding: 4px 14px 4px 8px;
+  text-align: left;
+}
+
+#rail.wide .rail-letters,
+#rail.wide .rail-square.other:hover .rail-letters,
+#rail.wide .rail-square.dashed:hover .rail-letters {
+  display: inline;
+  flex: none;
+  width: 28px;
+  text-align: center;
+}
+
+#rail.wide .rail-square.other:hover .rail-plus,
+#rail.wide .rail-square.dashed:hover .rail-plus {
+  display: none;
+}
+
+#rail.wide .rail-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#rail.wide .rail-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+#rail.wide .rail-detail {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+#rail.wide .rail-detail:empty {
+  display: none;
+}
+
 .ticket-menu button:disabled {
   color: var(--faint);
   cursor: default;

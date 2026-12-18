@@ -195,6 +195,41 @@ export function railMenu(group: RailGroup, facts: RailMenuFacts): RailMenuItem[]
   ];
 }
 
+/**
+ * The button at the top of the rail that makes it wide or narrow again (ticket add-extended-button-to-this-column-which).
+ * It shows an arrow mark (user decision 1); the words Extend and Minimize stand in its tooltip and its name for a screen reader.
+ */
+export function railWideButton(wide: boolean): { label: string; name: string; title: string } {
+  return wide
+    ? { label: "‹", name: "Minimize", title: "Minimize: make the project rail narrow again" }
+    : { label: "›", name: "Extend", title: "Extend: make the project rail 4 times wider, with the full project names and more facts" };
+}
+
+/** What the detail line of a wide square says. */
+export interface RailDetailFacts {
+  waits: number;
+  working: number;
+  paused: boolean;
+  /** The column is a strip. */
+  minimized: boolean;
+  /** The project has no workspace yet. */
+  notStarted: boolean;
+  /** The computer tag (`PC`, `H1` …), empty or absent when there is none. */
+  computer?: string;
+}
+
+/** The words of the detail line of a wide square, in the order of its tooltip; none when there is nothing to say. */
+export function railDetails(facts: RailDetailFacts): string[] {
+  const words: string[] = [];
+  if (facts.waits > 0) words.push(`${facts.waits} ${facts.waits === 1 ? "task waits" : "tasks wait"} for you`);
+  if (facts.working > 0) words.push(`${facts.working} ${facts.working === 1 ? "worker works" : "workers work"}`);
+  if (facts.paused) words.push("paused");
+  if (facts.minimized) words.push("minimized column");
+  if (facts.notStarted) words.push("not started");
+  if (facts.computer) words.push(facts.computer);
+  return words;
+}
+
 /** The texts of the window that asks before Remove project of an Other square. */
 export function removeProjectTexts(name: string): { title: string; body: string; cancel: string; remove: string } {
   return {

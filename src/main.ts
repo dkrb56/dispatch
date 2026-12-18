@@ -178,7 +178,7 @@ import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, wee
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
 import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, type FailedEnds, oldButtonText, rowTexts, staleButtonText, staleCounts, staleSessions, type StaleRow } from "./stale";
 import { groupCount } from "./topbar";
-import { badgeText, moveUp, railDrop, type RailGroup, railItems, railLetters, railMenu, railTags, removeProjectTexts } from "./rail";
+import { badgeText, moveUp, railDrop, type RailGroup, railItems, railLetters, railDetails, railMenu, railTags, railWideButton, removeProjectTexts } from "./rail";
 import { pasteSkipsPane } from "./chattabs";
 import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText, pauseLine } from "./pause";
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
@@ -15963,6 +15963,20 @@ const railFocusEl = document.querySelector<HTMLElement>("#rail-focus")!;
 const railOtherEl = document.querySelector<HTMLElement>("#rail-other")!;
 const railLineEl = railEl.querySelector<HTMLElement>(".rail-line")!;
 const railAddEl = document.querySelector<HTMLButtonElement>("#rail-add")!;
+const railWideEl = document.querySelector<HTMLButtonElement>("#rail-wide")!;
+/** The rail is wide (216 px, full names and a detail line). In localStorage `rail-wide` as "1" or "0". */
+let railWide = false;
+const RAIL_WIDE_KEY = "rail-wide";
+
+/** Sets the class, the arrow and the texts of the rail button from `railWide`. */
+function showRailWide(): void {
+  const button = railWideButton(railWide);
+  railEl.classList.toggle("wide", railWide);
+  railWideEl.textContent = button.label;
+  railWideEl.title = button.title;
+  railWideEl.setAttribute("aria-label", button.name);
+  railWideEl.setAttribute("aria-pressed", String(railWide));
+}
 /**
  * Every project that the rail knows, in the order they came: the projects in Focus and the ones below
  * the line. A project removed from Focus stays here; only Remove project of its menu takes it out.
@@ -17627,6 +17641,15 @@ function renderRail(): void {
     const tag = square.querySelector<HTMLElement>(".rail-tag")!;
     tag.textContent = tags[item.key] ?? "";
     tag.hidden = tag.textContent === "";
+    square.querySelector(".rail-name")!.textContent = name;
+    square.querySelector(".rail-detail")!.textContent = railDetails({
+      waits: item.waits,
+      working: item.working,
+      paused: projectPaused(item.key),
+      minimized: item.look === "min",
+      notStarted: item.look === "dashed",
+      computer: tags[item.key],
+    }).join(" · ");
     const lines = [name, ref.root];
     if (backends().length > 1) lines.push(`on ${backendName(ref.host)}`);
     if (item.waits > 0) lines.push(`${item.waits} ${item.waits === 1 ? "task waits" : "tasks wait"} for you`);
@@ -17645,6 +17668,9 @@ function railSquare(key: string): HTMLButtonElement {
   const square = mapElement("button", "rail-square");
   square.type = "button";
   square.dataset.project = key;
+  // The full name and the detail line: they show only in the wide rail.
+  const text = mapElement("span", "rail-text");
+  text.append(mapElement("span", "rail-name"), mapElement("span", "rail-detail"));
   square.append(
     mapElement("span", "rail-bar"),
     mapElement("span", "rail-letters"),
@@ -17652,6 +17678,7 @@ function railSquare(key: string): HTMLButtonElement {
     mapElement("span", "rail-badge waits"),
     mapElement("span", "rail-badge working"),
     mapElement("span", "rail-tag"),
+    text,
   );
   square.addEventListener("pointerdown", (event) => startRailDrag(event, square, key));
   square.addEventListener("click", () => railClick(key));
@@ -22787,6 +22814,22 @@ async function start(): Promise<void> {
     for (const ref of [...focusProjects, ...workspaceRefs(), ...remembered]) rememberProject(ref);
     saveRailProjects();
   }
+  try {
+    railWide = localStorage.getItem(RAIL_WIDE_KEY) === "1";
+  } catch {
+    railWide = false;
+  }
+  showRailWide();
+  railWideEl.addEventListener("click", () => {
+    railWide = !railWide;
+    try {
+      localStorage.setItem(RAIL_WIDE_KEY, railWide ? "1" : "0");
+    } catch {
+      // The width then holds until the app closes.
+    }
+    hideRailCard();
+    showRailWide();
+  });
   // A failed add says why in a message box; before, nothing happened on the screen (ticket mac-worker-pipeline).
   railAddEl.addEventListener("click", () =>
     void addFocusProject().catch((error) => {

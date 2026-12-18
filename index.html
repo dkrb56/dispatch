@@ -34,6 +34,7 @@
     <div id="host-bar" hidden></div>
     <div id="main">
       <nav id="rail" aria-label="Projects">
+        <button id="rail-wide" type="button" aria-pressed="false" aria-label="Extend" title="Extend: make the project rail 4 times wider, with the full project names and more facts">›</button>
         <div id="rail-focus" class="rail-list" role="group" aria-label="Projects in Focus"></div>
         <div class="rail-line" role="separator" title="Above the line: the projects in Focus. Below: the other projects. Drag a square across the line to add or remove it."></div>
         <div id="rail-other" class="rail-list" role="group" aria-label="Other projects"></div>
@@ -810,6 +811,7 @@
             <li>The first time, focus mode takes the projects whose workspace is open. The project rail with its <b>+</b> is the one place for the projects; Focus, Map and Overview show it.</li>
             <li>Drag a square inside Focus to change the order of the columns. Drag a square from below the line up into Focus to add the project at that place. Drag a square of Focus below the line to remove it from Focus at once: it stays below the line, and one click brings it back.</li>
             <li>Right-click a square in Focus for <b>Go to column</b>, <b>Minimize column</b>, <b>Show only this project</b>, <b>Move up</b>, <b>Open folder</b> and <b>Remove from Focus</b>. Right-click a square below the line for <b>Add to Focus</b>, <b>Open folder</b> and <b>Remove project</b>. Remove project asks first; then the project leaves the rail and its triage chat and its agent view end; its files and chats stay, and <b>+</b> brings it back. <b>Open folder</b> opens only a folder of this PC.</li>
+            <li>The arrow button at the top of the rail (tooltip <b>Extend</b>) makes the rail 4 times wider: each square then shows the full project name and a line with its facts, such as tasks that wait and workers that work. The button then points back (tooltip <b>Minimize</b>); a click gives the narrow rail again. Dispatch remembers the width after a restart.</li>
             <li><b>+</b> at the bottom of the rail adds a project folder. When the same folder stands on more than one computer, its squares carry a small tag: <b>PC</b> for this PC, <b>H1</b>, <b>H2</b> for the hosts. The tooltip of a square names the folder and, with hosts, the computer.</li>
             <li><b>+</b> adds a project folder. The × of a column asks first, then removes the project from focus mode only: the project and its workers keep running, and <b>+</b> adds it back.</li>
             <li>A project that is not set up shows the Setup pipeline window first after <b>+</b>. Then its workspace starts and the project joins focus mode. A removed project keeps running below the line of the rail.</li>

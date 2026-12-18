@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { badgeText, joinKeys, moveUp, otherKeys, railDrop, railItems, type RailInput, railLetters, railMenu, railTags, removeProjectTexts } from "../src/rail.ts";
+import { badgeText, joinKeys, moveUp, otherKeys, railDrop, railItems, type RailInput, railLetters, railMenu, railDetails, railTags, railWideButton, removeProjectTexts } from "../src/rail.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -136,6 +136,23 @@ test("Remove project asks with its own texts: what leaves, what stays, and how i
   assert.match(texts.body, /\+ at the bottom of the rail/);
 });
 
+test("the wide rail: the button shows an arrow, its words are in the tooltip, and the detail line lists the facts", () => {
+  const narrow = railWideButton(false);
+  const wide = railWideButton(true);
+  assert.notEqual(narrow.label, wide.label);
+  assert.match(narrow.name, /^Extend$/);
+  assert.match(wide.name, /^Minimize$/);
+  assert.match(narrow.title, /^Extend/);
+  assert.match(wide.title, /^Minimize.*narrow again/);
+  assert.ok(![narrow.label, wide.label].some((label) => /[A-Za-z]/.test(label)), "the button shows no words");
+  assert.deepEqual(railDetails({ waits: 0, working: 0, paused: false, minimized: false, notStarted: false }), []);
+  assert.deepEqual(
+    railDetails({ waits: 2, working: 1, paused: true, minimized: true, notStarted: true, computer: "H1" }),
+    ["2 tasks wait for you", "1 worker works", "paused", "minimized column", "not started", "H1"],
+  );
+  assert.deepEqual(railDetails({ waits: 1, working: 3, paused: false, minimized: false, notStarted: false, computer: "" }), ["1 task waits for you", "3 workers work"]);
+});
+
 test("the rail meets the page: the nav before the panes, main.ts, the CSS and the Help", () => {
   const html = read("../index.html");
   const main = read("../src/main.ts");
@@ -173,5 +190,14 @@ test("the rail meets the page: the nav before the panes, main.ts, the CSS and th
   assert.match(html, /The <b>project rail<\/b> at the left edge of the window/);
   assert.match(html, /Drag a square of Focus below the line to remove it from Focus at once/);
   assert.match(html, /Right-click a square in Focus for <b>Go to column<\/b>/);
+  // The button of the wide rail (ticket add-extended-button-to-this-column-which): first in the nav, 216px, remembered.
+  assert.match(html, /<nav id="rail"[^>]*>\s*<button id="rail-wide" type="button" aria-pressed="false"[\s\S]*?<div id="rail-focus"/);
+  assert.match(css, /#rail\.wide \{[^}]*width: 216px;/);
+  assert.match(css, /\.rail-text \{\s*display: none;/);
+  assert.match(main, /const RAIL_WIDE_KEY = "rail-wide"/);
+  assert.match(main, /localStorage\.getItem\(RAIL_WIDE_KEY\) === "1"/);
+  assert.match(main, /railEl\.classList\.toggle\("wide", railWide\)/);
+  assert.match(main, /railWideEl\.addEventListener\("click"/);
+  assert.match(html, /The arrow button at the top of the rail \(tooltip <b>Extend<\/b>\)/);
   assert.match(html, /<b>\+<\/b> at the bottom of the rail adds a project folder/);
 });
