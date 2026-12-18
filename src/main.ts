@@ -49,7 +49,7 @@ import { Terminal } from "@xterm/xterm";
 import { onReturn } from "./chatend";
 import { barHost, markedProject, showMark, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
-import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnGrow, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
+import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnGrow, columnStates, columnTabs, dragPartner, dragShares, hiddenKeys, liftShares, mayMinimize, openAction, paneShares, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
 import { chatSlotStep, type FoldPart, type Folds, foldOpen, parseFolds, setFold, splitNewest } from "./focuslists";
 import {
   arrowDiff,
@@ -16258,6 +16258,8 @@ function moveBack(pane: Pane): void {
   const placeholder = focusMoved.get(pane.id);
   if (!placeholder) return;
   focusMoved.delete(pane.id);
+  // The share of the terminal panel stays behind: the pane gets the size of its place in the tab.
+  pane.el.style.flexGrow = placeholder.style.flexGrow;
   if (placeholder.isConnected) placeholder.replaceWith(pane.el);
 }
 
@@ -16277,6 +16279,10 @@ interface FocusSize {
   termSplit?: TermSplit;
   /** The height of the terminal below the board in pixels. */
   termHeight?: number;
+  /** The share of the height of each terminal of the panel beside the board, by pane id (ticket i-need-an-option-to-resize-terminals-in). */
+  termShares?: Record<string, number>;
+  /** The share of the width of each terminal of the panel below the board, by pane id. */
+  termRowShares?: Record<string, number>;
   /** The Terminal switch hid the terminal panel; its terminals keep running (ticket i-need-an-option-to-toggle-terminal). */
   termHidden?: boolean;
   /** The column is minimized to a strip or maximized (focus-column-size); none for a normal column. */
@@ -16538,6 +16544,120 @@ function dragTerm(handle: HTMLElement, key: string, termEl: HTMLElement, workEl:
       saveFocusSize(key, { term: undefined });
     }
   });
+}
+
+/** The lowest terminal of the panel beside the board while the line between two terminals moves: its header and a few rows. */
+const TERM_PANE_MIN_HEIGHT = 120;
+
+/** The panes of the terminal panel, in their order; the drag lines between them are not panes. */
+function slotPanes(slot: HTMLElement): HTMLElement[] {
+  return [...slot.children].filter((child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains("pane"));
+}
+
+/** Fits the terminals of the panel to their new sizes in the next frame. */
+function refitSlot(slot: HTMLElement): void {
+  requestAnimationFrame(() => {
+    for (const el of slotPanes(slot)) {
+      const pane = panes.get(el.dataset.pane ?? "");
+      if (pane) fitPane(pane);
+    }
+  });
+}
+
+/**
+ * The line between two terminals of the terminal panel (ticket i-need-an-option-to-resize-terminals-in).
+ * Beside the board it moves up and down and sets the heights; below the board (the class `stacked` of
+ * the wrapper) it moves sideways and sets the widths. The two terminals keep their sum of shares; the
+ * shares of all terminals of the panel are saved on release. A double-click gives even sizes again.
+ */
+function dragTermPanes(handle: HTMLElement, key: string, slot: HTMLElement, workEl: HTMLElement): void {
+  let before: HTMLElement | null = null;
+  let after: HTMLElement | null = null;
+  let below = false;
+  let sizes: [number, number] = [0, 0];
+  let mins: [number, number] = [0, 0];
+  let total = 2;
+  let frame = 0;
+  const neighbour = (step: "previousElementSibling" | "nextElementSibling"): HTMLElement | null => {
+    let el = handle[step];
+    while (el && !el.classList.contains("pane")) el = el[step];
+    return el as HTMLElement | null;
+  };
+  dragFrom(
+    handle,
+    () => {
+      below = workEl.classList.contains("stacked");
+      before = neighbour("previousElementSibling");
+      after = neighbour("nextElementSibling");
+      const size = (el: HTMLElement | null) => {
+        const rect = el?.getBoundingClientRect();
+        return (below ? rect?.width : rect?.height) ?? 0;
+      };
+      sizes = [size(before), size(after)];
+      const least = below ? FOCUS_TERM_MIN : TERM_PANE_MIN_HEIGHT;
+      // A terminal that is already smaller than the least size does not jump at the first move.
+      mins = [Math.min(least, sizes[0]), Math.min(least, sizes[1])];
+      total = Number(before?.style.flexGrow || 1) + Number(after?.style.flexGrow || 1);
+    },
+    (dx, dy) => {
+      if (!before || !after) return;
+      const [first, second] = dragShares(sizes, mins, total, below ? dx : dy);
+      before.style.flexGrow = String(first);
+      after.style.flexGrow = String(second);
+      // The slot keeps its size, so its ResizeObserver does not fit the terminals.
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0;
+        refitSlot(slot);
+      });
+    },
+    () => {
+      if (!before || !after) return;
+      const list = slotPanes(slot);
+      const shares = liftShares(Object.fromEntries(list.map((el) => [el.dataset.pane ?? "", Number(el.style.flexGrow || 1)])));
+      for (const el of list) el.style.flexGrow = String(shares[el.dataset.pane ?? ""] ?? 1);
+      saveFocusSize(key, below ? { termRowShares: shares } : { termShares: shares });
+      refitSlot(slot);
+    },
+  );
+  handle.addEventListener("dblclick", () => {
+    for (const el of slotPanes(slot)) el.style.flexGrow = "1";
+    saveFocusSize(key, workEl.classList.contains("stacked") ? { termRowShares: undefined } : { termShares: undefined });
+    refitSlot(slot);
+  });
+}
+
+/**
+ * Puts a drag line between each two terminals of the panel. The lines are built again only when the
+ * order of the terminals changed, so a redraw does not replace a line under the pointer.
+ */
+function placeTermHandles(key: string, slot: HTMLElement, workEl: HTMLElement): void {
+  const list = slotPanes(slot);
+  const mark = list.map((el) => el.dataset.pane ?? "").join(",");
+  if (slot.dataset.mark === mark) return;
+  slot.dataset.mark = mark;
+  for (const old of slot.querySelectorAll(":scope > .term-pane-resize")) old.remove();
+  for (const el of list.slice(1)) {
+    const handle = resizeHandle("term-pane-resize", "Drag to give this terminal or the next one more room; double-click for even sizes");
+    el.before(handle);
+    dragTermPanes(handle, key, slot, workEl);
+  }
+}
+
+/** Gives each terminal of the panel its saved share of the shown place (beside or below the board). */
+function applyTermShares(key: string, slot: HTMLElement, workEl: HTMLElement): void {
+  // A drag in progress owns the shares until the button goes up.
+  if (slot.querySelector(":scope > .term-pane-resize.dragging")) return;
+  const list = slotPanes(slot);
+  const size = focusSizes()[key] ?? {};
+  const shares = paneShares(workEl.classList.contains("stacked") ? size.termRowShares : size.termShares, list.map((el) => el.dataset.pane ?? ""));
+  let changed = false;
+  for (const el of list) {
+    const grow = String(shares[el.dataset.pane ?? ""] ?? 1);
+    if (el.style.flexGrow === grow) continue;
+    el.style.flexGrow = grow;
+    changed = true;
+  }
+  if (changed) refitSlot(slot);
 }
 
 /**
@@ -16861,6 +16981,9 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   termSplitEl.addEventListener("click", () => {
     saveFocusSize(key, { termSplit: toggleTermSplit(parseTermSplit(focusSizes()[key]?.termSplit)) });
     showTermSplit(key, workEl, termEl, termHandle, termSplitEl);
+    // Beside and below the board the terminals keep their own sizes.
+    applyTermShares(key, termSlotEl, workEl);
+    refitSlot(termSlotEl);
   });
   dragSide(sideHandle, key, sideEl);
   dragTerm(termHandle, key, termEl, workEl);
@@ -17112,6 +17235,8 @@ function showTerminalPanel(column: FocusColumn, key: string): void {
   let changed = false;
   for (const child of [...slot.children]) {
     if (terminals.some((pane) => pane.el === child)) continue;
+    // The drag lines between the terminals stay; placeTermHandles builds them again when the order changes.
+    if (child.classList.contains("term-pane-resize")) continue;
     // A pane that left the list goes back to its tab and keeps running; any other element goes.
     const pane = panes.get((child as HTMLElement).dataset.pane ?? "");
     if (pane) clearTerminalBar(pane);
@@ -17123,6 +17248,9 @@ function showTerminalPanel(column: FocusColumn, key: string): void {
     if (pane.el.parentElement !== slot) changed = true;
     moveInto(pane, slot, true);
   }
+  // The lines between the terminals and their dragged sizes (ticket i-need-an-option-to-resize-terminals-in).
+  placeTermHandles(key, slot, column.workEl);
+  applyTermShares(key, slot, column.workEl);
   // A new neighbour changes the width of each terminal, but not the size of the slot.
   if (changed) requestAnimationFrame(() => terminals.forEach(fitPane));
   const hidden = focusSizes()[key]?.termHidden === true;

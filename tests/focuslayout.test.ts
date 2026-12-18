@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyAction, type ColumnChoices, columnGrow, columnStates, columnTabs, dragPartner, hiddenKeys, liftShares, mayMinimize, openAction, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
+import { applyAction, type ColumnChoices, columnGrow, columnStates, columnTabs, dragPartner, dragShares, hiddenKeys, liftShares, mayMinimize, openAction, paneShares, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "../src/focuslayout.ts";
 
 const KEYS = ["a", "b", "c"];
 
@@ -127,6 +127,27 @@ test("row shares: the smallest becomes 1 and the proportions stay, so one row al
   assert.ok(Object.values(lifted).every((share) => share >= 1));
   // Shares that are already large enough stay as they are.
   assert.deepEqual(liftShares({ a: 1, b: 2.5 }), { a: 1, b: 2.5 });
+});
+
+test("terminal shares: a saved share per open terminal, 1 without one, lifted so the panel stays full", () => {
+  assert.deepEqual(paneShares(undefined, ["a", "b"]), { a: 1, b: 1 });
+  assert.deepEqual(paneShares({ a: 2, b: 1 }, ["a", "b"]), { a: 2, b: 1 });
+  // A closed terminal drops out; a new one gets 1; a bad value counts as 1.
+  assert.deepEqual(paneShares({ a: 2, gone: 5, c: "x" }, ["a", "b", "c"]), { a: 2, b: 1, c: 1 });
+  // A lone terminal with a small share is lifted to 1.
+  assert.deepEqual(paneShares({ a: 0.5 }, ["a"]), { a: 1 });
+  assert.deepEqual(paneShares({ a: 0.5, b: 1.5 }, ["a", "b"]), { a: 1, b: 3 });
+  assert.deepEqual(paneShares({ a: 2 }, []), {});
+});
+
+test("terminal drag: the two shares keep their sum and each terminal keeps its smallest size", () => {
+  // Two even terminals of 300 px; 150 px down gives 450 and 150.
+  assert.deepEqual(dragShares([300, 300], [120, 120], 2, 150), [1.5, 0.5]);
+  // Past the end: the other terminal keeps 120 px.
+  assert.deepEqual(dragShares([300, 300], [120, 120], 2, 1000), [1.6, 0.4]);
+  assert.deepEqual(dragShares([300, 300], [120, 120], 2, -1000), [0.4, 1.6]);
+  // No room measured: even shares.
+  assert.deepEqual(dragShares([0, 0], [120, 120], 2, 50), [1, 1]);
 });
 
 // ---- The page ---------------------------------------------------------------------------------
@@ -252,6 +273,22 @@ test("the page: the terminal below the board has its wrapper, its button, its dr
   assert.match(main, /size - dy/);
   const html = read("../index.html");
   assert.match(html, /Click <b>Below<\/b> above the terminal to put it below the board[^<]*<b>Beside<\/b> to put it back/);
+});
+
+test("the page: the line between two terminals of the panel has its rules, its drag, its restore and its Help", () => {
+  const css = read("../src/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.term-pane-resize\s*\{[^}]*height:\s*6px[^}]*margin:\s*-6px 0[^}]*cursor:\s*row-resize[^}]*pointer-events:\s*auto/);
+  assert.match(css, /\.focus-work\.stacked > \.focus-terminal \.term-pane-resize\s*\{[^}]*width:\s*6px[^}]*margin:\s*0 -6px[^}]*cursor:\s*col-resize/);
+  assert.match(css, /body\.resizing:has\(\.focus-work:not\(\.stacked\) \.term-pane-resize\.dragging\)\s*\{[^}]*cursor:\s*row-resize/);
+  const main = read("../src/main.ts");
+  assert.match(main, /dragTermPanes\(handle, key, slot, workEl\);/);
+  assert.match(main, /saveFocusSize\(key, below \? \{ termRowShares: shares \} : \{ termShares: shares \}\)/);
+  assert.match(main, /placeTermHandles\(key, slot, column\.workEl\);\s*applyTermShares\(key, slot, column\.workEl\);/);
+  assert.match(main, /if \(child\.classList\.contains\("term-pane-resize"\)\) continue;/);
+  // A pane that leaves the panel gets the share of its place in the tab back.
+  assert.match(main, /pane\.el\.style\.flexGrow = placeholder\.style\.flexGrow;\s*if \(placeholder\.isConnected\) placeholder\.replaceWith\(pane\.el\);/);
+  const html = read("../index.html");
+  assert.match(html, /drag the line between two terminals to give one of them more room \(double-click for even sizes\)/);
 });
 
 test("the page: the column tabs and the Details switch of the column have their rules, code and Help", () => {

@@ -95,6 +95,32 @@ export function liftShares(shares: Readonly<Record<string, number>>): Record<str
   return lifted;
 }
 
+/**
+ * The share of each open terminal of the terminal panel (ticket i-need-an-option-to-resize-terminals-in):
+ * the saved share, 1 for a terminal without one or with a value that is not a positive number,
+ * lifted with `liftShares` so that the panel stays full.
+ */
+export function paneShares(saved: Readonly<Record<string, unknown>> | undefined, ids: readonly string[]): Record<string, number> {
+  const shares: Record<string, number> = {};
+  for (const id of ids) {
+    const share = saved?.[id];
+    shares[id] = typeof share === "number" && Number.isFinite(share) && share > 0 ? share : 1;
+  }
+  return ids.length ? liftShares(shares) : shares;
+}
+
+/**
+ * The two new shares of two neighbour terminals after a drag of the line between them by `delta` px:
+ * their sum stays `total`, and each keeps at least its smallest size in px (the math of the column drag).
+ */
+export function dragShares(sizes: readonly [number, number], mins: readonly [number, number], total: number, delta: number): [number, number] {
+  const sum = sizes[0] + sizes[1];
+  if (!(sum > 0)) return [total / 2, total / 2];
+  const first = Math.min(sum - mins[1], Math.max(mins[0], sizes[0] + delta));
+  const grow = Math.min(total, Math.max(0, (total * first) / sum));
+  return [Number(grow.toFixed(4)), Number((total - grow).toFixed(4))];
+}
+
 /** The states without the rule that one column always shows its contents. */
 function rawStates(keys: readonly string[], choices: ColumnChoices): Record<string, ColumnState> {
   const maximized = keys.find((key) => choices[key] === "max" || choices[key] === "only");

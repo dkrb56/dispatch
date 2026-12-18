@@ -9063,6 +9063,36 @@ body.chats-sized .focus-side {
   flex-direction: row;
 }
 
+/* The line between two terminals of the panel (ticket i-need-an-option-to-resize-terminals-in): it lies
+   in the 6px gap between them (the negative margin takes back its own gaps). Beside the board it moves up
+   and down, below the board sideways. It keeps the pointer while the panels do not take it. */
+.term-pane-resize {
+  flex: none;
+  position: relative;
+  z-index: 4;
+  height: 6px;
+  margin: -6px 0;
+  border-radius: 3px;
+  cursor: row-resize;
+  pointer-events: auto;
+}
+
+.focus-work.stacked > .focus-terminal .term-pane-resize {
+  width: 6px;
+  height: auto;
+  margin: 0 -6px;
+  cursor: col-resize;
+}
+
+.term-pane-resize:hover,
+.term-pane-resize.dragging {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+body.resizing:has(.focus-work:not(.stacked) .term-pane-resize.dragging) {
+  cursor: row-resize;
+}
+
 .focus-terminal .pane {
   min-height: 0;
 }
