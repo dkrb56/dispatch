@@ -2,6 +2,13 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.21 (2026-12-18)
+- Your words in the Decisions window and the Questions window shows a pasted picture as a thumbnail that opens in the viewer; a picture with no file keeps its path as text; the new helper wordPictures.
+- A drag line between the terminals of the terminal panel in Focus changes their heights beside the board and their widths below it; each project keeps the sizes of both places after a restart; a double-click gives even sizes; a terminal that leaves the panel gets the size of its tab back; the new helpers paneShares and dragShares.
+- An arrow button at the top of the project rail makes it 4 times wider (54 px to 216 px) with the full project names and a detail line, and back; the width is kept after a restart; the new helpers railWideButton and railDetails.
+- A work run that waits 30 minutes on a quiet background command shows "Stuck: waits <time> on a background command" on its card, which pulses; the open card names the command and its output file, with "Stop the command" (ends that command; the run gets its end notice and goes on) and "Stop the run" (arms Stop); a command whose output file grew in 30 minutes is not stuck; the new call worker_stop_command and the helpers job_fan, background_output, stuck_of and command_process.
+- The pointer on a card of a family brings the family cards to the top of each other column (after an open part form, the column scrolls to its top) and gathers them above and below the hovered card in its own column; the rest dims as before; at unhover each card goes back to its marker and each column to its scroll place of the hover start; a re-draw during the hover moves the family again; a drag clears the hover before it reads the drop place; the new helpers setLinked, moveFamily and unmoveFamily.
+
 ## 0.2.20 (2026-12-16)
 - Each terminal header gets a second line with the chat title and the time since the last reply; the counter turns amber with cache expired after one hour.
 - Ticket details shows the pictures of a task as thumbnails in groups Plan run, Work run and one per part; the new call task_pictures finds the pictures of the plan, of the report and of the proof folder.
