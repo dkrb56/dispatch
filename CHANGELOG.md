@@ -2,6 +2,9 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.22 (2026-12-18)
+- The pointer on a card of a family only dims the other cards again; the family cards no longer move to the top of each column.
+
 ## 0.2.21 (2026-12-18)
 - Your words in the Decisions window and the Questions window shows a pasted picture as a thumbnail that opens in the viewer; a picture with no file keeps its path as text; the new helper wordPictures.
 - A drag line between the terminals of the terminal panel in Focus changes their heights beside the board and their widths below it; each project keeps the sizes of both places after a restart; a double-click gives even sizes; a terminal that leaves the panel gets the size of its tab back; the new helpers paneShares and dragShares.
