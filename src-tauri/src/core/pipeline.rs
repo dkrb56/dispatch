@@ -1922,6 +1922,9 @@ Tasks whose plans name the same file work at the same time. The refusals:
 starts when one is free") and "the work folder <k> of this project, where the session of this task runs, is in use (task x);
 the run starts when it is free".
 With one folder the texts name "the work folder of this project", as before. A folder above the number stays on the disk.
+A free folder with index.lock that a stopped git command left: while a git process older than the lock runs, the start waits
+("a git command still runs in the work folder ..."); when each changed file is in a commit, the start removes the lock and
+cleans the folder; else no start takes the folder, and "the work folder ... is blocked: ..." names the file, the folder and the lock.
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
@@ -2823,6 +2826,48 @@ function Owner-Runs([string]$ProcessId, [string]$Since) {
   $started.ToUniversalTime() -le $time.UtcDateTime.AddSeconds($slack)
 }
 
+# True when the git lock file $Lock may belong to a git command that still runs (ticket
+# a-stopped-task-leaves-its-work-folder): a git process of this computer started before the time of
+# the lock plus 1 s, the rule of Owner-Runs. Git for Windows runs two git.exe per call; both count. The
+# time is the last write: NTFS gives a file the creation time of a file of the same name that was
+# deleted in the last 15 s, and git makes and deletes index.lock all the time. A process whose start
+# time cannot be read (of another user) does not count.
+function Lock-Live([string]$Lock) {
+  $item = Get-Item -LiteralPath $Lock -Force -ErrorAction SilentlyContinue
+  if ($null -eq $item) { return $false }
+  $made = $item.LastWriteTimeUtc.AddSeconds(1)
+  foreach ($process in @(Get-Process -Name git -ErrorAction SilentlyContinue)) {
+    $started = $null
+    try { $started = $process.StartTime } catch { }
+    if ($null -ne $started -and $started.ToUniversalTime() -le $made) { return $true }
+  }
+  $false
+}
+
+# The changed paths of the checkout $Dir whose content on the disk is in none of the commits $Revs
+# (ticket a-stopped-task-leaves-its-work-folder): what a reset would lose. A deleted path is saved. The
+# status reads without the lock of the index, which a cut git command can leave. A path that git
+# cannot hash or look up counts as unsaved.
+function Cut-Unsaved([string]$Dir, [string[]]$Revs) {
+  $ErrorActionPreference = 'Continue'
+  $raw = (@(& git -C $Dir --no-optional-locks status --porcelain -z --no-renames --untracked-files=all 2>$null) | ForEach-Object { "$_" }) -join "`n"
+  if ($LASTEXITCODE -ne 0) { return @('(git status failed)') }
+  $paths = @($raw -split "`0" | Where-Object { $_.Length -gt 3 -and -not $_.Substring(0, 2).Contains('D') } | ForEach-Object { $_.Substring(3) })
+  if ($paths.Count -eq 0) { return @() }
+  $hashes = @($paths | & git -C $Dir hash-object --stdin-paths 2>$null | ForEach-Object { "$_".Trim() })
+  if ($hashes.Count -ne $paths.Count) { return $paths }
+  $asked = @(foreach ($rev in $Revs) { foreach ($path in $paths) { "${rev}:$path" } })
+  $found = @($asked | & git -C $Dir cat-file '--batch-check=%(objectname)' 2>$null | ForEach-Object { "$_".Trim() })
+  if ($found.Count -ne $asked.Count) { return $paths }
+  $unsaved = @()
+  for ($i = 0; $i -lt $paths.Count; $i++) {
+    $saved = $false
+    for ($r = 0; $r -lt $Revs.Count; $r++) { if ($found[$r * $paths.Count + $i] -eq $hashes[$i]) { $saved = $true; break } }
+    if (-not $saved) { $unsaved += $paths[$i] }
+  }
+  $unsaved
+}
+
 # The name of the system mutex that guards the removal of the lock $Lock: a backslash is not permitted
 # in the name, and two scripts can write the path in a different case, so the name has a hash.
 function Lock-Guard([string]$Lock) {
@@ -3247,13 +3292,44 @@ function Session-Folder($Worker) {
 # The work folders of the project with their holders: each folder 1 to $Count, and a folder above it
 # that is still on the disk or has a record (the user lowered the number while a task worked there).
 # One object per folder: N, Holder (the ticket, or $null when the folder is free) and Made (the
-# worktree exists).
+# worktree exists). A free made folder whose git folder holds index.lock (ticket
+# a-stopped-task-leaves-its-work-folder): Blocked is git while a git command may still hold the lock,
+# the reason when a cut git command left changes that no commit holds, else '' with Cut true (the lock
+# is stale and a reset loses nothing). The lock stays on an unsafe folder: it marks the folder.
 function Folder-Holders([int]$Count) {
   for ($n = 1; $n -le 4; $n++) {
     $made = Test-Path -LiteralPath (Join-Path (Work-Folder $n) '.git')
     if ($n -gt $Count -and -not $made -and -not (Test-Path -LiteralPath (Work-Record $n))) { continue }
-    [pscustomobject]@{ N = $n; Holder = (Record-Holder $n); Made = $made }
+    $holder = Record-Holder $n
+    $blocked = ''
+    $cut = $false
+    $gitDir = if ($made -and -not $holder) { Git-Dir (Work-Folder $n) } else { '' }
+    if ($gitDir -and (Test-Path -LiteralPath (Join-Path $gitDir 'index.lock'))) {
+      $lock = Join-Path $gitDir 'index.lock'
+      if (Lock-Live $lock) { $blocked = 'git' }
+      else {
+        $unsaved = @(Cut-Unsaved (Work-Folder $n) (Cut-Revs $n))
+        if ($unsaved.Count -eq 0) { $cut = $true }
+        elseif ($unsaved.Count -eq 1) { $blocked = "a stopped git command left 1 changed file there that git does not hold ($($unsaved[0])); keep or undo it in $(Work-Folder $n), then delete $lock" }
+        else { $blocked = "a stopped git command left $($unsaved.Count) changed files there that git does not hold (first: $($unsaved[0])); keep or undo them in $(Work-Folder $n), then delete $lock" }
+      }
+    }
+    [pscustomobject]@{ N = $n; Holder = $holder; Made = $made; Blocked = $blocked; Cut = $cut }
   }
+}
+
+# The commits whose files a cut git command in the work folder $N can have left: its HEAD, an open
+# merge, the base of the task of its record and the base of this task.
+function Cut-Revs([int]$N) {
+  $revs = @('HEAD')
+  if (Test-Path -LiteralPath (Join-Path (Git-Dir (Work-Folder $N)) 'MERGE_HEAD')) { $revs += 'MERGE_HEAD' }
+  $record = Read-Record $N
+  $bases = @()
+  if ($null -ne $record -and $record.ticket) { $other = Read-BranchFile $record.ticket; if ($other -and $other.base) { $bases += $other.base } }
+  $mine = Read-BranchFile $Id
+  if ($mine -and $mine.base) { $bases += $mine.base } else { $current = Current-Branch; if ($current) { $bases += $current } }
+  foreach ($base in @($bases | Select-Object -Unique)) { $revs += "refs/heads/$base" }
+  $revs
 }
 
 # True when the task $Ticket (not this task) waits for an answer of the user (ticket 1): it is not
@@ -3290,7 +3366,7 @@ function Waits-Answer([string]$Ticket) {
 # answer does not wait for this run. A folder above $Count serves only the task of its branch or of
 # its record.
 function Pick-Folder($Holders, [int]$Count) {
-  $free = @($Holders | Where-Object { -not $_.Holder })
+  $free = @($Holders | Where-Object { -not $_.Holder -and -not $_.Blocked })
   $info = Read-BranchFile $Id
   $branch = if ($info -and $info.branch) { $info.branch } else { "task/$Id" }
   foreach ($entry in @(Worktree-Entries $Project)) {
@@ -3328,6 +3404,15 @@ function Work-Job {
   "$($worker.id)"
 }
 
+# The refusal for the blocked work folder $Entry of Folder-Holders (ticket
+# a-stopped-task-leaves-its-work-folder). $Name is "the work folder of this project" or "the work folder
+# <n> of this project"; $What is run or merge. A live git command ends by itself; a left change needs
+# the user.
+function Refuse-Blocked($Entry, [string]$Name, [string]$What) {
+  if ($Entry.Blocked -eq 'git') { Refuse-Wait "a git command still runs in $Name; the $What starts when it ends" }
+  Refuse "$Name is blocked: $($Entry.Blocked)"
+}
+
 # Takes the work folder for the task (ticket work-run-in-the-work-folder) and gives the note for the
 # prompt, or ''. $Use is work (approve, reply, resume) or check (check <ticket-id>). The folder is made
 # once: a git worktree of the base, without .dispatch when the project tracks it, then the set-up
@@ -3358,6 +3443,8 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       $holder = Record-Holder $session
       if ($holder -and $count -eq 1 -and $session -eq 1) { Refuse-Wait "the work folder of this project is in use (task $holder); the run starts when it is free" }
       if ($holder) { Refuse-Wait "the work folder $session of this project, where the session of this task runs, is in use (task $holder); the run starts when it is free" }
+      $entry = @($holders | Where-Object { $_.N -eq $session -and $_.Blocked }) | Select-Object -First 1
+      if ($entry) { Refuse-Blocked $entry $(if ($count -eq 1 -and $session -eq 1) { 'the work folder of this project' } else { "the work folder $session of this project" }) 'run' }
     } else {
       $number = Pick-Folder $holders $count
       if ($number -eq 0 -and $Use -eq 'merge') {
@@ -3378,12 +3465,25 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       }
       if ($number -eq 0) {
         $what = if ($Use -eq 'merge') { 'merge' } else { 'run' }
+        $blocked = @($holders | Where-Object { $_.N -le $count -and $_.Blocked })
+        if ($count -eq 1 -and $blocked.Count -gt 0) { Refuse-Blocked $blocked[0] 'the work folder of this project' $what }
+        if ($blocked.Count -gt 0) {
+          $parts = @($holders | Where-Object { $_.N -le $count } | ForEach-Object {
+            if ($_.Holder) { "Work folder $($_.N) is used by task $($_.Holder)." }
+            elseif ($_.Blocked -eq 'git') { "A git command still runs in work folder $($_.N)." }
+            elseif ($_.Blocked) { "Work folder $($_.N) is blocked: $($_.Blocked)." }
+          })
+          $why = "none of the $count work folders of this project is free. $($parts -join ' ')"
+          if (@($holders | Where-Object { $_.N -le $count -and ($_.Holder -or $_.Blocked -eq 'git') }).Count -gt 0) { Refuse-Wait "$why The $what starts when one is free" }
+          Refuse $why
+        }
         if ($count -eq 1) { Refuse-Wait "the work folder of this project is in use (task $(Record-Holder 1)); the $what starts when it is free" }
         $names = @($holders | Where-Object { $_.N -le $count -and $_.Holder } | ForEach-Object { $_.Holder } | Select-Object -Unique)
         Refuse-Wait "all $count work folders of this project are in use (tasks $($names -join ', ')); the $what starts when one is free"
       }
     }
     $script:FolderNo = $number
+    $cut = @($holders | Where-Object { $_.N -eq $number -and $_.Cut }).Count -gt 0
     Write-Record 'start' '-' $number
   } finally {
     Exit-Lock $pick
@@ -3428,12 +3528,24 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       Refuse "${failed}; Dispatch removed the work folder, and the next start makes it again"
     }
   }
+  # A git command that a stop cut left the lock of the index and changes that its commits hold
+  # (ticket a-stopped-task-leaves-its-work-folder): the lock goes, and the half switch is undone, not
+  # committed as work of the stopped task.
+  if ($cut) {
+    $lock = Join-Path (Git-Dir $folder) 'index.lock'
+    if (Lock-Live $lock) { Refuse-Blocked ([pscustomobject]@{ Blocked = 'git' }) $(if ($count -eq 1 -and $number -eq 1) { 'the work folder of this project' } else { "the work folder $number of this project" }) $(if ($Use -eq 'merge') { 'merge' } else { 'run' }) }
+    Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
+    if (Merge-Open $folder) { Invoke-GitAt $folder @('merge', '--abort') | Out-Null }
+    $reset = Invoke-GitAt $folder @('reset', '-q', '--hard')
+    if ($reset.Code -ne 0) { Refuse "git could not clean the work folder $folder after a stopped git command: $($reset.Text)" }
+    Invoke-GitAt $folder @('clean', '-fdq') | Out-Null
+  }
   # Only Dispatch and its workers write in the work folder, so it is cleaned without a question.
   if (Merge-Open $folder) { Invoke-GitAt $folder @('merge', '--abort') | Out-Null }
   $left = @((Invoke-GitAt $folder @('status', '--porcelain')).Lines | Where-Object { $_ })
   if ($left.Count -gt 0) {
     $on = Head-Branch $folder
-    if ($on.StartsWith('task/')) {
+    if (-not $cut -and $on.StartsWith('task/')) {
       Invoke-GitAt $folder @('add', '-A', '--', '.', ':(exclude).claude/settings.json', ':(exclude).claude/settings.local.json') | Out-Null
       $staged = (Invoke-GitAt $folder @('diff', '--cached', '--quiet')).Code -ne 0
       if ($staged) {
@@ -23761,6 +23873,141 @@ the line of t-2");
 
             set_project_options(cwd.clone(), Options { pipeline_folders: 9, ..project.options() }).unwrap();
             assert_eq!(project.options().pipeline_folders, 4);
+            clean(&project);
+        }
+
+        /// A path with forward slashes, for a command line that git hands to its shell.
+        fn slashes(path: &Path) -> String {
+            path.to_string_lossy().replace('\\', "/")
+        }
+
+        /// Commits on the base, in the project folder, the files `f01.hold` to `f10.hold` and the line
+        /// `*.hold filter=hold` in `.gitattributes`: a smudge filter of that name can hold a checkout.
+        fn commit_hold_files(project: &Project) {
+            write_file(&project.root.join(".gitattributes"), "*.hold filter=hold\n").unwrap();
+            let mut names = vec![".gitattributes".to_string()];
+            for n in 1..=10 {
+                let name = format!("f{n:02}.hold");
+                write_file(&project.root.join(&name), &format!("the base content of {name}\n")).unwrap();
+                names.push(name);
+            }
+            let mut args = vec!["add", "--"];
+            args.extend(names.iter().map(String::as_str));
+            git_out(project, &args);
+            git_out(project, &["commit", "-q", "-m", "hold files"]);
+        }
+
+        /// Starts in `folder` a checkout of the tip of `base` whose smudge filter holds git at the file
+        /// `f10.hold`, and gives the git process when git waits there: `f01.hold` to `f09.hold` hold the
+        /// content of the base, and git holds the lock of the index of the folder.
+        fn hold_checkout(project: &Project, folder: &Path, base: &str) -> std::process::Child {
+            let dir = project.root.parent().unwrap();
+            let script = dir.join("hold.js");
+            let mark = dir.join("held.txt");
+            write_file(&script, "const fs = require('fs');\nif (process.argv[3].endsWith('f10.hold')) {\n  fs.writeFileSync(process.argv[2], 'held');\n  setInterval(() => {}, 1000);\n} else {\n  process.stdin.pipe(process.stdout);\n}\n").unwrap();
+            let _ = std::fs::remove_file(&mark);
+            let tip = git_out(project, &["rev-parse", base]);
+            let smudge = format!("filter.hold.smudge=node \"{}\" \"{}\" %f", slashes(&script), slashes(&mark));
+            let child = Command::new("git")
+                .arg("-C")
+                .arg(folder)
+                .args(["-c", &smudge, "checkout", "-q", "--detach", &tip])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let started = std::time::Instant::now();
+            while !mark.exists() {
+                assert!(started.elapsed() < std::time::Duration::from_secs(60), "the checkout did not reach f10.hold");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            child
+        }
+
+        /// The lock of the index of a work folder: `index.lock` in its git folder.
+        fn index_lock(folder: &Path) -> PathBuf {
+            PathBuf::from(run_git(folder, &["rev-parse", "--absolute-git-dir"]).unwrap().trim()).join("index.lock")
+        }
+
+        /// Ticket a-stopped-task-leaves-its-work-folder: the stop of t-1 comes while git checks out a
+        /// commit in its work folder, and the cut checkout leaves the lock of the index and a half
+        /// switch whose files are all in git. The next Approve makes task/t-2 in that folder.
+        #[test]
+        fn a_cut_git_command_of_a_stopped_task_leaves_the_work_folder_usable() {
+            let (project, fake, base) = work_project("work-cut-git");
+            let one = project.work_folder_at(1);
+            plan_and_approve(&project, &fake, "t-1");
+            assert_eq!(folder_branch(&one), "task/t-1");
+            let t1 = git_out(&project, &["rev-parse", "task/t-1"]);
+            commit_hold_files(&project);
+            plan_only(&project, &fake, "t-2");
+            let lock = index_lock(&one);
+
+            let mut held = hold_checkout(&project, &one, &base);
+            assert!(lock.exists(), "{}", lock.display());
+            // While git holds the lock, the start waits for it and changes nothing.
+            let (code, out) = run_script_env(&project, &fake, "stopped", &["approve", "t-2"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("a git command still runs in the work folder of this project; the run starts when it ends"), "{out}");
+            assert_eq!(read(&project.reports.join("t-2.state")).trim(), "planning");
+            assert!(git(&project.root, &["rev-parse", "--verify", "--quiet", "refs/heads/task/t-2"]).is_none());
+            assert!(lock.exists(), "{}", lock.display());
+
+            kill_merge_script(&mut held);
+            assert!(lock.exists(), "{}", lock.display());
+            assert!(one.join("f09.hold").exists());
+            let (code, out) = run_script_env(&project, &fake, "working", &["stop", "t-1"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+
+            let (code, out) = run_script_env(&project, &fake, "stopped", &["approve", "t-2"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-2");
+            assert!(!lock.exists(), "{}", lock.display());
+            assert_eq!(run_git(&one, &["status", "--porcelain"]).unwrap().trim(), "");
+            // The half switch is not work of t-1: its branch has no new commit.
+            assert_eq!(git_out(&project, &["rev-parse", "task/t-1"]), t1);
+            clean(&project);
+        }
+
+        /// Ticket a-stopped-task-leaves-its-work-folder: the cut checkout in folder 1 left a file whose
+        /// content no commit holds. Folder 1 keeps its files and its lock: with 2 work folders the next
+        /// Approve takes folder 2; with 1 the refusal names the folder, the file and the lock.
+        #[test]
+        fn a_cut_git_command_with_unsaved_changes_blocks_only_its_work_folder() {
+            let (project, fake, base) = work_project("work-cut-unsaved");
+            set_work_folder_count(&project, 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            plan_and_approve(&project, &fake, "t-1");
+            assert_eq!(folder_branch(&one), "task/t-1");
+            let t1 = git_out(&project, &["rev-parse", "task/t-1"]);
+            commit_hold_files(&project);
+            let lock = index_lock(&one);
+            let mut held = hold_checkout(&project, &one, &base);
+            kill_merge_script(&mut held);
+            write_file(&one.join("f01.hold"), "a change that no commit holds\n").unwrap();
+            let (code, out) = run_script_env(&project, &fake, "working", &["stop", "t-1"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+
+            plan_only(&project, &fake, "t-2");
+            let (code, out) = run_script_env(&project, &fake, "stopped", &["approve", "t-2"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&two), "task/t-2");
+            assert!(lock.exists(), "{}", lock.display());
+            assert_eq!(read(&one.join("f01.hold")), "a change that no commit holds\n");
+            assert!(one.join("f09.hold").exists());
+            assert_eq!(folder_branch(&one), "task/t-1");
+            assert_eq!(git_out(&project, &["rev-parse", "task/t-1"]), t1);
+
+            set_work_folder_count(&project, 1);
+            plan_only(&project, &fake, "t-3");
+            let (code, out) = run_script_env(&project, &fake, "stopped", &["approve", "t-3"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the work folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (f01.hold); keep or undo it in "), "{out}");
+            assert!(out.contains(&Path::new("worktrees").join("1").join("index.lock").display().to_string()), "{out}");
+            assert!(!out.contains("is in use (task") && !out.contains("are in use (tasks"), "{out}");
+            assert_eq!(read(&project.reports.join("t-3.state")).trim(), "planning");
+            assert!(lock.exists(), "{}", lock.display());
+            assert_eq!(read(&one.join("f01.hold")), "a change that no commit holds\n");
             clean(&project);
         }
     }
