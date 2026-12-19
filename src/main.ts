@@ -156,7 +156,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -10548,6 +10548,8 @@ const ticketsDialog = document.querySelector<HTMLDialogElement>("#tickets")!;
 const ticketsColumnsEl = document.querySelector<HTMLElement>("#tickets-columns")!;
 const ticketsTitleEl = document.querySelector<HTMLElement>("#tickets-title")!;
 const ticketsCountEl = document.querySelector<HTMLElement>("#tickets-count")!;
+/** The chip of the family filter of the Tickets window (ticket click-to-show-only-one-family-on-the). */
+const ticketsFamilyEl = document.querySelector<HTMLButtonElement>("#tickets-family")!;
 const ticketsPathEl = document.querySelector<HTMLElement>("#tickets-path")!;
 const ticketsErrorEl = document.querySelector<HTMLElement>("#tickets-error")!;
 /** The banner of a paused project on the board, and its text (ticket pause-tasks). */
@@ -10568,6 +10570,8 @@ let renamingTicket: string | null = null;
 let focusNew = false;
 /** The statuses whose column shows every card (Show all) on a board, by the columns container of the board: the window and each Focus board keep their own. */
 const showAllColumns = new WeakMap<HTMLElement, Set<string>>();
+/** The parent id of the one family that a board shows (ticket click-to-show-only-one-family-on-the), by the columns container of the board. */
+const familyFilter = new WeakMap<HTMLElement, string>();
 
 /** The draft of the new ticket form (ticket ticket-form-optional-fields-on-a-new): Goal, type (empty: Auto), level, More open, optional fields. */
 interface TicketDraft {
@@ -10617,6 +10621,7 @@ function openTickets(ref: ProjectRef): void {
   ticketsSearchEl.value = "";
   // Each opening starts with 10 cards in Done and Canceled and at the top of the lists.
   showAllColumns.delete(ticketsColumnsEl);
+  familyFilter.delete(ticketsColumnsEl);
   ticketsColumnsEl.replaceChildren();
   applySavedSize(ticketsDialog, TICKETS_SIZE_KEY);
   if (!ticketsDialog.open) ticketsDialog.showModal();
@@ -13009,6 +13014,7 @@ function renderTickets(): void {
   ticketsNightEl.dataset.root = ticketsRef.root;
   showNightButtons();
   fillTicketColumns(ticketsColumnsEl, key, ticketsSearchEl.value);
+  showFamilyChip(ticketsFamilyEl, ticketsColumnsEl, key);
   focusTicketBox(ticketsColumnsEl);
   focusNew = false;
 }
@@ -13134,7 +13140,11 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   const record = projectTasks.get(key);
   const tickets = record?.tickets ?? [];
   const paused = record?.paused ?? false;
-  const shown = tickets.filter((ticket) => ticketMatches(ticket, search));
+  // A parent and its parts share one colour (ticket show-a-parent-ticket-and-its-parts-as): from all
+  // tickets of the project, so a search does not change the colours.
+  const groups = ticketGroups(tickets);
+  const family = boardFamily(container, record !== undefined, groups);
+  const shown = tickets.filter((ticket) => ticketMatches(ticket, search) && (family === "" || groups.get(ticket.id)?.parent === family));
   const queueIds = queueOrder(tickets).map((ticket) => ticket.id);
   const inFlight = projectPending(key).flatMap((card) => (card.entry ? [card.entry] : []));
   // Each list keeps its scroll place across the drawing; a column with a Show all choice can be long.
@@ -13142,7 +13152,8 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   for (const old of container.querySelectorAll<HTMLElement>(".tickets-column")) {
     scrolls.set(old.dataset.status ?? "", old.querySelector(".tickets-list")?.scrollTop ?? 0);
   }
-  const showAll = showAllColumns.get(container) ?? new Set<string>();
+  // The family filter shows every card of the family, also the old ones of Done and Canceled (user decision 3).
+  const showAll = family !== "" ? new Set<string>(COLUMNS.map((one) => one.status)) : (showAllColumns.get(container) ?? new Set<string>());
   // In progress goes in the order of the Tasks list (ticket order-is-messed-up-in-the-tasks-list-and).
   const taskByName = new Map((record ? projectTaskList(record) : []).map((task) => [task.name, task]));
   const ticketPlace = (ticket: Ticket) => {
@@ -13154,9 +13165,6 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   const taskView = (ticket: Ticket) => taskBoardColumn(taskByName.get(ticket.task || ticket.id));
   // A ticket whose hand plan start is in flight stands in Planning before its task exists (ticket when-i-drag-task-from-scheduled-to).
   const view = (ticket: Ticket) => (planStartTickets.has(`${key}\n${ticket.id}`) ? ("planning" as const) : taskView(ticket));
-  // A parent and its parts share one colour (ticket show-a-parent-ticket-and-its-parts-as): from all
-  // tickets of the project, so a search does not change the colours.
-  const groups = ticketGroups(tickets);
   // The width of each column (ticket each-column-in-ticket-board-should-have): Minimize, Regular or Custom.
   const widths = columnWidths(key);
   container.style.gridTemplateColumns = columnTemplate(widths);
@@ -13220,7 +13228,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     const elGroups = cards.map((ticket) => groups.get(ticket.id));
     // A message to triage without a ticket keeps its temporary card in In progress, after the tickets
     // that wait for the user, as `withPending` places it (ticket tasks-column-on-the-left-is-redundant).
-    const loose = status === "in-progress" ? projectPending(key).filter((card) => card.entry === null) : [];
+    const loose = status === "in-progress" && family === "" ? projectPending(key).filter((card) => card.entry === null) : [];
     if (loose.length > 0) {
       let at = pendingIndex(cards, (ticket) => ticketPlace(ticket).rank === 0);
       // A loose card does not split a family: it stands after the family.
@@ -13229,7 +13237,12 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
       elGroups.splice(at, 0, ...loose.map(() => undefined));
     }
     elGroups.forEach((group, at) => {
-      if (group) ticketEls[at].dataset.family = group.parent;
+      if (!group) return;
+      ticketEls[at].dataset.family = group.parent;
+      // The family dot stands in the top line, before the fold button.
+      const top = ticketEls[at].querySelector(":scope > .ticket-top");
+      const parentTitle = tickets.find((one) => one.id === group.parent)?.title ?? group.parent;
+      top?.insertBefore(familyDot(container, group, parentTitle), top.querySelector(":scope > .ticket-fold"));
     });
     list.append(...groupFrames(ticketEls, elGroups));
     if (hidden > 0) {
@@ -13244,7 +13257,9 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
       more.classList.add("tickets-show-all");
       list.append(more);
     }
-    if (items.length === 0 && !form && loose.length === 0) {
+    if (items.length === 0 && !form && loose.length === 0 && family !== "") {
+      list.append(mapElement("p", "tickets-none", "No card of this family here."));
+    } else if (items.length === 0 && !form && loose.length === 0) {
       const none = paused ? PAUSED_NEW_EMPTY : "No tickets. A message to triage lands here, and Dispatch sends it when triage is free.";
       const backlog = "No tickets. Dispatch never sends a Backlog ticket: drag it to Scheduled when it should go.";
       const planningNone = "No tickets. A ticket comes here when its plan starts, and moves on when the plan is ready.";
@@ -13292,6 +13307,55 @@ function markLinked(container: HTMLElement, family: string): void {
   for (const el of container.querySelectorAll<HTMLElement>(".ticket-card[data-family], .ticket-group[data-group]")) {
     el.classList.toggle("linked", family !== "" && (el.dataset.family === family || el.dataset.group === family));
   }
+}
+
+/**
+ * The parent id of the family that the board of `container` shows, or an empty text (ticket
+ * click-to-show-only-one-family-on-the): a family with no open card ends the filter once the project is read.
+ */
+function boardFamily(container: HTMLElement, read: boolean, groups: ReadonlyMap<string, { parent: string; colour: string }>): string {
+  const family = familyFilter.get(container) ?? "";
+  if (family === "" || !read || [...groups.values()].some((group) => group.parent === family)) return family;
+  familyFilter.delete(container);
+  return "";
+}
+
+/**
+ * The family dot of a card (ticket click-to-show-only-one-family-on-the, user decision 1): a click shows only
+ * this family on the board of `container`; a second click shows every card again.
+ */
+function familyDot(container: HTMLElement, group: { parent: string; colour: string }, parentTitle: string): HTMLButtonElement {
+  const on = familyFilter.get(container) === group.parent;
+  const dot = mapElement("button", "ticket-family");
+  dot.type = "button";
+  dot.style.setProperty("--group-colour", group.colour);
+  dot.setAttribute("aria-pressed", String(on));
+  dot.title = on ? "Show all cards of the board again" : `Show only the family of “${parentTitle}” on this board`;
+  dot.setAttribute("aria-label", dot.title);
+  // No drag starts on the dot.
+  dot.addEventListener("pointerdown", (event) => event.stopPropagation());
+  dot.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (familyFilter.get(container) === group.parent) familyFilter.delete(container);
+    else familyFilter.set(container, group.parent);
+    renderTickets();
+  });
+  return dot;
+}
+
+/** The chip of the family filter in the head of a board: it names the family, and its click shows every card again. */
+function showFamilyChip(chip: HTMLButtonElement, container: HTMLElement, key: string): void {
+  const family = familyFilter.get(container) ?? "";
+  chip.hidden = family === "";
+  if (family === "") return;
+  const tickets = projectTasks.get(key)?.tickets ?? [];
+  chip.textContent = `Only family: ${tickets.find((one) => one.id === family)?.title ?? family} ×`;
+  chip.title = "Show all cards of the board again";
+  chip.style.setProperty("--group-colour", ticketGroups(tickets).get(family)?.colour ?? "");
+  chip.onclick = () => {
+    familyFilter.delete(container);
+    renderTickets();
+  };
 }
 
 /** Wires the hover of a board container once: the pointer on a card of a family dims the rest. */
@@ -13881,7 +13945,10 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
       }
       if (index < cards.length) cards[index].classList.add("drag-over");
       else cards[cards.length - 1]?.classList.add("drag-after");
-      ids = dropIds(all, cards.map((one) => one.dataset.ticket ?? ""), ticket.id, index);
+      // A family filter hides cards: the other cards of the queue keep their places (user decision 2).
+      const board = column.parentElement;
+      const shownIds = cards.map((one) => one.dataset.ticket ?? "");
+      ids = board && familyFilter.has(board) ? familyDropIds(all, shownIds, ticket.id, index) : dropIds(all, shownIds, ticket.id, index);
     }
     target = { status, ids };
   };
@@ -16136,6 +16203,8 @@ interface FocusColumn {
   boardEl: HTMLElement;
   boardNoteEl: HTMLElement;
   boardCountEl: HTMLElement;
+  /** The chip of the family filter of the board (ticket click-to-show-only-one-family-on-the). */
+  boardFamilyEl: HTMLButtonElement;
   /** The search box of the board (ticket add-search-to-ticket-board); its text narrows the five columns. */
   boardSearchEl: HTMLInputElement;
   /** The button Archive of the board (ticket the-archive-list-in-the-window); hidden in a project without an archive. */
@@ -16978,7 +17047,12 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   boardArchiveEl.title = "Open the archive: the old tickets of this project by month, with a search";
   boardArchiveEl.hidden = true;
   boardArchiveEl.addEventListener("click", () => openArchive(ref));
+  // The chip of the family filter after the count; `renderFocusBoard` shows or hides it.
+  const boardFamilyEl = mapElement("button", "board-family-chip");
+  boardFamilyEl.type = "button";
+  boardFamilyEl.hidden = true;
   boardHead.append(boardNoteEl, boardCountEl, boardSearchEl);
+  boardCountEl.after(boardFamilyEl);
   boardHead.append(boardArchiveEl);
   // The large auto-start switch above the board (ticket i-need-more-prominent-button-for).
   const autoEl = mapElement("span", "auto-switch focus-queue-switches");
@@ -17062,7 +17136,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   dragTerm(termHandle, key, termEl, workEl);
   dragColumns(colHandle, key, el);
   const tab = focusSizes()[key]?.tab;
-  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
+  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
   // A click anywhere on a strip brings the column back; a button or a drag edge keeps its own action.
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
@@ -17412,6 +17486,7 @@ function renderFocusBoard(column: FocusColumn, takeFocus: boolean): void {
     scrolls.set(one.dataset.status ?? "", one.querySelector(".tickets-list")?.scrollTop ?? 0);
   }
   fillTicketColumns(column.boardColumnsEl, projectKey(column.host, column.root), column.boardSearchEl.value);
+  showFamilyChip(column.boardFamilyEl, column.boardColumnsEl, projectKey(column.host, column.root));
   for (const one of column.boardColumnsEl.querySelectorAll<HTMLElement>(".tickets-column")) {
     const list = one.querySelector(".tickets-list");
     if (list) list.scrollTop = scrolls.get(one.dataset.status ?? "") ?? 0;

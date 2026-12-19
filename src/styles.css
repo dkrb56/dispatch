@@ -2749,6 +2749,46 @@ button.task-head:hover {
   opacity: 0.35;
 }
 
+/* Ticket click-to-show-only-one-family-on-the: the dot of a family card shows only that family on its board. */
+.ticket-family {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin-top: 0.35em;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--group-colour);
+  cursor: pointer;
+}
+
+.ticket-family[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--group-colour);
+}
+
+.ticket-family:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The chip of the family filter in the head of a board: its click shows every card again. */
+.board-family-chip {
+  padding: 0 7px;
+  border: 0;
+  border-left: 4px solid var(--group-colour);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text-2);
+  font: inherit;
+  font-size: calc(12px * var(--text-scale));
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.board-family-chip:hover {
+  color: var(--text);
+}
+
 /* Ticket tasks-column-on-the-left-is-redundant: the task card inside an In progress card has no frame
    of its own; the frame of the ticket shows waits, working, approved and parts. `[class]` outranks the
    state rules of `.task`. */

@@ -344,6 +344,29 @@ export function dropIds(queue: readonly string[], shownIds: readonly string[], i
   return [...order, ...rest.filter((one) => !order.includes(one))];
 }
 
+/**
+ * The queue of New after a drop of the ticket `id` at `index` among the shown cards of New while a family
+ * filter hides the other cards (ticket click-to-show-only-one-family-on-the): `id` goes just before the
+ * first shown card at or after `index`, else just after the last shown card; every hidden card keeps its
+ * place. A drop on its own place changes nothing.
+ */
+export function familyDropIds(queue: readonly string[], shownIds: readonly string[], id: string, index: number): string[] {
+  const from = shownIds.indexOf(id);
+  if (from >= 0 && queue.includes(id) && (index === from || index === from + 1)) return [...queue];
+  const rest = queue.filter((one) => one !== id);
+  const before = shownIds.slice(index).find((one) => one !== id && rest.includes(one));
+  if (before !== undefined) {
+    const at = rest.indexOf(before);
+    return [...rest.slice(0, at), id, ...rest.slice(at)];
+  }
+  const after = [...shownIds].reverse().find((one) => one !== id && rest.includes(one));
+  if (after !== undefined) {
+    const at = rest.indexOf(after) + 1;
+    return [...rest.slice(0, at), id, ...rest.slice(at)];
+  }
+  return queue.includes(id) ? [...queue] : [...rest, id];
+}
+
 /** A drop changes something: the column of the ticket, or the order of the queue of New (`before`). */
 export function dropChanges(ticket: Pick<Ticket, "status">, status: TicketStatus, ids: readonly string[], before: readonly string[]): boolean {
   return status !== ticket.status || (status === "new" && ids.join("\n") !== before.join("\n"));

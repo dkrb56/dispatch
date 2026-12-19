@@ -35,6 +35,7 @@ import {
   dropIds,
   endFailed,
   endWord,
+  familyDropIds,
   FIELDS,
   pipelineMark,
   fitBoardSize,
@@ -1334,6 +1335,32 @@ test("linked cards: the hovered family stays, the rest dims", () => {
   assert.match(MAIN, /markLinked\(/);
   assert.match(MAIN, /dataset\.family/);
   assert.match(CSS, /\.linking [^{]*\{[^}]*opacity/);
+});
+
+test("family filter: a drop keeps the hidden cards of Scheduled in their places", () => {
+  const queue = ["a", "P", "b", "p1", "c"];
+  const shown = ["P", "p1"];
+  assert.deepEqual(familyDropIds(queue, shown, "c", 1), ["a", "P", "b", "c", "p1"], "a card goes just before the shown card under the pointer");
+  assert.deepEqual(familyDropIds(queue, shown, "p1", 0), ["a", "p1", "P", "b", "c"], "a family card moves up past its parent");
+  assert.deepEqual(familyDropIds(queue, shown, "x", 2), ["a", "P", "b", "p1", "x", "c"], "a new card at the end goes just after the last shown card");
+  assert.deepEqual(familyDropIds(queue, shown, "P", 0), queue, "on its own place: no change");
+  assert.deepEqual(familyDropIds(queue, shown, "P", 1), queue, "just below itself: no change");
+  assert.deepEqual(familyDropIds(queue, shown, "P", 2), ["a", "b", "p1", "P", "c"], "down: after the last shown card");
+  assert.deepEqual(familyDropIds(queue, [], "x", 0), [...queue, "x"], "no shown card: the end of the queue");
+  assert.deepEqual(familyDropIds([], [], "x", 0), ["x"], "into an empty Scheduled");
+});
+
+test("family filter: the board narrows to one family", () => {
+  assert.match(MAIN, /const familyFilter = new WeakMap<HTMLElement, string>\(\)/);
+  assert.match(MAIN, /familyFilter\.delete\(ticketsColumnsEl\)/);
+  assert.match(MAIN, /function familyDot\(/);
+  assert.match(MAIN, /function showFamilyChip\(/);
+  assert.match(MAIN, /familyDropIds\(/);
+  assert.match(MAIN, /ticket-family/);
+  assert.match(MAIN, /board-family-chip/);
+  assert.match(CSS, /\.ticket-family \{[^}]*var\(--group-colour\)/);
+  assert.match(CSS, /\.board-family-chip \{/);
+  assert.match(HTML, /<button id="tickets-family" class="board-family-chip" type="button" hidden>/);
 });
 
 test("subtickets: the parent counts its parts and shows where the chain stopped", () => {
