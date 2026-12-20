@@ -13199,9 +13199,10 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   const queueIds = queueOrder(tickets).map((ticket) => ticket.id);
   const inFlight = projectPending(key).flatMap((card) => (card.entry ? [card.entry] : []));
   // Each list keeps its scroll place across the drawing; a column with a Show all choice can be long.
+  // The place comes from listScrolls, not from scrollTop: a read after a draw forces a layout of the page.
   const scrolls = new Map<string, number>();
   for (const old of container.querySelectorAll<HTMLElement>(".tickets-column")) {
-    scrolls.set(old.dataset.status ?? "", old.querySelector(".tickets-list")?.scrollTop ?? 0);
+    scrolls.set(old.dataset.status ?? "", listScrolls.get(old.querySelector(".tickets-list")!) ?? 0);
   }
   // The family filter shows every card of the family, also the old ones of Done and Canceled (user decision 3).
   const showAll = family !== "" ? new Set<string>(COLUMNS.map((one) => one.status)) : (showAllColumns.get(container) ?? new Set<string>());
@@ -13271,6 +13272,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
       head.append(ticketButton(to === "backlog" ? "All → Backlog" : "All → Scheduled", title, () => void moveAllTickets(key, ids, to), ids.length === 0));
     }
     const list = mapElement("div", "tickets-list");
+    list.addEventListener("scroll", () => listScrolls.set(list, list.scrollTop), { passive: true });
     // The form of a part stands in Backlog (ticket subtickets).
     // A board of another project (Focus mode) shows no form of this part.
     const form = status === "backlog" && partForm !== null && tickets.some((ticket) => ticket.id === partForm?.id) ? partForm : null;
@@ -13337,9 +13339,13 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     return column;
   });
   container.replaceChildren(...columns);
+  // A new list starts at 0: only a place above 0 is written, as each write forces a layout.
   for (const column of columns) {
     const list = column.querySelector(".tickets-list");
-    if (list) list.scrollTop = scrolls.get(column.dataset.status ?? "") ?? 0;
+    const place = scrolls.get(column.dataset.status ?? "") ?? 0;
+    if (!list || place <= 0) continue;
+    list.scrollTop = place;
+    listScrolls.set(list, list.scrollTop);
   }
   wireLinked(container);
   markLinked(container, ticketDragging ? "" : (hoverFamily.get(container) ?? ""));
@@ -13347,6 +13353,8 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
 
 /** The family under the pointer, per board container, and the containers that have the hover listeners. */
 const hoverFamily = new WeakMap<HTMLElement, string>();
+/** The last scroll place of each list of a board, kept by its scroll listener (ticket the-window-does-not-freeze-when-it-draws). */
+const listScrolls = new WeakMap<Element, number>();
 const linkWired = new WeakSet<HTMLElement>();
 
 /**
@@ -14868,14 +14876,24 @@ function workspaceRefs(): ProjectRef[] {
   return [...refs.values()];
 }
 
+/** The kept formatter of chatTime and the language it was made for. */
+let chatTimeFormat: Intl.DateTimeFormat | null = null;
+let chatTimeLocale = "";
 /** The date and the time of a chat or a worker, in a short form. */
 function chatTime(time: number): string {
-  return new Date(time).toLocaleString(undefined, {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  // One kept formatter: toLocaleString with options builds a new one at each call, and every card has a date.
+  if (!chatTimeFormat || chatTimeLocale !== navigator.language) {
+    chatTimeLocale = navigator.language;
+    chatTimeFormat = new Intl.DateTimeFormat(undefined, {
+      day: "numeric",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+  // format throws on an invalid date, where toLocaleString gave this text.
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? "Invalid Date" : chatTimeFormat.format(date);
 }
 
 /** The reply of the `project_root` command. */
@@ -17534,16 +17552,9 @@ function renderFocusBoard(column: FocusColumn, takeFocus: boolean): void {
   // A spinner before "Reading…" until the project is read (ticket when-projects-are-loading-i-see-triage).
   if (!record) column.boardCountEl.prepend(mapElement("span", "load-spinner"));
   column.boardArchiveEl.hidden = record?.archive !== true;
-  const scrolls = new Map<string, number>();
-  for (const one of column.boardColumnsEl.querySelectorAll<HTMLElement>(".tickets-column")) {
-    scrolls.set(one.dataset.status ?? "", one.querySelector(".tickets-list")?.scrollTop ?? 0);
-  }
+  // fillTicketColumns keeps the scroll place of each list.
   fillTicketColumns(column.boardColumnsEl, projectKey(column.host, column.root), column.boardSearchEl.value);
   showFamilyChip(column.boardFamilyEl, column.boardColumnsEl, projectKey(column.host, column.root));
-  for (const one of column.boardColumnsEl.querySelectorAll<HTMLElement>(".tickets-column")) {
-    const list = one.querySelector(".tickets-list");
-    if (list) list.scrollTop = scrolls.get(one.dataset.status ?? "") ?? 0;
-  }
   if (takeFocus) focusTicketBox(column.boardColumnsEl);
 }
 
