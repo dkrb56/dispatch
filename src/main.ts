@@ -4066,10 +4066,59 @@ async function syncNight(host: HostId, root: string): Promise<void> {
   }
 }
 
-/** The tasks of a project, joined with the workers of that project only. */
+/** The workers of each project key, made from the worker list `projectWorkersOf`. */
+let projectWorkersByKey = new Map<string, Worker[]>();
+let projectWorkersOf: Worker[] | null = null;
+
+/**
+ * The workers of a project (by its key), in the order of the worker list (ticket
+ * the-window-does-not-freeze-when-the). `inProject` reads only the host and the folder of a worker,
+ * so the result holds until a new worker list arrives.
+ */
+function projectWorkers(key: string): Worker[] {
+  if (projectWorkersOf !== workerList) {
+    projectWorkersByKey = new Map();
+    projectWorkersOf = workerList;
+  }
+  let found = projectWorkersByKey.get(key);
+  if (!found) {
+    found = workerList.filter((worker) => inProject(worker, key));
+    projectWorkersByKey.set(key, found);
+  }
+  return found;
+}
+
+/**
+ * The task lists of this synchronous run, per project read: one build serves every card and board of a
+ * redraw (ticket the-window-does-not-freeze-when-the). The order of the tasks follows live state
+ * (`taskRank`), so the lists never outlive the run: a microtask clears them, and so do `renderChats`
+ * and `renderTickets` at their start. A list made for an older worker list is made again.
+ */
+let runTaskLists = new Map<ProjectTasks, { workers: Worker[]; sorted?: Task[]; plain?: Task[] }>();
+let runTaskListsClear = false;
+
+function clearTaskLists(): void {
+  runTaskLists = new Map();
+}
+
+/** The tasks of a project, joined with the workers of that project only. The callers do not change the list. */
 function projectTaskList(project: ProjectTasks, sort = true): Task[] {
-  const key = projectKey(project.host, project.cwd);
-  return taskList(workerList.filter((worker) => inProject(worker, key)), project.infos, project, sort);
+  let kept = runTaskLists.get(project);
+  if (!kept || kept.workers !== workerList) {
+    kept = { workers: workerList };
+    runTaskLists.set(project, kept);
+    if (!runTaskListsClear) {
+      runTaskListsClear = true;
+      queueMicrotask(() => {
+        runTaskListsClear = false;
+        clearTaskLists();
+      });
+    }
+  }
+  const field = sort ? "sorted" : "plain";
+  const list = kept[field] ?? taskList(projectWorkers(projectKey(project.host, project.cwd)), project.infos, project, sort);
+  kept[field] = list;
+  return list;
 }
 
 // The old worker sessions (ticket stale-workers-list): sessions that Claude Code still holds after
@@ -12980,6 +13029,8 @@ function typingIn(container: HTMLElement): boolean {
  * in-focus-mode-i-want-to-se-ticket-board). A drag, a rename and a text in the form hold it.
  */
 function renderTickets(): void {
+  // A click can change the order of the tasks and draw in the same run: the draw builds the lists again.
+  clearTaskLists();
   showTicketButtons();
   if (ticketDragging) return;
   // The ticket window of the Plan view shows the same card: it follows each change of the card.
@@ -14996,6 +15047,8 @@ function requestDraw(): void {
 
 /** Draws the screens again: the boards, Focus, the Map, the Overview, the Plan and the attention marks. */
 function renderChats(): void {
+  // A click can change the order of the tasks and draw in the same run: the draw builds the lists again.
+  clearTaskLists();
   // A drag of a ticket card keeps its cards until the drop, which renders.
   if (ticketDragging) return;
   // This draw also serves a redraw that waits.
@@ -17200,7 +17253,7 @@ function focusState(ref: ProjectRef): { waits: number; working: number; paused: 
   const record = projectTasks.get(key);
   const tasks = record ? projectTaskList(record) : [];
   const waits = tasks.filter((task) => (planReady(task) && !approvalQueued(task)) || reportWaits(task)).length;
-  const working = workerList.filter((worker) => inProject(worker, key) && worker.state === "working").length;
+  const working = projectWorkers(key).filter((worker) => worker.state === "working").length;
   return { waits, working, paused: record?.paused ?? false };
 }
 
@@ -17237,7 +17290,7 @@ function showColumnTab(column: FocusColumn): ColumnTab {
   const record = projectTasks.get(key);
   const open = record ? record.tickets.filter((ticket) => ticket.status === "backlog" || ticket.status === "new" || ticket.status === "in-progress").length : 0;
   column.ticketsCountEl.textContent = record ? String(open) : "";
-  const live = workerList.filter((worker) => inProject(worker, key) && (worker.state === "working" || worker.state === "blocked")).length;
+  const live = projectWorkers(key).filter((worker) => worker.state === "working" || worker.state === "blocked").length;
   column.workersCountEl.textContent = String(live);
   return shown;
 }
