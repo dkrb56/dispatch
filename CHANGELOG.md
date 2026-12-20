@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.23 (2026-12-20)
+- A start removes the index.lock that a stopped git command left in a free work folder and cleans the folder when each changed file is in a commit; it waits while an older git process runs, and skips and names a folder with unsaved changes; the new script functions Lock-Live, Cut-Unsaved, Cut-Revs and Refuse-Blocked.
+- A dot on each family card shows only that family on its board, with all its Done and Canceled cards; a chip in the board head names the family and its click or a second dot click shows every card again; the filter is per board and survives each re-draw; a drag in Scheduled during the filter keeps the hidden cards in their places; the new functions familyDropIds, boardFamily, familyDot and showFamilyChip.
+- One redraw builds the task list of each project once and shares it; the workers of each project are filtered once per new worker list; the Focus column counts use that list; renderChats and renderTickets clear the lists at their start; the new functions projectWorkers and clearTaskLists.
+- A board draw reads the scroll place of each list from listScrolls (kept by a passive scroll listener) instead of scrollTop, and writes scrollTop only for a place above 0; renderFocusBoard drops its own scroll read and write loops; chatTime keeps one Intl.DateTimeFormat and gives Invalid Date for an invalid time.
+
 ## 0.2.22 (2026-12-18)
 - The pointer on a card of a family only dims the other cards again; the family cards no longer move to the top of each column.
 
