@@ -305,10 +305,12 @@ export const USER_DONE = "done by hand";
  * A card drags: a New ticket that did not go to triage, a Backlog one, a Canceled one, and one that
  * the user put on Done. A ticket of a running task, or a Done one of a task, does not: the task moves it.
  * An In progress ticket without a task (`hasTask` false) drags: no task moves it, so it would stay.
+ * A waiting approved card of Working (`queued` true) drags inside Working: the drop changes the start
+ * order of the approval queue (ticket change-the-start-order-of-the-waiting).
  */
-export function canDrag(ticket: Pick<Ticket, "status" | "note">, inFlight: boolean, hasTask = true): boolean {
+export function canDrag(ticket: Pick<Ticket, "status" | "note">, inFlight: boolean, hasTask = true, queued = false): boolean {
   if (ticket.status === "new") return !inFlight;
-  if (ticket.status === "in-progress") return !inFlight && !hasTask;
+  if (ticket.status === "in-progress") return !inFlight && (!hasTask || queued);
   if (ticket.status === "backlog") return true;
   if (ticket.status === "canceled") return true;
   return ticket.status === "done" && ticket.note === USER_DONE;
@@ -367,6 +369,22 @@ export function familyDropIds(queue: readonly string[], shownIds: readonly strin
     return [...rest.slice(0, at), id, ...rest.slice(at)];
   }
   return queue.includes(id) ? [...queue] : [...rest, id];
+}
+
+/**
+ * The keys of the approval queue (`<project key>\n<task>`, in start order) after a drop of the waiting
+ * approved card `name` of `project` at `index` among the shown queued cards of Working (ticket
+ * change-the-start-order-of-the-waiting). The names of `project` take their new order as `familyDropIds`
+ * gives it, so a hidden card keeps its place and a drop on its own place changes nothing; each key of
+ * another project keeps its index. A `name` that is not in the queue of `project` changes nothing.
+ */
+export function queuedDropKeys(keys: readonly string[], project: string, shownNames: readonly string[], name: string, index: number): string[] {
+  const prefix = `${project}\n`;
+  const names = keys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+  if (!names.includes(name)) return [...keys];
+  const order = familyDropIds(names, shownNames, name, index);
+  let at = 0;
+  return keys.map((key) => (key.startsWith(prefix) ? `${prefix}${order[at++]}` : key));
 }
 
 /** A drop changes something: the column of the ticket, or the order of the queue of New (`before`). */

@@ -156,7 +156,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -13296,7 +13296,12 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     // A board of another project (Focus mode) shows no form of this part.
     const form = status === "backlog" && partForm !== null && tickets.some((ticket) => ticket.id === partForm?.id) ? partForm : null;
     if (form) list.append(newTicketForm(key, form));
-    const ticketEls: HTMLElement[] = cards.map((ticket) => ticketCard(key, ticket, queueIds, record, false, { status, folded: isCardFoldedIn(folds, status, ticket.id) }));
+    // A waiting approved card of Working (rank 2: queued, not running, starting or merging) drags inside
+    // Working to change the start order (ticket change-the-start-order-of-the-waiting).
+    const queued = new Set(status === "in-progress" ? cards.filter((ticket) => workTicketPlace(ticket).rank === 2).map((ticket) => ticket.id) : []);
+    const ticketEls: HTMLElement[] = cards.map((ticket) =>
+      ticketCard(key, ticket, queueIds, record, false, { status, folded: isCardFoldedIn(folds, status, ticket.id) }, ticket.status === "in-progress" && queued.has(ticket.id)),
+    );
     const elGroups = cards.map((ticket) => groups.get(ticket.id));
     // A message to triage without a ticket keeps its temporary card in In progress, after the tickets
     // that wait for the user, as `withPending` places it (ticket tasks-column-on-the-left-is-redundant).
@@ -13712,6 +13717,7 @@ function ticketCard(
   record: ProjectTasks | undefined,
   still = false,
   fold?: { status: BoardColumn; folded: boolean },
+  queued = false,
 ): HTMLElement {
   // A board card folds to its top line and its tags (ticket i-need-an-option-to-minimize-tasks-cards); a still card never folds.
   const folded = !still && fold?.folded === true;
@@ -13720,9 +13726,11 @@ function ticketCard(
   const saving = savingTickets.has(`${project}\n${ticket.id}`) || planStartTickets.has(`${project}\n${ticket.id}`);
   // An In progress ticket without a task (an old status line) drags and deletes: no task moves it. A board that still loads counts as with a task.
   const hasTask = ticket.status !== "in-progress" || !record || projectTaskList(record).some((one) => one.name === (ticket.task || ticket.id));
-  const draggable = canDrag(ticket, inFlight, hasTask) && !saving && !still;
+  const draggable = canDrag(ticket, inFlight, hasTask, queued) && !saving && !still;
   const card = mapElement("div", `ticket-card ${ticket.status}${inFlight ? " in-flight" : ""}${draggable ? " draggable" : ""}${saving ? " saving" : ""}`);
   card.dataset.ticket = ticket.id;
+  // The drag of a waiting approved card finds the queued cards and their task names by this attribute.
+  if (queued && !still) card.dataset.queued = ticket.task || ticket.id;
   if (folded) card.classList.add("folded");
   const top = mapElement("div", "ticket-top");
   if (saving) {
@@ -13735,7 +13743,11 @@ function ticketCard(
     const grip = mapElement("span", "entry-grip", "⠿");
     // A Scheduled or Backlog card also drops on Planning: its plan starts now (ticket start-the-plan-of-a-scheduled-ticket-by).
     const toPlanning = ticket.status === "new" || ticket.status === "backlog" ? ", to Planning to start its plan now" : "";
-    grip.title = `Drag the card to Backlog, Scheduled, Done or Canceled${toPlanning}, or to another place in the queue of Scheduled`;
+    // A waiting approved card of Working only moves up or down in Working (ticket change-the-start-order-of-the-waiting).
+    grip.title =
+      queued
+        ? "Drag the card up or down in Working to change the order in which Dispatch starts the approved work runs"
+        : `Drag the card to Backlog, Scheduled, Done or Canceled${toPlanning}, or to another place in the queue of Scheduled`;
     grip.setAttribute("aria-hidden", "true");
     top.append(grip);
     // The buttons and the rename box keep their pointer: a drag starts on the rest of the card.
@@ -13990,6 +14002,9 @@ ${ticket.id}`) && (ticket.status === "new" || ticket.status === "backlog")) {
  * line at its top. The drop saves the move and the order; a drop on Done has the end word `USER_DONE`.
  * Planning takes a New or Backlog ticket: the drop starts its plan now (`planTicketNow`, ticket
  * start-the-plan-of-a-scheduled-ticket-by) and saves no move.
+ * A waiting approved card of Working (`data-queued`) drops only in Working of its project, between the
+ * other queued cards: the drop changes the start order of the approval queue of this window
+ * (`queuedDropKeys`, ticket change-the-start-order-of-the-waiting) and saves no move.
  */
 function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string, ticket: Ticket): void {
   if (event.button !== 0) return;
@@ -13999,6 +14014,9 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
   const from = { x: event.clientX, y: event.clientY };
   let started = false;
   let target = null as { status: TicketStatus | "planning"; ids: string[] } | null;
+  // The task name of a waiting approved card, and its drop place among the queued cards of Working.
+  const queuedName = card.dataset.queued;
+  let queuedTarget = null as { names: string[]; index: number } | null;
   // A copy of the card follows the pointer (ticket moving-ticket-from-cancelled-to-done). It goes into the
   // modal Tickets window when the card is there: an element of the body lies below the top layer.
   let copy: HTMLElement | null = null;
@@ -14010,8 +14028,27 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
   const mark = (x: number, y: number) => {
     clear();
     target = null;
+    queuedTarget = null;
     const column = document.elementFromPoint(x, y)?.closest<HTMLElement>(".tickets-column");
     const status = column?.dataset.status as TicketStatus | undefined;
+    // A waiting approved card takes only Working of its project; every other column takes no drop.
+    if (queuedName !== undefined) {
+      if (!column || column.dataset.status !== "in-progress" || column.dataset.project !== project) return;
+      column.classList.add("drop-target");
+      const cards = [...column.querySelectorAll<HTMLElement>(".ticket-card[data-queued]")];
+      let index = cards.length;
+      for (const [at, one] of cards.entries()) {
+        const box = one.getBoundingClientRect();
+        if (y < box.top + box.height / 2) {
+          index = at;
+          break;
+        }
+      }
+      if (index < cards.length) cards[index].classList.add("drag-over");
+      else cards[cards.length - 1]?.classList.add("drag-after");
+      queuedTarget = { names: cards.map((one) => one.dataset.queued ?? ""), index };
+      return;
+    }
     // Planning takes a New or Backlog ticket of the same project, with no line between cards: the drop starts its plan.
     const toPlanning = column?.dataset.status === "planning" && (ticket.status === "new" || ticket.status === "backlog");
     if (column && toPlanning && column.dataset.project === project) {
@@ -14088,7 +14125,18 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
     clear();
     const drop = target;
     const before = queueOrder(projectTickets(project)).map((one) => one.id);
-    if (drop?.status === "planning") {
+    if (queuedName !== undefined) {
+      // The new start order from the queue of this moment: a poll can start or drop an approval during the drag.
+      const old = [...queuedApprovals.keys()];
+      const keys = queuedTarget ? queuedDropKeys(old, project, queuedTarget.names, queuedName, queuedTarget.index) : old;
+      if (keys.some((key, at) => key !== old[at])) {
+        const values = new Map(queuedApprovals);
+        queuedApprovals.clear();
+        for (const key of keys) queuedApprovals.set(key, values.get(key)!);
+        saveQueued();
+      }
+      renderTickets();
+    } else if (drop?.status === "planning") {
       void planTicketNow(project, ticket.id);
     } else if (drop && dropChanges(ticket, drop.status, drop.ids, before)) {
       void dropTicket(project, ticket, drop.status, drop.ids, drop.status === "done" ? USER_DONE : undefined);

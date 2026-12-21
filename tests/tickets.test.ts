@@ -37,6 +37,7 @@ import {
   endTime,
   endWord,
   familyDropIds,
+  queuedDropKeys,
   FIELDS,
   pipelineMark,
   fitBoardSize,
@@ -327,6 +328,8 @@ test("a card drags in New, Canceled and Done by hand; not in flight, In progress
   assert.equal(canDrag({ status: "backlog", note: "" }, false), true, "a Backlog ticket drags to New");
   assert.equal(canDrag({ status: "in-progress", note: "" }, false), false);
   assert.equal(canDrag({ status: "in-progress", note: "" }, false, false), true, "In progress without a task: no task moves it");
+  assert.equal(canDrag({ status: "in-progress", note: "" }, false, true, true), true, "a waiting approved card drags inside Working");
+  assert.equal(canDrag({ status: "in-progress", note: "" }, true, true, true), false, "a waiting approved card in flight does not drag");
   assert.equal(canDrag({ status: "canceled", note: "canceled" }, false), true);
   assert.equal(canDrag({ status: "canceled", note: "stopped" }, false), true);
   assert.equal(canDrag({ status: "done", note: USER_DONE }, false), true);
@@ -521,7 +524,7 @@ test("the tickets meet the page: the commands, the board, the dispatcher, the bo
   assert.match(CSS, /#tickets-resize,\n#git-state-resize \{/);
   assert.match(CSS, /\.ticket-card\.draggable \{/);
   assert.ok(MAIN.includes("TICKETS_SIZE_KEY"), "the size is kept");
-  assert.match(MAIN, /canDrag\(ticket, inFlight, hasTask\)/);
+  assert.match(MAIN, /canDrag\(ticket, inFlight, hasTask, queued\)/);
   assert.match(MAIN, /drop\.status === "done" \? USER_DONE/);
   // The Help names the board, its columns, the queue, the sign and Open terminal, and no longer Todo or Ask triage.
   const help = HTML.slice(HTML.indexOf("<h3>Tickets</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
@@ -1350,6 +1353,25 @@ test("family filter: a drop keeps the hidden cards of Scheduled in their places"
   assert.deepEqual(familyDropIds(queue, shown, "P", 2), ["a", "b", "p1", "P", "c"], "down: after the last shown card");
   assert.deepEqual(familyDropIds(queue, [], "x", 0), [...queue, "x"], "no shown card: the end of the queue");
   assert.deepEqual(familyDropIds([], [], "x", 0), ["x"], "into an empty Scheduled");
+});
+
+// Change the start order of the waiting approved cards in Working (ticket change-the-start-order-of-the-waiting).
+test("a drop of a waiting approved card changes the start order of its project only", () => {
+  const keys = ["p\na", "q\nx", "p\nb", "p\nc", "q\ny"];
+  const shown = ["a", "b", "c"];
+  assert.deepEqual(queuedDropKeys(keys, "p", shown, "c", 0), ["p\nc", "q\nx", "p\na", "p\nb", "q\ny"], "up: the keys of another project keep their indexes");
+  assert.deepEqual(queuedDropKeys(keys, "p", shown, "a", 3), ["p\nb", "q\nx", "p\nc", "p\na", "q\ny"], "down to the end");
+  assert.deepEqual(queuedDropKeys(keys, "p", shown, "a", 2), ["p\nb", "q\nx", "p\na", "p\nc", "q\ny"], "down one place");
+  assert.deepEqual(queuedDropKeys(keys, "p", ["a", "c"], "c", 0), ["p\nc", "q\nx", "p\na", "p\nb", "q\ny"], "a hidden card keeps its place");
+  assert.deepEqual(queuedDropKeys(keys, "p", ["b", "c"], "c", 0), ["p\na", "q\nx", "p\nc", "p\nb", "q\ny"], "the hidden card on top stays on top");
+  assert.deepEqual(queuedDropKeys(keys, "p", shown, "b", 1), keys, "on its own place: no change");
+  assert.deepEqual(queuedDropKeys(keys, "p", shown, "b", 2), keys, "just below itself: no change");
+  assert.deepEqual(queuedDropKeys(keys, "p", shown, "z", 0), keys, "an unknown name: no change");
+  assert.deepEqual(queuedDropKeys(keys, "q", ["x", "y"], "a", 0), keys, "a name of another project: no change");
+  assert.deepEqual(queuedDropKeys(keys, "q", ["x", "y"], "y", 0), ["p\na", "q\ny", "p\nb", "p\nc", "q\nx"], "the other project moves alone");
+  const drag = MAIN.slice(MAIN.indexOf("function startTicketDrag("), MAIN.indexOf("function startCardDrag("));
+  assert.match(drag, /queuedDropKeys\(/);
+  assert.match(drag, /saveQueued\(\)/);
 });
 
 test("family filter: the board narrows to one family", () => {
