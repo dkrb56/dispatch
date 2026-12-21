@@ -23,7 +23,9 @@ import {
   toggledColumn,
   columnTemplate,
   CLOSED_COLUMN_LIMIT,
+  anchoredScroll,
   columnCards,
+  scrollAnchor,
   columnOf,
   COLUMNS,
   boardTickets,
@@ -1530,6 +1532,42 @@ test("the board draws the cut columns, keeps the count and the scroll place, and
   assert.match(MAIN, /fillTicketColumns\(ticketsColumnsEl, key, ticketsSearchEl\.value\);/, "the call that the other tests match stays");
   assert.match(CSS, /\.tickets-show-all \{[^}]*flex: none;/);
   assert.ok(HTML.includes("<b>Long columns.</b>"), "the Help item");
+});
+
+test("a redraw keeps the card at the top of the view in place (ticket theres-still-big-issue-with-scrolling)", () => {
+  const boxes = [
+    { id: "a", top: -500, bottom: -268 },
+    { id: "b", top: -268, bottom: -36 },
+    { id: "c", top: -36, bottom: 196 },
+    { id: "d", top: 196, bottom: 428 },
+  ];
+  assert.deepEqual(scrollAnchor(1000, boxes), { id: "c", offset: -36 }, "a card that the top cuts is the anchor");
+  assert.deepEqual(scrollAnchor(1000, boxes.slice(3)), { id: "d", offset: 196 }, "the first card below the top");
+  assert.deepEqual(scrollAnchor(1000, [{ id: "e", top: -100, bottom: 0 }, ...boxes.slice(3)]), { id: "d", offset: 196 }, "a card that ends at the top is above the view");
+  assert.equal(scrollAnchor(0, boxes), null, "a list at its top stays at its top");
+  assert.equal(scrollAnchor(1000, []), null, "no cards");
+  assert.equal(scrollAnchor(1000, boxes.slice(0, 2)), null, "no card below the top");
+  // A card above the view grew by 120 px: the anchor is 120 px lower at the same scrollTop.
+  assert.equal(anchoredScroll(1000, -36, 84), 1120);
+  // A card above the view moved away: the anchor is 232 px higher.
+  assert.equal(anchoredScroll(1000, -36, -268), 768);
+  assert.equal(anchoredScroll(1000, -36, -36), 1000, "nothing changed above the view");
+  // A shorter new list cut the old place: the new top comes from the place of the measure.
+  assert.equal(anchoredScroll(800, 10, 210), 1000);
+});
+
+test("the board puts the card of the old top back after a redraw (ticket theres-still-big-issue-with-scrolling)", () => {
+  assert.match(MAIN, /import \{[^}]*anchoredScroll[^}]*scrollAnchor[^}]*\} from "\.\/tickets";/);
+  const fill = MAIN.slice(MAIN.indexOf("function fillTicketColumns("), MAIN.indexOf("function openBoardMenu("));
+  const save = fill.slice(0, fill.indexOf("container.replaceChildren(...columns);"));
+  const restore = fill.slice(fill.indexOf("container.replaceChildren(...columns);"));
+  assert.match(save, /scrollAnchor\(place, boxes\)/, "the save notes the card at the top of the view");
+  assert.match(save, /\.ticket-card\[data-ticket\]/);
+  assert.match(restore, /CSS\.escape\(anchor\.id\)/, "the restore finds the same card in the new list");
+  assert.match(restore, /anchoredScroll\(list\.scrollTop, anchor\.offset, /);
+  assert.ok(restore.indexOf("list.scrollTop = place;") < restore.indexOf("anchoredScroll("), "the pixel place first, then the anchor");
+  const focus = MAIN.slice(MAIN.indexOf("function renderFocusBoard("), MAIN.indexOf("function renderFocusBoards("));
+  assert.doesNotMatch(focus, /scrollTop/, "the Focus board puts back no pixel place after fillTicketColumns");
 });
 
 test("the copy button of a task card copies the ticket id", () => {

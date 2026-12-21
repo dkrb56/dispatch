@@ -156,7 +156,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -13201,8 +13201,21 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   // Each list keeps its scroll place across the drawing; a column with a Show all choice can be long.
   // The place comes from listScrolls, not from scrollTop: a read after a draw forces a layout of the page.
   const scrolls = new Map<string, number>();
+  // The card at the top of the view of each scrolled list and its distance from the list top (ticket
+  // theres-still-big-issue-with-scrolling): a card above the view that grows or moves shifts the pixels.
+  const anchors = new Map<string, { id: string; offset: number }>();
   for (const old of container.querySelectorAll<HTMLElement>(".tickets-column")) {
-    scrolls.set(old.dataset.status ?? "", listScrolls.get(old.querySelector(".tickets-list")!) ?? 0);
+    const oldList = old.querySelector<HTMLElement>(".tickets-list");
+    const place = (oldList && listScrolls.get(oldList)) ?? 0;
+    scrolls.set(old.dataset.status ?? "", place);
+    if (!oldList || place <= 0) continue;
+    const listTop = oldList.getBoundingClientRect().top;
+    const boxes = [...oldList.querySelectorAll<HTMLElement>(".ticket-card[data-ticket]")].map((card) => {
+      const box = card.getBoundingClientRect();
+      return { id: card.dataset.ticket ?? "", top: box.top - listTop, bottom: box.bottom - listTop };
+    });
+    const anchor = scrollAnchor(place, boxes);
+    if (anchor) anchors.set(old.dataset.status ?? "", anchor);
   }
   // The family filter shows every card of the family, also the old ones of Done and Canceled (user decision 3).
   const showAll = family !== "" ? new Set<string>(COLUMNS.map((one) => one.status)) : (showAllColumns.get(container) ?? new Set<string>());
@@ -13369,6 +13382,10 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     const place = scrolls.get(column.dataset.status ?? "") ?? 0;
     if (!list || place <= 0) continue;
     list.scrollTop = place;
+    // The card of the old top goes back to its old distance; a card that left the column keeps the pixels.
+    const anchor = anchors.get(column.dataset.status ?? "");
+    const card = anchor ? list.querySelector(`.ticket-card[data-ticket="${CSS.escape(anchor.id)}"]`) : null;
+    if (anchor && card) list.scrollTop = anchoredScroll(list.scrollTop, anchor.offset, card.getBoundingClientRect().top - list.getBoundingClientRect().top);
     listScrolls.set(list, list.scrollTop);
   }
   wireLinked(container);

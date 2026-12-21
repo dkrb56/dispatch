@@ -874,6 +874,33 @@ export function columnCards<T>(cards: readonly T[], status: BoardColumn, searchi
   return cut ? { shown: cards.slice(0, CLOSED_COLUMN_LIMIT), hidden: cards.length - CLOSED_COLUMN_LIMIT } : { shown: [...cards], hidden: 0 };
 }
 
+/** The box of a card in a scrolled list: its top and bottom in px from the visible top of the list. */
+export interface CardBox {
+  id: string;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * The card that a redraw keeps in place (ticket theres-still-big-issue-with-scrolling): the first card
+ * whose bottom is below the visible top of the list, also one that the top cuts, with its distance
+ * from that top. Null at `scrollTop` 0, so a list at its top stays at its top, and with no card.
+ */
+export function scrollAnchor(scrollTop: number, boxes: readonly CardBox[]): { id: string; offset: number } | null {
+  if (scrollTop <= 0) return null;
+  const card = boxes.find((box) => box.bottom > 0);
+  return card ? { id: card.id, offset: card.top } : null;
+}
+
+/**
+ * The scrollTop that puts the anchor card back at its old distance from the visible top of the list
+ * (ticket theres-still-big-issue-with-scrolling): `scrollTop` is the place at which the card was
+ * measured after the redraw, `offset` its old distance, `now` its new distance.
+ */
+export function anchoredScroll(scrollTop: number, offset: number, now: number): number {
+  return scrollTop + now - offset;
+}
+
 /** The end words of the user's own cancel: such a part leaves the chain and its count (`USER_CANCELS` in tickets.rs). */
 const USER_CANCELS = ["canceled", "asked triage"];
 
