@@ -179,8 +179,8 @@ pub struct Ticket {
     /// that name no ticket of the file (ticket feature-plan-view-a-tree-of-the-project).
     pub(crate) after: Vec<String>,
     /// When the ticket moved into its column last: the time of its open line and of its last status
-    /// or close line. The chain of the parts moves a part only after this time (`follow`).
-    #[serde(skip)]
+    /// or close line. The chain of the parts moves a part only after this time (`follow`). The board
+    /// shows it as the end time of a closed ticket.
     pub(crate) moved: u64,
 }
 
@@ -2458,6 +2458,17 @@ mod tests {
         assert_eq!(after("waiting"), NEW, "an unknown status line changes nothing");
         assert_eq!(file_status(BACKLOG), "backlog");
         assert_eq!(file_status(NEW), "triage");
+    }
+
+    #[test]
+    fn a_closed_ticket_sends_the_time_of_its_end() {
+        let close = json!({"op": "close", "ref": "a", "ts": "2026-11-16T11:00:00.000Z", "resolution": "done"});
+        let update = json!({"op": "update", "ref": "a", "ts": "2026-11-16T12:00:00.000Z", "title": "A2"});
+        let ticket = fold(&sample("a", None, None, &[close, update])).remove(0);
+        assert_eq!(ticket.moved, ticket.created + 3_600_000);
+        assert_eq!(ticket.updated, ticket.created + 7_200_000);
+        let sent = serde_json::to_value(&ticket).unwrap();
+        assert_eq!(sent["moved"], json!(ticket.created + 3_600_000));
     }
 
     #[test]

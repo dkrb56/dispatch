@@ -36,6 +36,8 @@ export interface Ticket {
   note: string;
   created: number;
   updated: number;
+  /** The time of the last move into the column; an older host does not send it. */
+  moved?: number;
   /** The user gave the title. */
   renamed: boolean;
   /** `simple`, `medium` or `hard`: the model of the plan run. An older host does not send it: Medium. */
@@ -703,6 +705,12 @@ export function endWord(ticket: Pick<Ticket, "status" | "note">): string {
 /** The end word is bad news: the card shows it in the colour of a failure. */
 export function endFailed(ticket: Pick<Ticket, "status" | "note">): boolean {
   return ticket.status === "done" && ticket.note === "failed";
+}
+
+/** The time when a ticket went to Done or Canceled, else null; an older host sends no `moved`: `updated`. */
+export function endTime(ticket: Pick<Ticket, "status" | "updated" | "moved">): number | null {
+  if (ticket.status !== "done" && ticket.status !== "canceled") return null;
+  return ticket.moved || ticket.updated;
 }
 
 /**

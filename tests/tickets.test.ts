@@ -34,6 +34,7 @@ import {
   dropChanges,
   dropIds,
   endFailed,
+  endTime,
   endWord,
   familyDropIds,
   FIELDS,
@@ -1676,4 +1677,13 @@ test("Working: a parent and its parts still stand together in the work order", (
     "a-2": { ...none, time: 9 },
   };
   assert.deepEqual(ids(columnTickets(list, "in-progress", (one) => workPlace(facts[one.id]))), ["solo", "A", "a-1", "a-2"], "the family at the place of its first card");
+});
+
+test("a Done or Canceled card shows the time of its end", () => {
+  assert.equal(endTime({ status: "done", updated: 300, moved: 200 }), 200);
+  assert.equal(endTime({ status: "canceled", updated: 300, moved: 200 }), 200);
+  assert.equal(endTime({ status: "done", updated: 300 }), 300);
+  assert.equal(endTime({ status: "done", updated: 300, moved: 0 }), 300);
+  for (const status of ["backlog", "new", "in-progress"] as const) assert.equal(endTime({ status, updated: 300, moved: 200 }), null);
+  assert.equal(MAIN.split('chatTime(ended ?? ticket.created)').length, 2);
 });
