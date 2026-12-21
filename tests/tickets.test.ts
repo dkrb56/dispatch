@@ -79,6 +79,7 @@ import {
   USER_DONE,
   waitingText,
   withTicket,
+  workPlace,
   outcomeOf,
   doneOutcomes,
   type InProgressView,
@@ -1621,8 +1622,8 @@ test("the task list puts running tasks first", () => {
   const approved = rank.indexOf("approvedMark(task)");
   assert.ok(working > 0 && waits > working && approved > waits, "working, then waits, then approved");
   assert.match(MAIN, /pendingIndex\(tasks, \(task\) => taskRank\(task\) === 0\)/);
-  const columns = MAIN.slice(MAIN.indexOf("function fillTicketColumns("), MAIN.indexOf("function fillTicketColumns(") + 3000);
-  assert.match(columns, /boardTickets\(shown, status, view, status === "in-progress" \|\| status === "planning" \|\| status === "waiting" \? ticketPlace : undefined\)/);
+  const columns = MAIN.slice(MAIN.indexOf("function fillTicketColumns("), MAIN.indexOf("function fillTicketColumns(") + 5000);
+  assert.match(columns, /boardTickets\(shown, status, view, status === "in-progress" \? workTicketPlace : status === "planning" \|\| status === "waiting" \? ticketPlace : undefined\)/);
   const frame = MAIN.slice(MAIN.indexOf("function cardFrame("), MAIN.indexOf("/** The plan run of a task is done"));
   assert.ok(frame.indexOf('return "parts"') > frame.indexOf('return "approved"'), "parts after approved");
   assert.match(CSS, /\.ticket-card\.in-progress\.parts \{\s*border-style: dashed;\s*border-color: var\(--state-parts\);/);
@@ -1630,4 +1631,49 @@ test("the task list puts running tasks first", () => {
   assert.ok(help.includes("the tickets that run now first") && help.includes("dashed grey frame"), "the Help of Tickets");
   const tasks = HTML.slice(HTML.indexOf("<h3>Tasks and chats of a column</h3>"), HTML.indexOf("<h3>Where the work runs</h3>"));
   assert.ok(tasks.includes("the tasks that run now first"), "the Help of Tasks");
+});
+
+// Ticket working-column-tickets-should-be-listed: Working stands in the order of its work.
+
+test("Working: running, then starting, then the approval queue, then night mode, then the rest", () => {
+  const none = { merging: false, running: false, starting: false, queued: null, night: null, time: 0 };
+  const facts: Record<string, Parameters<typeof workPlace>[0]> = {
+    "q-second": { ...none, queued: 1, time: 900 },
+    "done-old": { ...none, time: 10 },
+    "night-b": { ...none, night: 4, time: 800 },
+    runs: { ...none, running: true, time: 5 },
+    "q-first": { ...none, queued: 0, time: 1 },
+    starts: { ...none, starting: true, time: 2 },
+    "night-a": { ...none, night: 2, time: 3 },
+    "merge-wait": { ...none, time: 50 },
+    merging: { ...none, merging: true, running: true, time: 30 },
+    "q-third": { ...none, queued: 2, time: 500 },
+  };
+  const list = Object.keys(facts).map((id, at) => ticket(id, "in-progress", null, at + 1, at + 1));
+  const place = (one: { id: string }) => workPlace(facts[one.id]);
+  assert.deepEqual(
+    ids(columnTickets(list, "in-progress", place)),
+    ["runs", "starts", "q-first", "q-second", "q-third", "night-a", "night-b", "merge-wait", "merging", "done-old"],
+    "works now, starts, the queue in its order whatever the times, night in task list order, then the rest newest first",
+  );
+  assert.deepEqual(workPlace({ ...none, merging: true, running: true, time: 30 }), { rank: 4, time: 30 }, "a running merge keeps rank 4");
+  assert.deepEqual(workPlace({ ...none, queued: 0, time: 7 }), { rank: 2, time: -0 }, "queue place 0");
+  assert.equal(workPlace({ ...none, starting: true, queued: 0 }).rank, 1, "a start in flight comes before the queue");
+});
+
+test("Working: a parent and its parts still stand together in the work order", () => {
+  const none = { merging: false, running: false, starting: false, queued: null, night: null, time: 0 };
+  const list = [
+    ticket("A", "in-progress", null, 1, 1),
+    part("a-1", "A", 1, "in-progress", "", 2),
+    ticket("solo", "in-progress", null, 3, 3),
+    part("a-2", "A", 2, "in-progress", "", 4),
+  ];
+  const facts: Record<string, Parameters<typeof workPlace>[0]> = {
+    A: { ...none, time: 1 },
+    "a-1": { ...none, queued: 1 },
+    solo: { ...none, queued: 0 },
+    "a-2": { ...none, time: 9 },
+  };
+  assert.deepEqual(ids(columnTickets(list, "in-progress", (one) => workPlace(facts[one.id]))), ["solo", "A", "a-1", "a-2"], "the family at the place of its first card");
 });

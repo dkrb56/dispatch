@@ -746,9 +746,33 @@ export function ticketMatches(ticket: Pick<Ticket, "id" | "title" | "summary" | 
 }
 
 /**
+ * The place of one Working card in the order of its work (ticket working-column-tickets-should-be-listed):
+ * 0 a run works now, 1 its work run starts, 2 its approval waits in the queue (place 0 first), 3 night
+ * mode will approve it (in the order of the task list), 4 the rest with the task time, newest first.
+ * A merge that runs stands at rank 4, where its merge wait stood. A queue place is a negative time,
+ * because `columnTickets` puts the higher time first.
+ */
+export function workPlace(facts: {
+  merging: boolean;
+  running: boolean;
+  starting: boolean;
+  queued: number | null;
+  night: number | null;
+  time: number;
+}): { rank: number; time: number } {
+  if (facts.merging) return { rank: 4, time: facts.time };
+  if (facts.running) return { rank: 0, time: facts.time };
+  if (facts.starting) return { rank: 1, time: facts.time };
+  if (facts.queued !== null) return { rank: 2, time: -facts.queued };
+  if (facts.night !== null) return { rank: 3, time: -facts.night };
+  return { rank: 4, time: facts.time };
+}
+
+/**
  * The cards of a column in their order: New by the queue, the other columns newest first (by their
  * last change). With `place`, In progress goes by the rank of its task (low first), then its time
- * (newest first), then the last change (ticket order-is-messed-up-in-the-tasks-list-and).
+ * (newest first), then the last change (ticket order-is-messed-up-in-the-tasks-list-and). Working
+ * takes `workPlace`: the order of its work (ticket working-column-tickets-should-be-listed).
  */
 export function columnTickets<T extends Pick<Ticket, "id" | "status" | "order" | "created" | "updated"> & Partial<Pick<Ticket, "parent" | "part">>>(
   tickets: readonly T[],
@@ -788,6 +812,7 @@ export function columnTickets<T extends Pick<Ticket, "id" | "status" | "order" |
  * in its plan phase, from the plan start until Approve; Waiting for answer: the task waits for an answer
  * of the user, ticket add-another-column-between-planning-and), in the order of the stored `in-progress`
  * tickets. Every other column is `columnTickets` of its status. Display only: the stored status stays `in-progress`.
+ * The board gives Working its own `place` (`workPlace`, ticket working-column-tickets-should-be-listed).
  */
 export function boardTickets<T extends Pick<Ticket, "id" | "status" | "order" | "created" | "updated"> & Partial<Pick<Ticket, "parent" | "part">>>(
   tickets: readonly T[],

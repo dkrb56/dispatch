@@ -156,7 +156,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, columnCards, columnTickets, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, endFailed, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -13212,6 +13212,25 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     const task = taskByName.get(ticket.task || ticket.id);
     return task ? { rank: taskRank(task), time: taskTime(task) } : { rank: 3, time: ticket.updated };
   };
+  // Working goes in the order of its work (ticket working-column-tickets-should-be-listed): works now, starts,
+  // the approval queue of this window in its order, night mode in the order of the task list, then the rest.
+  const queuedNames = [...queuedApprovals.keys()].filter((entry) => entry.startsWith(`${key}
+`)).map((entry) => entry.slice(key.length + 1));
+  const taskOrder = [...taskByName.keys()];
+  const workTicketPlace = (ticket: Ticket) => {
+    const task = taskByName.get(ticket.task || ticket.id);
+    if (!task) return { rank: 4, time: ticket.updated };
+    const queued = approvalQueued(task) ? queuedNames.indexOf(task.name) : -1;
+    const night = nightPlanOf(task)?.approves ? taskOrder.indexOf(task.name) : -1;
+    return workPlace({
+      merging: mergeRunning(task),
+      running: taskStatus(task).kind === "working" && taskAttentionWait(task) === null,
+      starting: startHolder(taskHost(task), taskCwd(task)) === task.name || taskPhase(task) === "starting",
+      queued: queued < 0 ? null : queued,
+      night: night < 0 ? null : night,
+      time: taskTime(task),
+    });
+  };
   // Planning: an In progress ticket whose task is in its plan phase, until Approve (ticket ticket-board-update-update-to-columns).
   // Waiting for answer: its task waits for a reply of the user (ticket add-another-column-between-planning-and).
   const taskView = (ticket: Ticket) => taskBoardColumn(taskByName.get(ticket.task || ticket.id));
@@ -13222,7 +13241,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   container.style.gridTemplateColumns = columnTemplate(widths);
   const folds = boardFolds(key);
   const columns = COLUMNS.map(({ status, name }) => {
-    const items = boardTickets(shown, status, view, status === "in-progress" || status === "planning" || status === "waiting" ? ticketPlace : undefined);
+    const items = boardTickets(shown, status, view, status === "in-progress" ? workTicketPlace : status === "planning" || status === "waiting" ? ticketPlace : undefined);
     const { shown: cards, hidden } = columnCards(items, status, search.trim() !== "", showAll.has(status));
     const column = mapElement("section", "tickets-column");
     column.dataset.status = status;
