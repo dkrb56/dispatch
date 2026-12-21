@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { costText, costTitle, EARLIER_WEEKS, outcomesTitle, outcomeWeeks, type RunCost, taskCost, weekOf, weekText, weeksTitle, weekTotals } from "../src/cost.ts";
+import { cardTokens, costText, costTitle, EARLIER_WEEKS, outcomesTitle, outcomeWeeks, type RunCost, taskCost, weekOf, weekText, weeksTitle, weekTotals } from "../src/cost.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -20,6 +20,18 @@ function run(kind: string, steps: number, repeats: number, peak: number, tokens:
 function at(year: number, month: number, day: number, hour = 12, minute = 0): Date {
   return new Date(year, month - 1, day, hour, minute);
 }
+
+test("a finished card shows the tokens of the runs of its task", () => {
+  const runs = [run("plan", 80, 20, 60_200, 2_300_000, null), run("work", 10, 2, 90_000, 1_600_000, null)];
+  const tokens = cardTokens(runs);
+  assert.equal(tokens?.text, "3.9M tokens");
+  assert.equal(tokens?.title, costTitle(runs));
+  assert.equal(tokens?.title.split("\n").length, 2);
+  assert.equal(cardTokens(undefined), null);
+  assert.equal(cardTokens([]), null);
+  assert.equal(MAIN.match(/cardTokens\(ticketCost/g)?.length, 1);
+  assert.match(MAIN, /"ticket-tokens"/);
+});
 
 test("the task line sums the runs and keeps the largest context", () => {
   const runs = [run("plan", 80, 20, 60_200, 2_300_000, at(2026, 12, 7, 9)), run("work", 1160, 677, 160_200, 10_000_000, at(2026, 12, 7, 11))];

@@ -174,7 +174,7 @@ import { durationText, runTime } from "./duration";
 import { replyCounter, terminalChatTitle, terminalHeadText } from "./terminalhead";
 import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
-import { costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
+import { cardTokens, costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
 import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, type FailedEnds, oldButtonText, rowTexts, staleButtonText, staleCounts, staleSessions, type StaleRow } from "./stale";
 import { groupCount } from "./topbar";
@@ -13850,6 +13850,16 @@ function ticketCard(
   // An In progress ticket with a task shows the task card instead of the state line (ticket tasks-column-on-the-left-is-redundant).
   // A folded card hides the task card: its meta line shows the state instead.
   if (!ticketTask || folded) meta.append(state);
+  // A Done or Canceled card shows the tokens of the runs of its own task (ticket a-finished-card-shows-the-tokens-of-its).
+  if ((ticket.status === "done" || ticket.status === "canceled") && record) {
+    const ticketCost = projectTaskList(record).find((one) => one.name === (ticket.task || ticket.id))?.info?.cost;
+    const tokens = cardTokens(ticketCost);
+    if (tokens) {
+      const tokenTag = mapElement("span", "ticket-tokens", tokens.text);
+      tokenTag.title = tokens.title;
+      meta.append(tokenTag);
+    }
+  }
   if (fold && !still) {
     const foldButton = ticketButton(folded ? "▸" : "▾", folded ? "Show the whole card" : "Fold this card to its title", () => toggleTicketFold(project, fold.status, ticket.id));
     foldButton.classList.add("ticket-fold");

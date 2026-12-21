@@ -1,6 +1,6 @@
 // The cost of a task and of a week (ticket cost-of-a-task-in-its-report-and-per): the task total of
 // the runs in `<ticket>.cost`, the line under the report of the task card, the week of a task, and
-// the totals per week of a project for its Overview card. No DOM; a test loads this file with Node
+// the totals per week of a project for its Overview card, the token text of a finished ticket card. No DOM; a test loads this file with Node
 // (tests/cost.test.ts). `src/main.ts` draws what these functions give.
 import { tokenText } from "./workerrow.ts";
 
@@ -113,6 +113,13 @@ export function costTitle(runs: readonly RunCost[]): string {
       return parts.join(" · ");
     })
     .join("\n");
+}
+
+/** The token text of a finished ticket card: "3.9M tokens" with the tooltip of the cost line; null without runs. */
+export function cardTokens(runs: readonly RunCost[] | undefined): { text: string; title: string } | null {
+  const total = taskCost(runs);
+  if (!total || !runs) return null;
+  return { text: `${tokenText(total.tokens)} tokens`, title: costTitle(runs) };
 }
 
 /** The start of the week of a time: the local Monday 00:00, in milliseconds. */
