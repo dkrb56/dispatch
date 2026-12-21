@@ -2,6 +2,13 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.24 (2026-12-21)
+- Working sorts its cards in the order of their work: a running task first, then a start in flight, then the approval queue of this window in its order, then night-mode approvals in task list order, then the rest (merge and checks waits, finished cards) newest first; fillTicketColumns gives Working its own place function workTicketPlace, Planning and Waiting for answer keep ticketPlace.
+- A Done or Canceled card shows the time of its end; the tooltip gives start and end; the host sends moved; new endTime.
+- A Done or Canceled card shows the tokens of the runs of its own task; the tooltip has one line per run; new cardTokens.
+- A waiting approved card of Working drags up or down inside Working; the drop rebuilds queuedApprovals in the new order and saves it; canDrag takes queued; the Help names the drag.
+- A board redraw keeps the card at the top of the view of each list in place, not the pixel place; fillTicketColumns notes the top card and its distance before the rebuild and scrolls it back after it.
+
 ## 0.2.23 (2026-12-20)
 - A start removes the index.lock that a stopped git command left in a free work folder and cleans the folder when each changed file is in a commit; it waits while an older git process runs, and skips and names a folder with unsaved changes; the new script functions Lock-Live, Cut-Unsaved, Cut-Revs and Refuse-Blocked.
 - A dot on each family card shows only that family on its board, with all its Done and Canceled cards; a chip in the board head names the family and its click or a second dot click shows every card again; the filter is per board and survives each re-draw; a drag in Scheduled during the filter keeps the hidden cards in their places; the new functions familyDropIds, boardFamily, familyDot and showFamilyChip.
