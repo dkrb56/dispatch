@@ -661,7 +661,7 @@ const body = (name: string) => {
 
 test("main.ts: the poll counts the runs against the work folders and holds no task for the same files", () => {
   const poll = body("approvePlans");
-  assert.match(poll, /const leased = startHolder\(project\.host, project\.cwd\) \?\? tasks\.find\(\(task\) => startingOf\(task\)\)\?\.name \?\? null;/, "a start that prepares a work folder holds the project after a restart");
+  assert.match(poll, /const leased = startHolder\(project\.host, project\.cwd\) \?\? tasks\.find\(\(task\) => startingOf\(task\) \|\| claimedReplies\.has\(queueKey\(task\)\)\)\?\.name \?\? null;/, "a start that prepares a work folder holds the project after a restart");
   assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased \};/);
   assert.match(poll, /startFullRun\(project, projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
   assert.doesNotMatch(poll, /planFiles/, "no candidate and no reply carries the files of its plan");

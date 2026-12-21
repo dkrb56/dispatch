@@ -95,8 +95,8 @@ pub fn shared_load(core: State<Core>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn shared_set(core: State<Core>, nights: Option<Map<String, Value>>, triage: Option<Map<String, Value>>) -> Result<Value, String> {
-    store::shared_set(&core, nights, triage)
+pub fn shared_set(core: State<Core>, nights: Option<Map<String, Value>>, triage: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+    store::shared_set(&core, nights, triage, board)
 }
 
 #[tauri::command(async)]

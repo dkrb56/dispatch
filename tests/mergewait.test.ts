@@ -158,5 +158,5 @@ test("main.ts and index.html: the card ends the wait by hand, and Help names the
 test("the sent line names the automatic Continue of Dispatch", () => {
   assert.equal(sentReplyText("06:55", true), "Dispatch sent Continue to the worker at 06:55.");
   assert.equal(sentReplyText("06:55", false), "Your waiting answers went to the worker at 06:55.");
-  assert.match(MAIN, /sentReplies\.set\(reply\.key, \{[^\n]*auto: isAutoContinue\(reply\.line\)/);
+  assert.match(MAIN, /changeCard\(reply\.key, \{[^}]*\},\s*sent: \{[^\n]*auto: isAutoContinue\(reply\.line\)/);
 });

@@ -281,8 +281,8 @@ test("the stored record keeps its workers and drops a broken list", () => {
 });
 
 test("reportWaits and the Report row use the answered rule with the workers of the task", () => {
-  assert.ok(mainFunction("reportWaits").includes("answerStands(answeredReports.get(task.name), info.report.modified, task.workers)"));
-  assert.ok(MAIN.includes("const answered = answerStands(answeredReports.get(task.name), info.report.modified, task.workers);"));
-  assert.ok(mainFunction("replyOrQueue").includes("markAnswered(task.name, { ...record, workers });"));
-  assert.ok(mainFunction("sendQueuedReply").includes("markAnswered(task.name, { ...reply.record, workers });"));
+  assert.ok(mainFunction("reportWaits").includes("answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers)"));
+  assert.ok(MAIN.includes("const answered = answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers);"));
+  assert.ok(mainFunction("replyOrQueue").includes("markAnswered(task, { ...record, workers });"));
+  assert.ok(mainFunction("sendQueuedReply").includes("answered: { ...reply.record, workers },"));
 });

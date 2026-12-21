@@ -234,7 +234,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { DRIVER_CLAIM_MS, parseShared, type SharedState } from "./shared";
+import { type BoardPatch, DRIVER_CLAIM_MS, mergePatch, parseShared, patchedBoard, type SharedAnswer, type SharedBoard, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2835,6 +2835,7 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
   // An older reply that came after a newer one keeps the end of a run (ticket actions-panel-stays-on-running-after-a).
   record = { ...record, actions: keepEndedRuns(before?.actions, record.actions) };
   projectTasks.set(key, record);
+  carryAnswered(key, record.infos);
   // The open Actions panel of this project draws each new list at once, not at the next draw of the screens.
   if (actionsDialog.open && actionsRef && refKey(actionsRef) === key) renderActions();
   openNewShown(key, record);
@@ -2907,29 +2908,22 @@ const queuedApprovalTimes = new Map<string, number>();
 /**
  * The replies of the user that wait for the checkout (ticket an-answer-waits-in-the-queue-while):
  * answers, a Confirm or a Continue that came while the checkout was on the branch of another task, by
- * `queueKey`. `approvePlans` sends each word for word when the checkout is back on the base. In
- * localStorage `queued-replies`, so a restart keeps them.
+ * `queueKey`. `approvePlans` sends each word for word when the checkout is back on the base. They stand
+ * on the board of the backend (`changeCard`), so every window shows them and a restart keeps them.
  */
 const queuedReplies = loadQueuedReplies();
 /**
- * The replies that went out of the queue, by `queueKey`: the report time and the time of the send. Memory only.
+ * The replies that went out of the queue, by `queueKey`: the report time and the time of the send, from the board
+ * of the backend (`changeCard`).
  * `message`: the words of a message from the Merge card (ticket a-task-card-that-waits-for-merge-has-a).
  */
-const sentReplies = new Map<string, { modified: number; at: number; auto: boolean; message?: string }>();
+const sentReplies = new Map<string, SharedSent>();
 
 function loadQueuedReplies(): Map<string, QueuedReply> {
   try {
     return new Map(parseQueuedReplies(localStorage.getItem(QUEUED_REPLIES_KEY)).map((reply) => [reply.key, reply]));
   } catch {
     return new Map();
-  }
-}
-
-function saveQueuedReplies(): void {
-  try {
-    localStorage.setItem(QUEUED_REPLIES_KEY, serializeQueuedReplies(queuedReplies.values()));
-  } catch {
-    // The replies stay for this run of the app.
   }
 }
 
@@ -2979,12 +2973,18 @@ let tasksCwd = "";
 /** The host of that folder. */
 let tasksHost: HostId = LOCAL;
 /**
- * The reports whose questions the user answered, by task name: the time of the report then, its
+ * The reports whose questions the user answered, by `queueKey`: the time of the report then, its
  * questions with the answers, and the reply (ticket answered-question-repeat). One reply with the
- * answers to all questions of the report resumes the worker. The records stay in localStorage, so
- * a restart of Dispatch does not show an answered report as new.
+ * answers to all questions of the report resumes the worker. The records stand on the board of the
+ * backend (`changeCard`), so no window and no restart shows an answered report as new.
  */
-const answeredReports = loadAnswered();
+const answeredReports = new Map<string, AnsweredReport>();
+/**
+ * The answered reports of a version before the board (ticket every-window-shows-the-same-cards), by task
+ * name only: each goes to the first project that shows a task of that name (`carryAnswered`).
+ */
+const oldAnswered = new Map<string, AnsweredReport>();
+for (const [key, record] of loadAnswered()) (key.includes("\n") ? answeredReports : oldAnswered).set(key, record);
 
 /** Replies that go out now or went a moment ago, by `queueKey(task)`; memory only (ticket this-task-was-waiting-for-my-answers-i). */
 const sendingReplies = new Map<string, SendingReply>();
@@ -3003,14 +3003,169 @@ function loadAnswered(): Map<string, AnsweredReport> {
   }
 }
 
-/** Keeps the record of an answered report, also for the next start of Dispatch. */
-function markAnswered(task: string, record: AnsweredReport): void {
-  answeredReports.set(task, record);
-  try {
-    localStorage.setItem(ANSWERED_KEY, serializeAnswered(answeredReports));
-  } catch {
-    // The record stays for this run of the app.
+/** Keeps the record of an answered report of a task, for every window and for the next start of Dispatch. */
+function markAnswered(task: Task, record: AnsweredReport): void {
+  changeCard(queueKey(task), { answered: record });
+}
+
+// The board (ticket every-window-shows-the-same-cards): the answered reports, the waiting replies and the
+// replies that went out stand in the shared file of the backend that does the work, so every window shows
+// the same cards. A click changes the maps of this window at once and writes only its own entries; each
+// poll takes the board of the backend (`takeBoard`).
+
+/** The backends that keep the board. For another one (an older host) this window keeps the facts in localStorage. */
+const boardHosts = new Set<HostId>();
+/** The changes of the board that no backend took yet; a failed write stays here for the next poll. */
+const boardUnsaved = new Map<HostId, BoardPatch>();
+/** The write of the board in flight of each backend: one at a time, so its replies come in order. */
+const boardSaves = new Map<HostId, Promise<void>>();
+/** The number of board writes of this window that ended: a read that began before the last one is older than it. */
+const boardWrites = new Map<HostId, number>();
+/** When this window first read a waiting reply of another window, by `queueKey`. */
+const repliesSeen = new Map<string, number>();
+
+/** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null }): void {
+  const cut = key.lastIndexOf("\n");
+  const task = key.slice(cut + 1);
+  const host = keyHost(key, LOCAL);
+  const facts: BoardPatch[string] = {};
+  if (change.answered) {
+    const record: SharedAnswer = { ...change.answered, at: Date.now() };
+    answeredReports.set(key, record);
+    facts.answered = { [task]: record };
   }
+  if (change.reply !== undefined) {
+    queuedReplies.delete(key);
+    repliesSeen.delete(key);
+    if (change.reply) queuedReplies.set(key, change.reply);
+    facts.replies = { [task]: change.reply && { record: change.reply.record, text: change.reply.text, line: change.reply.line, at: change.reply.at } };
+  }
+  if (change.sent !== undefined) {
+    if (change.sent) sentReplies.set(key, change.sent);
+    else sentReplies.delete(key);
+    facts.sent = { [task]: change.sent };
+  }
+  if (!boardHosts.has(host)) return saveOwnFacts();
+  boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, { [keyPath(key.slice(0, cut))]: facts }));
+  void saveBoard(host).catch((error) => console.warn("save of the shared board failed", backendName(host), error));
+}
+
+/** Writes the waiting changes of the board of a backend and takes its reply. Throws when the backend does not take them. */
+function saveBoard(host: HostId): Promise<void> {
+  const running = boardSaves.get(host);
+  if (running) return running;
+  if (!boardUnsaved.has(host)) return Promise.resolve();
+  const save = (async () => {
+    let changed = false;
+    try {
+      for (let patch = boardUnsaved.get(host); patch; patch = boardUnsaved.get(host)) {
+        const state = parseShared(await call(host, "shared_set", { board: patch }));
+        const rest = unsavedPatch(boardUnsaved.get(host) ?? {}, patch);
+        if (rest) boardUnsaved.set(host, rest);
+        else boardUnsaved.delete(host);
+        const writes = (boardWrites.get(host) ?? 0) + 1;
+        boardWrites.set(host, writes);
+        if (takeBoard(host, state.board, writes)) changed = true;
+      }
+    } finally {
+      boardSaves.delete(host);
+    }
+    if (changed) boardChanged();
+  })();
+  boardSaves.set(host, save);
+  return save;
+}
+
+/** Keeps the facts of the backends without a board in localStorage, for the next start of this window. */
+function saveOwnFacts(): void {
+  const own = <Entry>([key]: [string, Entry]): boolean => !boardHosts.has(keyHost(key, LOCAL));
+  try {
+    localStorage.setItem(QUEUED_REPLIES_KEY, serializeQueuedReplies([...queuedReplies].filter(own).map(([, reply]) => reply)));
+    localStorage.setItem(ANSWERED_KEY, serializeAnswered(new Map([...oldAnswered, ...[...answeredReports].filter(own)])));
+  } catch {
+    // The facts stay for this run of the app.
+  }
+}
+
+/** Puts the entries of one backend into a map of facts; true when they differ from the ones before. */
+function takeFacts<Entry>(facts: Map<string, Entry>, host: HostId, entries: [string, Entry][]): boolean {
+  const before = [...facts].filter(([key]) => keyHost(key, LOCAL) === host);
+  if (JSON.stringify(before) === JSON.stringify(entries)) return false;
+  for (const [key] of before) facts.delete(key);
+  for (const [key, entry] of entries) facts.set(key, entry);
+  return true;
+}
+
+/**
+ * Takes the board of a backend from a read or a write whose place among the writes is `began`
+ * (`boardWrites`); true when a fact changed. A read that began before the last write of this window is
+ * older than the click and changes nothing. The first board of a backend also gets the facts that this
+ * window kept itself and that the board does not have (user decision 2). Null: an older host.
+ */
+function takeBoard(host: HostId, board: SharedBoard | null, began: number): boolean {
+  if ((boardWrites.get(host) ?? 0) !== began) return false;
+  if (!board) {
+    boardUnsaved.delete(host);
+    if (boardHosts.delete(host)) saveOwnFacts();
+    return false;
+  }
+  if (!boardHosts.has(host)) {
+    boardHosts.add(host);
+    const has = (kind: "answered" | "replies" | "sent", key: string): boolean => {
+      const cut = key.lastIndexOf("\n");
+      return key.slice(cut + 1) in (board[keyPath(key.slice(0, cut))]?.[kind] ?? {});
+    };
+    const mine = <Entry>([key]: [string, Entry]): boolean => keyHost(key, LOCAL) === host;
+    for (const [key, answered] of [...answeredReports].filter(mine)) if (!has("answered", key)) changeCard(key, { answered });
+    for (const [key, reply] of [...queuedReplies].filter(mine)) if (!has("replies", key)) changeCard(key, { reply });
+    for (const [key, sent] of [...sentReplies].filter(mine)) if (!has("sent", key)) changeCard(key, { sent });
+    // The old store lets them go only when the board has them.
+    void saveBoard(host).then(saveOwnFacts, () => undefined);
+  }
+  const now = patchedBoard(board, boardUnsaved.get(host) ?? {});
+  const answered: [string, AnsweredReport][] = [];
+  const replies: QueuedReply[] = [];
+  const sent: [string, SharedSent][] = [];
+  for (const [path, kinds] of Object.entries(now)) {
+    const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
+    for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
+    for (const [task, reply] of Object.entries(kinds.replies)) replies.push({ key: key(task), ...reply });
+    for (const [task, one] of Object.entries(kinds.sent)) sent.push([key(task), one]);
+  }
+  replies.sort((a, b) => a.at - b.at);
+  const waiting = new Map(replies.map((reply) => [reply.key, reply]));
+  for (const [key, reply] of queuedReplies) {
+    if (keyHost(key, LOCAL) !== host || waiting.has(key)) continue;
+    // Another window sent this reply or took it back: a task read from before that must not queue its kept copy again.
+    keptCancelled.set(key, reply.at);
+    repliesSeen.delete(key);
+  }
+  for (const reply of replies) if (queuedReplies.get(reply.key)?.at !== reply.at) repliesSeen.set(reply.key, Date.now());
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent)];
+  return changes.includes(true);
+}
+
+/** Another window changed the board: the cards, the queue and the alerts of this window follow. */
+function boardChanged(): void {
+  requestDraw();
+  approvePlans();
+  updateAlerts();
+}
+
+/** Hands the answered reports of a version before the board to the project that shows their tasks (user decision 2). */
+function carryAnswered(project: string, infos: readonly TaskInfo[]): void {
+  if (oldAnswered.size === 0 || project === "") return;
+  let carried = false;
+  for (const info of infos) {
+    const answered = oldAnswered.get(info.name);
+    if (!answered) continue;
+    oldAnswered.delete(info.name);
+    carried = true;
+    const key = `${project}\n${info.name}`;
+    if (!answeredReports.has(key)) changeCard(key, { answered });
+  }
+  if (carried) saveOwnFacts();
 }
 /**
  * The choices of the user in the question card of a report that has not had its reply yet: by task
@@ -3412,7 +3567,8 @@ function approvePlans(): void {
     // With several work folders up to that many work runs run at the same time (ticket the-page-lets-more-than-one-work-run).
     // After a restart the lease of a start is gone: a start that prepares a work folder holds the project
     // in its place (ticket approve-in-the-decisions-window-stays-on, user decision 2).
-    const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task))?.name ?? null;
+    // A waiting reply that this window takes off the shared board now holds it too (ticket every-window-shows-the-same-cards).
+    const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task) || claimedReplies.has(queueKey(task)))?.name ?? null;
     const busy = { merging: project.merging, ...runFacts(project, tasks), leased };
     // The scheduled full run of every check waits for a free project, and while it runs no merge and
     // no work run starts there (ticket scheduled-full-run-of-all-checks, user decision 2). With several
@@ -3595,29 +3751,28 @@ const keptCancelled = new Map<string, number>();
  * Takes the replies that the worker script kept for a busy project (ticket
  * keep-a-reply-that-the-worker-script) into the queue of the window: a reply from a chat or the phone
  * then waits on the card with Take back and goes out when the project is free. A key with a queued
- * reply keeps it: a reply of the card that the script refused is kept by the script too.
+ * reply keeps it: a reply of the card that the script refused is kept by the script too. Only the window
+ * that drives the host puts it on the board; the others read it there.
  */
 function adoptKeptReplies(): void {
   let changed = false;
   for (const project of projectTasks.values()) {
+    const reads = boardHosts.has(project.host) && !driverOf(project.host);
     for (const task of projectTaskList(project)) {
       const key = queueKey(task);
       const kept = task.info?.kept;
       if (keptCancelled.has(key) && keptCancelled.get(key) !== kept?.at) keptCancelled.delete(key);
+      if (reads) continue;
       // A reply in flight, or one that went after the refusal: the read is older than the send.
       const sending = sendingReplies.get(key);
       if (kept && sending && sending.modified === kept.report && (sending.sentAt === null || sending.sentAt >= kept.at)) continue;
       const reply = keptToQueue(key, kept, task.info?.report?.modified ?? 0, queuedReplies, keptCancelled);
       if (!reply) continue;
-      queuedReplies.set(key, reply);
-      sentReplies.delete(key);
+      changeCard(key, { reply, sent: null });
       changed = true;
     }
   }
-  if (changed) {
-    saveQueuedReplies();
-    renderChats();
-  }
+  if (changed) renderChats();
 }
 
 /** Removes the kept reply of the host for a task (ticket keep-a-reply-that-the-worker-script), so the next read does not queue it again. */
@@ -3780,11 +3935,12 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
  * The replies of a project that wait for the checkout and can go out (ticket
  * an-answer-waits-in-the-queue-while). A reply whose task is gone or stopped, whose report changed,
  * or whose worker runs again is dropped: the worker went on without it. A busy task keeps its reply.
+ * A reply of another window can be newer than the lists of this one: it is dropped only by newer lists.
  */
 function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
   const folder = projectKey(project.host, project.cwd);
   const due: QueuedReply[] = [];
-  let changed = false;
+  const reads = leaseReads(project.host, folder);
   for (const [key, reply] of [...queuedReplies]) {
     const at = key.lastIndexOf("\n");
     if (key.slice(0, at) !== folder) continue;
@@ -3794,17 +3950,44 @@ function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
     // nor has the Continue of a plan run that stopped at an error (ticket a-run-that-stopped-at-a-login-or-limit).
     const kept = !!task?.info && (!!task.info.report || workLostOf(task) || planLost(task));
     if (!task?.info || !kept || task.info.state === "stopped" || (task.info.report?.modified ?? 0) !== reply.record.modified || live) {
-      queuedReplies.delete(key);
+      if (Math.min(reads.tasks, reads.workers) < (repliesSeen.get(key) ?? 0)) continue;
+      changeCard(key, { reply: null });
       // The kept copy of the host goes too (ticket keep-a-reply-that-the-worker-script).
       if (task) cancelKeptReply(task);
-      changed = true;
       continue;
     }
     // A reply that the worker script refused for a work folder waits 60 s (ticket the-page-lets-more-than-one-work-run).
     if (!busyTasks.has(task.name) && !startRefused(task)) due.push(reply);
   }
-  if (changed) saveQueuedReplies();
   return due;
+}
+
+/** The waiting replies that this window takes off the board now, before their send, by `queueKey`. */
+const claimedReplies = new Set<string>();
+
+/**
+ * Takes a waiting reply off the board before its send, so no other window sends it too; false when the
+ * board does not have it any more, or when the backend did not take the change: the reply then waits.
+ */
+async function claimReply(reply: QueuedReply): Promise<boolean> {
+  const host = keyHost(reply.key, LOCAL);
+  const cut = reply.key.lastIndexOf("\n");
+  try {
+    if (boardHosts.has(host)) {
+      await saveBoard(host);
+      const { board } = parseShared(await call(host, "shared_load"));
+      if (board && board[keyPath(reply.key.slice(0, cut))]?.replies[reply.key.slice(cut + 1)]?.at !== reply.at) return false;
+    }
+    // The user took it back during the read.
+    if (queuedReplies.get(reply.key)?.at !== reply.at) return false;
+    changeCard(reply.key, { reply: null });
+    await saveBoard(host);
+    return true;
+  } catch (error) {
+    console.warn("the waiting reply stays in the queue", reply.key, error);
+    if (!queuedReplies.has(reply.key)) changeCard(reply.key, { reply });
+    return false;
+  }
 }
 
 /**
@@ -3814,26 +3997,33 @@ function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
  * questions show again.
  */
 async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
-  queuedReplies.delete(reply.key);
-  saveQueuedReplies();
-  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
+  if (claimedReplies.has(reply.key)) return;
+  claimedReplies.add(reply.key);
+  // The card shows no open question, and the kept copy of the host is not queued again, from the claim on.
   sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: null });
+  const claimed = await claimReply(reply).finally(() => claimedReplies.delete(reply.key));
+  if (!claimed) {
+    sendingReplies.delete(reply.key);
+    return requestDraw();
+  }
+  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
   if (await taskAction(task, "task_reply", { id: task.name, text: reply.text }, line)) {
-    markAnswered(task.name, { ...reply.record, workers });
+    changeCard(reply.key, {
+      answered: { ...reply.record, workers },
+      sent: { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined },
+    });
     questionChoices.delete(task.name);
     confirmDrafts.delete(task.name);
     mergeDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
-    sentReplies.set(reply.key, { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined });
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
   } else if ((actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task)) {
     // The checkout or a work folder (ticket
     // the-page-lets-more-than-one-work-run): the reply waits in its place again.
     actionErrors.delete(task.name);
-    queuedReplies.set(reply.key, reply);
-    saveQueuedReplies();
+    changeCard(reply.key, { reply });
     sendingReplies.delete(reply.key);
   } else {
     sendingReplies.delete(reply.key);
@@ -5552,11 +5742,19 @@ function claimDriver(): void {
 /**
  * The shared state of a host that another window may have changed: the Night buttons show the new
  * state of each project without a line for triage (the window of the click sends the lines), and
- * each triage chat of the shared file replaces the one of this window.
+ * each triage chat of the shared file replaces the one of this window. `began`: the board writes of
+ * this window that had ended when the read began.
  */
-function applyShared(host: HostId, state: SharedState): void {
+function applyShared(host: HostId, state: SharedState, began: number): void {
   takeNights(host, state.nights);
   takeTriageRecords(host, state.triage);
+  if (takeBoard(host, state.board, began)) boardChanged();
+}
+
+/** Sends the board changes that a backend did not take yet, before a read of its shared state; gives `began` of that read. */
+async function boardBefore(host: HostId): Promise<number> {
+  await saveBoard(host).catch((error) => console.warn("save of the shared board failed", backendName(host), error));
+  return boardWrites.get(host) ?? 0;
 }
 
 /**
@@ -5564,12 +5762,16 @@ function applyShared(host: HostId, state: SharedState): void {
  * the mode "Use hosts" the shared state of every host, then reports for its lease.
  */
 async function pollShared(): Promise<void> {
-  // The night field of this PC is read at each poll too: another Dispatch program with the same data
-  // folder (the dev build, a test copy) can change it (title-nightmode-switch-shows-on-but-this).
-  // Only the night field: the triage records of this PC stay those of this window.
+  // The night field and the board of this PC are read at each poll too: another Dispatch program with the
+  // same data folder (its host, the dev build, a test copy) can change them (title-nightmode-switch-shows-on-but-this).
+  // The triage records of this PC stay those of this window.
   if (localWorks()) {
     try {
-      if (takeNights(LOCAL, parseShared(await call(LOCAL, "shared_load")).nights)) approvePlans();
+      const began = await boardBefore(LOCAL);
+      const state = parseShared(await call(LOCAL, "shared_load"));
+      const nights = takeNights(LOCAL, state.nights);
+      if (takeBoard(LOCAL, state.board, began)) boardChanged();
+      else if (nights) approvePlans();
     } catch (error) {
       console.warn("shared state read failed", backendName(LOCAL), error);
     }
@@ -5578,7 +5780,8 @@ async function pollShared(): Promise<void> {
   await Promise.all(
     leaseHosts().map(async (host) => {
       try {
-        applyShared(host, parseShared(await call(host, "shared_load")));
+        const began = await boardBefore(host);
+        applyShared(host, parseShared(await call(host, "shared_load")), began);
       } catch (error) {
         console.warn("shared state read failed", backendName(host), error);
       }
@@ -6238,7 +6441,7 @@ function reportWaits(task: Task): boolean {
   if (replySendingOf(task)) return false;
   // A resumed run that stopped without a new report hides the old question (ticket a-run-that-stops-at-a-usage-limit-after).
   if (workLostOf(task)) return false;
-  return !live && !answerStands(answeredReports.get(task.name), info.report.modified, task.workers);
+  return !live && !answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers);
 }
 
 /**
@@ -6251,7 +6454,7 @@ function mergeWaitOf(task: Task): MergeWait | null {
   if (!info?.report || info.header?.needs !== "merge" || info.state === "stopped") return null;
   if (task.workers.some((worker) => worker.state === "working" || worker.state === "blocked")) return null;
   if (queuedReplies.get(queueKey(task))?.record.modified === info.report.modified) return null;
-  if (replySendingOf(task) || answeredReports.get(task.name)?.modified === info.report.modified) return null;
+  if (replySendingOf(task) || answeredReports.get(queueKey(task))?.modified === info.report.modified) return null;
   // A resumed run that stopped without a new report shows its stop, not the old wait (ticket a-run-that-stops-at-a-usage-limit-after).
   if (workLostOf(task)) return null;
   const project = task.project;
@@ -6302,7 +6505,7 @@ function openQuestions(task: Task): Question[] {
 function repeatedQuestionsOf(task: Task): AnsweredQuestion[] | null {
   const report = task.info?.report;
   if (!report || !reportWaits(task)) return null;
-  return repeatedQuestions(answeredReports.get(task.name), report.modified, task.info?.questions ?? []);
+  return repeatedQuestions(answeredReports.get(queueKey(task)), report.modified, task.info?.questions ?? []);
 }
 
 /** Whether a task waits for a changed rule: the report says `needs: permission` and asks no question. */
@@ -8148,7 +8351,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
   if (await taskAction(task, "task_reply", { id: task.name, text }, line)) {
-    markAnswered(task.name, { ...record, workers });
+    markAnswered(task, { ...record, workers });
     sendingReplies.set(sendKey, { modified: record.modified, sentAt: Date.now() });
     return "sent";
   }
@@ -8162,10 +8365,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
 /** Puts a reply into the queue of the project of its task, and tells triage that Dispatch sends it later. */
 function queueReply(task: Task, record: AnsweredReport, text: string, line: string): void {
   const key = queueKey(task);
-  queuedReplies.delete(key);
-  queuedReplies.set(key, { key, record, text, line, at: Date.now() });
-  saveQueuedReplies();
-  sentReplies.delete(key);
+  changeCard(key, { reply: { key, record, text, line, at: Date.now() }, sent: null });
   const wait = replyWait(task).replace(/:\n[\s\S]*$/, ".");
   const said = isAutoContinue(line)
     ? autoContinueQueued(task.name, wait)
@@ -8200,8 +8400,8 @@ function replyReason(task: Task): WaitReason | null {
 
 /** Take back: the reply leaves the queue, and the questions show again with the choices of the user. */
 function takeBackReply(task: Task): void {
-  if (!queuedReplies.delete(queueKey(task))) return;
-  saveQueuedReplies();
+  if (!queuedReplies.has(queueKey(task))) return;
+  changeCard(queueKey(task), { reply: null });
   // A reply that the worker script kept goes on the host too, or the next read queues it again (ticket keep-a-reply-that-the-worker-script).
   cancelKeptReply(task);
   tellTriage(projectFor(taskHost(task), taskCwd(task)), `${task.name}: the user took back the waiting reply in Dispatch. The report waits for an answer again.`);
@@ -9072,7 +9272,7 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
   const actions = document.createElement("div");
   actions.className = "actions";
   const modified = task.info?.report?.modified ?? 0;
-  const record = answeredReports.get(task.name);
+  const record = answeredReports.get(queueKey(task));
   const send = (action: RepeatAction, text: string) => {
     if (!record) return;
     // The same answers for this report: a third report with the same questions is a repeat again.
@@ -9554,7 +9754,7 @@ async function sendMergeMessage(task: Task, typed: string): Promise<void> {
   const result = await replyOrQueue(task, answeredRecord(modified, [], new Map(), text), text, mergeMessageLine(task.name, text));
   if (result === "sent") {
     mergeDrafts.delete(task.name);
-    sentReplies.set(queueKey(task), { modified, at: Date.now(), auto: false, message: text });
+    changeCard(queueKey(task), { sent: { modified, at: Date.now(), auto: false, message: text } });
   }
   renderChats();
 }
@@ -14368,7 +14568,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     // A run that started after the report and works now also hides the old waiting state (ticket the-report-row-shows-an-old-needs).
     if (info?.plan) body.append(fileRow("Plan", info.plan, null, info.state || null));
     if (info?.report) {
-      const answered = answerStands(answeredReports.get(task.name), info.report.modified, task.workers);
+      const answered = answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers);
       const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
       const reportAt = info.report.modified;
       const newerRun = task.workers.some((worker) => (worker.state === "working" || worker.state === "blocked") && worker.startedAt !== null && worker.startedAt > reportAt);
@@ -22906,8 +23106,8 @@ async function start(): Promise<void> {
   // After a lost connection the host may have newer night switches and newer triage chats (remote-shared-state).
   onConnection((host, connection) => {
     if (connection.state !== "connected" || connection.first) return;
-    void call(host, "shared_load")
-      .then((reply) => applyShared(host, parseShared(reply)))
+    void boardBefore(host)
+      .then(async (began) => applyShared(host, parseShared(await call(host, "shared_load")), began))
       .catch((error) => console.warn("shared state read failed", error));
   });
   // A connect gives the full list of each shown folder; until it comes the poll reads (ticket the-window-takes-the-messages-of-the).
@@ -23055,6 +23255,8 @@ async function start(): Promise<void> {
   // whole PC and the old browser value turn no project on.
   for (const [host, state] of shared) nightStates.set(host, new Set(Object.keys(state?.nights ?? {})));
   loadTriageRecords(shared.map(([host, state]) => [host, state?.triage] as const));
+  // The answers and the waiting replies of the board, before the first task read shows a card.
+  for (const [host, state] of shared) if (state) takeBoard(host, state.board, boardWrites.get(host) ?? 0);
   for (const saved of loaded?.tabs ?? []) {
     const tab = "layout" in saved ? saved : { id: saved.id, layout: saved, focus: saved.id };
     // A workspace runs again: triage resumes its chat, and the agent view starts.
