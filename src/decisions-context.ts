@@ -82,11 +82,14 @@ export function tldrBlock(info: ContextSource | null | undefined): ContextBlock 
 /**
  * The line under the options of a decision that says where its recommended option comes from
  * (ticket a-recommended-option-shows-where-it, user decision 3). `guess` is on when night mode waits
- * for it. An option without the field (an older host) gives the empty text: no line.
+ * for it. An option without the field (an older host) gives the empty text: no line. A plan can call a
+ * decision "Decided:" without an answer of the user: only the source `ticket` shows such an answer
+ * (ticket revise-a-plan-must-not-show-a-decision, user decision 3).
  */
-export function sourceLine(option: { source?: string; sourceNote?: string } | undefined): { text: string; guess: boolean } {
+export function sourceLine(option: { choice?: string; source?: string; sourceNote?: string } | undefined): { text: string; guess: boolean } {
   const source = option?.source;
   if (source === undefined) return { text: "", guess: false };
+  if (source !== "ticket" && /^Decided:/i.test(option?.choice?.trim() ?? "")) return { text: "The plan calls this decided, but it holds no answer of yours. Check it.", guess: true };
   const note = option?.sourceNote?.trim() ?? "";
   const from = (label: string) => ({ text: note ? `${label}: ${note}` : label, guess: false });
   switch (source) {

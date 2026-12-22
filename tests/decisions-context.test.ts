@@ -90,3 +90,11 @@ test("sourceLine says where the recommended option comes from (ticket a-recommen
   assert.deepEqual(sourceLine({}), { text: "", guess: false }, "an older host: no line");
   assert.deepEqual(sourceLine(undefined), { text: "", guess: false });
 });
+
+test("sourceLine warns at a line Decided without an answer of the user (ticket revise-a-plan-must-not-show-a-decision)", () => {
+  const warning = { text: "The plan calls this decided, but it holds no answer of yours. Check it.", guess: true };
+  const choice = "Decided: the address on the app";
+  for (const source of ["", "guess", "measurement", "reference"]) assert.deepEqual(sourceLine({ choice, source, sourceNote: "" }), warning, source);
+  assert.deepEqual(sourceLine({ choice, source: "ticket", sourceNote: "on the app" }), { text: "From your words in the ticket: on the app", guess: false });
+  assert.equal(sourceLine({ choice: "The address on the app", source: "guess" }).text, "A guess of the planner. Night mode waits for your click.");
+});

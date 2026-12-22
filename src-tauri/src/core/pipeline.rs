@@ -13362,17 +13362,27 @@ fn move_old_task(project: &Project, id: &str, now: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// The message of `task_reject`: the reason of the user, then the rule that keeps every decision without
+/// an answer open (ticket revise-a-plan-must-not-show-a-decision). One line without double quotes,
+/// because the script changes both.
+fn reject_text(reason: &str) -> String {
+    let reason = reason.trim();
+    let start = if reason.is_empty() { "Plan rejected.".to_string() } else { format!("Plan rejected: {reason}") };
+    format!(
+        "{start} Revise the plan. \
+         Record a decision as the user's choice only when this message holds the user's answer to it. \
+         Every other decision keeps its `- Default:` or `- HOLD:`, its `- Other:` options, its reasons and its `Source:`. \
+         Change such a decision only when the words of the user make it necessary, and then keep it open with its options and sources. \
+         Write no line `- Decided:`."
+    )
+}
+
 /// Sends the plan run back with the reason of the user: the Reject button of the task card. Without
 /// the plan session on this computer the script starts a new plan run; a script older than Dispatch
 /// refuses then, so Dispatch says in plain words that Apply updates it.
 pub fn task_reject(cwd: String, id: String, reason: String) -> Result<String, String> {
     check_ticket(&id)?;
-    let reason = reason.trim();
-    let text = if reason.is_empty() {
-        "Plan rejected. Revise the plan.".to_string()
-    } else {
-        format!("Plan rejected: {reason} Revise the plan.")
-    };
+    let text = reject_text(&reason);
     let project = Project::find(&cwd)?;
     // The user takes back the yes of an approval that waits for the steps of a choice.
     let _ = fs::remove_file(project.update_file(&id));
@@ -16758,6 +16768,19 @@ pub(crate) mod tests {
         let listed = listed_task(&project, "t-1");
         assert!(listed.approved.is_some() && !listed.approved_desktop);
         clean(&project);
+    }
+
+    /// Ticket revise-a-plan-must-not-show-a-decision: each send-back message says that a decision without
+    /// an answer of the user stays open, with and without a reason.
+    #[test]
+    fn reject_text_keeps_the_decisions_without_an_answer_open() {
+        assert!(reject_text("  ").starts_with("Plan rejected. Revise the plan. "));
+        assert!(reject_text(" too big ").starts_with("Plan rejected: too big Revise the plan. "));
+        for text in [reject_text(""), reject_text("too big")] {
+            assert!(text.contains("only when this message holds the user's answer to it. Every other decision keeps its `- Default:` or `- HOLD:`, its `- Other:` options, its reasons and its `Source:`."), "{text}");
+            assert!(text.ends_with(" Write no line `- Decided:`."), "{text}");
+            assert!(!text.contains(['"', '\n']) && !text.contains("  "), "{text}");
+        }
     }
 
     /// Cancel approval, Reject and a call that fails take the yes back: no marker stays.

@@ -21,7 +21,7 @@ export const FOOTER_LABELS = {
 /** The line under each footer button: when to use it and what happens after the click. */
 export const FOOTER_HINTS = {
   ask: "Not sure? Ask first. Triage answers in its chat. Nothing changes.",
-  revise: "The planner writes the plan again with your choices and your words. The card comes back.",
+  revise: "The planner writes the plan again with the answers that you gave and your words. The card comes back.",
   approve: "Your choices go into the plan. The work starts.",
 } as const;
 
@@ -90,13 +90,22 @@ export function askAbout(decision?: AskDecision): string {
 }
 
 /**
- * The reason that Revise sends to the planner (task_reject adds "Plan rejected: " before it and
- * " Revise the plan." after it): the decisions of the user, then the words of the box. Whitespace
- * collapses to single spaces because the reason goes as one process argument.
+ * The answers that the user gave: a click on an option or own words. The window also selects the
+ * recommended option of each decision, and nobody chose that one (ticket revise-a-plan-must-not-show-a-decision).
+ */
+export function givenAnswers<T extends { given?: boolean }>(answers: T[]): T[] {
+  return answers.filter((answer) => answer.given === true);
+}
+
+/**
+ * The reason that Revise sends to the planner (task_reject adds "Plan rejected: " before it, and
+ * " Revise the plan." with the rule for the open decisions after it): the given answers of the user,
+ * then the words of the box. Whitespace collapses to single spaces because the reason goes as one
+ * process argument.
  */
 export function reviseReason(lines: string[], words: string, decision?: AskDecision): string {
   const parts: string[] = [];
-  if (lines.length > 0) parts.push(`Decisions of the user: ${lines.join("; ")}. Write them into the plan as decided; no HOLD is left.`);
+  if (lines.length > 0) parts.push(`Answers of the user: ${lines.join("; ")}. In each of these decisions, put the answer first as \`- Default:\` with the same words, end its reason with \`Source: ticket\` and the words of the user, and make a different former first option \`- Other:\`.`);
   const text = words.trim().replace(/\s+/g, " ");
   if (text !== "") {
     const about = decision ? ` about decision ${decision.number} (${decision.name})` : "";

@@ -191,7 +191,7 @@ import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoCon
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
-import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
+import { ASK_FIRST, type AskDecision, askAbout, askBlocked, givenAnswers, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
@@ -6304,6 +6304,8 @@ interface DecisionAnswer {
   decision: Decision;
   answer: string;
   own?: boolean;
+  /** The user clicked the option or typed the words; without it the window only selected the recommended one. */
+  given?: boolean;
 }
 
 /** The first sentence of a decision title: "Ore per rock. Today rock 0 holds …" gives "Ore per rock". */
@@ -6507,8 +6509,8 @@ let decisionsTask: Task | null = null;
 /** True from a click on Approve or Revise until its send ends: the window is locked. */
 let decisionsSending = false;
 
-/** A pick of the Decisions window: the index of the selected option, or the text under Other. */
-type DecisionPick = { index: number } | { own: string };
+/** A pick of the Decisions window: the index of the selected option and whether the user clicked it, or the text under Other. */
+type DecisionPick = { index: number; given?: boolean } | { own: string };
 /**
  * The picks of the Decisions window by `queueKey`, with the time of the plan file they belong to
  * (ticket i-need-an-option-to-discuss-tasks, user decision 4): a close keeps them, so the user can ask
@@ -6810,6 +6812,8 @@ function openDecisions(task: Task, ask = false): void {
         // A HOLD choice may name a step: Dispatch does not do it (ticket hold-step-action).
         reason.textContent = decision.hold ? `${text} ${HOLD_NOTE}` : text;
       };
+      // Only a click of the user marks an option as the answer; `select` also runs while the window is built.
+      const give = (index: number) => [...options.children].forEach((button, at) => button.classList.toggle("given", at === index));
       decision.options.forEach((option, index) => {
         const button = document.createElement("button");
         button.textContent = option.choice;
@@ -6820,18 +6824,32 @@ function openDecisions(task: Task, ask = false): void {
           mark.textContent = "recommended";
           button.append(mark);
         }
+        const yours = document.createElement("span");
+        yours.className = "yours";
+        yours.textContent = "your answer";
+        button.append(yours);
         button.addEventListener("click", () => {
           other.value = "";
           select(index);
+          give(index);
+          updateDecisionsFooter();
         });
         options.append(button);
       });
-      other.addEventListener("input", () => select(other.value.trim() ? -1 : 0));
+      other.addEventListener("input", () => {
+        select(other.value.trim() ? -1 : 0);
+        give(-1);
+        updateDecisionsFooter();
+      });
       const pick = picks?.get(decision.number);
       if (pick && "own" in pick) {
         other.value = pick.own;
         select(-1);
-      } else select(pick && pick.index < decision.options.length ? pick.index : 0);
+      } else {
+        const kept = pick && pick.index < decision.options.length ? pick : undefined;
+        select(kept?.index ?? 0);
+        if (kept?.given) give(kept.index);
+      }
       // Where the recommended option comes from, always visible (ticket a-recommended-option-shows-where-it, user decision 3).
       const source = decision.hold ? null : sourceLine(decision.options[0]);
       if (source?.text) {
@@ -6896,9 +6914,10 @@ function saveDecisionPicks(task: Task): void {
     const block = decisionsDialog.querySelector<HTMLElement>(`.decision[data-number="${decision.number}"]`);
     if (!block) continue;
     const own = block.querySelector<HTMLInputElement>(".decision-other")?.value.trim() ?? "";
-    const index = [...block.querySelectorAll(".decision-options button")].findIndex((button) => button.classList.contains("selected"));
+    const buttons = [...block.querySelectorAll(".decision-options button")];
+    const index = buttons.findIndex((button) => button.classList.contains("selected"));
     if (own) picks.set(decision.number, { own });
-    else if (index >= 0) picks.set(decision.number, { index });
+    else if (index >= 0) picks.set(decision.number, { index, given: buttons[index].classList.contains("given") });
   }
   decisionPicks.set(queueKey(task), { modified: task.info?.plan?.modified ?? 0, picks });
 }
@@ -6982,15 +7001,16 @@ async function discussTicket(key: string, ticket: Ticket): Promise<void> {
   console.error(`Discuss ${ticket.id}: the terminal was not ready in time; nothing was sent.`);
 }
 
-/** The answers of the window: the selected option of each decision, or the text under Other. */
+/** The answers of the window: the selected option of each decision, or the text under Other. `given` marks those of the user. */
 function decisionAnswers(task: Task): DecisionAnswer[] {
   const answers: DecisionAnswer[] = [];
   for (const decision of task.info?.decisions ?? []) {
     const block = decisionsDialog.querySelector<HTMLElement>(`.decision[data-number="${decision.number}"]`);
     const own = block?.querySelector<HTMLInputElement>(".decision-other")?.value.trim() ?? "";
-    const index = [...(block?.querySelectorAll(".decision-options button") ?? [])].findIndex((button) => button.classList.contains("selected"));
-    if (own) answers.push({ decision, answer: own, own: true });
-    else answers.push({ decision, answer: decision.options[Math.max(index, 0)]?.choice ?? "" });
+    const buttons = [...(block?.querySelectorAll(".decision-options button") ?? [])];
+    const index = buttons.findIndex((button) => button.classList.contains("selected"));
+    if (own) answers.push({ decision, answer: own, own: true, given: true });
+    else answers.push({ decision, answer: decision.options[Math.max(index, 0)]?.choice ?? "", given: buttons[index]?.classList.contains("given") ?? false });
   }
   return answers;
 }
@@ -7010,10 +7030,11 @@ function updateDecisionsFooter(): void {
   // Text in the question box: only Ask may send it, so Approve and Revise wait.
   const asking = questionPending(askBoxText());
   footerButton("#decisions-approve", busy || asking, asking ? ASK_FIRST : "");
-  // Revise also sends the text of the box. A plan without decisions needs that text.
+  // Revise sends the given answers and the text of the box: without both the planner does not know what to change.
   const none = (decisionsTask.info?.decisions ?? []).length === 0;
-  const noneWait = none && !asking;
-  footerButton("#decisions-revise", busy || noneWait, noneWait ? "This plan has no decisions. Type a change in the box to send it back, or use Reject on the plan card" : "");
+  const noneWait = !asking && givenAnswers(decisionAnswers(decisionsTask)).length === 0;
+  const noneText = none ? "This plan has no decisions. Type a change in the box to send it back, or use Reject on the plan card" : "Choose an answer or type a change in the box first";
+  footerButton("#decisions-revise", busy || noneWait, noneWait ? noneText : "");
   document.querySelector("#decisions-approve")!.classList.toggle("primary", !asking);
   document.querySelector("#decisions-ask")!.classList.toggle("primary", asking);
   const askProject = projectFor(taskHost(decisionsTask), taskCwd(decisionsTask));
@@ -7536,8 +7557,10 @@ function initDecisions(): void {
   reviseButton.addEventListener("click", () => {
     const task = decisionsTask;
     if (!task || decisionsSending) return;
-    const reason = reviseReason(decisionLines(decisionAnswers(task)), askBoxText(), askDecision);
-    const line = `Plan ${task.name} sent back in Dispatch with the decisions ${questionPending(askBoxText()) ? "and the words " : ""}of the user.`;
+    const given = givenAnswers(decisionAnswers(task));
+    const reason = reviseReason(decisionLines(given), askBoxText(), askDecision);
+    const sent = [given.length > 0 ? "the answers" : "", questionPending(askBoxText()) ? "the words" : ""].filter(Boolean).join(" and ");
+    const line = `Plan ${task.name} sent back in Dispatch with ${sent} of the user.`;
     send(reviseButton, "Sending…", async () => {
       const done = await taskAction(task, "task_reject", { id: task.name, reason }, line);
       if (done) {

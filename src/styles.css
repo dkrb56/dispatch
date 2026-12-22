@@ -7824,6 +7824,18 @@ button.ticket-level {
   font-size: calc(11px * var(--text-scale));
 }
 
+/* The user clicked this option: Revise sends it as an answer (ticket revise-a-plan-must-not-show-a-decision). */
+.decision-options button .yours {
+  display: none;
+  margin-left: 6px;
+  font-size: calc(11px * var(--text-scale));
+  font-weight: 600;
+}
+
+.decision-options button.given .yours {
+  display: inline;
+}
+
 .decision-reason {
   margin: 6px 0;
   color: var(--muted);

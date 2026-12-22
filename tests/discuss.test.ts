@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ASK_FIRST, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, questionPending, reviseReason } from "../src/discuss.ts";
+import { ASK_FIRST, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, givenAnswers, questionPending, reviseReason } from "../src/discuss.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -150,12 +150,12 @@ test("no triage: nothing blocks the Ask, and the button names the Chat", () => {
 // Ticket plan-form-a-free-message-to-the-planner: Revise also sends the text of the box.
 test("reviseReason: choices only, words only, both, a decision named, newlines collapsed", () => {
   const lines = ["1. Where: Page", "2. Size: Small"];
-  const choices = "Decisions of the user: 1. Where: Page; 2. Size: Small. Write them into the plan as decided; no HOLD is left.";
+  const choices = "Answers of the user: 1. Where: Page; 2. Size: Small. In each of these decisions, put the answer first as `- Default:` with the same words, end its reason with `Source: ticket` and the words of the user, and make a different former first option `- Other:`.";
   assert.equal(reviseReason(lines, ""), choices);
   assert.equal(reviseReason(lines, "   "), choices);
   const words = reviseReason([], "  Use\n a   new file ");
   assert.match(words, /in the words of the user: Use a new file$/);
-  assert.doesNotMatch(words, /Decisions of the user/);
+  assert.doesNotMatch(words, /Answers of the user/);
   const both = reviseReason(lines, "Add a test", { number: 2, name: "Size" });
   assert.ok(both.startsWith(choices + " "));
   assert.match(both, /Change about decision 2 \(Size\) that the user asks for the new plan, in the words of the user: Add a test$/);
@@ -163,7 +163,7 @@ test("reviseReason: choices only, words only, both, a decision named, newlines c
 });
 
 test("the Revise click sends the box text and clears it only on success", () => {
-  assert.match(MAIN, /reviseReason\(decisionLines\(decisionAnswers\(task\)\), askBoxText\(\), askDecision\)/);
+  assert.match(MAIN, /const given = givenAnswers\(decisionAnswers\(task\)\);\s*const reason = reviseReason\(decisionLines\(given\), askBoxText\(\), askDecision\);/);
   assert.match(MAIN, /if \(done\) \{\s*clearAskBox\(\);\s*askDecision = undefined;/);
 });
 
@@ -184,4 +184,36 @@ test("ticketCard appends the Discuss button and discussTicket opens a plain Chat
   assert.equal(DISCUSS_LABEL, "Discuss");
   assert.match(MAIN, /ticketButton\(DISCUSS_LABEL, DISCUSS_TITLE, \(\) => void discussTicket\(project, ticket\)\)/);
   assert.match(MAIN, /async function discussTicket[\s\S]*?openProjectChat\(\{ host, root: cwd \}\)/);
+});
+
+// Ticket revise-a-plan-must-not-show-a-decision: only an answer that the user gave goes to the planner as one.
+const TWO = [{ line: "1. Address: The address on the app" }, { line: "2. Row: At the end of the menu" }];
+const sentFor = (answers: { line: string; given?: boolean }[], words: string) => reviseReason(givenAnswers(answers).map(({ line }) => line), words);
+
+test("Revise with two decisions, no answer and only text sends the text and no option", () => {
+  const sent = sentFor(TWO, "The public must see it");
+  assert.match(sent, /in the words of the user: The public must see it$/);
+  assert.doesNotMatch(sent, /Answers of the user|as decided|The address on the app|At the end of the menu/);
+  assert.equal(sentFor(TWO, ""), "");
+});
+
+test("Revise with one answered decision sends only that answer, also a click on the recommended option", () => {
+  const sent = sentFor([TWO[0], { ...TWO[1], given: true }], "");
+  assert.match(sent, /^Answers of the user: 2\. Row: At the end of the menu\. /);
+  assert.doesNotMatch(sent, /The address on the app/);
+  // The click marks every option in the same way, the recommended one too; building the window marks none.
+  assert.match(MAIN, /other\.value = "";\s*select\(index\);\s*give\(index\);\s*updateDecisionsFooter\(\);/);
+  assert.doesNotMatch(/const select = \(index: number\) => \{[\s\S]*?\n {6}\};/.exec(MAIN)![0], /given|give\(/);
+});
+
+test("own words count as given, an emptied Other box does not, and a close keeps the mark", () => {
+  assert.match(MAIN, /answer: own, own: true, given: true \}/);
+  assert.match(MAIN, /select\(other\.value\.trim\(\) \? -1 : 0\);\s*give\(-1\);\s*updateDecisionsFooter\(\);/);
+  assert.match(MAIN, /picks\.set\(decision\.number, \{ index, given: buttons\[index\]\.classList\.contains\("given"\) \}\)/);
+  assert.match(MAIN, /if \(kept\?\.given\) give\(kept\.index\);/);
+});
+
+test("Revise is off without an answer and without text", () => {
+  assert.match(MAIN, /const noneWait = !asking && givenAnswers\(decisionAnswers\(decisionsTask\)\)\.length === 0;/);
+  assert.match(MAIN, /"Choose an answer or type a change in the box first"/);
 });
