@@ -130,6 +130,7 @@ export type PhoneFacts =
   | { state: "reply-waits"; at: string; reply: "answer"; waits: string }
   | { state: "merge-wait"; at: string; titles: readonly string[]; wait: "waits" | "ready" | "problem" }
   | { state: "ended"; run: PhoneRun; button: "Continue" | "Plan again" }
+  | { state: "connection"; at: string; next: null }
   | { state: "merge"; at: string; base: string; step: "click" }
   | { state: "merge-runs"; base: string; since: null; check: { command: string; since: number | null } | null }
   | { state: "checks-run"; since: number | null }
@@ -140,7 +141,7 @@ export type PhoneFacts =
   | { state: "stopped"; at: string; resume: boolean; merge: string | null }
   | { state: "failed"; at: string; report: boolean };
 
-/** The name of a state of `phoneStatus`; `phoneNow` alone gives `check-result`, `reply-waits` and the states of a check run. */
+/** The name of a state of `phoneStatus`; `phoneNow` alone gives `check-result`, `reply-waits`, `connection` and the states of a check run. */
 export type PhoneState = PhoneFacts["state"];
 
 /** A task as the wait for a merge sees it (`WaitTask` of mergewait.ts). */
@@ -326,6 +327,8 @@ export interface PhoneTools {
   /** Where the picked checks of a report stand, and the names of the failed ones (checks.ts). */
   pickState(pick: { report: number } | null | undefined, run: PhoneCheckRun | null | undefined, reportTime: number): "picking" | "picked" | "running" | "failed" | "passed";
   failedChecks(run: PhoneCheckRun | null | undefined): string[];
+  /** Whether the message at which a run stopped is a connection error (errorstop.ts). */
+  isConnectionError(error: string | null | undefined, kind: string | null | undefined): boolean;
 }
 
 /** How the rules of overview.ts see a task. */
@@ -757,7 +760,7 @@ function reportWaits(task: PhoneTask): boolean {
   const info = task.info;
   const needs = info?.header?.needs;
   if (!info?.report || (needs !== "decision" && needs !== "permission" && info.header?.state !== "needs-decision")) return false;
-  return info.state !== "stopped" && !live(task);
+  return info.state !== "stopped" && !live(task) && !workLost(task);
 }
 
 function permissionWaits(task: PhoneTask): boolean {
@@ -815,9 +818,13 @@ function endedWithoutResult(worker: PhoneWorker): boolean {
  */
 function workLost(task: PhoneTask): boolean {
   const info = task.info;
-  if (!info || (info.state !== "approved" && info.state !== "working") || info.report) return false;
+  if (!info || (info.state !== "approved" && info.state !== "working")) return false;
   if (live(task)) return false;
   const newest = newestWorker(task);
+  // An old report does not end the stop of a run that started after it.
+  const modified = info.report?.modified;
+  const older = modified != null && newest?.startedAt != null && newest.startedAt > modified;
+  if (info.report && !older) return false;
   return !!newest && workerRun(task, newest) === "work" && endedWithoutResult(newest);
 }
 
@@ -905,9 +912,9 @@ export function phoneStatus(task: PhoneTask, merging?: string | null): { kind: S
   if (reportWaits(task)) return { kind: "waits", state: permissionWaits(task) ? "permission" : emptyDecisionWaits(task) ? "no-question" : "question" };
   const worker = live(task);
   if (worker) return { kind: worker.state === "blocked" ? "waits" : "working", state: liveState(task, worker) };
+  if (planLost(task) || workLost(task)) return { kind: "failed", state: newestWorker(task)?.errorKind === "rate_limit" ? "limit" : "ended" };
   if (mergeWaits(task)) return { kind: "waits", state: branchState(task, merging) };
   if (awayRun(task)) return { kind: "waits", state: "away" };
-  if (planLost(task) || workLost(task)) return { kind: "failed", state: newestWorker(task)?.errorKind === "rate_limit" ? "limit" : "ended" };
   const info = task.info;
   if (info?.state === "stopped") return { kind: "failed", state: "stopped" };
   if (!info?.report && task.workers.some((one) => one.state === "failed")) return { kind: "failed", state: "failed" };
@@ -1004,6 +1011,7 @@ function phoneNow(
     case "ended": {
       const idle = idleWorker(task);
       if (idle) return { state, run: workerRun(task, idle) ?? null, button: "Continue" };
+      if (workLost(task) && tools.isConnectionError(newest?.error, newest?.errorKind)) return { state: "connection", at: ended, next: null };
       if (!planLost(task)) return { state, run: "work", button: "Continue" };
       return { state, run: "plan", button: row.lost ? "Continue" : "Plan again" };
     }
@@ -1055,9 +1063,9 @@ export function phonePhase(task: PhoneTask): PhonePhase {
     if (worker.state === "blocked") return "prompt";
     return (workerRun(task, worker) ?? (info.state === "planning" ? "plan" : "work")) === "plan" ? "planning" : "working";
   }
-  if (mergeWaits(task)) return "merge";
   if (planLost(task)) return "failed";
   if (workLost(task)) return "failed";
+  if (mergeWaits(task)) return "merge";
   if (info.state === "stopped") return "stopped";
   if (!info.report && task.workers.some((one) => one.state === "failed")) return "failed";
   if (info.header?.state === "failed") return "failed";

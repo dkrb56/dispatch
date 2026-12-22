@@ -41,6 +41,7 @@ import { replyText } from "../answers";
 import { defaultChoice, failedChecks, pickState } from "../checks";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TITLE, confirmChoice, confirmQuestion } from "../confirm";
 import { durationText } from "../duration";
+import { isConnectionError } from "../errorstop";
 import { countsMerged, mergeWait } from "../mergewait";
 import { afterTime, phoneLine } from "../nowline";
 import { doneTasks, listedTasks, runStarting } from "../overview";
@@ -143,6 +144,7 @@ const tools: PhoneTools = {
   countsMerged,
   pickState,
   failedChecks,
+  isConnectionError,
 };
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {

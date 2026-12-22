@@ -10,6 +10,7 @@ import { replyText } from "../src/answers.ts";
 import { confirmChoice, confirmQuestion } from "../src/confirm.ts";
 import { defaultChoice, failedChecks, pickState } from "../src/checks.ts";
 import { countsMerged, mergeWait } from "../src/mergewait.ts";
+import { isConnectionError } from "../src/errorstop.ts";
 import { NOTHING, nowText, phoneLine } from "../src/nowline.ts";
 import { waitName } from "../src/stuck.ts";
 import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneApproval, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
@@ -45,6 +46,7 @@ const tools: PhoneTools = {
   countsMerged,
   pickState,
   failedChecks,
+  isConnectionError,
 };
 
 function info(name: string, fields: Partial<PhoneTaskInfo> = {}): PhoneTaskInfo {
@@ -204,6 +206,10 @@ const WAIT = { task: "b1", description: "Full network test", command: "npm test\
 const DONE = REPORT("done", "nothing");
 const BRANCH = { exists: true, merge: "", base: "main" };
 const RUN = (state: string, fields: Partial<PhoneWorker> = {}) => worker("t [work]", state, fields);
+// Ticket the-phone-page-says-stopped-connection: a work run that stopped at a connection error.
+const OFFLINE = "API Error: Request timed out";
+const LOST = RUN("done", { error: OFFLINE, endedAt: "1970-01-01T00:00:09Z" });
+const LOST_LINE = "The connection to Claude stopped the work run, T9000. Tap Continue.";
 
 /** The states with a time, a name or a count that the older cases do not have: the task, its line, and its kind (unchanged by the ticket). */
 const LINES: [PhoneTask, string, string][] = [
@@ -239,6 +245,8 @@ const LINES: [PhoneTask, string, string][] = [
   [task({ ...DONE, checksOpen: true, picked: { report: 5 } }), "The checks for this work are picked. Run them on the computer.", "done"],
   [task({ ...DONE, checksOpen: true, picked: { report: 5 }, checked: { started: "1970-01-01T00:00:00.010Z", ended: null, results: [] } }), "The checks are running, 35 min so far. You need to do nothing.", "done"],
   [task({ ...DONE, checksOpen: true, picked: { report: 5 }, checked: { started: "", ended: "x", results: [{ name: "build", exit: 1 }, { name: "lint", exit: 0 }] } }), "This check failed: build. Read the result on the computer.", "done"],
+  [task({ state: "working" }, [LOST]), LOST_LINE, "failed"],
+  [task({ state: "working", ...DONE, branch: BRANCH }, [LOST]), LOST_LINE, "failed"],
 ];
 
 test("the phone line of each state with a time, a name or a count, and its kind as before", () => {
@@ -796,8 +804,53 @@ test("a failed work run or plan run shows its status and Continue on the phone, 
   assert.deepEqual(phoneStatus(plan), { kind: "failed", state: "ended" });
   assert.equal(phoneLost(plan, new Set())?.run, "plan");
   // A report or a stopped task: no Continue.
-  assert.equal(phoneLost(task({ state: "working", plan: FILE, ...REPORT("done", "nothing") }, [PLANNED, worker("t [work]", "failed")]), new Set()), null);
+  assert.equal(phoneLost(task({ state: "working", plan: FILE, report: { modified: 20 }, header: { state: "done", needs: "nothing" } }, [PLANNED, worker("t [work]", "failed")]), new Set()), null);
   assert.equal(phoneLost(task({ state: "stopped", plan: FILE }, [PLANNED, worker("t [work]", "failed")]), new Set()), null);
+});
+
+// Ticket the-phone-page-says-stopped-connection: the stop shows with and without an older report.
+const stopRow = (one: PhoneTask) => {
+  const workers = one.workers.map((each) => ({ ...each, name: each.name ?? one.name }));
+  return allRows(phoneCards([project({ list: { tasks: [one.info!], tickets: [] }, error: "" }, workers)], tools)).find((each) => each.name === one.name)!;
+};
+const ASK = { ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Which?", options: ["A", "B"] }] };
+const OLDER: Partial<PhoneTaskInfo>[] = [{}, ASK, { ...REPORT("waiting", "merge"), waitsFor: ["a"], branch: BRANCH }, { ...DONE, branch: BRANCH }];
+
+test("a connection error shows on the phone with Continue, also with an older report", () => {
+  for (const fields of OLDER) {
+    const one = task({ state: "working", ...fields }, [LOST]);
+    const what = JSON.stringify(fields);
+    assert.equal(lineOf(one), LOST_LINE, what);
+    assert.deepEqual(phoneStatus(one), { kind: "failed", state: "ended" }, what);
+    assert.equal(phonePhase(one), "failed", what);
+    const row = stopRow(one);
+    assert.equal(row.answer, null, what);
+    assert.deepEqual(rowAction(row), { kind: "continue", label: "Continue" }, what);
+  }
+  // A report of this run is newer than its start: it shows, without Continue.
+  const newer = task({ state: "working", report: { modified: 20 }, header: { state: "done", needs: "nothing" } }, [LOST]);
+  assert.equal(lineOf(newer), "The work is done since T20. You need to do nothing.");
+  assert.equal(phoneLost(newer, new Set()), null);
+});
+
+test("a login error and a usage limit keep their texts on the phone, also with an older report", () => {
+  const cases: [Partial<PhoneWorker>, string][] = [
+    [{ error: LOGIN }, "The work run stopped before it was done. Tap Continue."],
+    [{ error: "Limit", errorKind: "rate_limit" }, "The usage limit of Claude stopped the work run. Tap Continue when the limit is over."],
+  ];
+  for (const [stop, text] of cases) {
+    for (const fields of OLDER) {
+      const one = task({ state: "working", ...fields }, [RUN("done", stop)]);
+      assert.equal(lineOf(one), text, JSON.stringify(fields));
+      assert.deepEqual(rowAction(stopRow(one)), { kind: "continue", label: "Continue" }, text);
+    }
+  }
+  // A plan run keeps its text at a connection error.
+  assert.equal(lineOf(task({ state: "planning" }, [worker("t [plan]", "done", { error: OFFLINE })])), "The plan run stopped before it was done. Tap Continue.");
+});
+
+test("the phone page passes the rule of the connection errors", () => {
+  assert.match(read("../src/phone/main.ts"), /const tools: PhoneTools = \{(?:(?!\n\};)[^])*\bisConnectionError,/);
 });
 
 test("the phone page and the desktop window show the message and send Continue", () => {
