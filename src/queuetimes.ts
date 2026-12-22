@@ -5,7 +5,8 @@
 import type { FolderWork, WaitFacts } from "./waitreason.ts";
 import type { Step } from "./workstart.ts";
 
-export type RunKind = "plan" | "work";
+/** `merge`: the merge of the branch of a task, with its check. */
+export type RunKind = "plan" | "work" | "merge";
 
 /** The measured times of one run, in milliseconds since 1970. */
 export interface RunFacts {
@@ -54,6 +55,8 @@ export interface TimeFacts {
   mergeFolder: boolean;
   fullRun: boolean;
   usual: UsualTimes;
+  /** The time of the last merge of the project that went through, in ms; null: no merge was measured (ticket the-queue-also-shows-about-when-a-merge). */
+  lastMerge: number | null;
   /** Writes a time of the clock, with its date when `date` is true. */
   clock: (millis: number, date: boolean) => string;
 }
@@ -77,7 +80,7 @@ function workedTime(run: RunFacts): number | null {
 }
 
 /** The middle value of the newest finished runs of a kind. A resumed run is a copy of the first one, so each task gives its last run only. */
-function usualTime(tasks: readonly (readonly RunFacts[])[], kind: RunKind): number | null {
+function usualTime(tasks: readonly (readonly RunFacts[])[], kind: keyof UsualTimes): number | null {
   const runs = tasks.flatMap((list) => {
     const known = list.filter((run) => run.kind === kind && workedTime(run) !== null);
     return known.sort((a, b) => b.ended! - a.ended!).slice(0, 1);
@@ -91,6 +94,11 @@ function usualTime(tasks: readonly (readonly RunFacts[])[], kind: RunKind): numb
 /** The usual times of a project from the runs of its finished tasks, one list per task. */
 export function usualTimes(tasks: readonly (readonly RunFacts[])[]): UsualTimes {
   return { plan: usualTime(tasks, "plan"), work: usualTime(tasks, "work") };
+}
+
+/** The usual time of a run of a kind in ms: for a merge the time of the last one; null: not known. */
+function usualOf(facts: TimeFacts, kind: RunKind): number | null {
+  return kind === "merge" ? facts.lastMerge : facts.usual[kind];
 }
 
 /** "about 00:40": rounded up to 5 minutes, so it is never before `at`. */
@@ -107,10 +115,10 @@ function shortName(name: string): string {
 export function runningTime(facts: TimeFacts, task: TimedTask): { text: string; end: number | null } {
   // Only a run at a prompt or on a hung command waits for the user while it uses its folder.
   if (task.attention === "prompt" || task.attention === "stuck") return { text: WAITS_FOR_YOU, end: null };
-  // A merge, a check and a stopped run have no usual time.
-  const works = task.use === null || task.use.work === "start" || task.use.work === "work";
+  // A check and a stopped run have no usual time.
+  const works = task.use === null || task.use.work === "start" || task.use.work === "work" || (task.use.work === "merge" && task.run?.kind === "merge");
   const { run, command } = task;
-  const usual = works && run ? facts.usual[run.kind] : null;
+  const usual = works && run ? usualOf(facts, run.kind) : null;
   const usualEnd = run && run.started !== null && usual !== null ? run.started + run.waited + usual : null;
   if (command && command.last !== null) {
     const end = command.started + command.last;
@@ -162,7 +170,7 @@ export function startTimes(facts: TimeFacts, tasks: readonly TimedTask[], order:
   while (places.length < count) places.push({ task: null, title: "", end: null });
   // The merge that runs now or comes before: without a merge folder it holds each step after it.
   const merging = tasks.find((task) => task.use?.work === "merge");
-  let merge: Place | null = merging ? { task: merging.name, title: merging.title, end: null } : null;
+  let merge: Place | null = merging ? { task: merging.name, title: merging.title, end: runningTime(facts, merging).end } : null;
   for (const step of order) {
     const task = byName.get(step.task);
     if (!task) continue;
@@ -176,9 +184,17 @@ export function startTimes(facts: TimeFacts, tasks: readonly TimedTask[], order:
     let start: number | null = null;
     let text = NOT_KNOWN;
     if (facts.fullRun || heldElsewhere(step, task)) text = NOT_KNOWN;
-    else if (waitsForMerge) text = afterText(facts, merge!);
-    else if (step.kind === "merge" && facts.mergeFolder) text = free(step, task) ? START_NOW : NOT_KNOWN;
-    else if (!ready) {
+    else if (waitsForMerge) {
+      // Without a merge folder the step needs a folder too: the later end counts, and the merge has the name when no end is known.
+      const later = !facts.mergeFolder && !ready && endOf(place) > endOf(merge!) ? place : merge!;
+      start = later.end;
+      text = afterText(facts, later);
+    } else if (step.kind === "merge" && facts.mergeFolder) {
+      if (free(step, task)) {
+        start = facts.now;
+        text = START_NOW;
+      }
+    } else if (!ready) {
       start = place.end;
       text = afterText(facts, place);
     } else if (now) {
@@ -186,24 +202,25 @@ export function startTimes(facts: TimeFacts, tasks: readonly TimedTask[], order:
       text = START_NOW;
     }
     texts.set(task.name, text);
+    const end = start === null ? null : endAfter(facts, step, task, start);
     if (step.kind === "merge") {
-      merge = { task: task.name, title: task.title, end: null };
+      merge = { task: task.name, title: task.title, end };
       if (facts.mergeFolder) continue;
     }
     place.task = task.name;
     place.title = task.title;
-    place.end = start === null ? null : endAfter(facts, step, task, start);
+    place.end = end;
   }
   return texts;
 }
 
 /** The end of a step that starts at `start`; null: not known. */
 function endAfter(facts: TimeFacts, step: Step, task: TimedTask, start: number): number | null {
-  if (step.kind === "merge") return null;
+  if (step.kind === "merge") return facts.lastMerge === null ? null : start + facts.lastMerge;
   if (step.kind === "start") return facts.usual.work === null ? null : start + facts.usual.work;
   // A new check after a merge has no usual time.
   if (task.facts.regate || !task.run) return null;
-  const usual = facts.usual[task.run.kind];
+  const usual = usualOf(facts, task.run.kind);
   const worked = workedTime(task.run);
   return usual === null || worked === null || worked >= usual ? null : start + usual - worked;
 }

@@ -1195,6 +1195,12 @@ impl Project {
     /// and is longer than one merge: its age counts from the last change of `merge/group`, which the
     /// script touches before each command, and the limit is the one of its longest command.
     fn merging(&self) -> Option<String> {
+        self.merge_lock().map(|(ticket, _)| ticket)
+    }
+
+    /// The ticket of `merging` and the start of its merge, the third field of the lock: an ISO time, or
+    /// none in a lock without it (ticket the-queue-also-shows-about-when-a-merge).
+    fn merge_lock(&self) -> Option<(String, Option<String>)> {
         let lock = self.merge_dir().join("lock");
         let age_of = |file: &Path| fs::metadata(file).and_then(|meta| meta.modified()).ok().map(|time| time.elapsed().unwrap_or_default());
         let mut age = age_of(&lock)?;
@@ -1207,7 +1213,22 @@ impl Project {
         if age.as_secs() > limit + 600 {
             return None;
         }
-        fs::read_to_string(&lock).ok()?.split('\t').nth(1).map(|ticket| ticket.trim().to_string()).filter(|ticket| !ticket.is_empty())
+        let text = fs::read_to_string(&lock).ok()?;
+        let mut fields = text.split('\t').skip(1).map(|field| field.trim().to_string());
+        let ticket = fields.next().filter(|ticket| !ticket.is_empty())?;
+        Some((ticket, fields.next().filter(|start| !start.is_empty())))
+    }
+
+    /// The time of the last merge that went through, with its check, as JSON (`LastMerge`).
+    fn last_merge_file(&self) -> PathBuf {
+        self.merge_dir().join("last-time.json")
+    }
+
+    /// Keeps the time of a merge of `ticket` that went through; it replaces the one of the merge before.
+    fn keep_merge_time(&self, ticket: &str, took: std::time::Duration) -> Result<(), String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+        let last = LastMerge { ticket: ticket.to_string(), ms: took.as_millis() as u64, ended: crate::core::tickets::iso(now) };
+        write_file(&self.last_merge_file(), &format!("{}\n", serde_json::to_string(&last).map_err(err)?))
     }
 
     /// The ignore file of the task folder has a line.
@@ -10671,6 +10692,19 @@ struct MergeCheck {
     started: String,
 }
 
+/// The time of the last merge of the project that went through (ticket
+/// the-queue-also-shows-about-when-a-merge).
+#[derive(Serialize, Deserialize)]
+struct LastMerge {
+    #[serde(default)]
+    ticket: String,
+    /// The milliseconds of the whole merge call, with its check.
+    ms: u64,
+    /// The end of the merge, an ISO time.
+    #[serde(default)]
+    ended: String,
+}
+
 /// The reply of the `task_list` command.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -10723,6 +10757,11 @@ pub struct TaskList {
     /// The check-again command that the merge of that ticket runs now (ticket
     /// after-main-changed-a-script-checks-a); none while it runs no such command.
     merge_check: Option<MergeCheck>,
+    /// The start of the merge of that ticket, an ISO time from the merge lock (ticket
+    /// the-queue-also-shows-about-when-a-merge); none without a merge.
+    merging_since: Option<String>,
+    /// The milliseconds of the last merge of the project that went through; none before the first one.
+    last_merge_ms: Option<u64>,
     /// "Work folder" works in the project (ticket work-run-in-the-work-folder): the switch, task
     /// branches and git.
     work_folders: bool,
@@ -12847,7 +12886,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
     // the task branch that is checked out can switch back; a merge in progress keeps the checkout.
     // A switch back or a report taken from a branch sets `moved`: `task_list` reads again.
     part_mark!("branches");
-    let merging = project.merging();
+    let (merging, merging_since) = project.merge_lock().map_or((None, None), |(ticket, start)| (Some(ticket), start));
     // A task that lost its branch file gets it again from its branch (ticket
     // local-only-deletes-task-files, user decision 2); the file then counts below.
     // One list of the task branches for the whole read (ticket one-list-of-the-task-branches-for-each).
@@ -12955,6 +12994,8 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             tickets,
             repairs,
             merge_check: merging.as_deref().and_then(|ticket| project.check_again(ticket)),
+            merging_since,
+            last_merge_ms: look.text(&project.last_merge_file()).and_then(|text| serde_json::from_str::<LastMerge>(&text).ok()).map(|last| last.ms).filter(|ms| *ms > 0),
             merge_group: if merging.is_some() { project.merge_group() } else { Vec::new() },
             group_size: project.group_size_with(&options),
             merging,
@@ -15645,7 +15686,20 @@ pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
     if let Err(error) = keep_tasks_committed(&project) {
         eprintln!("task files not committed before the merge: {error}");
     }
-    run_script(&project, &["merge", &id]).map_err(|error| with_left_merge(&project, error))
+    let started = std::time::Instant::now();
+    let output = run_script(&project, &["merge", &id]).map_err(|error| with_left_merge(&project, error))?;
+    // The Queue view shows about when the next merge ends (ticket the-queue-also-shows-about-when-a-merge).
+    if merged_now(&output) {
+        if let Err(error) = project.keep_merge_time(&id, started.elapsed()) {
+            eprintln!("the time of the merge of {id} was not kept: {error}");
+        }
+    }
+    Ok(output)
+}
+
+/// The good output of the merge verb names a merge commit. "nothing to merge" ran no check, so its time says nothing.
+fn merged_now(output: &str) -> bool {
+    output.lines().next().is_some_and(|line| line.starts_with("merged ") && !line.trim_end().ends_with(": nothing to merge"))
 }
 
 /// The refusal `error` of the merge script, with the reason of a merge that the script left halfway.
@@ -27609,6 +27663,75 @@ the line of t-2");
         assert_eq!(seen.trim(), format!("t-1|{}", project.task_checks_file("t-1").display()), "{seen}");
         assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-1.txt")]).is_some());
         assert_no_merge_left(&project);
+        clean(&project);
+    }
+
+    /// Ticket the-queue-also-shows-about-when-a-merge: only a merge that went through gives a measured
+    /// time; a failed gate and a later refusal keep the file as it is.
+    #[test]
+    fn merge_time_comes_from_a_good_merge_only() {
+        let (project, fake, _) = branch_project("merge-time");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let shown = || serde_json::to_value(&task_list(cwd.clone()).unwrap()).unwrap()["lastMergeMs"].clone();
+        plan_and_approve(&project, &fake, "t-1");
+        write_report(&project, "t-1");
+        assert!(!listed_branch(&project, "t-1").checked_out);
+        set_merge_gate(cwd.clone(), "exit 1\n".to_string()).unwrap();
+        task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(!project.last_merge_file().exists(), "a failed gate wrote a time");
+        assert_eq!(shown(), json!(null));
+
+        set_merge_gate(cwd.clone(), "exit 0\n".to_string()).unwrap();
+        let before = std::time::Instant::now();
+        task_merge(cwd.clone(), "t-1".to_string()).unwrap();
+        let most = before.elapsed().as_millis() as u64;
+        let text = read(&project.last_merge_file());
+        let kept: Value = serde_json::from_str(&text).unwrap();
+        let millis = kept["ms"].as_u64().unwrap();
+        assert!(millis > 0 && millis <= most, "{text}");
+        assert_eq!(kept["ticket"], json!("t-1"));
+        assert!(kept["ended"].as_str().unwrap().ends_with('Z'), "{text}");
+        assert_eq!(shown(), json!(millis), "the time stays after the merge");
+
+        write_file(&project.reports.join("t-1.md"), "state: failed\nneeds: decision\nfiles: none\nplan: p\n").unwrap();
+        task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert_eq!(read(&project.last_merge_file()), text, "a refusal changed the time");
+        clean(&project);
+    }
+
+    /// A merge that found all work in the base already ran no check: its output gives no time.
+    #[test]
+    fn merge_time_needs_a_merge_commit() {
+        assert!(merged_now("merged task/t-1 into main: 1a2b3c4"));
+        assert!(merged_now("merged task/t-1 into main: 1a2b3c4\npush failed: no network; main is merged on this computer only"));
+        assert!(!merged_now("merged task/t-1 into main: nothing to merge"));
+        assert!(!merged_now(""));
+    }
+
+    /// The task list gives the start of a merge only while the lock names a task, and the time of the
+    /// last merge also without a merge.
+    #[test]
+    fn merge_time_and_start_in_the_task_list() {
+        let project = git_scratch("merge-time-list");
+        apply(&project, &[]).unwrap();
+        let lock = project.merge_dir().join("lock");
+        let shown = || {
+            let value = serde_json::to_value(&task_list(project.root.to_string_lossy().into_owned()).unwrap()).unwrap();
+            (value["merging"].clone(), value["mergingSince"].clone(), value["lastMergeMs"].clone())
+        };
+        assert_eq!(shown(), (json!(null), json!(null), json!(null)));
+        write_file(&project.last_merge_file(), "{\"ticket\":\"t-9\",\"ms\":720000,\"ended\":\"2026-12-22T08:00:00.000Z\"}\n").unwrap();
+        assert_eq!(shown(), (json!(null), json!(null), json!(720000)));
+        let start = now_iso();
+        write_file(&lock, &format!("{}\tt-1\t{start}\n", std::process::id())).unwrap();
+        assert_eq!(shown(), (json!("t-1"), json!(start), json!(720000)));
+        write_file(&lock, &format!("{}\tt-1\n", std::process::id())).unwrap();
+        assert_eq!(shown(), (json!("t-1"), json!(null), json!(720000)), "a lock without a time");
+        fs::remove_file(&lock).unwrap();
+        for damaged in ["{\"ticket\":\"t-9\",\"ms\":", "{\"ms\":0}", "{\"ms\":\"long\"}", ""] {
+            write_file(&project.last_merge_file(), damaged).unwrap();
+            assert_eq!(shown(), (json!(null), json!(null), json!(null)), "{damaged}");
+        }
         clean(&project);
     }
 

@@ -18,7 +18,7 @@ const at = (minutes: number) => 24 * 60 * MINUTE + minutes * MINUTE;
 const NOW = at(20);
 const clock = (millis: number, date: boolean) => `${date ? `day ${Math.floor(millis / MINUTE / 1440)} ` : ""}${new Date(millis).toISOString().slice(11, 16)}`;
 const facts = (tasks: QueueTask[], more: Partial<QueueFacts> = {}): QueueFacts => ({
-  folders: 2, fullRun: false, order: [], userOrder: [], first: null, numbers: new Map(), tasks, now: NOW, usual: { plan: null, work: null }, mergeFolder: false, clock, ...more,
+  folders: 2, fullRun: false, order: [], userOrder: [], first: null, numbers: new Map(), tasks, now: NOW, usual: { plan: null, work: null }, lastMerge: null, mergeFolder: false, clock, ...more,
 });
 const start = (task: string): Step => ({ kind: "start", task, start: "queued" });
 const group = (view: { groups: QueueGroup[] }, id: QueueGroup["id"]) => view.groups.find((one) => one.id === id);
@@ -381,6 +381,57 @@ test("a merge has no known end: it holds each start, or with a merge folder only
   const first = times([works("r", "Task R", 1, 18), waiting("a"), queued("n", "Task N")], { folders: 1, order: [merge("n"), start("a")] });
   assert.equal(first["order:n"], "after Task R, about 00:30", "a merge without a merge folder waits for a work folder");
   assert.equal(first["order:a"], "after Task N, time not known");
+});
+
+// Ticket the-queue-also-shows-about-when-a-merge: the last merge that went through gives the end of the next one.
+const merges = (name: string, title: string, folder: number | null, start: number | null) => queued(name, title, { use: { folder, work: "merge" }, run: { ...run(0), kind: "merge", started: start === null ? null : at(start) } });
+
+test("a running merge ends after the time of the last merge, and a task behind it starts then", () => {
+  const tasks = [merges("m", "Task M", 1, 15), waiting("a")];
+  const shown = times(tasks, { folders: 1, lastMerge: 12 * MINUTE, order: [start("a")] });
+  assert.equal(shown["folders:m"], "ends about 00:30", "00:27, rounded up to 5 minutes");
+  assert.equal(shown["order:a"], "after Task M, about 00:30");
+  const none = times(tasks, { folders: 1, order: [start("a")] });
+  assert.equal(none["folders:m"], "time not known", "no merge was measured, and the usual time of a work run is not its time");
+  assert.equal(none["order:a"], "after Task M, time not known");
+  assert.equal(times([merges("m", "Task M", 1, null)], { lastMerge: 12 * MINUTE })["folders:m"], "time not known", "a merge without a start");
+});
+
+test("a late merge says longer than usual, and the next task has no time", () => {
+  const shown = times([merges("m", "Task M", 1, 5), waiting("a")], { folders: 1, lastMerge: 12 * MINUTE, order: [start("a")] });
+  assert.equal(shown["folders:m"], "longer than usual");
+  assert.doesNotMatch(shown["folders:m"], CLOCK_TIME);
+  assert.equal(shown["order:a"], "after Task M, time not known");
+});
+
+test("two merges in a row: the second one starts at the end of the first one", () => {
+  const tasks = [merges("m", "Task M", 1, 15), queued("n", "Task N"), waiting("a")];
+  const shown = times(tasks, { folders: 1, lastMerge: 12 * MINUTE, order: [merge("n"), start("a")] });
+  assert.equal(shown["order:n"], "after Task M, about 00:30");
+  assert.equal(shown["order:a"], "after Task N, about 00:40", "00:27 and 12 minutes");
+  const first = times(tasks.slice(1), { folders: 1, lastMerge: 12 * MINUTE, order: [merge("n"), start("a")] });
+  assert.equal(first["order:n"], "now");
+  assert.equal(first["order:a"], "after Task N, about 00:35", "a merge that starts now");
+});
+
+test("with a merge folder a start does not wait for the merge, and the next merge does", () => {
+  const tasks = [merges("m", "Task M", 5, 15), works("r", "Task R", 1, 18), waiting("a"), queued("n", "Task N"), queued("o", "Task O")];
+  const shown = times(tasks, { mergeFolder: true, lastMerge: 12 * MINUTE, order: [merge("n"), merge("o"), start("a")] });
+  assert.equal(shown["order:n"], "after Task M, about 00:30");
+  assert.equal(shown["order:o"], "after Task N, about 00:40");
+  assert.equal(shown["order:a"], "now");
+  const free = times(tasks.slice(1), { mergeFolder: true, lastMerge: 12 * MINUTE, order: [merge("n"), merge("o"), start("a")] });
+  assert.equal(free["order:n"], "now");
+  assert.equal(free["order:o"], "after Task N, about 00:35", "a merge that starts now");
+});
+
+test("without a merge folder a step needs the end of the merge and a free folder: the line names the later one", () => {
+  const long = works("r", "Task R", 2, 18, { command: command(10, 28) });
+  const shown = (tasks: QueueTask[], folders: number) => times([...tasks, waiting("a")], { folders, lastMerge: 12 * MINUTE, order: [start("a")] })["order:a"];
+  assert.equal(shown([merges("m", "Task M", 1, 15), long], 1), "after Task R, about 00:40", "the run ends last");
+  assert.equal(shown([merges("m", "Task M", 1, 15), works("r", "Task R", 2, 14)], 1), "after Task M, about 00:30", "the merge ends last");
+  assert.equal(shown([merges("m", "Task M", 1, 15), long], 2), "after Task M, about 00:30", "the folder of the merge is free then");
+  assert.equal(shown([merges("m", "Task M", 1, 5), works("r", "Task R", 2, 5)], 1), "after Task M, time not known", "no end is known: the merge has the name");
 });
 
 test("a reply holds the folder for the rest of the usual time", () => {

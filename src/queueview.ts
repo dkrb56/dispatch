@@ -61,6 +61,8 @@ export interface QueueFacts {
   now: number;
   /** The usual time of a plan run and of a work run of this project (ticket each-line-of-the-queue-shows-about-when). */
   usual: UsualTimes;
+  /** The time of the last merge of the project that went through, in ms, or null (ticket the-queue-also-shows-about-when-a-merge). */
+  lastMerge: number | null;
   /** "Merge folder" is on: a merge holds no work run. */
   mergeFolder: boolean;
   /** Writes a time of the clock, with its date when `date` is true. */

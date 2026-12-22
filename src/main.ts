@@ -2691,6 +2691,10 @@ interface TaskListReply {
   /** The task whose branch Dispatch merges now (ticket task-branches). Absent from an older host. */
   merging?: string | null;
   mergeCheck?: { command: string; started: string } | null;
+  /** The start of the merge that runs now, an ISO time (ticket the-queue-also-shows-about-when-a-merge). Absent from an older host. */
+  mergingSince?: string | null;
+  /** The time of the last merge that went through, in ms. Absent from an older host. */
+  lastMergeMs?: number | null;
   /** "Work folder" works in the project: the switch, Task branches and git (ticket work-run-in-the-work-folder). Absent from an older host. */
   workFolders?: boolean;
   /** The task that the record of the work folder names, or null; it can be stale. Absent from an older host. */
@@ -2761,6 +2765,10 @@ interface ProjectTasks {
   merging: string | null;
   /** The check-again command that this merge runs now, and its start (ticket after-main-changed-a-script-checks-a). */
   mergeCheck: { command: string; started: string } | null;
+  /** The start of the merge that runs now, an ISO time, or null (ticket the-queue-also-shows-about-when-a-merge). */
+  mergingSince: string | null;
+  /** The time of the last merge that went through, in ms, or null. */
+  lastMergeMs: number | null;
   /** The work run of a task works in the work folder of the project (ticket work-run-in-the-work-folder). */
   workFolders: boolean;
   /** The task that the record of the work folder names, or null; it can be stale. */
@@ -2811,6 +2819,8 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     tickets: reply.tickets ?? [],
     merging: reply.merging ?? null,
     mergeCheck: reply.mergeCheck ?? null,
+    mergingSince: reply.mergingSince ?? null,
+    lastMergeMs: reply.lastMergeMs ?? null,
     workFolders: reply.workFolders ?? false,
     workFolderUser: reply.workFolderUser ?? null,
     workFolderCount: reply.workFolderCount ?? 1,
@@ -18689,8 +18699,15 @@ function usualTimesOf(project: ProjectTasks, tasks: readonly Task[]): UsualTimes
   return usual;
 }
 
-/** The times of the live run of a task, or of its last run while none is live, and the command that the run waits on. */
+/** The start of the running merge of a task: from the merge lock, else from the click in this window; null: not known. */
+function mergeStartOf(task: Task): number | null {
+  const since = task.project?.merging === task.name ? task.project.mergingSince : null;
+  return (since && Date.parse(since)) || (mergeStarts.get(task.name) ?? null);
+}
+
+/** The times of the merge or of the live run of a task, or of its last run while none is live, and the command that the run waits on. */
 function queueRunOf(task: Task, use: QueueTask["use"]): { run: RunFacts | null; command: CommandFacts | null } {
+  if (use?.work === "merge") return { run: { kind: "merge", started: mergeStartOf(task), waited: 0, ended: null }, command: null };
   const runs = task.info?.runTokens ?? [];
   const live = task.workers.filter(isLive).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0];
   if (live) {
@@ -18730,6 +18747,7 @@ function projectQueue(project: ProjectTasks | undefined, marked = true): QueueVi
     numbers: mergePlacesOf(project, steps),
     now: Date.now(),
     usual: usualTimesOf(project, tasks),
+    lastMerge: project.lastMergeMs,
     mergeFolder: project.mergeFolder,
     clock: queueClock,
     tasks: tasks.map((task): QueueTask => {
