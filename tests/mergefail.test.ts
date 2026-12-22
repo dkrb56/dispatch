@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isMergeMessage, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "../src/mergefail.ts";
+import { checkAgainHeadline, checkAgainLine, checkAgainQueued, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "../src/mergefail.ts";
 import { autoContinueLine } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -260,4 +260,71 @@ test("main.ts: the merge card has a message box with Send that goes through repl
   assert.match(card, /merge-message/);
   assert.match(card, /"Send"/);
   assert.match(card, /replyOrQueue\(/);
+});
+
+// Ticket after-main-changed-a-script-checks-a: a check-again command that failed on the merged code.
+const AGAIN_LOG = "D:\\projects\\game\\.dispatch\\merge\\t-1-102.log";
+const againRefusal = (command: string, lines: readonly string[], end = "\n") =>
+  `refused: the check-again command failed with exit code 7, so nothing was merged (${command}; the log is ${AGAIN_LOG}). Its last 40 lines:${end}${lines.join(end)}${end}`;
+
+test("a refusal of a check-again command gives the command, the exit code, the log and the lines; no gate refusal", () => {
+  const command = 'cmd /c (npm run "net test"; echo done) & exit 7';
+  for (const end of ["\n", "\r\n"]) {
+    const text = againRefusal(command, ["net-join: broken", "fresh: FAIL x"], end);
+    assert.deepEqual(checkAgainRefusal(text), { code: 7, command, log: AGAIN_LOG, tail: ["net-join: broken", "fresh: FAIL x"] });
+    assert.equal(gateRefusal(text), null);
+  }
+  assert.equal(checkAgainRefusal(refusal(GATE, FIXTURE)), null, "a gate refusal is none");
+  assert.equal(checkAgainRefusal(""), null);
+  assert.equal(checkAgainHeadline("main", checkAgainRefusal(againRefusal("x", []))!), "refused: main changed, and a check command failed with exit code 7, so nothing was merged.");
+});
+
+test("the script still writes the refusal text that checkAgainRefusal reads", () => {
+  const rs = read("../src-tauri/src/core/pipeline.rs");
+  assert.ok(rs.includes('return "the check-again command failed with exit code $code, so nothing was merged ($command; the log is $log). Its last 40 lines:`n$tail"'));
+});
+
+test("the worker gets the failed command, its log and its last lines, in one line without double quotes", () => {
+  const text = checkAgainText("main", checkAgainRefusal(againRefusal('npm run "net test"', ["", "net-join: \u001b[31mbroken\u001b[0m", "3 of 40 failed"]))!);
+  assert.match(text, /^main changed after your gate/);
+  assert.ok(text.includes(`failed with exit code 7, so nothing was merged: npm run 'net test' (the whole output is in ${AGAIN_LOG})`), text);
+  assert.ok(text.includes("Its last lines: net-join: broken / 3 of 40 failed."), text);
+  assert.match(text, /write the report again with state: done/);
+  assert.match(text, /ask the user under ## Questions/);
+  assert.doesNotMatch(text, /["\r\n\u001b]/);
+  assert.match(checkAgainText("main", { code: 1, command: "x", log: AGAIN_LOG, tail: [] }), /It gave no output\./);
+});
+
+test("the message stays short enough for a command line: 20 lines, 200 characters each, 3,000 in all", () => {
+  const many = Array.from({ length: 40 }, (_, n) => `line ${n + 1}`);
+  assert.deepEqual(lastLines(many), many.slice(20), "the newest lines stay");
+  const long = Array.from({ length: 40 }, (_, n) => `${n} `.padEnd(900, "x"));
+  const lines = lastLines(long);
+  assert.ok(lines.every((line) => line.length <= FAIL_CUT));
+  assert.ok(lines.join(" / ").length <= 3000 && lines.length > 10, `${lines.length} lines`);
+  assert.ok(lines[lines.length - 1].startsWith("39 "));
+  assert.ok(checkAgainText("main", { code: 1, command: "y".repeat(7000), log: AGAIN_LOG, tail: long }).length < 6000);
+});
+
+test("the lines for triage: sent by Dispatch, and waiting in the queue", () => {
+  const line = checkAgainLine("t-1", "main", "npm test");
+  assert.ok(isCheckAgain(line) && line.includes("npm test"), line);
+  assert.equal(isCheckAgain("The user replied to t-1 in Dispatch."), false);
+  assert.match(checkAgainQueued("t-1", "The checkout is on task/t-2."), /^A check command of t-1 failed after its base changed\. The checkout is on task\/t-2\. Dispatch sends it to the work run then by itself/);
+});
+
+test("main.ts: a failed check goes to the worker after the finally, once per pair of commits, through the queue", () => {
+  const merge = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
+  assert.ok(merge.indexOf("if (refused) await sendFailedCheck(task, refused);") > merge.indexOf("if (regate) await regateTask("));
+  const at = MAIN.indexOf("async function sendFailedCheck(");
+  const send = MAIN.slice(at, MAIN.indexOf("\n}\n", at));
+  assert.match(send, /if \(!branch \|\| failedCheckSent\(fresh\) \|\| replyComes\(fresh\)\) return;/);
+  assert.ok(send.indexOf("failedCheckSent(") < send.indexOf("conflictSent.set(") && send.indexOf("saveConflictSent();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  assert.match(MAIN, /return `again:\$\{projectKey\(/, "its own key, so a conflict of the same commits still goes out");
+  assert.match(MAIN, /return !!sent && sent\.base === pair\.base && sent\.branch === pair\.branch;/);
+  const queue = MAIN.slice(MAIN.indexOf("function queueReply("), MAIN.indexOf("function queuedReplyOf("));
+  assert.match(queue, /isCheckAgain\(line\)\s*\? checkAgainQueued\(task\.name, wait\)/);
+  const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
+  assert.match(card, /checkAgainBlock\(task, again\)/);
+  assert.match(card, /"Check log"/);
 });

@@ -194,7 +194,7 @@ import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
-import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
+import { checkAgainHeadline, checkAgainLine, checkAgainQueued, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
@@ -228,7 +228,7 @@ import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersio
 import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
-import { afterTime, nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
+import { afterTime, checksAgain, nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
 import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
@@ -2684,6 +2684,7 @@ interface TaskListReply {
   tickets: Ticket[];
   /** The task whose branch Dispatch merges now (ticket task-branches). Absent from an older host. */
   merging?: string | null;
+  mergeCheck?: { command: string; started: string } | null;
   /** "Work folder" works in the project: the switch, Task branches and git (ticket work-run-in-the-work-folder). Absent from an older host. */
   workFolders?: boolean;
   /** The task that the record of the work folder names, or null; it can be stale. Absent from an older host. */
@@ -2752,6 +2753,8 @@ interface ProjectTasks {
   tickets: Ticket[];
   /** The task whose branch Dispatch merges now: Approve waits for it (ticket task-branches). */
   merging: string | null;
+  /** The check-again command that this merge runs now, and its start (ticket after-main-changed-a-script-checks-a). */
+  mergeCheck: { command: string; started: string } | null;
   /** The work run of a task works in the work folder of the project (ticket work-run-in-the-work-folder). */
   workFolders: boolean;
   /** The task that the record of the work folder names, or null; it can be stale. */
@@ -2801,6 +2804,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     setup: reply.setup ?? null,
     tickets: reply.tickets ?? [],
     merging: reply.merging ?? null,
+    mergeCheck: reply.mergeCheck ?? null,
     workFolders: reply.workFolders ?? false,
     workFolderUser: reply.workFolderUser ?? null,
     workFolderCount: reply.workFolderCount ?? 1,
@@ -4314,7 +4318,7 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     sendingReplies.delete(reply.key);
     return requestDraw();
   }
-  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
+  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isCheckAgain(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
   if (await taskAction(task, "task_reply", { id: task.name, text: reply.text }, line)) {
@@ -8756,7 +8760,9 @@ function queueReply(task: Task, record: AnsweredReport, text: string, line: stri
     ? autoContinueQueued(task.name, wait, isErrorContinue(line))
     : isConflictFollowUp(line)
       ? conflictFollowUpQueued(task.name, wait)
-      : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
+      : isCheckAgain(line)
+        ? checkAgainQueued(task.name, wait)
+        : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
   tellTriage(projectFor(taskHost(task), taskCwd(task)), said);
   renderChats();
 }
@@ -10024,6 +10030,41 @@ async function sendConflictFollowUp(task: Task, error: string): Promise<void> {
   await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, conflictFollowUpLine(fresh.name, branch.base, files));
 }
 
+/** The key in `conflictSent` of the follow-up after a failed check-again command. */
+function checkAgainKey(task: Task): string {
+  return `again:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+}
+
+/** The follow-up after a failed check-again command went out for the commits of now. */
+function failedCheckSent(task: Task): boolean {
+  const sent = conflictSent.get(checkAgainKey(task));
+  const pair = commitPair(task);
+  return !!sent && sent.base === pair.base && sent.branch === pair.branch;
+}
+
+/**
+ * Sends the failed check-again command and its last lines to the work run (ticket
+ * after-main-changed-a-script-checks-a, user decision 3: after a click too), as `sendConflictFollowUp`:
+ * once per pair of base and branch commits, and through the queue of the project.
+ */
+async function sendFailedCheck(task: Task, error: string): Promise<void> {
+  const refusal = checkAgainRefusal(error);
+  if (!refusal) return;
+  const fresh = currentTask(task);
+  const branch = fresh.info?.branch;
+  if (!branch || failedCheckSent(fresh) || replyComes(fresh)) return;
+  const modified = fresh.info?.report?.modified ?? 0;
+  conflictSent.set(checkAgainKey(fresh), { ...commitPair(fresh), modified, at: Date.now() });
+  saveConflictSent();
+  const text = checkAgainText(branch.base, refusal);
+  await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, checkAgainLine(fresh.name, branch.base, refusal.command));
+}
+
+/** The check-again command that the running merge of the task runs now, or null. */
+function mergeCheckOf(task: Task): { command: string; started: string } | null {
+  return task.project?.merging === task.name ? task.project.mergeCheck : null;
+}
+
 /** The merge of the task runs now: clicked in this window, or the merge lock of its project names it. */
 function mergeRunning(task: Task): boolean {
   return mergeStarts.has(task.name) || (task.project ? task.project.merging : mergingTask) === task.name;
@@ -10104,6 +10145,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   }
   if (regate) await regateTask(task, branch.base, regate.refusal, regate.error);
   if (refused) await sendConflictFollowUp(task, refused);
+  if (refused) await sendFailedCheck(task, refused);
 }
 
 /** The card of a branch that waits for the Merge click: what Merge does, the gate, and the button. */
@@ -10168,8 +10210,11 @@ function mergeCard(task: Task): HTMLElement {
   // A failed gate: the first line, one line per failed check, and the whole log behind a click
   // (ticket merge-fail-list). Every other refusal keeps its one text.
   const refusal = gateRefusal(actionErrors.get(task.name) ?? "");
+  const again = checkAgainRefusal(actionErrors.get(task.name) ?? "");
   if (refusal) {
     card.append(...refusalBlock(task, refusal, null));
+  } else if (again) {
+    card.append(...checkAgainBlock(task, again));
   } else {
     // The refusal before a re-gate reply, as old (ticket auto-merge-keep-finish-order-and-re-gate).
     const old = oldRefusals.get(task.name);
@@ -10227,6 +10272,62 @@ async function sendMergeMessage(task: Task, typed: string): Promise<void> {
 }
 
 /**
+ * The lines of a failed check-again command (ticket after-main-changed-a-script-checks-a): the first
+ * line, the command, the last lines of its output and the row of its log.
+ */
+function checkAgainBlock(task: Task, refusal: CheckAgainRefusal): HTMLElement[] {
+  const reason = (text: string): HTMLElement => {
+    const line = document.createElement("div");
+    line.className = "card-reason";
+    line.textContent = text;
+    return line;
+  };
+  const lines = [reason(checkAgainHeadline(task.info?.branch?.base ?? "the base", refusal)), reason(`Command: ${refusal.command}`)];
+  if (failedCheckSent(task)) lines.push(reason("Dispatch sends this to the worker once for the same commits."));
+  const list = document.createElement("ul");
+  list.className = "merge-fails";
+  for (const text of lastLines(refusal.tail)) {
+    const item = document.createElement("li");
+    item.textContent = text;
+    list.append(item);
+  }
+  return [...lines, list, mergeLogRow(task, "Check log", refusal.log, false)];
+}
+
+/** The row that opens the log of a refused merge; `old` draws it as the log of an earlier try. */
+function mergeLogRow(task: Task, label: string, log: string, old: boolean): HTMLElement {
+  const row = document.createElement("button");
+  row.className = old ? "chat report merge-log old" : "chat report merge-log";
+  row.title = `Open the whole ${label.toLowerCase()}: ${log}`;
+  const name = document.createElement("span");
+  name.textContent = label;
+  name.prepend(eyeIcon());
+  const where = document.createElement("span");
+  where.className = "when";
+  where.textContent = logName(log);
+  row.append(name, where);
+  row.addEventListener("click", () => {
+    void (async () => {
+      let entry: FileEntry | null = null;
+      try {
+        entry = await statFile(taskHost(task), null, log);
+      } catch {
+        entry = null;
+      }
+      if (entry) {
+        await openViewer(entry);
+        return;
+      }
+      const missing = document.createElement("div");
+      missing.className = "card-reason";
+      missing.textContent = `The log is not there: ${log}`;
+      row.replaceWith(missing);
+    })();
+  });
+  return row;
+}
+
+/**
  * The lines of a gate refusal (ticket merge-fail-list): the first line, one line per failed check and
  * the row of the gate log. `old`: the refusal before a re-gate reply (ticket
  * auto-merge-keep-finish-order-and-re-gate), drawn as old with the time of its gate log.
@@ -10244,34 +10345,7 @@ function refusalBlock(task: Task, refusal: GateRefusal, old: { logTime: number; 
     if (line.text !== line.full) item.title = line.full;
     list.append(item);
   }
-  const row = document.createElement("button");
-  row.className = old ? "chat report merge-log old" : "chat report merge-log";
-  row.title = `Open the whole gate log: ${refusal.log}`;
-  const name = document.createElement("span");
-  name.textContent = "Gate log";
-  name.prepend(eyeIcon());
-  const where = document.createElement("span");
-  where.className = "when";
-  where.textContent = logName(refusal.log);
-  row.append(name, where);
-  row.addEventListener("click", () => {
-    void (async () => {
-      let entry: FileEntry | null = null;
-      try {
-        entry = await statFile(taskHost(task), null, refusal.log);
-      } catch {
-        entry = null;
-      }
-      if (entry) {
-        await openViewer(entry);
-        return;
-      }
-      const missing = document.createElement("div");
-      missing.className = "card-reason";
-      missing.textContent = `The log is not there: ${refusal.log}`;
-      row.replaceWith(missing);
-    })();
-  });
+  const row = mergeLogRow(task, "Gate log", refusal.log, old !== null);
   const lines: HTMLElement[] = [head];
   if (old) {
     const sent = document.createElement("div");
@@ -11127,6 +11201,8 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
     const steps = run === "plan" && task.info?.planUpdate ? " · adds the steps for your choice" : "";
     return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt`, now: "prompt" } : { kind: "working", text: `${name} working${steps}`, now: waitingWorker(task.workers) ? "quiet" : "run" };
   }
+  const check = mergeCheckOf(task);
+  if (mergeWaits(task) && check) return { kind: "waits", text: checksAgain(task.info?.branch?.base ?? "base", check.command), now: "merge-runs" };
   if (mergeWaits(task)) return { kind: "waits", text: mergeRunning(task) ? "merging its branch" : "branch waits for Merge", now: mergeRunning(task) ? "merge-runs" : "merge" };
   // The checks picked after the work run (ticket test-picker-an-agent-picks-the-checks).
   const picks = taskPickState(task);
@@ -11262,8 +11338,10 @@ function taskNow(task: Task, state: NowState): NowFacts {
       const comes = auto.on && auto.gate && auto.done && !mergeStuck(task);
       return { state, at: report, base, step: off ? "blocked" : failed ? "failed" : comes ? "auto" : "click" };
     }
-    case "merge-runs":
-      return { state, base, since: mergeStarts.get(task.name) ?? null };
+    case "merge-runs": {
+      const check = mergeCheckOf(task);
+      return { state, base, since: mergeStarts.get(task.name) ?? null, check: check && { command: check.command, since: Date.parse(check.started) || null } };
+    }
     case "checks-run":
       return { state, since: Date.parse(info?.checked?.started ?? "") || null };
     case "checks-picked":

@@ -370,6 +370,11 @@ test("main.ts: mergeTask sends the conflict follow-up after the finally, through
 // refusal, keeps the reason of a refused Stop, and its reason wraps inside the card.
 test("isMergeRefusal: the merge refusals are true, a refused Stop and a start or reply refusal are false", () => {
   for (const error of [GATE, DIRTY, CONFLICT, FOLDER, MOVE, ALL_FOLDERS]) assert.equal(isMergeRefusal(error), true, error);
+  // Ticket after-main-changed-a-script-checks-a: a failed check-again command is one too, and goes after the merge.
+  const again = "refused: the check-again command failed with exit code 7, so nothing was merged (npm test; the log is C:\\p\\t-1-101.log). Its last 40 lines:\nbroken";
+  assert.equal(isMergeRefusal(again), true);
+  assert.equal(refusalGoes(again, { merged: true, dirty: [] }), true);
+  assert.equal(refusalGoes(again, { merged: false, dirty: [] }), false);
   assert.equal(isMergeRefusal("refused: the worker of t-1 is not running"), false, "a refused Stop");
   assert.equal(isMergeRefusal("Not started: the work run of x starts in this project now."), false);
   assert.equal(isMergeRefusal(SESSION_FOLDER), false, "a run of the session is no merge refusal");

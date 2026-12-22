@@ -495,13 +495,15 @@ pub fn project_rules(core: &Core, cwd: String) -> Result<Rules, String> {
     };
     sources.extend(project_files.iter().filter_map(source));
     // The options of the two runs of a worker, one argument per line in each file, and the
-    // commands that the plan run may run with "Measure before the plan" on, and the gate command of
-    // the merge step with "Task branches" on.
+    // commands that the plan run may run with "Measure before the plan" on, the gate command of
+    // the merge step with "Task branches" on, and the commands that check a task again after the base
+    // changed.
     for (title, path) in [
         ("Options of the plan run", project.plan_flags()),
         ("Options of the work run", project.work_flags()),
         ("Measuring commands", project.measure_commands_file()),
         ("Merge gate command", project.merge_gate_file()),
+        ("Check-again commands", project.check_again_file()),
         ("Work folder set-up command", project.work_setup_file()),
     ] {
         if let Ok(flags) = fs::read_to_string(&path) {

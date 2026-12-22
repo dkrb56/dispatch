@@ -127,6 +127,7 @@ const MERGE_REFUSALS = [
   /the checkout has uncommitted changes; commit or stash them first/,
   /the checkout has uncommitted changes in files that the branch changes; commit, stash or undo them first/,
   /the gate command failed with exit code -?\d+, so nothing was merged/,
+  /the check-again command failed with exit code -?\d+, so nothing was merged/,
   /does not apply; nothing was merged/,
   /git could not merge /,
   /git could not commit the merge/,

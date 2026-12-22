@@ -838,6 +838,12 @@ impl Project {
         self.reports.join("merge-gate.txt")
     }
 
+    /// The check-again commands (ticket after-main-changed-a-script-checks-a), one per line: the merge
+    /// runs them in its folder when the gate refuses only because the base changed, then the gate again.
+    pub(crate) fn check_again_file(&self) -> PathBuf {
+        self.reports.join("check-again.txt")
+    }
+
     /// The model and the effort of the plan run of each ticket level (ticket
     /// when-task-is-automatically-put-into): one line per level, `<level> <model> <effort>`, `-` for
     /// no value. Without a line, the level keeps its built-in choice.
@@ -971,8 +977,8 @@ impl Project {
     }
 
     /// The judge paths (ticket judge-files-need-the-user-s-click): the lines of `judge-paths.txt`,
-    /// trimmed, without comments and empty lines, plus the list of checks, the gate file, the list
-    /// itself and each word of the gate command that names a file under the root. Empty without the
+    /// trimmed, without comments and empty lines, plus the list of checks, the gate file, the
+    /// check-again commands, the list itself and each word of the gate command that names a file under the root. Empty without the
     /// file: a project without the list works as before.
     fn judge_paths(&self) -> Vec<String> {
         let Ok(text) = fs::read_to_string(self.judge_paths_file()) else {
@@ -985,7 +991,7 @@ impl Project {
             .map(str::to_string)
             .collect();
         let reports = self.reports_text();
-        for name in ["checks.txt", "merge-gate.txt", "judge-paths.txt"] {
+        for name in ["checks.txt", "merge-gate.txt", "check-again.txt", "judge-paths.txt"] {
             paths.push(format!("{reports}/{name}"));
         }
         for word in self.merge_gate().split_whitespace() {
@@ -1117,12 +1123,36 @@ impl Project {
         record_ticket(&fs::read_to_string(self.folder_record(n)).ok()?)
     }
 
+    /// The most seconds that the check-again commands add to a merge: the time limit of each command
+    /// and the second run of the gate; 0 without commands.
+    fn check_again_limit(&self) -> u64 {
+        let text = fs::read_to_string(self.check_again_file()).unwrap_or_default();
+        let commands = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).count() as u64;
+        if commands == 0 {
+            return 0;
+        }
+        commands * u64::from(list_limit(&self.check_again_file(), GATE_LIMIT)) + u64::from(self.merge_gate_limit())
+    }
+
+    /// The check-again command that runs now in the merge of `ticket`, from the line of the script in
+    /// `merge/again`: the ticket, the time and the command, parted by tabs. None for another task.
+    fn check_again(&self, ticket: &str) -> Option<MergeCheck> {
+        let text = fs::read_to_string(self.merge_dir().join("again")).ok()?;
+        let mut fields = text.trim_end().splitn(3, '\t');
+        if fields.next()? != ticket {
+            return None;
+        }
+        let started = fields.next()?.to_string();
+        Some(MergeCheck { command: fields.next()?.to_string(), started })
+    }
+
     /// The ticket whose merge holds the merge lock, while the lock is younger than the time limit of
-    /// the gate (a lock of a crashed merge is not shown for ever; the script removes it).
+    /// the gate and of the check-again commands (a lock of a crashed merge is not shown for ever; the
+    /// script removes it).
     fn merging(&self) -> Option<String> {
         let lock = self.merge_dir().join("lock");
         let age = fs::metadata(&lock).and_then(|meta| meta.modified()).ok()?.elapsed().unwrap_or_default();
-        if age.as_secs() > u64::from(self.merge_gate_limit()) + 600 {
+        if age.as_secs() > u64::from(self.merge_gate_limit()) + self.check_again_limit() + 600 {
             return None;
         }
         fs::read_to_string(&lock).ok()?.split('\t').nth(1).map(|ticket| ticket.trim().to_string()).filter(|ticket| !ticket.is_empty())
@@ -4191,13 +4221,52 @@ function Carry-KeptFiles([string]$Work) {
   }
 }
 
+# True when the only failed check of the last lines of a gate log is "fresh" (ticket
+# after-main-changed-a-script-checks-a): each line with the word FAIL, but not the verdict line that is
+# only FAIL, starts with "fresh: FAIL". The same rule as freshOnly in src/mergefail.ts.
+function Fresh-Only([string[]]$Tail) {
+  $failed = @($Tail | ForEach-Object { "$_".Trim() } | Where-Object { $_ -cmatch '\bFAIL\b' -and $_ -cne 'FAIL' })
+  if ($failed.Count -eq 0) { return $false }
+  @($failed | Where-Object { $_ -cnotmatch '^fresh: FAIL\b' }).Count -eq 0
+}
+
+# Runs the check-again commands of the project (check-again.txt) one by one in the folder $RunIn, on
+# the open merge, and stops at the first that fails (ticket after-main-changed-a-script-checks-a). The
+# logs are merge\<ticket>-<n>.log with n from 101; the picked checks use the numbers from 1. While a
+# command runs, merge\again holds the ticket, the time and the command, parted by tabs, for the card.
+# The caller sets the variables of the gate. Gives the reason of a refusal, or '' after all passed.
+function Run-CheckAgain([string[]]$Commands, [string]$RunIn) {
+  $again = Join-Path $Reports 'merge\again'
+  $limit = Command-Limit 'check-again.txt' 14400
+  $env:DISPATCH_WORK_FOLDER = "$script:FolderNo"
+  $n = 100
+  try {
+    foreach ($command in $Commands) {
+      $n++
+      $log = Join-Path $Reports "merge\$Id-$n.log"
+      [IO.File]::WriteAllText($again, "$Id`t$((Get-Date).ToString('o'))`t$command`n")
+      $code = Run-Measured $command $log $limit $RunIn
+      if ($code -ne 0) {
+        $tail = if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log -Tail 40) -join "`n" } else { '' }
+        return "the check-again command failed with exit code $code, so nothing was merged ($command; the log is $log). Its last 40 lines:`n$tail"
+      }
+    }
+  } finally {
+    Remove-Item -LiteralPath $again -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:DISPATCH_WORK_FOLDER -ErrorAction SilentlyContinue
+  }
+  ''
+}
+
 # The picked checks and the gate command in the work folder on an open merge of the base tip and the
 # branch tip with the files of the merge commit $Merge, as with Work folders off (ticket
 # merge-in-the-work-folder, steps 3 and 4 of the section Merge of docs/work-folders.md), with the texts
 # of Merge-Branch; a failure cancels the open merge. After they pass, HEAD moves to $Merge; the tree
 # there was clean, so each tracked file that differs from HEAD then is a file that they wrote, and it
 # goes into a commit on top. Before them, Carry-KeptFiles copies the kept files of the work run into
-# the work folder. Gives the reason of a refusal, or ''; then
+# the work folder. When the gate fails only because the base changed (Fresh-Only) and the project has
+# check-again commands, they run on the same open merge and then the gate once more, and that second
+# result counts (ticket after-main-changed-a-script-checks-a). Gives the reason of a refusal, or ''; then
 # $script:GateTop is the commit on top, or '' when they wrote no tracked file.
 function Gate-InWorkFolder([string]$Merge, [string]$Gate, [int]$Limit) {
   $work = Work-Folder
@@ -4238,7 +4307,20 @@ function Gate-InWorkFolder([string]$Merge, [string]$Gate, [int]$Limit) {
     $env:DISPATCH_CHECKS = Join-Path $Reports "$Id.checks"
     $env:DISPATCH_LOG = $taskLog
     $code = Run-Measured $Gate $log $Limit $work
+    $again = ''
+    if ($code -ne 0) {
+      $commands = @(Command-Lines 'check-again.txt')
+      $last = @(if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 })
+      if ($commands.Count -gt 0 -and (Fresh-Only $last)) {
+        $again = "$(Run-CheckAgain $commands $work)"
+        if (-not $again) { $code = Run-Measured $Gate $log $Limit $work }
+      }
+    }
     Remove-Item Env:DISPATCH_TICKET, Env:DISPATCH_CHECKS, Env:DISPATCH_LOG -ErrorAction SilentlyContinue
+    if ($again) {
+      Invoke-GitAt $work @('merge', '--abort') | Out-Null
+      return $again
+    }
     if ($code -ne 0) {
       Invoke-GitAt $work @('merge', '--abort') | Out-Null
       $tail = if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log -Tail 40) -join "`n" } else { '' }
@@ -5425,6 +5507,9 @@ switch ($Verb) {
     # no finally; Dispatch then finds the marker and cancels the merge that it names.
     $aborted = Join-Path $Reports "merge\$Id.aborted"
     Remove-Item -LiteralPath $aborted -Force -ErrorAction SilentlyContinue
+    # The running check-again command of a killed merge must not stay on a card.
+    $running = Join-Path $Reports 'merge\again'
+    Remove-Item -LiteralPath $running -Force -ErrorAction SilentlyContinue
     $marker = Join-Path $Reports 'merge\open'
     $tip = Ref-Hash $Project "refs/heads/$($info.branch)"
     $head = Head-Hash $Project
@@ -5449,7 +5534,7 @@ switch ($Verb) {
       }
       # A merge in the project folder puts the session-log pointer back as it was, after a good merge too; a refused merge in a work folder does so as well (ticket the-session-log-pointer-stays-on-the-log).
       if ($folders) { if (-not $script:Merged) { Restore-LogPointer } } else { Restore-LogPointer }
-      Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $running, $marker -Force -ErrorAction SilentlyContinue
       Exit-Lock (Merge-Lock)
     }
     if ($refusal) { Refuse $refusal }
@@ -10092,6 +10177,14 @@ fn record_ticket(text: &str) -> Option<String> {
     text.lines().find_map(|line| line.trim().strip_prefix("ticket:")).map(|ticket| ticket.trim().to_string()).filter(|ticket| !ticket.is_empty())
 }
 
+/// A check-again command that runs in a merge (ticket after-main-changed-a-script-checks-a).
+#[derive(Serialize, Clone, PartialEq, Debug)]
+struct MergeCheck {
+    command: String,
+    /// The start of the command as the script wrote it, an ISO time.
+    started: String,
+}
+
 /// The reply of the `task_list` command.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -10141,6 +10234,9 @@ pub struct TaskList {
     repairs: Vec<String>,
     /// The ticket whose merge runs now (ticket task-branches): Approve waits for it.
     merging: Option<String>,
+    /// The check-again command that the merge of that ticket runs now (ticket
+    /// after-main-changed-a-script-checks-a); none while it runs no such command.
+    merge_check: Option<MergeCheck>,
     /// "Work folder" works in the project (ticket work-run-in-the-work-folder): the switch, task
     /// branches and git.
     work_folders: bool,
@@ -10226,7 +10322,7 @@ fn look_key(path: &Path) -> String {
 /// and the kept reply `<t>.reply`; `plans/<t>.md`, `briefs/<t>.md` and `logs/<t>.md`; each entry of `measure/<t>` and of
 /// `checks/<t>`, and the folder `measure/<t>` itself; `merge/<t>-<n>.log` and `merge/<t>.aborted`;
 /// `work/<t>.setup-error`. The tickets file, the options, the record of a work folder and the
-/// marker `merge/open` are no file of a task: the read of the whole project follows them.
+/// markers `merge/open` and `merge/again` are no file of a task: the read of the whole project follows them.
 fn task_of_path(path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split(['\\', '/']).collect();
     // The name of a file without its extension, when the extension is one of `kinds`.
@@ -12367,6 +12463,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             setup,
             tickets,
             repairs,
+            merge_check: merging.as_deref().and_then(|ticket| project.check_again(ticket)),
             merging,
             work_folders: project.work_folders_with(&options),
             work_folder_user: records[0].as_deref().and_then(record_ticket),
@@ -24779,7 +24876,7 @@ the line of t-2");
         use super::*;
 
         /// `work_project` with `count` work folders and "Merge folder" on.
-        fn merge_project(name: &str, count: u8) -> (Project, PathBuf, String) {
+        pub(super) fn merge_project(name: &str, count: u8) -> (Project, PathBuf, String) {
             let (project, fake, base) = work_project(name);
             set_work_folder_count(&project, count);
             set_merge_folder(&project, true);
@@ -25149,6 +25246,253 @@ the line of t-2");
             assert!(project.options().merge_folder, "the setting went with Work folder");
             let value = serde_json::to_value(&task_list(cwd).unwrap()).unwrap();
             assert_eq!(value["mergeFolder"], json!(false));
+            clean(&project);
+        }
+    }
+
+    /// Ticket after-main-changed-a-script-checks-a: when the gate refuses a merge only because the base
+    /// changed, the merge runs the commands of `.dispatch/check-again.txt` on the open merge and then the
+    /// gate again. The worker starts for none of it.
+    mod check_again {
+        use super::merge_folder::merge_project;
+        use super::*;
+
+        /// The file of the project that holds the records of its checks.
+        const RECORD: &str = "logs/record.md";
+
+        /// A project with a finished task t-1 whose base moved after its work run, and a gate that prints
+        /// `fresh: FAIL` until the record file says "checked". `folder`: "Merge folder" is on.
+        fn stale_project(name: &str, folder: bool) -> (Project, PathBuf, String) {
+            let (project, fake, base) = if folder { merge_project(name, 1) } else { work_project(name) };
+            write_file(&project.root.join("logs").join("record.md"), "# records\n").unwrap();
+            git_out(&project, &["add", "--", RECORD]);
+            git_out(&project, &["commit", "-q", "-m", "the records"]);
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            write_file(&project.root.join("newer.txt"), "main changed\n").unwrap();
+            git_out(&project, &["add", "--", "newer.txt"]);
+            git_out(&project, &["commit", "-q", "-m", "main changed"]);
+            set_gate(&project, "");
+            (project, fake, base)
+        }
+
+        /// The gate of `stale_project`; `more` is one more failed check of it.
+        fn set_gate(project: &Project, more: &str) {
+            let more = if more.is_empty() { String::new() } else if cfg!(windows) { format!(" & echo {more}") } else { format!("; echo '{more}'") };
+            let count = gate_counter(project);
+            let gate = if cfg!(windows) {
+                format!("{count} & findstr checked logs\\record.md >nul || (echo fresh: FAIL main changed after the gate{more} & exit 1)\n")
+            } else {
+                format!("{count}; grep -q checked {RECORD} || {{ echo 'fresh: FAIL main changed after the gate'{more}; exit 1; }}\n")
+            };
+            set_merge_gate(project.root.to_string_lossy().into_owned(), gate).unwrap();
+        }
+
+        /// A command that writes the record that the gate wants.
+        fn checked() -> &'static str {
+            shell("echo checked>> logs\\record.md", "echo checked >> logs/record.md")
+        }
+
+        fn set_commands(project: &Project, lines: &[&str]) {
+            write_file(&project.check_again_file(), &format!("{}\n", lines.join("\n"))).unwrap();
+        }
+
+        /// The log of the check-again command `n`.
+        fn log(project: &Project, n: usize) -> PathBuf {
+            project.merge_dir().join(format!("t-1-{}.log", 100 + n))
+        }
+
+        /// The calls of `claude` that start or resume a session.
+        fn starts(fake: &Path) -> usize {
+            let calls = read(&fake.join("args.txt"));
+            calls.lines().map(|line| serde_json::from_str::<Vec<String>>(line).unwrap()).filter(|call| call.first().map(String::as_str) != Some("agents")).count()
+        }
+
+        fn tip(project: &Project, base: &str) -> String {
+            git_out(project, &["rev-parse", base])
+        }
+
+        /// Nothing merged, and no trace of the check stays.
+        fn assert_refused(project: &Project, base: &str, before: &str) {
+            assert_eq!(tip(project, base), before, "the base moved");
+            assert_eq!(git_out(project, &["branch", "--list", "task/t-1"]).trim().trim_start_matches(['+', '*']).trim(), "task/t-1");
+            assert!(!project.merge_dir().join("again").exists(), "the running command stayed on the card");
+            assert!(!project.merge_dir().join("lock").exists() && !project.merge_dir().join("open").exists());
+            assert_no_merge_left(project);
+        }
+
+        /// Case 1 of the ticket: the commands pass in the merge folder and the task merges, with no start
+        /// of `claude`. The commands get the variables of the gate and the number of the folder, and the
+        /// record that a command changed is in the base.
+        #[test]
+        fn passed_commands_merge_the_task_with_no_worker() {
+            let (project, fake, base) = stale_project("check-again-pass", true);
+            let again = project.merge_dir().join("again").display().to_string();
+            let first = if cfg!(windows) {
+                format!("cd & echo %DISPATCH_TICKET% %DISPATCH_WORK_FOLDER% & if exist newer.txt if exist work-t-1.txt echo merged code & type \"{again}\"")
+            } else {
+                format!("pwd; echo $DISPATCH_TICKET $DISPATCH_WORK_FOLDER; test -f newer.txt && test -f work-t-1.txt && echo merged code; cat \"{again}\"")
+            };
+            set_commands(&project, &["# limit 600", "# build, then tests", &first, "", checked()]);
+            let before = starts(&fake);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(out.lines().next().unwrap_or_default().starts_with(&format!("merged task/t-1 into {base}: ")), "{out}");
+            assert_eq!(starts(&fake), before, "a worker started");
+            assert_eq!(gate_runs(&project), 2, "the gate runs again after the commands");
+            let text = read(&log(&project, 1));
+            assert!(text.lines().any(|line| same_folder(line, &project.work_folder_at(MERGE_FOLDER))), "{text}");
+            assert!(text.contains("t-1 5") && text.contains("merged code"), "{text}");
+            // The file of the card named the ticket and the command while it ran.
+            let shown = text.lines().find(|line| line.starts_with("t-1\t")).unwrap_or_default();
+            assert_eq!(shown.splitn(3, '\t').nth(2).unwrap_or_default().trim(), first, "{text}");
+            assert!(!project.merge_dir().join("again").exists());
+            assert!(git_out(&project, &["show", &format!("{base}:{RECORD}")]).contains("checked"), "the record is not in the base");
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-1.txt")]).is_some());
+            assert_eq!(git_out(&project, &["branch", "--list", "task/t-1"]), "");
+            assert_no_merge_left(&project);
+            clean(&project);
+        }
+
+        /// Case 2: a command fails. Nothing merges, the later commands and the gate do not run, and the
+        /// refusal has the command, its exit code, its log and its last lines. The next merge can pass,
+        /// also after a command that changed a tracked file before the failure.
+        #[test]
+        fn a_failed_command_merges_nothing_and_names_itself() {
+            let (project, fake, base) = stale_project("check-again-fail", true);
+            let failing = shell("echo half>> logs\\record.md & echo net-join: broken & exit 7", "echo half >> logs/record.md; echo net-join: broken; exit 7");
+            set_commands(&project, &[failing, checked()]);
+            let (before, runs) = (tip(&project, &base), starts(&fake));
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 2, "{out}");
+            let log_path = log(&project, 1).display().to_string();
+            assert!(out.contains(&format!("the check-again command failed with exit code 7, so nothing was merged ({failing}; the log is {log_path}). Its last 40 lines:")), "{out}");
+            assert!(out.contains("net-join: broken"), "{out}");
+            assert!(!log(&project, 2).exists(), "the second command ran after a failed first one");
+            assert_eq!((gate_runs(&project), starts(&fake)), (1, runs));
+            assert_refused(&project, &base, &before);
+
+            set_commands(&project, &[checked()]);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            let record = git_out(&project, &["show", &format!("{base}:{RECORD}")]);
+            assert!(record.contains("checked") && !record.contains("half"), "{record}");
+            clean(&project);
+        }
+
+        /// Case 3: without the file, and with a file of comments only, the refusal is the one of the gate.
+        #[test]
+        fn without_commands_the_refusal_of_the_gate_stays() {
+            let (project, fake, base) = stale_project("check-again-none", true);
+            let before = tip(&project, &base);
+            for text in [None, Some("# limit 60\n\n# no command yet\n")] {
+                if let Some(text) = text {
+                    write_file(&project.check_again_file(), text).unwrap();
+                }
+                let _ = fs::remove_file(project.merge_dir().join("gate-count.txt"));
+                let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+                assert_eq!(code, 2, "{out}");
+                assert!(out.contains("the gate command failed with exit code 1, so nothing was merged (") && out.contains("fresh: FAIL main changed after the gate"), "{out}");
+                assert!(!out.contains("the check-again command"), "{out}");
+                assert_eq!(gate_runs(&project), 1);
+                assert!(!log(&project, 1).exists());
+                assert_refused(&project, &base, &before);
+            }
+            clean(&project);
+        }
+
+        /// A gate with one more failed check needs the worker: no command runs.
+        #[test]
+        fn a_second_failed_check_of_the_gate_runs_no_command() {
+            let (project, fake, base) = stale_project("check-again-second", true);
+            set_gate(&project, "tests: FAIL 3 of 40");
+            set_commands(&project, &[checked()]);
+            let before = tip(&project, &base);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the gate command failed with exit code 1") && out.contains("tests: FAIL 3 of 40"), "{out}");
+            assert_eq!(gate_runs(&project), 1);
+            assert!(!log(&project, 1).exists());
+            assert_refused(&project, &base, &before);
+            clean(&project);
+        }
+
+        /// The gate decides: when it still refuses after the commands passed, its refusal goes back and
+        /// nothing merges (user decision 4).
+        #[test]
+        fn a_gate_that_still_refuses_merges_nothing() {
+            let (project, fake, base) = stale_project("check-again-still", true);
+            set_commands(&project, &["echo passed"]);
+            let before = tip(&project, &base);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the gate command failed with exit code 1, so nothing was merged (") && out.contains("fresh: FAIL"), "{out}");
+            assert_eq!(gate_runs(&project), 2);
+            assert!(read(&log(&project, 1)).contains("passed"));
+            assert_refused(&project, &base, &before);
+            clean(&project);
+        }
+
+        /// Without a merge folder the commands run in the work folder that the merge uses (user decision
+        /// 5). A new file that a command adds with `git add` is in the base too.
+        #[test]
+        fn without_a_merge_folder_the_commands_run_in_the_work_folder() {
+            let (project, fake, base) = stale_project("check-again-work", false);
+            let where_am_i = shell("cd & echo folder %DISPATCH_WORK_FOLDER% & echo new> logs\\new.md & git add logs/new.md", "pwd; echo folder $DISPATCH_WORK_FOLDER; echo new > logs/new.md; git add logs/new.md");
+            set_commands(&project, &[where_am_i, checked()]);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            let text = read(&log(&project, 1));
+            assert!(text.lines().any(|line| same_folder(line, &project.work_folder_at(1))) && text.contains("folder 1"), "{text}");
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:logs/new.md")]).is_some(), "the new record is not in the base");
+            clean(&project);
+        }
+
+        /// A command that closes the open merge stops the merge, as a gate that does it.
+        #[test]
+        fn a_command_that_commits_the_merge_is_refused() {
+            let (project, fake, base) = stale_project("check-again-commit", true);
+            let commit = shell("git -c user.name=x -c user.email=x@x commit -q -a -m own", "git -c user.name=x -c user.email=x@x commit -q -a -m own");
+            set_commands(&project, &[checked(), commit]);
+            let before = tip(&project, &base);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("committed or cancelled the open merge in the work folder, so nothing was merged"), "{out}");
+            assert_refused(&project, &base, &before);
+            clean(&project);
+        }
+
+        /// The task list names the running command only for the task whose merge holds the lock, and the
+        /// lock may be as old as the gate, the commands and the second gate together need.
+        #[test]
+        fn the_task_list_names_the_running_command() {
+            let project = git_scratch("check-again-list");
+            apply(&project, &[]).unwrap();
+            let lock = project.merge_dir().join("lock");
+            let hold = |seconds: u64| {
+                write_file(&lock, &format!("{}\tt-1\t{}\n", std::process::id(), now_iso())).unwrap();
+                fs::File::options().write(true).open(&lock).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds)).unwrap();
+            };
+            let shown = || serde_json::to_value(&task_list(project.root.to_string_lossy().into_owned()).unwrap()).unwrap();
+            hold(0);
+            assert_eq!(shown()["mergeCheck"], json!(null));
+            write_file(&project.merge_dir().join("again"), "t-1\t2026-12-22T09:00:00.0000000+01:00\tnode check.mjs --all\n").unwrap();
+            let value = shown();
+            assert_eq!(value["merging"], json!("t-1"));
+            assert_eq!(value["mergeCheck"], json!({ "command": "node check.mjs --all", "started": "2026-12-22T09:00:00.0000000+01:00" }));
+            write_file(&project.merge_dir().join("again"), "t-2\t2026-12-22T09:00:00.0000000+01:00\tnode check.mjs\n").unwrap();
+            assert_eq!(shown()["mergeCheck"], json!(null), "a command of another task");
+            fs::remove_file(&lock).unwrap();
+            write_file(&project.merge_dir().join("again"), "t-1\t2026-12-22T09:00:00.0000000+01:00\tnode check.mjs\n").unwrap();
+            assert_eq!(shown()["mergeCheck"], json!(null), "a line that a killed merge left");
+
+            write_file(&project.merge_gate_file(), "# limit 100\nnode gate.mjs\n").unwrap();
+            hold(750);
+            assert_eq!(project.merging(), None, "without commands the lock has the time of the gate");
+            set_commands(&project, &["# limit 200", "node build.mjs", "node test.mjs"]);
+            assert_eq!(project.merging().as_deref(), Some("t-1"));
+            hold(100 + 600 + 2 * 200 + 100 + 50);
+            assert_eq!(project.merging(), None);
             clean(&project);
         }
     }
@@ -29643,7 +29987,7 @@ process.exit(result.status === null ? 1 : result.status);
         write_file(&project.judge_paths_file(), "# the files that judge a task\ntests/\n\n  src/*.test.ts  \n").unwrap();
         assert_eq!(
             project.judge_paths(),
-            ["tests/", "src/*.test.ts", ".dispatch/checks.txt", ".dispatch/merge-gate.txt", ".dispatch/judge-paths.txt", "tools/gate.ps1"]
+            ["tests/", "src/*.test.ts", ".dispatch/checks.txt", ".dispatch/merge-gate.txt", ".dispatch/check-again.txt", ".dispatch/judge-paths.txt", "tools/gate.ps1"]
         );
         let files: Vec<String> = ["src/main.ts", "src/main.test.ts", "Tests/a.rs", "tools/gate.ps1", ".dispatch/checks.txt", "README.md"].map(String::from).to_vec();
         assert_eq!(judge_matches(&files, &project.judge_paths()), ["src/main.test.ts", "Tests/a.rs", "tools/gate.ps1", ".dispatch/checks.txt"]);

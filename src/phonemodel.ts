@@ -131,7 +131,7 @@ export type PhoneFacts =
   | { state: "merge-wait"; at: string; titles: readonly string[]; wait: "waits" | "ready" | "problem" }
   | { state: "ended"; run: PhoneRun; button: "Continue" | "Plan again" }
   | { state: "merge"; at: string; base: string; step: "click" }
-  | { state: "merge-runs"; base: string; since: null }
+  | { state: "merge-runs"; base: string; since: null; check: { command: string; since: number | null } | null }
   | { state: "checks-run"; since: number | null }
   | { state: "checks-picked"; button: true }
   | { state: "checks-failed"; names: readonly string[] }
@@ -242,6 +242,8 @@ export interface PhoneTaskList {
   tickets: PhoneTicket[];
   paused?: boolean;
   merging?: string | null;
+  /** The check-again command that the merge of that task runs now (`mergeCheck` of main.ts); an older host sends none. */
+  mergeCheck?: { command: string; started: string } | null;
 }
 
 /** A task: its files and its workers, joined by name. */
@@ -963,6 +965,7 @@ function phoneNow(
   tasks: readonly PhoneTask[],
   tickets: readonly PhoneTicket[],
   tools: PhoneTools,
+  check: PhoneTaskList["mergeCheck"],
 ): PhoneFacts {
   if (row.plan?.state === "sent" || row.answer?.sent || row.lost?.sent) return { state: "reply-waits", at: "", reply: "answer", waits: "the computer" };
   const info = task.info;
@@ -1018,7 +1021,7 @@ function phoneNow(
       return picks === "picked" ? { state: "checks-picked", button: true } : { state: "checks-failed", names: tools.failedChecks(info.checked) };
     }
     case "merge-runs":
-      return { state, base: base || "the main branch", since: null };
+      return { state, base: base || "the main branch", since: null, check: check ? { command: check.command, since: Date.parse(check.started) || null } : null };
     case "away":
       return { state, approve: null };
     case "unverified":
@@ -1188,6 +1191,7 @@ function taskRow(
   tools: PhoneTools,
   sent: ReadonlySet<string>,
   numbers: PhoneProject["numbers"],
+  check: PhoneTaskList["mergeCheck"],
 ): PhoneRow {
   const { kind, state } = phoneStatus(task, merging);
   const worker = live(task);
@@ -1201,7 +1205,7 @@ function taskRow(
     hasPlan: Boolean(task.info?.plan),
   });
   const blocks = { answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent) };
-  const line = tools.phoneLine(phoneNow(task, state, blocks, tasks, tickets, tools), blocks.lost !== null);
+  const line = tools.phoneLine(phoneNow(task, state, blocks, tasks, tickets, tools, check), blocks.lost !== null);
   return { name: task.name, title: rowTitle(task.name, tickets), kind, line, about, now, ...blocks, place: numbers?.get(task.name) ?? null };
 }
 
@@ -1233,7 +1237,7 @@ export function phoneCards(projects: readonly PhoneProject[], tools: PhoneTools,
         workerStates: task.workers.map((worker) => worker.state),
       }),
     });
-    const row = (task: PhoneTask): PhoneRow => taskRow(task, tasks, list?.tickets ?? [], merging, tools, sent, numbers);
+    const row = (task: PhoneTask): PhoneRow => taskRow(task, tasks, list?.tickets ?? [], merging, tools, sent, numbers, list?.mergeCheck);
     return {
       root,
       host,
@@ -1349,7 +1353,7 @@ export function phoneBoards(
         open: open.includes(status),
         tickets: shown.map((ticket) => {
           const task = ticket.status === "in-progress" ? ticketTask(ticket, tasks) : null;
-          return { ticket, row: task ? taskRow(task, tasks, tickets, merging, tools, sent, numbers) : null };
+          return { ticket, row: task ? taskRow(task, tasks, tickets, merging, tools, sent, numbers, list?.mergeCheck) : null };
         }),
         hidden,
       };

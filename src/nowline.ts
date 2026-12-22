@@ -33,7 +33,8 @@ export type NowFacts =
   | { state: "connection"; at: string; next: string | null }
   /** `blocked`: the Merge button is off, and the card says why. */
   | { state: "merge"; at: string; base: string; step: "click" | "auto" | "failed" | "blocked" }
-  | { state: "merge-runs"; base: string; since: number | null }
+  /** `check`: the check-again command that the merge runs now (ticket after-main-changed-a-script-checks-a). */
+  | { state: "merge-runs"; base: string; since: number | null; check?: { command: string; since: number | null } | null }
   | { state: "checks-run"; since: number | null }
   | { state: "checks-picked"; button: boolean }
   | { state: "checks-failed"; names: readonly string[] }
@@ -70,6 +71,15 @@ const commaFrom = (at: string): string => (at ? `, since ${at}` : "");
 const commaAt = (at: string): string => (at ? `, ${at}` : "");
 const runName = (run: NowRun): string => (run === "plan" ? "plan run" : run === "work" ? "work run" : "worker");
 const commandName = (name: string): string => (name ? `“${name}”` : "A long command");
+
+/** A longer command is cut on the card and on the phone page. */
+const COMMAND_CUT = 80;
+
+/** What a merge does while it runs a check-again command (ticket after-main-changed-a-script-checks-a). */
+export function checksAgain(base: string, command: string): string {
+  const shown = command.length > COMMAND_CUT ? `${command.slice(0, COMMAND_CUT - 1)}…` : command;
+  return `Dispatch checks this task again on the new ${base}: “${shown}”`;
+}
 
 /** The names as `a`, `a and b` or `a, b and c`. */
 function joinNames(names: readonly string[], word = "and"): string {
@@ -175,7 +185,7 @@ export function nowLine(facts: NowFacts): NowLine {
       return line(`${done}.`, `Click Merge into ${facts.base}.`);
     }
     case "merge-runs":
-      return running(`The work goes into ${facts.base} now`, facts.since);
+      return facts.check ? running(checksAgain(facts.base, facts.check.command), facts.check.since) : running(`The work goes into ${facts.base} now`, facts.since);
     case "checks-pick":
       return line("Dispatch picks the checks for this work now.");
     case "checks-run":

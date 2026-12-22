@@ -963,3 +963,19 @@ test("the cards and the boards keep the computer of each project", () => {
   assert.ok(page.includes("hostsFromAddress(location.search, location.hash)"), "the start reads the part after #");
   assert.ok(!page.includes("ws://${location.host}"), "no socket only to the computer of the page");
 });
+
+// Ticket after-main-changed-a-script-checks-a: the phone names the check that a merge runs again.
+test("a merge that checks again names the command on the phone, only on the task that merges", () => {
+  const branch = { exists: true, merge: "", base: "main" };
+  const mergeCheck = { command: "npm run net-test", started: new Date(10).toISOString() };
+  const lines = (list: Partial<PhoneProject["list"]>) => {
+    const tasks = [info("t", { ...REPORT("done", "nothing"), branch }), info("u", { ...REPORT("done", "nothing"), branch })];
+    const rows = allRows(phoneCards([project({ list: { tasks, tickets: [], merging: "t", ...list }, error: "" })], tools));
+    return ["t", "u"].map((name) => nowText(rows.find((row) => row.name === name)!.line, NOW));
+  };
+  const [merging, other] = lines({ mergeCheck });
+  assert.equal(merging, "Dispatch checks this task again on the new main: “npm run net-test”, 35 min so far. You need to do nothing.");
+  assert.doesNotMatch(other, /checks this task again/);
+  assert.equal(lines({ mergeCheck: null })[0], "The work goes into main now. You need to do nothing.");
+  assert.equal(lines({})[0], "The work goes into main now. You need to do nothing.", "an older host");
+});

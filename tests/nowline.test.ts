@@ -90,6 +90,10 @@ const CASES: [NowFacts, string][] = [
   [{ state: "merge", at, base: "main", step: "blocked" }, "The work is done since 22 Dec, 09:25, but the merge cannot start yet. Read the reason below."],
   [{ state: "merge-runs", base: "main", since }, "The work goes into main now, 35 min so far. You need to do nothing."],
   [{ state: "merge-runs", base: "main", since: null }, "The work goes into main now. You need to do nothing."],
+  // Ticket after-main-changed-a-script-checks-a: the time counts from the start of the command.
+  [{ state: "merge-runs", base: "main", since: 0, check: { command: "npm run net-test", since } }, "Dispatch checks this task again on the new main: “npm run net-test”, 35 min so far. You need to do nothing."],
+  [{ state: "merge-runs", base: "main", since, check: { command: "x".repeat(200), since: null } }, `Dispatch checks this task again on the new main: “${"x".repeat(79)}…”. You need to do nothing.`],
+  [{ state: "merge-runs", base: "main", since, check: null }, "The work goes into main now, 35 min so far. You need to do nothing."],
   [{ state: "checks-pick" }, "Dispatch picks the checks for this work now. You need to do nothing."],
   [{ state: "checks-run", since }, "The checks are running, 35 min so far. You need to do nothing."],
   [{ state: "checks-picked", button: true }, "The checks for this work are picked. Click Run checks."],

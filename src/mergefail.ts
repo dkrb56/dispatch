@@ -141,3 +141,85 @@ export const MERGE_MESSAGE_PLACEHOLDER = "A message to the worker, for example w
 
 /** The tip of the Send button of the Merge card. */
 export const MERGE_MESSAGE_TIP = "Send these words to the worker word for word; it starts a new run with them";
+
+/** The parts of the refusal of a failed check-again command (ticket after-main-changed-a-script-checks-a). */
+export interface CheckAgainRefusal {
+  code: number;
+  command: string;
+  log: string;
+  tail: string[];
+}
+
+const CHECK_AGAIN_HEAD = /the check-again command failed with exit code (-?\d+), so nothing was merged \((.*)\)\. Its last 40 lines:\s*$/;
+
+/**
+ * The parts of the refusal of a merge whose check-again command failed, or null for every other text.
+ * The command may contain `;` and `)`, so the last mark wins, as in `gateRefusal`.
+ */
+export function checkAgainRefusal(error: string): CheckAgainRefusal | null {
+  const lines = error.split(/\r?\n/);
+  const head = lines.findIndex((line) => CHECK_AGAIN_HEAD.test(line));
+  if (head < 0) return null;
+  const match = CHECK_AGAIN_HEAD.exec(lines[head])!;
+  const at = match[2].lastIndexOf(LOG_MARK);
+  if (at < 0) return null;
+  const tail = lines.slice(head + 1);
+  while (tail.length > 0 && tail[tail.length - 1].trim() === "") tail.pop();
+  return { code: Number(match[1]), command: match[2].slice(0, at), log: match[2].slice(at + LOG_MARK.length), tail };
+}
+
+/** The first line of the card for a failed check-again command. */
+export function checkAgainHeadline(base: string, refusal: CheckAgainRefusal): string {
+  return `refused: ${base} changed, and a check command failed with exit code ${refusal.code}, so nothing was merged.`;
+}
+
+/** The most lines, and the most characters of all lines, that the worker gets: a reply is one argument of a command line. */
+const WORKER_LINES = 20;
+const WORKER_CHARS = 3000;
+/** A longer command is cut in the message to the worker. */
+const COMMAND_CUT = 1000;
+
+/** The last lines of the output, oldest first: no empty line, no color code, each cut at `FAIL_CUT`. */
+export function lastLines(tail: readonly string[]): string[] {
+  const lines = tail
+    .map((line) => cut(line.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\u0000-\u001f\u007f]/g, " ")).text)
+    .filter((line) => line !== "")
+    .slice(-WORKER_LINES);
+  const size = () => lines.join(" / ").length;
+  while (lines.length > 1 && size() > WORKER_CHARS) lines.shift();
+  return lines;
+}
+
+/**
+ * The words of the follow-up for the work run after a failed check-again command: the command, its exit
+ * code, its log and its last lines. In one line and without double quotes, as `reply` sends it.
+ */
+export function checkAgainText(base: string, refusal: CheckAgainRefusal): string {
+  const command = refusal.command.length > COMMAND_CUT ? `${refusal.command.slice(0, COMMAND_CUT - 1)}…` : refusal.command;
+  const lines = lastLines(refusal.tail);
+  const output = lines.length > 0 ? `Its last lines: ${lines.join(" / ")}.` : "It gave no output.";
+  return (
+    `${base} changed after your gate, and Dispatch ran the check commands of the project on the merged code. ` +
+    `One command failed with exit code ${refusal.code}, so nothing was merged: ${command} (the whole output is in ${refusal.log}). ${output} ` +
+    `Dispatch brings the newer commits of ${base} into the task branch with this message. Find the cause, repair it on the task branch, and run this command again until it passes. ` +
+    "Then commit, and write the report again with state: done. When the cause is not in the work of this task, ask the user under ## Questions."
+  ).replace(/"/g, "'");
+}
+
+/** The start of each line of triage of this follow-up: no click of the user made it. */
+const CHECK_AGAIN = "Dispatch sent a failed check by itself";
+
+/** Whether a reply line is the line of the follow-up after a failed check-again command. */
+export function isCheckAgain(line: string): boolean {
+  return line.startsWith(CHECK_AGAIN);
+}
+
+/** The line for triage when the failed command goes to the worker. */
+export function checkAgainLine(task: string, base: string, command: string): string {
+  return `${CHECK_AGAIN} to ${task}: ${base} changed after its gate, and this check command failed on the merged code: ${command}. The work run repairs it; the merge runs again after its new report.`;
+}
+
+/** The line for triage when the failed command waits in the queue of the project. */
+export function checkAgainQueued(task: string, wait: string): string {
+  return `A check command of ${task} failed after its base changed. ${wait} Dispatch sends it to the work run then by itself; do not send it yourself.`;
+}
