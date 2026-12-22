@@ -1,9 +1,9 @@
 // The tickets of a project (ticket tickets): `task_list` gives them from `.dispatch/tickets.jsonl`.
 // Each message of the user becomes a ticket in New, unless it is a command of Claude Code. New is the
-// queue (ticket auto-todo): Dispatch sends the first New ticket of a project to triage when triage
-// is free, one at a time, unless the project is paused. Backlog holds the tickets that Dispatch never
-// sends (ticket tickets-backlog): the user moves them to New. No imports and no access to the page, so a
-// test can load this file with Node (tests/tickets.test.ts).
+// queue (ticket auto-todo): Dispatch starts the plan of the first New ticket of a project, unless the
+// project is paused. Backlog holds the tickets that Dispatch never starts (ticket tickets-backlog):
+// the user moves them to New. No imports and no access to the page, so a test can load this file with
+// Node (tests/tickets.test.ts).
 
 /** The statuses of a ticket, as the field `status`; the board shows `new` in the column Scheduled. */
 export type TicketStatus = "backlog" | "new" | "in-progress" | "done" | "canceled";
@@ -302,29 +302,27 @@ export const DROP_COLUMNS: readonly TicketStatus[] = ["backlog", "new", "done", 
 export const USER_DONE = "done by hand";
 
 /**
- * A card drags: a New ticket that did not go to triage, a Backlog one, a Canceled one, and one that
- * the user put on Done. A ticket of a running task, or a Done one of a task, does not: the task moves it.
+ * A card drags: a New ticket, a Backlog one, a Canceled one, and one that the user put on
+ * Done. A ticket of a running task, or a Done one of a task, does not: the task moves it.
  * An In progress ticket without a task (`hasTask` false) drags: no task moves it, so it would stay.
  * A waiting approved card of Working (`queued` true) drags inside Working: the drop changes the start
  * order of the approval queue (ticket change-the-start-order-of-the-waiting).
  */
-export function canDrag(ticket: Pick<Ticket, "status" | "note">, inFlight: boolean, hasTask = true, queued = false): boolean {
-  if (ticket.status === "new") return !inFlight;
-  if (ticket.status === "in-progress") return !inFlight && (!hasTask || queued);
-  if (ticket.status === "backlog") return true;
+export function canDrag(ticket: Pick<Ticket, "status" | "note">, hasTask = true, queued = false): boolean {
+  if (ticket.status === "in-progress") return !hasTask || queued;
+  if (ticket.status === "new" || ticket.status === "backlog") return true;
   if (ticket.status === "canceled") return true;
   return ticket.status === "done" && ticket.note === USER_DONE;
 }
 
 /**
- * A card can be deleted (ticket add-option-to-delete-ticket) when it does not run: a Backlog, Done or
- * Canceled ticket, and a New one that did not go to triage. A ticket in progress follows its task;
- * one without a task (`hasTask` false) can be deleted, as no task moves it.
+ * A card can be deleted (ticket add-option-to-delete-ticket) when it does not run: a Backlog, New,
+ * Done or Canceled ticket. A ticket in progress follows its task; one without a task (`hasTask`
+ * false) can be deleted, as no task moves it.
  */
-export function canDelete(ticket: Pick<Ticket, "status">, inFlight: boolean, hasTask = true): boolean {
-  if (ticket.status === "new") return !inFlight;
-  if (ticket.status === "in-progress") return !inFlight && !hasTask;
-  return ticket.status === "backlog" || ticket.status === "done" || ticket.status === "canceled";
+export function canDelete(ticket: Pick<Ticket, "status">, hasTask = true): boolean {
+  if (ticket.status === "in-progress") return !hasTask;
+  return ticket.status === "new" || ticket.status === "backlog" || ticket.status === "done" || ticket.status === "canceled";
 }
 
 /**
@@ -449,16 +447,13 @@ export function withTicket<T extends Pick<Ticket, "id">>(tickets: readonly T[], 
 
 /**
  * The ids that a head button of a column moves at once (ticket tickets-backlog): the shown cards of
- * the column (`shown`, after the search) in their order, without the tickets in flight.
+ * the column (`shown`, after the search) in their order.
  */
 export function bulkIds<T extends Pick<Ticket, "id" | "status" | "order" | "created" | "updated">>(
   shown: readonly T[],
   status: TicketStatus,
-  inFlight: readonly string[],
 ): string[] {
-  return columnTickets(shown, status)
-    .map((ticket) => ticket.id)
-    .filter((id) => !inFlight.includes(id));
+  return columnTickets(shown, status).map((ticket) => ticket.id);
 }
 
 /** The localStorage key of the size of the tickets window. */
@@ -606,61 +601,25 @@ export function orderLines(
   return { waitsFor, waitedBy };
 }
 
-/**
- * The ticket to send to triage next: the first New ticket that did not go yet and that no ticket
- * before it holds (`heldBy`, resolved in `all`, by default `tickets`). While a ticket of the project
- * is in flight, none: triage takes one ticket at a time. A paused project sends none (ticket
- * pause-tasks); at Resume the first ticket that did not go comes next.
- */
-export function nextTicket<T extends Pick<Ticket, "id" | "status" | "order" | "created"> & Partial<Pick<Ticket, "note" | "after">>>(
-  tickets: readonly T[],
-  inFlight: readonly string[],
-  sent: (id: string) => boolean = () => false,
-  paused = false,
-  all: readonly (Pick<Ticket, "id" | "status"> & { note?: string })[] = tickets,
-): T | null {
-  if (paused || inFlight.length > 0) return null;
-  return queueOrder(tickets).find((ticket) => !sent(ticket.id) && heldBy(ticket, all).length === 0) ?? null;
-}
-
 /** The most workers of a project that run while Dispatch starts a plan from a ticket (ticket simpler-process-tickets, user decision 3). */
 export const PLAN_WORKERS_MAX = 3;
 
 /**
- * Where a New ticket goes with the switch "Tickets start their plan" on (ticket
- * simpler-process-tickets, user decision 1): a ticket without words (only images) or whose words end
- * with a question mark goes to triage; every other ticket starts its plan run without triage.
- * `all`: the switch "No triage" is on, and every ticket starts its plan run (ticket
- * no-triage-a-project-switch-no-triage-in).
+ * The ticket whose plan Dispatch starts next: the first New ticket in the order of the queue that did
+ * not go yet. None while the project is paused (ticket pause-tasks), while a start of the project is
+ * in flight (`starting`), or while `live` workers of the project run and that is 3 or more (ticket
+ * simpler-process-tickets, user decision 3). A ticket that a ticket before it holds (`heldBy`) waits;
+ * the tickets after it in the queue still go.
  */
-export function ticketRoute(ticket: Pick<Ticket, "summary">, all = false): "plan" | "triage" {
-  if (all) return "plan";
-  const { words } = splitImages(ticket.summary);
-  const text = words.trim();
-  return text === "" || text.endsWith("?") ? "triage" : "plan";
-}
-
-/**
- * The ticket whose plan Dispatch starts next with the switch on: the first New ticket in the order
- * of the queue whose route is plan and that did not go yet. None while the project is paused, while a
- * start of the project is in flight (`starting`), or while `live` workers of the project run and
- * that is 3 or more (user decision 3). It does not wait for triage. `all`: the switch "No triage"
- * is on, so a question and a ticket with only images start their plan too. A ticket that a ticket
- * before it holds (`heldBy`) waits; the tickets after it in the queue still go.
- */
-export function nextPlanTicket<T extends Pick<Ticket, "id" | "status" | "order" | "created" | "summary"> & Partial<Pick<Ticket, "note" | "after">>>(
+export function nextPlanTicket<T extends Pick<Ticket, "id" | "status" | "order" | "created"> & Partial<Pick<Ticket, "note" | "after">>>(
   tickets: readonly T[],
   sent: (id: string) => boolean,
   paused: boolean,
   live: number,
   starting: boolean,
-  all = false,
 ): T | null {
   if (paused || starting || live >= PLAN_WORKERS_MAX) return null;
-  return (
-    queueOrder(tickets).find((ticket) => ticketRoute(ticket, all) === "plan" && !sent(ticket.id) && heldBy(ticket, tickets).length === 0) ??
-    null
-  );
+  return queueOrder(tickets).find((ticket) => !sent(ticket.id) && heldBy(ticket, tickets).length === 0) ?? null;
 }
 
 /**
@@ -683,27 +642,6 @@ export function handPlanRefusal(
   if (held.length > 0) return `it waits for ${held.join(", ")}`;
   if (starting) return "another plan of this project starts now; try again in a moment";
   return null;
-}
-
-/**
- * The message that triage gets for a ticket: the image paths first, then the line with the id and the
- * title, then the words, then one block `<label>: <text>` per filled optional field in the order of
- * `FIELDS`. A ticket with only the Goal gives the message of before.
- */
-export function ticketMessage(ticket: Pick<Ticket, "id" | "title" | "summary" | "fields">, chain: readonly string[] = []): string {
-  const { paths, words } = splitImages(ticket.summary);
-  const quoted = paths.map((path) => (path.includes(" ") ? `"${path}"` : path));
-  const blocks = [`Ticket ${ticket.id}: ${ticket.title}`];
-  if (words !== "") blocks.push(words);
-  if (ticket.fields?.pipeline === true) blocks.push("Mark: pipeline");
-  for (const field of FIELDS) {
-    const text = (ticket.fields?.[field.key] ?? "").trim();
-    if (text !== "") blocks.push(`${field.label}: ${text}`);
-  }
-  // A part of a chain (ticket subtickets): the block `Part N of M of ticket <id>` with the lines of
-  // `ticket_chain`; triage copies it into the brief.
-  if (chain.length > 0) blocks.push(chain.join("\n"));
-  return [...quoted, blocks.join("\n\n")].join(" ");
 }
 
 /** The ids after a move of one ticket to a new index; the index is clamped to the list. */
@@ -731,13 +669,10 @@ export function endTime(ticket: Pick<Ticket, "status" | "updated" | "moved">): n
   return ticket.moved || ticket.updated;
 }
 
-/**
- * What the state line of the chat says right after the box made a ticket; a paused project holds it.
- * `plan`: the ticket starts its own plan (switch "Tickets start their plan", ticket simpler-process-tickets).
- */
-export function addedText(ticket: Pick<Ticket, "title">, paused = false, plan = false): string {
+/** What the state line of the chat says right after the box made a ticket; a paused project holds it. */
+export function addedText(ticket: Pick<Ticket, "title">, paused = false): string {
   if (paused) return `Ticket "${ticket.title}" is in Scheduled: the project is paused, it waits for Resume.`;
-  return plan ? `Ticket "${ticket.title}" is in Scheduled: Dispatch starts its plan.` : `Ticket "${ticket.title}" is in Scheduled: Dispatch sends it when triage is free.`;
+  return `Ticket "${ticket.title}" is in Scheduled: Dispatch starts its plan.`;
 }
 
 /**

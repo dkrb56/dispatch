@@ -58,8 +58,6 @@ export interface CompactFacts {
   menu: boolean;
   /** The switch to a new chat at the limit is due or runs. */
   switchDue: boolean;
-  /** A ticket is on its way to triage. */
-  inFlight: boolean;
   /** A line of Dispatch waits for triage. */
   queued: boolean;
   view: "chat" | "terminal";
@@ -86,7 +84,6 @@ export function compactHold(facts: CompactFacts): string {
   if (facts.status === "shell") return "Triage runs a command in the background.";
   if (facts.status !== "idle") return "Triage waits for you in the terminal.";
   if (facts.menu) return "A question or a prompt of triage is open.";
-  if (facts.inFlight) return "A ticket is on its way to triage.";
   if (facts.queued) return "A line of Dispatch waits for triage.";
   if (facts.view === "chat" && !facts.boxQuiet) return "Your message box holds text, or a message or a question is open.";
   if (facts.typing) return "You type in the terminal.";

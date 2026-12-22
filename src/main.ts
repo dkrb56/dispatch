@@ -158,7 +158,7 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, ticketMessage, ticketRoute, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
@@ -190,7 +190,7 @@ import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, 
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
@@ -222,7 +222,6 @@ import {
   workChosen,
   workIsAdvice,
 } from "./checks";
-import { noteStatus, PENDING_MAX_MS, type PendingCard, pendingCard, pendingIndex, pendingLabel, pendingState, restoreCards, settleCards, triageFree } from "./pending";
 import { type FlowView, openFlow } from "./flow";
 import { drawLinks, type Link } from "./links";
 import { initPipeline, openSetup, setupNeeded, setupTodo, showSetup } from "./pipeline";
@@ -1485,11 +1484,6 @@ async function pollChatViews(): Promise<void> {
     } catch (error) {
       console.error("chat view refresh failed", error);
     }
-    // Busy and idle of triage move the temporary cards of the project on (pending-task-card).
-    if (pane.project && noteStatus(pendingCards, paneKey(pane), pane.chat.status(), Date.now())) {
-      savePending();
-      requestDraw();
-    }
   }
   setTimeout(() => void pollChatViews(), CHAT_VIEW_REFRESH_MS);
 }
@@ -2125,7 +2119,6 @@ async function checkCompact(pane: Pane, info: PaneInfo, step: (name: string) => 
     status,
     menu: parseMenu(menuLines(pane.term)) !== null,
     switchDue: Boolean(context?.due || context?.switching) || switchRuns(key),
-    inFlight: projectPending(key).length > 0,
     queued: triageQueue.some((line) => line.project === key),
     view: pane.chat?.visible() ? "chat" : "terminal",
     boxQuiet: pane.chat?.quiet() ?? false,
@@ -5008,7 +5001,6 @@ function initRemoveProject(): void {
 
 /** Refreshes the tasks of the project of the focused terminal. It runs again and again. */
 async function pollTasks(): Promise<void> {
-  const readAt = Date.now();
   try {
     // One task read per project in a round: the side panel and the views ask at once and share it (ticket the-window-sends-one-task-read-for-each).
     const round = newRound<TaskListReply>();
@@ -5016,7 +5008,6 @@ async function pollTasks(): Promise<void> {
   } catch (error) {
     console.error("task list refresh failed", error);
   }
-  settlePending(readAt);
   syncTaskWatch();
   setTimeout(() => void pollTasks(), REPORTS_REFRESH_MS);
 }
@@ -5108,72 +5099,27 @@ function applyTaskPush(host: HostId, push: TaskPush<TaskListReply>): void {
   focusReplies.set(key, JSON.stringify(reply));
   const focused = focusedPane();
   if (focused?.cwd && focused.host === host && projectKey(host, focused.cwd) === key) showPanelTasks(host, focused.cwd, reply);
-  settlePending(readAt);
   requestDraw();
   approvePlans();
   updateAlerts();
 }
 
-// The tickets and the temporary task cards (ticket tickets, pending-task-card): a message of the
-// user to triage is a ticket in New first, in `.dispatch/tickets.jsonl` of the project. New is the
-// queue (ticket auto-todo): Dispatch sends the first New ticket of a project to triage when
-// triage is free (`triageFree`: idle, or shell with only a background command), one at a time; from
-// then on a temporary card stands for it in the task list. A new task in the list takes its place,
-// and the ticket follows that task; the end of the turn of triage without a new task, or the time
-// limit, moves the ticket to Canceled. The cards are in localStorage `pending-cards` too, so a
-// restart keeps them (pending-card-persist).
+// The tickets (ticket tickets): a message of the user is a ticket in New first, in
+// `.dispatch/tickets.jsonl` of the project. New is the queue (ticket auto-todo): Dispatch starts the
+// plan of the first New ticket of a project itself (`startTicketPlan`), and the ticket then follows
+// its task.
 
-/** The temporary cards of all projects, oldest first. */
-let pendingCards: PendingCard[] = [];
 /** When the last task read of each project with success began, by project key. */
 const taskReadTimes = new Map<string, number>();
-const PENDING_CARDS_KEY = "pending-cards";
-
-/** Keeps the cards for the next start of the window. */
-function savePending(): void {
-  try {
-    localStorage.setItem(PENDING_CARDS_KEY, JSON.stringify(pendingCards));
-  } catch (error) {
-    console.warn("temporary cards not saved", error);
-  }
-}
-
-/** The end word of a ticket whose message triage answered without a task. */
-const NO_TASK = "triage answered without a task";
-/** The end word of a ticket whose card reached its time limit without a task. */
-const NO_TASK_LATE = "no task within 10 minutes";
-
 /**
- * The tickets that went to triage before a restart and whose card is too old now: triage has them,
- * so Dispatch does not send them a second time, and each one that still stands in New goes to
- * Canceled at the next chance. By project key.
- */
-const ticketsToSettle: { project: string; ticket: string }[] = [];
-/**
- * The tickets that went to triage in this run, as `<project key>\n<id>`. A task read that started
- * before the move of a ticket can still list it in New; Dispatch never sends a ticket a second time.
+ * The tickets whose plan started in this run, as `<project key>\n<id>`. A task read that started
+ * before the move of a ticket can still list it in New; Dispatch never starts a ticket a second time.
  */
 const sentTickets = new Set<string>();
 
-/** The ticket went to triage, or goes now: no second send. */
+/** The plan of the ticket started, or starts now: no second start. */
 function ticketSent(key: string, id: string): boolean {
-  return sentTickets.has(`${key}\n${id}`) || ticketsToSettle.some((one) => one.project === key && one.ticket === id);
-}
-
-/** At start, before the first task read: the cards that stood when the window closed, minus the old ones. */
-function loadPending(): void {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(PENDING_CARDS_KEY) ?? "[]");
-    pendingCards = restoreCards(saved, Date.now()).map((card) => ({ ...card, project: hostedKey(card.project) }));
-    for (const item of Array.isArray(saved) ? saved : []) {
-      const { project, entry } = (item ?? {}) as Record<string, unknown>;
-      if (typeof project !== "string" || typeof entry !== "string") continue;
-      if (!pendingCards.some((card) => card.entry === entry)) ticketsToSettle.push({ project: hostedKey(project), ticket: entry });
-    }
-  } catch {
-    // A broken record holds no card.
-    pendingCards = [];
-  }
+  return sentTickets.has(`${key}\n${id}`);
 }
 
 /** Reads the task list of one project again, with its tickets. `from`: the name of the caller for the call load record of the host. */
@@ -5211,7 +5157,7 @@ async function addTicket(host: HostId, project: string, message: string): Promis
   await readProjectTasks(host, project, "add-ticket").catch((error) => console.warn("task list read failed", error));
   renderChats();
   const key = projectKey(host, project);
-  return addedText(ticket, projectPaused(key), projectNoTriage(key) || ((projectTasks.get(key)?.ticketsStartPlans ?? false) && ticketRoute(ticket) === "plan"));
+  return addedText(ticket, projectPaused(key));
 }
 
 /** The host and the folder of the record of a project key, or the host and the path of the key itself. */
@@ -5225,7 +5171,7 @@ function projectTickets(key: string): Ticket[] {
   return projectTasks.get(key)?.tickets ?? [];
 }
 
-/** The New tickets of a project (by its key) that wait: not the one in flight. */
+/** The New tickets of a project (by its key) that wait: not one whose plan started. */
 function waitingTickets(key: string): Ticket[] {
   return queueOrder(projectTickets(key)).filter((ticket) => !ticketSent(key, ticket.id));
 }
@@ -5275,8 +5221,7 @@ async function ticketAction(project: string, command: string, args: Record<strin
 /**
  * Pauses or resumes a project (ticket pause-tasks): writes the setting, reads the task list again,
  * draws the views and tells triage. At Resume the queue goes on at once: the next New ticket and
- * the next approved plan. The sent tickets, the cards in flight and the start lease keep anything
- * from going twice.
+ * the next approved plan. The sent tickets and the start lease keep anything from going twice.
  */
 async function setPaused(ref: ProjectRef, on: boolean): Promise<void> {
   const key = refKey(ref);
@@ -5364,8 +5309,6 @@ ${id}`;
     const mark = `${project}
 ${id}`;
     sentTickets.delete(mark);
-    toTriage.delete(mark);
-    for (const one of ticketsToSettle.filter((one) => one.project === project && one.ticket === id)) ticketsToSettle.splice(ticketsToSettle.indexOf(one), 1);
     const { host, cwd } = projectCwd(project);
     await call(host, "ticket_claim", { cwd, id, release: true }).catch(() => {});
   }
@@ -5396,10 +5339,8 @@ async function deleteTicket(project: string, id: string): Promise<boolean> {
   const mark = `${project}
 ${id}`;
   sentTickets.delete(mark);
-  toTriage.delete(mark);
   planErrors.delete(mark);
   movedBack.delete(mark);
-  for (const one of ticketsToSettle.filter((one) => one.project === project && one.ticket === id)) ticketsToSettle.splice(ticketsToSettle.indexOf(one), 1);
   const deleted = await ticketAction(project, "ticket_delete", { id });
   if (claim) await call(host, "ticket_claim", { cwd, id, release: true }).catch(() => {});
   return deleted;
@@ -5485,24 +5426,16 @@ function updateTicket(project: string, id: string, fields: { title?: string; kin
   });
 }
 
-/** The status of the session of a triage pane from its session file (`idle`, `shell`, `busy`, `waiting`), or null. */
-async function triageStatus(pane: Pane): Promise<string | null> {
-  const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd });
-  return info.session?.status ?? null;
-}
-
 /**
  * The plan starts from tickets by project key (ticket simpler-process-tickets): null while the call
  * runs, then the time it ended. A start holds the project until the next task read that began after
  * it, because the tick before that read sees no state file yet (the rule of `StartLeases`).
  */
 const planStarts = new Map<string, number | null>();
-/** The tickets whose plan start failed, as `<project key>\n<id>`: they go to triage. */
-const toTriage = new Set<string>();
 /**
- * The tickets of a project with "No triage" on whose plan start failed, as `<project key>\n<id>`,
- * with the error (ticket no-triage-a-project-switch-no-triage-in, point 4). The ticket stays in New
- * and its card shows the error with Retry. Only in memory: after a restart the ticket tries once more.
+ * The tickets whose plan start failed, as `<project key>\n<id>`, with the error (ticket
+ * no-triage-a-project-switch-no-triage-in, point 4). The ticket stays in New and its card shows the
+ * error with Retry. Only in memory: after a restart the ticket tries once more.
  */
 const planErrors = new Map<string, string>();
 
@@ -5535,9 +5468,6 @@ function runsNow(task: Task): boolean {
 
 /** The tasks that got one try of `ticket_adopt` in this window, by `<key>\n<name>` (ticket board-in-progress). */
 const adoptTried = new Set<string>();
-/** The projects (by key) with a ticket that `settleTicket` links to its task now: no adoption meanwhile. */
-const settling = new Map<string, number>();
-
 /**
  * Opens a ticket in In progress for each task of the project that runs without one (ticket
  * board-in-progress): a plan run that triage or a script started outside the ticket flow. One try per
@@ -5556,10 +5486,9 @@ async function adoptTasks(key: string, record: ProjectTasks): Promise<void> {
 }
 
 /**
- * The plan lane of the tickets (ticket simpler-process-tickets): with "Tickets start their plan" on,
- * the first New ticket whose route is plan gets its brief and its plan run from the host, without
- * triage, and triage gets one line. It needs no free triage. The claim keeps a second window from a
- * second start. A failed start goes to triage on a later tick.
+ * The plan start of the tickets (ticket simpler-process-tickets): the first New ticket that may go
+ * gets its brief and its plan run from the host. The claim keeps a second window from a second
+ * start. A failed start leaves the ticket in New with its error and Retry (`planErrors`).
  */
 async function startTicketPlan(key: string, record: ProjectTasks): Promise<void> {
   // A ticket that left New loses its error (ticket no-triage-a-project-switch-no-triage-in); a Backlog
@@ -5569,9 +5498,8 @@ async function startTicketPlan(key: string, record: ProjectTasks): Promise<void>
     if (owner === key && !record.tickets.some((ticket) => ticket.id === id && (ticket.status === "new" || ticket.status === "backlog"))) planErrors.delete(one);
   }
   // A New ticket in the Edit ticket window waits until the window closes (user decision 1).
-  const sent = (id: string) => ticketSent(key, id) || toTriage.has(`${key}\n${id}`) || planErrors.has(`${key}\n${id}`) || editingTicket === `${key}\n${id}`;
-  // With "No triage" on, a question and a ticket with only images start their plan too (point 1).
-  const ticket = nextPlanTicket(record.tickets, sent, record.paused, liveWorkers(record), planStarting(key), record.noTriage);
+  const sent = (id: string) => ticketSent(key, id) || planErrors.has(`${key}\n${id}`) || editingTicket === `${key}\n${id}`;
+  const ticket = nextPlanTicket(record.tickets, sent, record.paused, liveWorkers(record), planStarting(key));
   if (!ticket) return;
   const { cwd } = projectCwd(key);
   planStarts.set(key, null);
@@ -5592,15 +5520,10 @@ async function startTicketPlan(key: string, record: ProjectTasks): Promise<void>
     } catch (error) {
       if (claimed) await call(record.host, "ticket_claim", { cwd, id: ticket.id, release: true }).catch(() => {});
       sentTickets.delete(`${key}\n${ticket.id}`);
-      if (record.noTriage) {
-        // No triage: the ticket stays in New with its error and a Retry button (point 4).
-        console.warn("the plan of the ticket did not start", error);
-        planErrors.set(`${key}\n${ticket.id}`, String(error));
-        renderTickets();
-        return;
-      }
-      console.warn("the plan of the ticket did not start; it goes to triage", error);
-      toTriage.add(`${key}\n${ticket.id}`);
+      // The ticket stays in New with its error and a Retry button (point 4).
+      console.warn("the plan of the ticket did not start", error);
+      planErrors.set(`${key}\n${ticket.id}`, String(error));
+      renderTickets();
       return;
     }
     tellTriage(key, `Ticket ${ticket.id}: ${ticket.title} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card.`);
@@ -5676,176 +5599,28 @@ async function planTicketNow(key: string, id: string): Promise<void> {
 
 /** A run of `dispatchTickets` is on its way. */
 let dispatching = false;
-/** `dispatchTickets` runs this often. It reads nothing for a project without New tickets and cards. */
+/** `dispatchTickets` runs this often. It reads nothing for a project without New tickets. */
 const TICKET_TICK_MS = 2000;
 
 /**
- * Sends the first New ticket of each project to its triage chat when triage is free (`triageFree`:
- * idle, or shell with only a background command), shows no question or menu, no switch to a new
- * chat runs and no line of Dispatch waits for it: the image paths, the line `Ticket <id>: <title>`,
- * then the words of the user. One ticket of a project at a time: its temporary card stands until
- * its task comes. It also notes busy and idle of triage for the cards in flight, in every view, so
- * the end of a turn without a task frees the next ticket. Each round ends with the signs of the
- * waiting tickets (ticket auto-todo).
+ * Starts the plan of the first New ticket of each project (`startTicketPlan`), then gives each
+ * running task without a ticket its ticket (`adoptTasks`, ticket board-in-progress). Only the window
+ * that drives the host of a project does this; the claim keeps a ticket from a second window
+ * (why-are-there-two-chats). Each round ends with the signs of the waiting tickets (ticket auto-todo).
  */
 async function dispatchTickets(): Promise<void> {
   if (dispatching) return;
   dispatching = true;
   try {
-    for (const one of [...ticketsToSettle]) {
-      const record = projectTasks.get(one.project);
-      if (!record) continue;
-      const ticket = record.tickets.find((ticket) => ticket.id === one.ticket);
-      // A ticket that its task moved already, or that is gone, needs nothing. A failed move stays
-      // in the list: the next tick tries again, and the ticket is not sent.
-      if (ticket?.status === "new" && !(await moveTicket(one.project, one.ticket, "canceled", queueIdsWithout(one.project, one.ticket), NO_TASK_LATE))) continue;
-      ticketsToSettle.splice(ticketsToSettle.indexOf(one), 1);
-    }
     for (const [key, record] of projectTasks) {
-      // Only the window that drives the project's host and shows its triage chat sends its tickets
-      // (remote-shared-state); the claim below keeps a ticket from a second window (why-are-there-two-chats).
-      const pane = triagePane(key);
-      // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 5): the plan lane and the
-      // adoption need no triage chat, only the window that drives the host; no ticket goes to triage.
-      if (record.noTriage) {
-        if (!driverOf(record.host)) continue;
-        await startTicketPlan(key, record);
-        if (!settling.has(key)) await adoptTasks(key, record);
-        continue;
-      }
-      if (!pane?.chat || !maySendTicket({ driver: driverOf(record.host), triage: true, sent: false })) continue;
-      // The plan lane comes first and does not wait for a ticket of triage in flight (ticket simpler-process-tickets).
-      if (record.ticketsStartPlans) await startTicketPlan(key, record);
-      // A running task without a ticket gets one (ticket board-in-progress); a card in flight or a
-      // ticket that settles now may still link its task.
-      if (!pendingCards.some((card) => card.project === key) && !settling.has(key)) await adoptTasks(key, record);
-      if (pendingCards.some((card) => card.project === key)) {
-        // A card in flight: its turn of triage, also when the chat does not show.
-        const status = await triageStatus(pane).catch(() => null);
-        if (noteStatus(pendingCards, key, status, Date.now())) savePending();
-        continue;
-      }
-      // A paused project sends no ticket; a ticket in flight goes on (ticket pause-tasks). With
-      // "Tickets start their plan" on, triage gets only the questions, the tickets with only images
-      // and the tickets whose plan start failed.
-      const queue = record.ticketsStartPlans ? record.tickets.filter((one) => ticketRoute(one) === "triage" || toTriage.has(`${key}\n${one.id}`)) : record.tickets;
-      const ticket = nextTicket(queue, [], (id) => ticketSent(key, id) || editingTicket === `${key}\n${id}`, record.paused, record.tickets);
-      if (!ticket) continue;
-      if (switchRuns(key) || compactRuns(key) || triageQueue.some((line) => line.project === key)) continue;
-      if (!triageFree(await triageStatus(pane).catch(() => null))) continue;
-      if (parseMenu(menuLines(pane.term)) !== null) continue;
-      // A ticket goes through the same prompt as the keys of the user (typing-sent-by-line).
-      if (userTypes(pane)) continue;
-      // User decision 3: a mark in the data folder of the host before the send; a ticket that another
-      // window marked does not go again. An older host without the call sends as before.
-      const { cwd } = projectCwd(key);
-      const claimed = await call<boolean>(record.host, "ticket_claim", { cwd, id: ticket.id, release: false }).catch((error) => {
-        console.warn("the claim of the ticket failed", error);
-        return null;
-      });
-      if (claimed === false) {
-        sentTickets.add(`${key}\n${ticket.id}`);
-        continue;
-      }
-      const known = projectTaskList(record).map((task) => task.name);
-      const card = pendingCard(key, ticket.title, known, Date.now(), ticket.id);
-      sentTickets.add(`${key}\n${ticket.id}`);
-      pendingCards.push(card);
-      savePending();
-      renderChats();
-      // The level of the ticket gives the model of its plan run (ticket ticket-form-optional-fields-on-a-new):
-      // triage runs the plan verb, and the script reads the file. An older host without the call sends as before.
-      await call(record.host, "ticket_level_file", { cwd, id: ticket.id }).catch((error) => console.warn("the level file of the ticket was not written", error));
-      // A part of a chain (ticket subtickets): the message names the parent and the earlier parts.
-      // An older host without the call sends the message of before.
-      const chain = ticket.parent ? await call<string[]>(record.host, "ticket_chain", { cwd, id: ticket.id }).catch(() => []) : [];
-      try {
-        await pane.chat.deliver(ticketMessage(ticket, chain));
-      } catch (error) {
-        console.warn("ticket not sent", error);
-        if (claimed) void call(record.host, "ticket_claim", { cwd, id: ticket.id, release: true }).catch(() => {});
-        sentTickets.delete(`${key}\n${ticket.id}`);
-        pendingCards = pendingCards.filter((one) => one !== card);
-        savePending();
-        renderChats();
-      }
+      if (!driverOf(record.host)) continue;
+      await startTicketPlan(key, record);
+      await adoptTasks(key, record);
     }
   } finally {
     dispatching = false;
     showTicketSigns();
   }
-}
-
-/**
- * The ticket of a card that went: the new task name links the ticket to its task when triage gave
- * the task another id (the task read then moves the ticket after the task); without a task, a
- * ticket that still stands in New goes to Canceled with the end word.
- */
-async function settleTicket(project: string, id: string, task: string | undefined, note: string): Promise<void> {
-  const ticket = projectTickets(project).find((one) => one.id === id);
-  if (!ticket) return;
-  if (task) {
-    if (task !== ticket.id && ticket.task !== task) await updateTicket(project, id, { task });
-    return;
-  }
-  if (ticket.status === "new") await moveTicket(project, id, "canceled", queueIdsWithout(project, id), note);
-}
-
-/**
- * Checks the cards against the task lists that this round read again, from `readAt` on. A project
- * whose list was not read again keeps its cards until the time limit.
- */
-function settlePending(readAt: number): void {
-  if (pendingCards.length === 0) return;
-  const now = Date.now();
-  // What each card knew before this read: a name that it did not know is the task of its ticket.
-  const knewBefore = new Map(pendingCards.map((card) => [card, card.known ? [...card.known] : null] as const));
-  let cards = pendingCards;
-  for (const key of new Set(cards.map((card) => card.project))) {
-    const record = projectTasks.get(key);
-    if (!record || (taskReadTimes.get(key) ?? 0) < readAt) continue;
-    cards = settleCards(cards, key, projectTaskList(record).map((task) => task.name), readAt, now);
-  }
-  cards = cards.filter((card) => now - card.sent <= PENDING_MAX_MS);
-  // A settle can also teach a card new known task names without a removal: the store gets that too.
-  const gone = pendingCards.filter((card) => !cards.includes(card));
-  pendingCards = cards;
-  savePending();
-  if (gone.length === 0) return;
-  renderChats();
-  // The task of a ticket came, or triage answered without one: the ticket follows, and the next
-  // New ticket goes. `sentTickets` keeps the ticket from a second send.
-  for (const card of gone) {
-    if (!card.entry) continue;
-    const record = projectTasks.get(card.project);
-    const knew = knewBefore.get(card) ?? null;
-    const task = knew && record ? projectTaskList(record).map((one) => one.name).find((name) => !knew.includes(name)) : undefined;
-    settling.set(card.project, (settling.get(card.project) ?? 0) + 1);
-    void settleTicket(card.project, card.entry, task, card.endedAt !== null ? NO_TASK : NO_TASK_LATE).finally(() => {
-      const left = (settling.get(card.project) ?? 1) - 1;
-      if (left > 0) settling.set(card.project, left);
-      else settling.delete(card.project);
-    });
-  }
-  void dispatchTickets();
-}
-
-/** The cards of a project (by its key), oldest first. */
-function projectPending(key: string): PendingCard[] {
-  return pendingCards.filter((card) => card.project === key);
-}
-
-/** A task of the list waits for the user, as the order of `taskList` sees it: the cards stand after these tasks. */
-function taskWaits(task: Task): boolean {
-  return planReady(task) || reportWaits(task);
-}
-
-/** The elements of a task list with the temporary cards of the project (by its key) at their place. */
-function withPending<T extends HTMLElement>(tasks: Task[], items: T[], project: string): HTMLElement[] {
-  const cards = projectPending(project);
-  if (cards.length === 0) return items;
-  const at = pendingIndex(tasks, (task) => taskRank(task) === 0);
-  return [...items.slice(0, at), ...cards.map(pendingElement), ...items.slice(at)];
 }
 
 /** The rows `from` to `to` (not included) of the buffer of a terminal, each with its wrap mark. */
@@ -11827,37 +11602,6 @@ function tldrElement(tldr: Tldr, tag: "span" | "p", className: string): HTMLElem
   return made;
 }
 
-/**
- * The temporary card of a message to triage (pending-task-card): the message, the state and the
- * time, the full message in the tooltip. It is not a task: no fold, no rows and no buttons.
- */
-function pendingElement(card: PendingCard): HTMLElement {
-  const made = document.createElement("div");
-  made.className = "task pending";
-  const head = document.createElement("div");
-  head.className = "task-head";
-  head.title = `Your message to triage. The task card takes this place when triage starts the plan run.\n\n${card.text}`;
-  const top = document.createElement("span");
-  top.className = "task-top";
-  const dot = document.createElement("span");
-  dot.className = "task-dot";
-  dot.setAttribute("aria-hidden", "true");
-  const title = document.createElement("span");
-  title.className = "task-title";
-  title.textContent = pendingLabel(card.text) || "Message to triage";
-  top.append(dot, title);
-  // The time stands after the state word, so the message has the whole width (pending-card-width).
-  const time = document.createElement("span");
-  time.className = "task-time";
-  time.textContent = chatTime(card.sent);
-  const state = document.createElement("span");
-  state.className = "task-status";
-  state.append(pendingState(card), " · ", time);
-  head.append(top, state);
-  made.append(head);
-  return made;
-}
-
 // ---- The tickets board (ticket tickets) ------------------------------------------------------------
 // One window for one project: five columns, the cards with their buttons, a drag between Backlog, New, Done
 // and Canceled and inside the queue of New, and a rename in place. The corner resizes the window. It shows the tickets of the last task read;
@@ -12326,9 +12070,7 @@ function renderAddTicket(): void {
     ? "The ticket goes to Backlog. Dispatch does not start it: drag it to Scheduled when it should go."
     : projectPaused(key)
       ? "The ticket goes to the end of Scheduled. The project is paused: the ticket waits for Resume."
-      : projectNoTriage(key)
-        ? "The ticket goes to the end of Scheduled. Dispatch starts its plan."
-        : "The ticket goes to the end of Scheduled. Dispatch sends it when triage is free.";
+      : "The ticket goes to the end of Scheduled. Dispatch starts its plan.";
   const joined = addTicketGroup && addTicketGroup.key === key ? (planGroups.get(key) ?? []).find((group) => group.id === addTicketGroup!.id) : undefined;
   if (joined) addTicketNoteEl.textContent += ` It joins the group "${joined.title || "Untitled"}".`;
   showAddTicketError();
@@ -14210,7 +13952,7 @@ function calmSetup(key: string): void {
 
 /** The waiting tickets that a click on the sign calmed, as their stamp, by project key (ticket auto-todo). */
 const signSeen = new Map<string, string>();
-/** Since when the queue of each project could go and did not: tickets wait, none in flight, not paused, triage there. */
+/** Since when the queue of each project could go and did not: tickets wait, and it is not paused. */
 const queueSince = new Map<string, number>();
 
 /** What Dispatch knows of the queue of a project (by its key) for its sign; it also keeps the wait time. */
@@ -14218,15 +13960,12 @@ function ticketSignFacts(key: string, now = Date.now()): SignFacts {
   // A ticket that a ticket before it holds is not stuck (ticket there-should-be-a-way-to-schedule-ticket).
   const all = projectTickets(key);
   const waiting = waitingTickets(key).filter((ticket) => heldBy(ticket, all).length === 0).length;
-  const inFlight = projectPending(key).length > 0;
   const paused = projectPaused(key);
-  // A project with "No triage" needs no triage chat for its queue (ticket no-triage-a-project-switch-no-triage-in).
-  const triageRuns = triagePane(key) !== null || projectNoTriage(key);
-  // Only the time in which the queue could go counts toward the grace time of a running triage.
-  if (waiting > 0 && !inFlight && !paused && triageRuns) {
+  // Only the time in which the queue could go counts toward the grace time.
+  if (waiting > 0 && !paused) {
     if (!queueSince.has(key)) queueSince.set(key, now);
   } else queueSince.delete(key);
-  return { waiting, inFlight, paused, triageRuns, waitedMs: now - (queueSince.get(key) ?? now) };
+  return { waiting, paused, waitedMs: now - (queueSince.get(key) ?? now) };
 }
 
 /** Sets the look and the tooltip of one sign of a project. */
@@ -14467,7 +14206,6 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   const family = boardFamily(container, record !== undefined, groups);
   const shown = tickets.filter((ticket) => ticketMatches(ticket, search) && (family === "" || groups.get(ticket.id)?.parent === family));
   const queueIds = queueOrder(tickets).map((ticket) => ticket.id);
-  const inFlight = projectPending(key).flatMap((card) => (card.entry ? [card.entry] : []));
   // Each list keeps its scroll place across the drawing; a column with a Show all choice can be long.
   // The place comes from listScrolls, not from scrollTop: a read after a draw forces a layout of the page.
   const scrolls = new Map<string, number>();
@@ -14563,7 +14301,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     head.append(foldAll);
     // The bulk move of the shown cards (ticket tickets-backlog, user decision 3): the search narrows the set.
     if (status === "new" || status === "backlog") {
-      const ids = bulkIds(shown, status, inFlight);
+      const ids = bulkIds(shown, status);
       const to = status === "new" ? "backlog" : "new";
       const count = `${ids.length} ${ids.length === 1 ? "ticket" : "tickets"}`;
       const title =
@@ -14587,16 +14325,6 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
       ticketCard(key, ticket, queueIds, record, false, { status, folded: isCardFoldedIn(folds, status, ticket.id) }, ticket.status === "in-progress" && queued.has(ticket.id)),
     );
     const elGroups = cards.map((ticket) => groups.get(ticket.id));
-    // A message to triage without a ticket keeps its temporary card in In progress, after the tickets
-    // that wait for the user, as `withPending` places it (ticket tasks-column-on-the-left-is-redundant).
-    const loose = status === "in-progress" && family === "" ? projectPending(key).filter((card) => card.entry === null) : [];
-    if (loose.length > 0) {
-      let at = pendingIndex(cards, (ticket) => ticketPlace(ticket).rank === 0);
-      // A loose card does not split a family: it stands after the family.
-      while (at > 0 && at < cards.length && elGroups[at] && elGroups[at]?.parent === elGroups[at - 1]?.parent) at++;
-      ticketEls.splice(at, 0, ...loose.map(pendingElement));
-      elGroups.splice(at, 0, ...loose.map(() => undefined));
-    }
     elGroups.forEach((group, at) => {
       if (!group) return;
       ticketEls[at].dataset.family = group.parent;
@@ -14618,9 +14346,9 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
       more.classList.add("tickets-show-all");
       list.append(more);
     }
-    if (items.length === 0 && !form && loose.length === 0 && family !== "") {
+    if (items.length === 0 && !form && family !== "") {
       list.append(mapElement("p", "tickets-none", "No card of this family here."));
-    } else if (items.length === 0 && !form && loose.length === 0) {
+    } else if (items.length === 0 && !form) {
       const none = paused ? PAUSED_NEW_EMPTY : "No tickets. A message to triage lands here, and Dispatch sends it when triage is free.";
       const backlog = "No tickets. Dispatch never sends a Backlog ticket: drag it to Scheduled when it should go.";
       const planningNone = "No tickets. A ticket comes here when its plan starts, and moves on when the plan is ready.";
@@ -14975,8 +14703,6 @@ function ticketButton(text: string, title: string, click: () => void, disabled =
 function ticketState(project: string, ticket: Ticket, queueIds: string[], record: ProjectTasks | undefined): string {
   if (ticket.status === "backlog") return "Backlog: not sent";
   if (ticket.status === "new") {
-    const card = projectPending(project).find((one) => one.entry === ticket.id);
-    if (card) return pendingState(card);
     // What the ticket waits for shows on its own line of the card (ticket i-need-a-more-prominent-display-of).
     return `#${queueIds.indexOf(ticket.id) + 1} in the queue`;
   }
@@ -15009,13 +14735,12 @@ function ticketCard(
 ): HTMLElement {
   // A board card folds to its top line and its tags (ticket i-need-an-option-to-minimize-tasks-cards); a still card never folds.
   const folded = !still && fold?.folded === true;
-  const inFlight = projectPending(project).some((card) => card.entry === ticket.id);
   // A dropped card that still saves shows a spinner and does not drag (ticket moving-ticket-from-cancelled-to-done).
   const saving = savingTickets.has(`${project}\n${ticket.id}`) || planStartTickets.has(`${project}\n${ticket.id}`);
   // An In progress ticket without a task (an old status line) drags and deletes: no task moves it. A board that still loads counts as with a task.
   const hasTask = ticket.status !== "in-progress" || !record || projectTaskList(record).some((one) => one.name === (ticket.task || ticket.id));
-  const draggable = canDrag(ticket, inFlight, hasTask, queued) && !saving && !still;
-  const card = mapElement("div", `ticket-card ${ticket.status}${inFlight ? " in-flight" : ""}${draggable ? " draggable" : ""}${saving ? " saving" : ""}`);
+  const draggable = canDrag(ticket, hasTask, queued) && !saving && !still;
+  const card = mapElement("div", `ticket-card ${ticket.status}${draggable ? " draggable" : ""}${saving ? " saving" : ""}`);
   card.dataset.ticket = ticket.id;
   // The drag of a waiting approved card finds the queued cards and their task names by this attribute.
   if (queued && !still) card.dataset.queued = ticket.task || ticket.id;
@@ -15088,7 +14813,7 @@ function ticketCard(
   // The level tag (ticket ticket-form-optional-fields-on-a-new, user decision 4): a click gives a waiting
   // ticket the next level; a ticket that went or ended shows it without the click.
   const level = levelOf(ticket);
-  const waiting = (ticket.status === "new" && !inFlight) || ticket.status === "backlog";
+  const waiting = ticket.status === "new" || ticket.status === "backlog";
   const levelTag = mapElement(waiting ? "button" : "span", `ticket-level level-${level}`, LEVELS.find((one) => one.level === level)?.name ?? "Medium");
   const label = levelLabel(level, setupLevels.get(project));
   levelTag.title = waiting ? `The plan level: ${label}. Click for the next level.` : `The plan level: ${label}.`;
@@ -15197,17 +14922,16 @@ function ticketCard(
   if (ticketTask) tools.append(firstButton(queueKey(ticketTask), firstTag));
   const at = queueIds.indexOf(ticket.id);
   // New is the queue (ticket auto-todo): Dispatch sends its tickets in their order, unless the project is paused.
-  // "No triage": Dispatch starts each ticket itself, and a failed start shows its error and Retry (point 4).
-  const alone = record?.noTriage ?? false;
+  // A failed start shows its error and Retry (ticket no-triage-a-project-switch-no-triage-in, point 4).
   const planError = ticket.status === "new" || ticket.status === "backlog" ? planErrors.get(`${project}\n${ticket.id}`) : undefined;
   // "Plan now" starts the plan of this ticket alone, also with Run queue off (ticket start-the-plan-of-a-scheduled-ticket-by).
-  if ((ticket.status === "new" && !inFlight) || ticket.status === "backlog") {
+  if (ticket.status === "new" || ticket.status === "backlog") {
     tools.append(ticketButton("Plan now", "Start the plan of this ticket now, also when Run queue is off; the other tickets stay where they are", () => void planTicketNow(project, ticket.id), saving));
   }
-  if (ticket.status === "new" && !inFlight) {
+  if (ticket.status === "new") {
     tools.append(
-      ticketButton("▲", alone ? "Move up: Dispatch starts it earlier" : "Move up: triage gets it earlier", () => void moveTicket(project, ticket.id, "new", movedIds(queueIds, ticket.id, at - 1)), at <= 0),
-      ticketButton("▼", alone ? "Move down: Dispatch starts it later" : "Move down: triage gets it later", () => void moveTicket(project, ticket.id, "new", movedIds(queueIds, ticket.id, at + 1)), at === queueIds.length - 1),
+      ticketButton("▲", "Move up: Dispatch starts it earlier", () => void moveTicket(project, ticket.id, "new", movedIds(queueIds, ticket.id, at - 1)), at <= 0),
+      ticketButton("▼", "Move down: Dispatch starts it later", () => void moveTicket(project, ticket.id, "new", movedIds(queueIds, ticket.id, at + 1)), at === queueIds.length - 1),
       ticketButton("×", "Cancel this ticket: it goes to Canceled, and Dispatch does not send it", () => void moveTicket(project, ticket.id, "canceled", queueIdsWithout(project, ticket.id))),
     );
   } else if (ticket.status === "canceled" || ticket.status === "backlog") {
@@ -15241,7 +14965,7 @@ function ticketCard(
     );
   }
   // A waiting part keeps its form on the board (user decision 4); another waiting ticket opens the Edit ticket window.
-  const editable = !waitingPart && !inFlight && (ticket.status === "backlog" || ticket.status === "new");
+  const editable = !waitingPart && (ticket.status === "backlog" || ticket.status === "new");
   tools.append(
     ticketButton(DISCUSS_LABEL, DISCUSS_TITLE, () => void discussTicket(project, ticket)),
     waitingPart
@@ -15251,7 +14975,7 @@ function ticketCard(
         : ticketButton("✎", "Rename the ticket", rename),
   );
   // The bin deletes a ticket that does not run, after a second click within 4 s (ticket add-option-to-delete-ticket).
-  if (canDelete(ticket, inFlight, hasTask) && !saving) {
+  if (canDelete(ticket, hasTask) && !saving) {
     const armKey = `${project}
 ${ticket.id}`;
     const armed = ticketDeleteArmed?.key === armKey && ticketDeleteArmed.until > Date.now();
@@ -20004,14 +19728,14 @@ function shownProjects(): Map<string, ProjectRef> {
   // The project of the Plan view (ticket feature-plan-view-a-tree-of-the-project).
   const planned = planOn ? planProject() : undefined;
   if (planned) roots.set(refKey(planned), planned);
-  // The board and the queue of the tickets (ticket tickets): a project with a New ticket or a card in flight.
+  // The board and the queue of the tickets (ticket tickets): a project with a New ticket.
   if (ticketsRef) roots.set(refKey(ticketsRef), ticketsRef);
   // The project of the open Actions panel (ticket actions-panel-stays-on-running-after-a).
   if (actionsDialog.open && actionsRef) roots.set(refKey(actionsRef), actionsRef);
   for (const pane of panes.values()) {
     if (pane.role !== "triage" || !pane.project) continue;
     const key = paneKey(pane);
-    if (waitingTickets(key).length > 0 || projectPending(key).length > 0) roots.set(key, { host: pane.host, root: pane.project });
+    if (waitingTickets(key).length > 0) roots.set(key, { host: pane.host, root: pane.project });
   }
   for (const pane of panes.values()) {
     if (pane.role === "triage" && pane.project && nightOf(pane.host, pane.project)) roots.set(paneKey(pane), { host: pane.host, root: pane.project });
@@ -20435,11 +20159,7 @@ function mapSection(ref: ProjectRef): HTMLElement {
   const body = mapElement("div", "map-body");
   const graph = mapElement("div", "map-graph");
   const links: Link[] = [];
-  // The temporary cards of messages to triage take one row each, where their tasks will stand. Only
-  // the ticket in flight has one: the New tickets that wait add no rows (ticket tickets).
-  const cards = projectPending(key);
-  const cardAt = pendingIndex(tasks, taskWaits);
-  const rows = Math.max(1, tasks.length + cards.length + (older > 0 ? 1 : 0));
+  const rows = Math.max(1, tasks.length + (older > 0 ? 1 : 0));
   graph.style.gridTemplateRows = `repeat(${rows}, auto)`;
 
   const you = mapElement("div", `map-node you ${waiting.length > 0 ? "wait" : ""}`);
@@ -20477,23 +20197,14 @@ function mapSection(ref: ProjectRef): HTMLElement {
   graph.append(you, triageCard);
   links.push({ from: you, to: triageCard, label: "tasks" });
 
-  if (tasks.length === 0 && cards.length === 0) {
+  if (tasks.length === 0) {
     // Without a record the loading line stands here only when the Triage box does not show it.
     const none = record ? mapElement("p", "map-muted map-none", "No tasks yet. Give triage a task in its chat.") : loading ? mapElement("p", "map-muted map-none") : projectLoadLine(load, "map-muted map-none");
     none.style.gridColumn = "3 / span 3";
     graph.append(none);
   }
-  cards.forEach((card, index) => {
-    const node = mapCard({ kind: "later", title: pendingLabel(card.text) || "Message to triage", line: `${pendingState(card)} · ${chatTime(card.sent)}`, click: null });
-    node.classList.add("pending");
-    node.title = `Your message to triage. The task takes this row when triage starts the plan run.\n\n${card.text}`;
-    node.style.gridRow = String(cardAt + index + 1);
-    node.style.gridColumn = "3";
-    graph.append(node);
-    links.push({ from: triageCard, to: node, kind: "later" });
-  });
   tasks.forEach((task, index) => {
-    const row = String(index < cardAt ? index + 1 : index + cards.length + 1);
+    const row = String(index + 1);
     const select = () => {
       mapSelected = `${key}|${task.name}`;
       renderMap();
@@ -20917,7 +20628,7 @@ function renderOverview(): void {
       ...(items.length > 0 ? items : [mapElement("p", noneClass, none)]),
     ];
     card.tasksEl.replaceChildren(
-      ...part("In work", withPending(tasks, tasks.map((task) => taskElement(task)), key), "Nothing in work"),
+      ...part("In work", tasks.map((task) => taskElement(task)), "Nothing in work"),
       ...part("Done", doneTasks(all, overviewTask, taskTime, layout.done).map((task) => taskElement(task)), "Nothing done yet"),
       ...part("Tickets", [ticketsLine(card.host, card.root, record.tickets)], "No tickets"),
       ...weekLine(record.infos),
@@ -24710,10 +24421,8 @@ async function start(): Promise<void> {
   });
   void pollChats();
   void pollWorkers();
-  // The temporary cards of the last run, before the first task read settles them (pending-card-persist).
-  loadPending();
   void pollTasks();
-  // The New tickets go to triage one at a time, when triage is free (ticket tickets, auto-todo).
+  // The New tickets start their plan one at a time (ticket tickets, auto-todo).
   setInterval(() => void dispatchTickets(), TICKET_TICK_MS);
   // Before any poll: the record of the last run says which questions were open at its close.
   loadTriageQueue();

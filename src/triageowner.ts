@@ -3,7 +3,7 @@
 // another window of the same host joins that terminal: both windows show the same chat, and the
 // user can type in each (user decision 1). A chat that runs in a program outside the host (the
 // window of "This PC does the work" next to a host on the same PC, or a terminal outside Dispatch)
-// gets a note: no window starts a second chat for it. Only one window sends a ticket.
+// gets a note: no window starts a second chat for it.
 // No imports of the page, so a test can load this file with Node (tests/triageowner.test.ts).
 
 /** The facts of `chat_list` about the remembered triage chat. */
@@ -64,24 +64,6 @@ export function triageStart(chat: string | null | undefined, place: TriagePlace)
 /** The note in place of Start triage when the chat runs in a program outside the host. */
 export const OUTSIDE_NOTE =
   "Triage of this project runs in another program on this computer, so Dispatch starts no second chat. Show it in the window that runs it.";
-
-/** The facts of one window about the next New ticket of a project. */
-export interface TicketWindow {
-  /** The window drives the automatic actions of the host of the project (`driverOf`). */
-  driver: boolean;
-  /** The window shows the triage chat of the project: in its own terminal or in a joined one. */
-  triage: boolean;
-  /** This window sent the ticket already in this run. */
-  sent: boolean;
-}
-
-/**
- * Whether this window may try to send the ticket. The claim in the data folder of the host
- * (`ticket_claim`, user decision 3) then decides: only the window that makes the claim sends.
- */
-export function maySendTicket(window: TicketWindow): boolean {
-  return window.driver && window.triage && !window.sent;
-}
 
 /**
  * Whether this window runs the context switch and the compaction of a triage chat. Two windows can

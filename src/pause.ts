@@ -1,8 +1,8 @@
 // Pause tasks (ticket pause-tasks): a setting per project in `.dispatch/options.json`. While it is
-// on, Dispatch takes no New ticket of that project: it sends none to triage and starts no plan from
-// New. Work on tasks goes on: approved plans, answers, night mode, merges and actions (ticket
-// when-project-has-run-queue-disabled-it). The rules sit in tickets.ts (`nextTicket`,
-// `nextPlanTicket`); this module holds the texts of the switch. No DOM, no imports: tests/pause.test.ts imports it in Node.
+// on, Dispatch takes no New ticket of that project: it starts no plan from New.
+// Work on tasks goes on: approved plans, answers, night mode, merges and actions (ticket
+// when-project-has-run-queue-disabled-it). The rule sits in tickets.ts (`nextPlanTicket`); this
+// module holds the texts of the switch. No DOM, no imports: tests/pause.test.ts imports it in Node.
 
 /** The text and the tooltip of the Pause button of a project. */
 export function pauseButton(paused: boolean): { text: string; title: string } {

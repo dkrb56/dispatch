@@ -981,42 +981,6 @@ button.chat-note {
   border-color: var(--work-line);
 }
 
-/* A temporary card of a message to triage (pending-task-card): a dashed edge and muted text, so it
-   does not read as a task. The real task card takes its place when the plan run starts. */
-.task.pending {
-  border-style: dashed;
-  border-color: var(--line);
-}
-
-.task.pending .task-title,
-.task.pending .task-status {
-  color: var(--muted);
-}
-
-/* The whole message as typed (pending-card-width): it wraps over the width of the card, keeps its
-   line breaks, and a very long message stops after 6 lines with "…"; the tooltip has all of it. */
-.task.pending .task-title {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
-
-/* The state word and the time stay on one row. */
-.task.pending .task-status {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The time after the state word looks like the state word. */
-.task.pending .task-status .task-time {
-  color: inherit;
-  font-size: inherit;
-}
-
 /* The grip of a card that the pointer drags: a ticket card (ticket tickets) and an Overview card. */
 .entry-grip {
   flex: none;
@@ -2705,10 +2669,6 @@ button.task-head:hover {
   background: var(--surface);
 }
 
-.ticket-card.in-flight {
-  border-color: var(--work-line);
-}
-
 .ticket-card.backlog {
   border-color: var(--state-backlog);
 }
@@ -2789,8 +2749,7 @@ button.task-head:hover {
 }
 
 .linking .ticket-card:not(.linked),
-.linking .ticket-group:not(.linked),
-.linking .tickets-list > .task.pending {
+.linking .ticket-group:not(.linked) {
   opacity: 0.35;
 }
 
@@ -10973,16 +10932,6 @@ button.map-node:hover {
 .map-node.later b,
 .map-node.done b {
   color: var(--text-2);
-}
-
-/* The node of a temporary card (pending-task-card): the dashed look of `later`, a muted title. */
-.map-node.pending b {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 6;
-  color: var(--muted);
-  white-space: pre-line;
-  overflow-wrap: anywhere;
 }
 
 .map-node.selected {

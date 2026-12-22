@@ -58,7 +58,6 @@ import {
   movedTickets,
   nextLevel,
   nextPlanTicket,
-  nextTicket,
   nextType,
   orphanTasks,
   parseBoardSize,
@@ -74,9 +73,7 @@ import {
   splitImages,
   ticketGroups,
   ticketMatches,
-  ticketMessage,
   taskCopyText,
-  ticketRoute,
   TICKET_ADD_PLACE_KEY,
   TICKETS_SIZE_KEY,
   typeName,
@@ -116,20 +113,20 @@ test("the queue is the New column by its order, then by time; a ticket without o
   assert.equal(list[0].id, "hand");
 });
 
-test("the next ticket is the first of the queue; none while one is in flight; a sent one never again", () => {
+test("the next ticket is the first of the queue; a sent one never again", () => {
   const list = [ticket("second", "new", 2), ticket("first", "new", 1), ticket("gone", "canceled"), ticket("third", "new", 3)];
-  assert.equal(nextTicket(list, [])?.id, "first");
-  assert.equal(nextTicket(list, ["first"]), null, "triage takes one ticket at a time");
-  assert.equal(nextTicket(list, [], (id) => id === "first")?.id, "second", "a ticket that went is not sent again");
-  assert.equal(nextTicket([ticket("gone", "canceled"), ticket("running", "in-progress")], []), null, "only New goes");
-  assert.equal(nextTicket([], []), null);
+  const none = () => false;
+  assert.equal(nextPlanTicket(list, none, false, 0, false)?.id, "first");
+  assert.equal(nextPlanTicket(list, (id) => id === "first", false, 0, false)?.id, "second", "a ticket that went does not start again");
+  assert.equal(nextPlanTicket([ticket("gone", "canceled"), ticket("running", "in-progress")], none, false, 0, false), null, "only New goes");
+  assert.equal(nextPlanTicket([], none, false, 0, false), null);
 });
 
 // The sending rule of ticket auto-todo: New is the queue, the pause holds it, and a question is a ticket too.
 test("the sending rule: a New ticket of a project that is not paused goes; one of a paused project does not", () => {
   const fresh = [ticket("just-typed", "new", null, 5)];
-  assert.equal(nextTicket(fresh, [], () => false, false)?.id, "just-typed", "no move by hand: New goes by itself");
-  assert.equal(nextTicket(fresh, [], () => false, true), null, "Pause tasks holds it");
+  assert.equal(nextPlanTicket(fresh, () => false, false, 0, false)?.id, "just-typed", "no move by hand: New goes by itself");
+  assert.equal(nextPlanTicket(fresh, () => false, true, 0, false), null, "Pause tasks holds it");
 });
 
 test("a question is a ticket too; only a command of Claude Code goes at once", () => {
@@ -140,14 +137,8 @@ test("a question is a ticket too; only a command of Claude Code goes at once", (
   for (const text of ["fix the bar", "C:/p/paste-1.png look", "use a / in a path"]) assert.equal(goesStraight(text), false, text);
 });
 
-test("triage gets the images, the line with the id and the title, then the words", () => {
+test("the images of a message stand apart from its words", () => {
   assert.deepEqual(splitImages('C:/p/a.png "C:/my files/b.PNG" look at this'), { paths: ["C:/p/a.png", "C:/my files/b.PNG"], words: "look at this" });
-  assert.equal(
-    ticketMessage({ id: "fix-the-bar", title: "Fix the bar", summary: 'C:/p/a.png "C:/my files/b.png" fix the bar\nit is too tall' }),
-    'C:/p/a.png "C:/my files/b.png" Ticket fix-the-bar: Fix the bar\n\nfix the bar\nit is too tall',
-  );
-  assert.equal(ticketMessage({ id: "an-image", title: "An image", summary: "C:/p/a.png" }), "C:/p/a.png Ticket an-image: An image");
-  assert.equal(ticketMessage({ id: "x", title: "X", summary: "x" }), "Ticket x: X\n\nx");
 });
 
 test("the seven columns, the columns that take a drop, and the order of each column", () => {
@@ -239,12 +230,11 @@ test("Waiting for answer holds the In progress tickets whose task waits for a re
 
 test("Dispatch never sends a Backlog ticket, and the head buttons move the shown cards (ticket tickets-backlog)", () => {
   const list = [ticket("later", "backlog", null, 1), ticket("later-2", "backlog", null, 2, 5), ticket("now", "new", 1), ticket("next", "new", 2)];
-  assert.equal(nextTicket([ticket("later", "backlog", null, 1)], []), null, "Backlog waits for the user");
-  assert.equal(nextTicket(list, [])?.id, "now");
-  assert.deepEqual(bulkIds(list, "new", []), ["now", "next"], "New in the queue order");
-  assert.deepEqual(bulkIds(list, "new", ["now"]), ["next"], "a ticket in flight stays");
-  assert.deepEqual(bulkIds(list, "backlog", []), ["later-2", "later"], "Backlog in its shown order");
-  assert.deepEqual(bulkIds([], "backlog", []), []);
+  assert.equal(nextPlanTicket([ticket("later", "backlog", null, 1)], () => false, false, 0, false), null, "Backlog waits for the user");
+  assert.equal(nextPlanTicket(list, () => false, false, 0, false)?.id, "now");
+  assert.deepEqual(bulkIds(list, "new"), ["now", "next"], "New in the queue order");
+  assert.deepEqual(bulkIds(list, "backlog"), ["later-2", "later"], "Backlog in its shown order");
+  assert.deepEqual(bulkIds([], "backlog"), []);
   assert.equal(dropChanges({ status: "new" }, "backlog", ["next"], ["now", "next"]), true, "a drop from New on Backlog moves it");
   assert.equal(dropChanges({ status: "backlog" }, "new", ["now", "next", "later"], ["now", "next"]), true);
   assert.match(MAIN, /ticket_move_all/);
@@ -254,14 +244,12 @@ test("Dispatch never sends a Backlog ticket, and the head buttons move the shown
 });
 
 test("a ticket that does not run can be deleted (ticket add-option-to-delete-ticket)", () => {
-  assert.equal(canDelete({ status: "backlog" }, false), true);
-  assert.equal(canDelete({ status: "new" }, false), true);
-  assert.equal(canDelete({ status: "new" }, true), false, "a New ticket in flight stays");
-  assert.equal(canDelete({ status: "in-progress" }, false), false, "a running ticket follows its task");
-  assert.equal(canDelete({ status: "in-progress" }, false, false), true, "an In progress ticket without a task can be deleted");
-  assert.equal(canDelete({ status: "in-progress" }, true, false), false);
-  assert.equal(canDelete({ status: "done" }, false), true);
-  assert.equal(canDelete({ status: "canceled" }, false), true);
+  assert.equal(canDelete({ status: "backlog" }), true);
+  assert.equal(canDelete({ status: "new" }), true);
+  assert.equal(canDelete({ status: "in-progress" }), false, "a running ticket follows its task");
+  assert.equal(canDelete({ status: "in-progress" }, false), true, "an In progress ticket without a task can be deleted");
+  assert.equal(canDelete({ status: "done" }), true);
+  assert.equal(canDelete({ status: "canceled" }), true);
   assert.match(MAIN, /ticket_delete/);
   assert.match(MAIN, /Delete\?/);
 });
@@ -324,19 +312,17 @@ test("a move takes a ticket up, down, to the top and to the end", () => {
 });
 
 // Drag a card (ticket tickets-drag-resize): which card drags, the queue after a drop, and whether a drop changes something.
-test("a card drags in New, Canceled and Done by hand; not in flight, In progress or Done of a task", () => {
-  assert.equal(canDrag({ status: "new", note: "" }, false), true);
-  assert.equal(canDrag({ status: "new", note: "" }, true), false, "sent to triage: the task moves it");
-  assert.equal(canDrag({ status: "backlog", note: "" }, false), true, "a Backlog ticket drags to New");
-  assert.equal(canDrag({ status: "in-progress", note: "" }, false), false);
-  assert.equal(canDrag({ status: "in-progress", note: "" }, false, false), true, "In progress without a task: no task moves it");
-  assert.equal(canDrag({ status: "in-progress", note: "" }, false, true, true), true, "a waiting approved card drags inside Working");
-  assert.equal(canDrag({ status: "in-progress", note: "" }, true, true, true), false, "a waiting approved card in flight does not drag");
-  assert.equal(canDrag({ status: "canceled", note: "canceled" }, false), true);
-  assert.equal(canDrag({ status: "canceled", note: "stopped" }, false), true);
-  assert.equal(canDrag({ status: "done", note: USER_DONE }, false), true);
-  assert.equal(canDrag({ status: "done", note: "done" }, false), false, "a report put it there");
-  assert.equal(canDrag({ status: "done", note: "failed" }, false), false);
+test("a card drags in New, Canceled and Done by hand; not In progress or Done of a task", () => {
+  assert.equal(canDrag({ status: "new", note: "" }), true);
+  assert.equal(canDrag({ status: "backlog", note: "" }), true, "a Backlog ticket drags to New");
+  assert.equal(canDrag({ status: "in-progress", note: "" }), false);
+  assert.equal(canDrag({ status: "in-progress", note: "" }, false), true, "In progress without a task: no task moves it");
+  assert.equal(canDrag({ status: "in-progress", note: "" }, true, true), true, "a waiting approved card drags inside Working");
+  assert.equal(canDrag({ status: "canceled", note: "canceled" }), true);
+  assert.equal(canDrag({ status: "canceled", note: "stopped" }), true);
+  assert.equal(canDrag({ status: "done", note: USER_DONE }), true);
+  assert.equal(canDrag({ status: "done", note: "done" }), false, "a report put it there");
+  assert.equal(canDrag({ status: "done", note: "failed" }), false);
   assert.equal(USER_DONE, "done by hand");
 });
 
@@ -480,7 +466,7 @@ test("the end words, the failure colour, the types and the search", () => {
 });
 
 test("the texts of the chat and the counts of the board", () => {
-  assert.equal(addedText({ title: "Fix the bar" }), 'Ticket "Fix the bar" is in Scheduled: Dispatch sends it when triage is free.');
+  assert.equal(addedText({ title: "Fix the bar" }), 'Ticket "Fix the bar" is in Scheduled: Dispatch starts its plan.');
   assert.equal(addedText({ title: "Fix the bar" }, true), 'Ticket "Fix the bar" is in Scheduled: the project is paused, it waits for Resume.');
   assert.equal(waitingText(0), "");
   assert.equal(waitingText(1), "1 ticket waits: Dispatch sends it when triage is free.");
@@ -506,10 +492,6 @@ test("the tickets meet the page: the commands, the board, the dispatcher, the bo
   assert.match(add, /if \(project === "" \|\| goesStraight\(message\)\) return null;/);
   assert.match(MAIN, /onMessage: \(message\) => addTicket\(/);
   assert.match(MAIN, /waiting: \(\) => waitingTickets\(/);
-  // The dispatcher sends the message of the ticket and keeps the ticket id on the card.
-  const dispatcher = MAIN.slice(MAIN.indexOf("async function dispatchTickets("), MAIN.indexOf("async function settleTicket("));
-  assert.match(dispatcher, /deliver\(ticketMessage\(ticket, chain\)\)/);
-  assert.match(dispatcher, /pendingCard\(key, ticket\.title, known, Date\.now\(\), ticket\.id\)/);
   assert.match(CHAT, /onMessage\?: \(message: string\) => Promise<string \| null>/);
   assert.match(CHAT, /from "\.\/tickets"/);
   // The Planned list is gone from the page.
@@ -526,7 +508,7 @@ test("the tickets meet the page: the commands, the board, the dispatcher, the bo
   assert.match(CSS, /#tickets-resize,\n#git-state-resize \{/);
   assert.match(CSS, /\.ticket-card\.draggable \{/);
   assert.ok(MAIN.includes("TICKETS_SIZE_KEY"), "the size is kept");
-  assert.match(MAIN, /canDrag\(ticket, inFlight, hasTask, queued\)/);
+  assert.match(MAIN, /canDrag\(ticket, hasTask, queued\)/);
   assert.match(MAIN, /drop\.status === "done" \? USER_DONE/);
   // The Help names the board, its columns, the queue, the sign and Open terminal, and no longer Todo or Ask triage.
   const help = HTML.slice(HTML.indexOf("<h3>Tickets</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
@@ -541,14 +523,14 @@ test("paused: no ticket is sent; resumed: the next ticket goes once", () => {
   const list = [ticket("second", "new", 2), ticket("first", "new", 1)];
   const sent = new Set<string>();
   const poll = (paused: boolean) => {
-    const next = nextTicket(list, [], (id) => sent.has(id), paused);
+    const next = nextPlanTicket(list, (id) => sent.has(id), paused, 0, false);
     if (next) sent.add(next.id);
     return next?.id ?? null;
   };
   for (let i = 0; i < 15; i++) assert.equal(poll(true), null, "paused: no ticket");
   assert.equal(poll(false), "first", "resumed: the first ticket of the queue");
-  // While the first is in flight the dispatcher passes it as such: none goes.
-  assert.equal(nextTicket(list, ["first"], (id) => sent.has(id), false), null);
+  // While the start of the first runs, none goes.
+  assert.equal(nextPlanTicket(list, (id) => sent.has(id), false, 0, true), null);
   assert.equal(poll(true), null, "paused again: the second waits");
   assert.equal(poll(false), "second");
   assert.equal(poll(false), null, "each ticket once");
@@ -562,8 +544,8 @@ test("paused: the line above the message box says that the tickets wait for Resu
 });
 
 test("paused: the dispatcher passes the pause, and the page has the banner and the Setup switch", () => {
-  const dispatch = MAIN.slice(MAIN.indexOf("async function dispatchTickets("));
-  assert.match(dispatch.slice(0, dispatch.indexOf("\n}\n")), /nextTicket\(queue, \[\], \(id\) => ticketSent\(key, id\) \|\| editingTicket === `\$\{key\}\\n\$\{id\}`, record\.paused, record\.tickets\)/);
+  const lane = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
+  assert.match(lane, /nextPlanTicket\(record\.tickets, sent, record\.paused, /);
   assert.match(HTML, /id="tickets-auto" class="auto-switch"/);
   assert.match(MAIN, /autoSwitch\(/);
   assert.match(HTML, /id="tickets-auto"[^>]*><button class="auto-switch-toggle auto-switch-start" role="switch"/);
@@ -572,33 +554,22 @@ test("paused: the dispatcher passes the pause, and the page has the banner and t
   assert.match(CSS, /\.auto-switch \{/);
 });
 
-// Ticket simpler-process-tickets: with "Tickets start their plan" on, a task ticket starts its plan
-// run without triage; a question, and a ticket with only images, still goes to triage.
+// Ticket simpler-process-tickets: each New ticket starts its plan run, a question and a ticket with only images too.
 const asked = (id: string, summary: string, order: number | null = null, status: Status = "new") => ({ ...ticket(id, status, order), summary });
-
-test("tickets start their plan: the route of a ticket", () => {
-  assert.equal(ticketRoute({ summary: "Make the board faster" }), "plan");
-  assert.equal(ticketRoute({ summary: "Why is the board slow?" }), "triage", "a question");
-  assert.equal(ticketRoute({ summary: "Why is the board slow?  \n" }), "triage", "a question with spaces after it");
-  assert.equal(ticketRoute({ summary: "Is it slow? Make it faster." }), "plan", "a question mark inside the words");
-  assert.equal(ticketRoute({ summary: '"C:/pics/a shot.png" C:/pics/b.png' }), "triage", "only images");
-  assert.equal(ticketRoute({ summary: '"C:/pics/a shot.png" Fix this layout' }), "plan", "images and words");
-  assert.equal(ticketRoute({ summary: "" }), "triage", "no words");
-});
 
 test("tickets start their plan: the next plan ticket keeps the queue and the limit", () => {
   const list = [asked("q", "Why?", 1), asked("b", "Second task", 3), asked("a", "First task", 2), asked("later", "A later task", null, "backlog")];
   const none = () => false;
-  assert.equal(nextPlanTicket(list, none, false, 0, false)?.id, "a", "the first plan ticket in the order of the queue, not the question");
-  assert.equal(nextPlanTicket(list, (id) => id === "a", false, 0, false)?.id, "b", "a sent ticket is skipped");
-  assert.equal(nextPlanTicket(list, (id) => id !== "q", false, 0, false), null, "no Backlog ticket and no question");
+  assert.equal(nextPlanTicket(list, none, false, 0, false)?.id, "q", "the question first, in the order of the queue");
+  assert.equal(nextPlanTicket(list, (id) => id === "q", false, 0, false)?.id, "a", "a sent or failed ticket is skipped");
+  assert.equal(nextPlanTicket(list, (id) => id !== "later", false, 0, false), null, "no Backlog ticket");
+  assert.equal(nextPlanTicket([asked("pic", '"C:/pics/a shot.png" C:/pics/b.png', 1)], none, false, 0, false)?.id, "pic", "only images");
+  assert.equal(nextPlanTicket([asked("empty", "", 1)], none, false, 0, false)?.id, "empty", "no words");
   assert.equal(nextPlanTicket(list, none, true, 0, false), null, "a paused project starts none");
   assert.equal(nextPlanTicket(list, none, false, 0, true), null, "a start in flight holds the lane");
-  assert.equal(nextPlanTicket(list, none, false, 2, false)?.id, "a", "2 live workers: one more may start");
+  assert.equal(nextPlanTicket(list, none, false, 2, false)?.id, "q", "2 live workers: one more may start");
   assert.equal(nextPlanTicket(list, none, false, 3, false), null, "3 live workers stop the lane");
   assert.equal(nextPlanTicket(list, none, false, 5, false), null);
-  // The triage lane is unchanged: nextTicket on the tickets of the route triage.
-  assert.equal(nextTicket(list.filter((one) => ticketRoute(one) === "triage"), [], none, false)?.id, "q");
 });
 
 // Ticket there-should-be-a-way-to-schedule-ticket: a ticket that comes after an open or failed ticket waits.
@@ -609,10 +580,8 @@ test("the order of the tickets: a ticket waits while a ticket before it is open 
   const list = [after("one", "in-progress", null, []), after("two", "new", 1, ["one"]), after("three", "new", 2, [])];
   assert.deepEqual(heldBy(list[1], list), ["one"]);
   assert.equal(nextPlanTicket(list, none, false, 0, false)?.id, "three", "the held ticket is skipped, the next one goes");
-  assert.equal(nextTicket(list, [])?.id, "three", "the triage lane skips it too");
-  const triageOnly = list.filter((one) => one.id !== "one");
-  assert.equal(nextTicket(triageOnly, [], none, false, list)?.id, "three", "the arrows resolve in the full list");
-  assert.equal(nextTicket(triageOnly, [], none, false)?.id, "two", "an id outside the list does not hold");
+  const without = list.filter((one) => one.id !== "one");
+  assert.equal(nextPlanTicket(without, none, false, 0, false)?.id, "two", "an id outside the list does not hold");
   for (const [status, note] of [["done", "done"], ["done", "done by hand"], ["canceled", "canceled"], ["canceled", "stopped"]] as const) {
     const freed = [after("one", status, null, [], note), ...list.slice(1)];
     assert.deepEqual(heldBy(freed[1], freed), [], `${status} ${note} frees it`);
@@ -653,27 +622,20 @@ test("the card shows the order of the tickets", () => {
 });
 
 test("tickets start their plan: the line of the chat for a new ticket", () => {
-  assert.equal(addedText({ title: "Faster board" }, false, true), 'Ticket "Faster board" is in Scheduled: Dispatch starts its plan.');
-  assert.equal(addedText({ title: "Faster board" }, false, false), addedText({ title: "Faster board" }));
-  assert.equal(addedText({ title: "Faster board" }, true, true), addedText({ title: "Faster board" }, true), "paused: it waits for Resume");
+  assert.equal(addedText({ title: "Why slow?" }), 'Ticket "Why slow?" is in Scheduled: Dispatch starts its plan.');
+  assert.match(MAIN, /return addedText\(ticket, projectPaused\(key\)\);/);
 });
 
-test("tickets start their plan: the dispatcher starts plans only behind the switch", () => {
-  const dispatch = MAIN.slice(MAIN.indexOf("async function dispatchTickets("));
-  const body = dispatch.slice(0, dispatch.indexOf("\n}\n"));
-  assert.match(body, /if \(record\.ticketsStartPlans\) await startTicketPlan\(key, record\);/);
-  assert.match(body, /const queue = record\.ticketsStartPlans \? record\.tickets\.filter\(\(one\) => ticketRoute\(one\) === "triage" \|\| toTriage\.has\(`\$\{key\}\\n\$\{one\.id\}`\)\) : record\.tickets;/);
-  assert.ok(body.indexOf("startTicketPlan(") < body.indexOf("pendingCards.some("), "the plan lane does not wait for a ticket of triage in flight");
+test("tickets start their plan: only the dispatcher and Plan now start a plan", () => {
   // ticket_plan is called in startTicketPlan, which only the dispatcher calls, and in planTicketNow,
   // the hand start of "Plan now" and a drop on Planning (ticket start-the-plan-of-a-scheduled-ticket-by).
   assert.equal(MAIN.split('"ticket_plan"').length - 1, 2);
-  // The definition, the call of the triage lane and the call of the No triage lane (ticket no-triage-a-project-switch-no-triage-in).
-  assert.equal(MAIN.split("startTicketPlan(").length - 1, 3);
+  // The definition and the call of the dispatcher.
+  assert.equal(MAIN.split("startTicketPlan(").length - 1, 2);
   const lane = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
-  assert.match(lane, /nextPlanTicket\(record\.tickets, sent, record\.paused, liveWorkers\(record\), planStarting\(key\), record\.noTriage\)/);
+  assert.match(lane, /nextPlanTicket\(record\.tickets, sent, record\.paused, liveWorkers\(record\), planStarting\(key\)\)/);
   assert.match(lane, /"ticket_claim", \{ cwd, id: ticket\.id, release: false \}/);
   assert.match(lane, /await call<string>\(record\.host, "ticket_plan", \{ cwd, id: ticket\.id \}\);/);
-  assert.match(lane, /toTriage\.add\(/);
   assert.match(lane, /tellTriage\(key, `Ticket \$\{ticket\.id\}: \$\{ticket\.title\} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card\.`\);/);
   assert.match(MAIN, /ticketsStartPlans: reply\.ticketsStartPlans \?\? false,/);
 });
@@ -775,7 +737,7 @@ test("board in progress: the repair line of the triage chat names each file", ()
 test("board in progress: the dispatcher adopts running tasks after the plan lane, and each reply tells its repairs", () => {
   const dispatch = MAIN.slice(MAIN.indexOf("async function dispatchTickets("));
   const body = dispatch.slice(0, dispatch.indexOf("\n}\n"));
-  assert.match(body, /if \(!pendingCards\.some\(\(card\) => card\.project === key\) && !settling\.has\(key\)\) await adoptTasks\(key, record\);/);
+  assert.match(body, /await adoptTasks\(key, record\);/);
   assert.ok(body.indexOf("startTicketPlan(") < body.indexOf("adoptTasks("));
   assert.equal(MAIN.split('"ticket_adopt"').length - 1, 1);
   // A pushed list (ticket the-window-takes-the-messages-of-the) tells its repairs like a read.
@@ -788,53 +750,24 @@ const dispatchBody = () => {
   return dispatch.slice(0, dispatch.indexOf("\n}\n"));
 };
 
-test("no triage: every New ticket routes to its plan, a question and a ticket with only images too", () => {
-  for (const summary of ["Make the board faster", "Why is the board slow?", '"C:/pics/a shot.png" C:/pics/b.png', ""]) {
-    assert.equal(ticketRoute({ summary }, true), "plan", summary);
-  }
-  // Off: the route of simpler-process-tickets.
-  assert.equal(ticketRoute({ summary: "Why is the board slow?" }, false), "triage");
-  assert.equal(ticketRoute({ summary: "Why is the board slow?" }), "triage");
-  const list = [asked("q", "Why?", 1), asked("b", "Second task", 3), asked("a", "First task", 2)];
-  const none = () => false;
-  assert.equal(nextPlanTicket(list, none, false, 0, false, true)?.id, "q", "the question first, in the order of the queue");
-  assert.equal(nextPlanTicket(list, none, false, 0, false)?.id, "a", "off: the question waits for triage");
-  assert.equal(nextPlanTicket(list, (id) => id === "q", false, 0, false, true)?.id, "a", "a sent or failed ticket is skipped");
-  assert.equal(nextPlanTicket(list, none, true, 0, false, true), null, "a paused project starts none");
-  assert.equal(nextPlanTicket(list, none, false, 3, false, true), null, "3 live workers stop the lane");
-});
-
 test("no triage: the dispatcher starts plans without a triage chat and sends no ticket to triage", () => {
   const body = dispatchBody();
-  const lane = body.slice(body.indexOf("if (record.noTriage) {"), body.indexOf("if (!pane?.chat || !maySendTicket("));
-  assert.ok(body.indexOf("if (record.noTriage) {") > 0 && body.indexOf("if (record.noTriage) {") < body.indexOf("if (!pane?.chat || !maySendTicket("), "the No triage lane comes before the check of the triage chat");
-  assert.match(lane, /if \(!driverOf\(record\.host\)\) continue;/);
-  assert.match(lane, /await startTicketPlan\(key, record\);/);
-  assert.match(lane, /if \(!settling\.has\(key\)\) await adoptTasks\(key, record\);/);
-  assert.match(lane, /continue;\s*\}\s*$/);
-  assert.doesNotMatch(lane, /deliver|ticketMessage|pendingCard/, "no ticket goes to triage");
-  // The triage lane of the other projects is the same line as before.
-  assert.match(body, /if \(!pane\?\.chat \|\| !maySendTicket\(\{ driver: driverOf\(record\.host\), triage: true, sent: false \}\)\) continue;/);
+  assert.match(body, /if \(!driverOf\(record\.host\)\) continue;\s*await startTicketPlan\(key, record\);\s*await adoptTasks\(key, record\);/);
+  assert.doesNotMatch(body, /deliver|triagePane|pane/, "no ticket goes to triage");
   assert.match(MAIN, /noTriage: reply\.noTriage \?\? false,/);
 });
 
 test("no triage: a failed plan start stays in New with its error and a Retry button", () => {
   const lane = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
   const failure = lane.slice(lane.indexOf("} catch (error) {"));
-  assert.match(failure, /if \(record\.noTriage\) \{[\s\S]*?planErrors\.set\(`\$\{key\}\\n\$\{ticket\.id\}`, String\(error\)\);[\s\S]*?return;\s*\}/);
-  assert.ok(failure.indexOf("planErrors.set(") < failure.indexOf("toTriage.add("), "a No triage ticket never goes to triage");
+  assert.match(failure, /sentTickets\.delete\(`\$\{key\}\\n\$\{ticket\.id\}`\);[\s\S]*?planErrors\.set\(`\$\{key\}\\n\$\{ticket\.id\}`, String\(error\)\);\s*renderTickets\(\);\s*return;\s*\}/);
   assert.match(lane, /\|\| planErrors\.has\(`\$\{key\}\\n\$\{id\}`\) \|\|/, "a ticket with an error does not start again by itself");
   const card = MAIN.slice(MAIN.indexOf("function ticketCard("), MAIN.indexOf("function startTicketDrag("));
   assert.match(card, /planErrors\.get\(`\$\{project\}\\n\$\{ticket\.id\}`\)/);
   assert.match(card, /ticketButton\("Retry", "Start the plan of this ticket again", \(\) => \{\s*planErrors\.delete\(`\$\{project\}\\n\$\{ticket\.id\}`\);\s*renderTickets\(\);\s*void dispatchTickets\(\);/);
   assert.match(card, /mapElement\("div", "ticket-error", `The plan did not start: \$\{planError\}`\)/);
-  assert.match(card, /alone \? "Move up: Dispatch starts it earlier" : "Move up: triage gets it earlier"/);
+  assert.match(card, /"Move up: Dispatch starts it earlier"/);
   assert.match(CSS, /\.ticket-error \{[^}]*color: var\(--danger\);/);
-});
-
-test("no triage: the line of the chat for a new ticket says Dispatch starts its plan", () => {
-  assert.match(MAIN, /return addedText\(ticket, projectPaused\(key\), projectNoTriage\(key\) \|\| \(\(projectTasks\.get\(key\)\?\.ticketsStartPlans \?\? false\) && ticketRoute\(ticket\) === "plan"\)\);/);
-  assert.equal(addedText({ title: "Why slow?" }, false, true), 'Ticket "Why slow?" is in Scheduled: Dispatch starts its plan.');
 });
 
 test("no triage: no line goes to a triage chat, and a queued line leaves the queue quietly", () => {
@@ -867,7 +800,6 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.doesNotMatch(CSS, /\.focus-terminal-button/);
   assert.match(HTML, /the <b>Terminal<\/b> switch at the right of the tabs; it has no Triage tab/);
   assert.match(MAIN, /projectNoTriage\(key\) \? openProjectChat\(ref\) : ensureWorkspace\(ref\)\.then\(renderOverview\)/);
-  assert.match(MAIN, /const triageRuns = triagePane\(key\) !== null \|\| projectNoTriage\(key\);/);
 
   // Ticket when-terminal-is-open-in-focus-mode-it: in Focus the terminal stands between the tasks and the board.
   assert.match(MAIN, /const id = await openProjectChat\(ref, found /);
@@ -1006,7 +938,7 @@ test("an old ticket has the level Medium; each level has its label, its next lev
   assert.deepEqual(FIELDS.filter((field) => field.pipeline).map((field) => field.key), ["cost"]);
 });
 
-test("a pipeline ticket has the Pipeline tag, flagged without a measured cost, and the Mark block for triage", () => {
+test("a pipeline ticket has the Pipeline tag, flagged without a measured cost", () => {
   const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "" };
   assert.equal(pipelineMark({}), null, "no fields: no mark");
   assert.equal(pipelineMark({ fields }), null, "no mark");
@@ -1021,28 +953,15 @@ test("a pipeline ticket has the Pipeline tag, flagged without a measured cost, a
   assert.equal(pipelineMark({ fields: { ...fields, cost: "faster gates", pipeline: true } })?.missing, true, "a cost line without a number");
   // An older host sends no cost: flagged, no error.
   assert.equal(pipelineMark({ fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", pipeline: true } as never })?.missing, true);
-  // The message to triage names the mark before the fields, and the cost after the other fields.
-  const goal = { id: "x", title: "X", summary: "make the gates fast" };
-  assert.equal(
-    ticketMessage({ ...goal, fields: { ...fields, why: "They stall.", cost: "40000 tokens a day", pipeline: true } }),
-    "Ticket x: X\n\nmake the gates fast\n\nMark: pipeline\n\nWhy: They stall.\n\nCost removed: 40000 tokens a day",
-  );
-  assert.equal(ticketMessage({ ...goal, fields: { ...fields, pipeline: false } }), ticketMessage(goal), "no mark: the message of before");
 });
 
-test("the line Outcome of a ticket: trimmed, in the message to triage, and in the list of the really done tickets", () => {
+test("the line Outcome of a ticket: trimmed, and in the list of the really done tickets", () => {
   const fields = { why: "", done: "", keep: "", context: "", see: "", expect: "", outcome: "", cost: "" };
   assert.equal(outcomeOf({}), "", "no fields");
   assert.equal(outcomeOf({ fields }), "", "an empty line");
   assert.equal(outcomeOf({ fields: { ...fields, outcome: "  A user reads the map at night. " } }), "A user reads the map at night.");
   // An older host sends no outcome: empty, no error.
   assert.equal(outcomeOf({ fields: { why: "", done: "", keep: "", context: "", see: "", expect: "", cost: "" } as never }), "");
-  // The message to triage has the line after What I expect and before Cost removed.
-  const goal = { id: "x", title: "X", summary: "a dark map" };
-  assert.equal(
-    ticketMessage({ ...goal, fields: { ...fields, why: "Night shifts.", outcome: "A user reads the map at night." } }),
-    "Ticket x: X\n\na dark map\n\nWhy: Night shifts.\n\nOutcome: A user reads the map at night.",
-  );
   const ticket = (id: string, status: string, note: string, outcome: string, updated: number) =>
     ({ id, title: `T ${id}`, status, note, updated, fields: { ...fields, outcome } }) as never;
   assert.deepEqual(
@@ -1070,20 +989,6 @@ test("the forms set the mark and the card shows the Pipeline tag", () => {
   assert.ok(HTML.includes("Tick <b>Pipeline ticket</b>"));
 });
 
-test("the message to triage has each filled field once, in order, and nothing for an empty field", () => {
-  const goal = { id: "x", title: "X", summary: "make it fast" };
-  assert.equal(ticketMessage(goal), "Ticket x: X\n\nmake it fast", "only the Goal: the message of before");
-  const empty = { why: "", done: " ", keep: "", context: "", see: "", expect: "" };
-  assert.equal(ticketMessage({ ...goal, fields: empty }), ticketMessage(goal));
-  const fields = { why: "It stalls.", done: "50 tickets scroll", keep: "", context: "Since 0.1.60", see: "A white board", expect: "" };
-  assert.equal(
-    ticketMessage({ ...goal, fields }),
-    "Ticket x: X\n\nmake it fast\n\nWhy: It stalls.\n\nDone when: 50 tickets scroll\n\nContext: Since 0.1.60\n\nWhat I see: A white board",
-  );
-  // The images stay first.
-  assert.equal(ticketMessage({ id: "i", title: "I", summary: "C:/p/a.png", fields: { ...empty, why: "To see it" } }), "C:/p/a.png Ticket i: I\n\nWhy: To see it");
-});
-
 test("the form keeps its draft outside, sends the level, the type and the fields, and the card has a level tag", () => {
   assert.match(MAIN, /const addTicketDrafts = new Map<string, TicketDraft>\(\);/);
   assert.match(MAIN, /"ticket_add", \{ text, kind: draft\.kind \|\| null, level: draft\.level, fields: filled \? fields : null, column: addTicketColumn \}/);
@@ -1091,7 +996,6 @@ test("the form keeps its draft outside, sends the level, the type and the fields
   assert.match(MAIN, /labelled\("Plan level", level, "ticket-add-level"\)/);
   assert.match(MAIN, /ticket-level level-\$\{level\}/);
   assert.match(MAIN, /updateTicket\(project, ticket\.id, \{ level: nextLevel\(level\) \}\)/);
-  assert.match(MAIN, /"ticket_level_file", \{ cwd, id: ticket\.id \}/);
   assert.match(MAIN, /"task_work", \{ cwd: taskCwd\(task\), id: task\.name, model: work\.model, effort: work\.effort \}/);
   // Ticket continue-can-run-on-another-model: Continue writes a changed model of its run before the reply.
   const continueBody = MAIN.slice(MAIN.indexOf("function continueParts("), MAIN.indexOf("function damagedRow("));
@@ -1216,7 +1120,7 @@ test("the ticket window locks and shows a spinner while it adds", () => {
 test("edit and details: ✎ edits a waiting ticket in the ticket window, a closed ticket opens its details", () => {
   const board = MAIN.slice(MAIN.indexOf("function ticketCard("), MAIN.indexOf("function startTicketDrag("));
   // ✎ opens the window for a waiting ticket that is no part (user decision 4); the title of a closed ticket opens its details (decisions 2 and 3).
-  assert.match(board, /const editable = !waitingPart && !inFlight && \(ticket\.status === "backlog" \|\| ticket\.status === "new"\);/);
+  assert.match(board, /const editable = !waitingPart && \(ticket\.status === "backlog" \|\| ticket\.status === "new"\);/);
   assert.match(board, /openEditTicket\(project, ticket\)/);
   assert.match(board, /closed \? \(\) => openTicketDetails\(project, ticket\) : rename/);
   assert.match(board, /const closed = ticket\.status === "done" \|\| ticket\.status === "canceled";/);
@@ -1232,8 +1136,6 @@ test("edit and details: ✎ edits a waiting ticket in the ticket window, a close
   assert.match(window, /editingTicket = null;\n    void dispatchTickets\(\);/);
   const plan = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
   assert.match(plan, /\|\| editingTicket === `\$\{key\}\\n\$\{id\}`;/);
-  const triage = MAIN.slice(MAIN.indexOf("async function dispatchTickets("), MAIN.indexOf("async function dispatchTickets(") + 6000);
-  assert.match(triage, /nextTicket\(queue, \[\], \(id\) => ticketSent\(key, id\) \|\| editingTicket === `\$\{key\}\\n\$\{id\}`, record\.paused, record\.tickets\)/);
   const details = MAIN.slice(MAIN.indexOf("// ---- The Ticket details window"), MAIN.indexOf("// ---- The Actions panel"));
   assert.match(details, /\["Brief", info\.brief\], \["Plan", info\.plan\], \["Report", info\.report\], \["Log", info\.log\]/);
   assert.match(details, /fileRow\(label, file!, null, null\)/);
@@ -1412,14 +1314,6 @@ test("subtickets: the parent counts its parts and shows where the chain stopped"
   assert.equal(partPlace({ id: "big", parent: "" }, list), null);
 });
 
-test("subtickets: a part's message to triage carries the block of its chain; without a chain the message of before", () => {
-  const goal = { id: "p-2", title: "Piece two", summary: "write the help" };
-  assert.equal(ticketMessage(goal, []), ticketMessage(goal));
-  assert.equal(ticketMessage(goal), "Ticket p-2: Piece two\n\nwrite the help");
-  const chain = ["Part 2 of 3 of ticket big: Big", "The plan of the parent: `.dispatch/plans/big.md`", "- parent big: Big (in-progress); commits: abc1234 big: the work"];
-  assert.equal(ticketMessage(goal, chain), `Ticket p-2: Piece two\n\nwrite the help\n\n${chain.join("\n")}`);
-});
-
 test("subtickets: the plan card lists the parts before Approve, with the night box, and the board edits the waiting parts", () => {
   const card = MAIN.slice(MAIN.indexOf("function planCard("), MAIN.indexOf("/** The answer of the user to a decision"));
   assert.ok(card.indexOf("partsElement(task, parts, locked)") > 0 && card.indexOf("partsElement(task, parts, locked)") < card.indexOf("const approve = "), "the parts show above Approve");
@@ -1438,7 +1332,6 @@ test("subtickets: the plan card lists the parts before Approve, with the night b
   assert.match(form, /"ticket_edit", \{ id: part\.id, title: title \|\| null, summary: text,/);
   assert.match(form, /"ticket_add_part", \{ parent: part\.id, text, title: title \|\| null,/);
   assert.match(MAIN, /const form = status === "backlog" && partForm !== null && tickets\.some\(\(ticket\) => ticket\.id === partForm\?\.id\) \? partForm : null;\s*if \(form\) list\.append\(newTicketForm\(key, form\)\);/);
-  assert.match(MAIN, /"ticket_chain", \{ cwd, id: ticket\.id \}/);
   for (const rule of [".task-card .card-parts", ".ticket-part,", ".ticket-progress.failed", ".ticket-new .ticket-part-title"]) assert.ok(CSS.includes(rule), rule);
   assert.ok(HTML.includes("<li><b>Parts.</b> A plan for a large task can list parts that follow it."));
   assert.ok(HTML.includes("<b>Parts at night.</b> A plan card with parts has the box"));
@@ -1686,7 +1579,6 @@ test("the task list puts running tasks first", () => {
   const waits = rank.indexOf("if (waits) return 1");
   const approved = rank.indexOf("approvedMark(task)");
   assert.ok(working > 0 && waits > working && approved > waits, "working, then waits, then approved");
-  assert.match(MAIN, /pendingIndex\(tasks, \(task\) => taskRank\(task\) === 0\)/);
   const columns = MAIN.slice(MAIN.indexOf("function fillTicketColumns("), MAIN.indexOf("function fillTicketColumns(") + 5000);
   assert.match(columns, /boardTickets\(shown, status, view, status === "in-progress" \? workTicketPlace : status === "planning" \|\| status === "waiting" \? ticketPlace : undefined\)/);
   const frame = MAIN.slice(MAIN.indexOf("function cardFrame("), MAIN.indexOf("/** The plan run of a task is done"));

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import xterm from "@xterm/xterm";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, JOINED_GONE_MS, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, repaintSizes, type TicketWindow, type Trail, triagePlace, triageStart } from "../src/triageowner.ts";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, JOINED_GONE_MS, leaveJoined, liveTerminals, mayDriveChat, repaintSizes, type Trail, triagePlace, triageStart } from "../src/triageowner.ts";
 
 const CHAT = "5ab0c0de-7e57-4a11-9b0b-000000000001";
 const mine = (...ids: string[]) => (id: string) => ids.includes(id);
@@ -44,47 +44,6 @@ test("a chat that runs outside the host gives the note, never a second chat", ()
   assert.deepEqual(triageStart(CHAT, triagePlace({ running: true, pane: "gone" }, mine())), { kind: "note" });
   // An older host without the field.
   assert.deepEqual(triageStart(CHAT, triagePlace({ running: true, pane: null }, mine())), { kind: "note" });
-});
-
-/** Two windows of one host and the claim in its data folder; each send that passes goes to the one chat. */
-function sendRound(windows: (TicketWindow & { name: string })[], claims: Set<string>, ticket: string): string[] {
-  const sends: string[] = [];
-  for (const window of windows) {
-    if (!maySendTicket(window)) continue;
-    // `ticket_claim`: an atomic create of a file; the second create fails.
-    if (claims.has(ticket)) continue;
-    claims.add(ticket);
-    window.sent = true;
-    sends.push(window.name);
-  }
-  return sends;
-}
-
-test("a ticket goes to one chat only, also when the lease moves to the other window", () => {
-  const claims = new Set<string>();
-  const a = { name: "A", driver: true, triage: true, sent: false };
-  const b = { name: "B", driver: false, triage: true, sent: false };
-  assert.deepEqual(sendRound([a, b], claims, "t-1"), ["A"]);
-  // A click in B takes the lease; B never sent the ticket in its run, but the claim stands.
-  a.driver = false;
-  b.driver = true;
-  assert.deepEqual(sendRound([a, b], claims, "t-1"), []);
-  // Both windows drive (the window of this PC and a window of the host): still one send.
-  const local = { name: "L", driver: true, triage: true, sent: false };
-  const remote = { name: "R", driver: true, triage: true, sent: false };
-  assert.deepEqual(sendRound([local, remote], new Set(), "t-2"), ["L"]);
-});
-
-test("one window alone sends each ticket once, as before", () => {
-  const claims = new Set<string>();
-  const alone = { name: "A", driver: true, triage: true, sent: false };
-  assert.deepEqual(sendRound([alone], claims, "t-1"), ["A"]);
-  assert.deepEqual(sendRound([alone], claims, "t-1"), []);
-  alone.sent = false;
-  assert.deepEqual(sendRound([alone], claims, "t-2"), ["A"]);
-  // Without the chat or without the lease no ticket goes.
-  assert.equal(maySendTicket({ driver: true, triage: false, sent: false }), false);
-  assert.equal(maySendTicket({ driver: false, triage: true, sent: false }), false);
 });
 
 test("only the driver switches or compacts a chat that two windows show", () => {

@@ -74,7 +74,6 @@ const QUIET: CompactFacts = {
   status: "idle",
   menu: false,
   switchDue: false,
-  inFlight: false,
   queued: false,
   view: "chat",
   boxQuiet: true,
@@ -105,7 +104,6 @@ test("each fact of the brief holds the compaction", () => {
     [{ status: null }, /waits for you/],
     [{ menu: true }, /question or a prompt/],
     [{ switchDue: true }, /new chat at the limit/],
-    [{ inFlight: true }, /ticket is on its way/],
     [{ queued: true }, /line of Dispatch waits/],
     [{ boxQuiet: false }, /message box holds text/],
     [{ typing: true }, /You type/],
@@ -203,8 +201,6 @@ test("main.ts marks task ends, checks the hold and sends /compact", () => {
   assert.match(announce, /markCompact\(/);
   const flush = MAIN.slice(MAIN.indexOf("async function flushTriageQueue("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function flushTriageQueue(")));
   assert.match(flush, /compactRuns\(/);
-  const tickets = MAIN.slice(MAIN.indexOf("async function dispatchTickets("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function dispatchTickets(")));
-  assert.match(tickets, /compactRuns\(/);
   const check = MAIN.slice(MAIN.indexOf("function checkSwitch("), MAIN.indexOf("\n}\n", MAIN.indexOf("function checkSwitch(")));
   assert.match(check, /A compaction of the chat runs\./);
 });
