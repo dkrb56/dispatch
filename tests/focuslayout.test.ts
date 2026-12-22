@@ -152,9 +152,9 @@ test("terminal drag: the two shares keep their sum and each terminal keeps its s
 
 // ---- The page ---------------------------------------------------------------------------------
 
-test("the tabs of a column: Triage first only with a triage chat, then Tickets and Workers", () => {
-  assert.deepEqual(columnTabs(true), ["triage", "tickets", "workers"]);
-  assert.deepEqual(columnTabs(false), ["tickets", "workers"]);
+test("the tabs of a column: Triage first only with a triage chat, then Tickets, Queue and Workers", () => {
+  assert.deepEqual(columnTabs(true), ["triage", "tickets", "queue", "workers"]);
+  assert.deepEqual(columnTabs(false), ["tickets", "queue", "workers"]);
 });
 
 test("the stored tab: a known tab stays, a missing, unknown or unavailable one gives the first tab", () => {
@@ -318,7 +318,7 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.match(main, /\.\.\.tabPanes\(activeId \?\? ""\), \.\.\.focusDetailPanes\(\)/);
   // Ticket issues-with-details-button: one switch per pane, in a head line above it, shown only with its
   // pane; each turns on the band of its own pane only.
-  assert.match(main, /main\.append\(triageHeadEl, triageEl, boardEl, agentsHeadEl, agentsEl, commandsEl\);/);
+  assert.match(main, /main\.append\(triageHeadEl, triageEl, boardEl, queueEl, agentsHeadEl, agentsEl, commandsEl\);/);
   // Ticket when-i-click-on-chats-or-terminal-these: the bar stands between the head and the body.
   assert.match(main, /el\.append\(head, tabRowEl, body, colHandle\);/);
   assert.match(css, /\.focus-col\.min\s*>\s*\.focus-tabs\s*,[^{]*\{[^}]*display:\s*none/);
@@ -328,7 +328,13 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.match(main, /detailSlot\(column, panel\)\.classList\.toggle\("details", on\);/);
   assert.doesNotMatch(main, /tabSpacer|detailsEl\b/);
   const html = read("../index.html");
-  assert.match(html, /<b>Tickets<\/b> shows the tickets board[^<]*<b>Workers<\/b> shows the agent view/);
+  assert.match(html, /<b>Tickets<\/b> shows the tickets board[^<]*<b>Queue<\/b> shows[^<]*<b>Workers<\/b> shows the agent view/);
+  // Ticket a-queue-view-shows-the-order-of-all: the Queue tab shows one slot, and a click on a line opens the card.
+  assert.match(main, /column\.queueEl\.hidden = shown !== "queue";/);
+  assert.match(main, /if \(shownTab === "queue"\) renderFocusQueue\(column, queue\);/);
+  assert.match(main, /line\.addEventListener\("click", \(\) => openTaskCard\(key, name\)\);/);
+  assert.match(css, /\.focus-queue\[hidden\]/);
+  assert.match(html, /The number on <b>Queue<\/b> counts the tasks that wait for their turn/);
   assert.match(html, /The tabs and the switches stand in one line at the top of the column, above the left panel, the terminal and the board/);
   assert.match(html, /<b>Triage<\/b> as the first tab/);
   assert.match(html, /Each project remembers its tab after a restart/);

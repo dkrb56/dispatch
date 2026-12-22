@@ -41,6 +41,8 @@ export interface WaitFacts {
   approval?: string | null;
   /** For an answer: the reply is the Continue that Dispatch sends by itself after the merges (ticket a-task-that-waits-for-the-merge-of). */
   autoContinue?: boolean;
+  /** For the Queue view: the reply asks for a new check after another merge (ticket a-queue-view-shows-the-order-of-all). */
+  regate?: boolean;
 }
 
 /**
@@ -142,8 +144,8 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
  * no reply. Null when nothing holds it: it goes out at the next poll.
  */
 export function answerWait(facts: WaitFacts): WaitReason | null {
-  const waits = facts.autoContinue ? "Continue waits" : "Your answers wait";
-  const goes = facts.autoContinue ? "Dispatch sends Continue to the worker" : "Your answers go to the worker";
+  const waits = facts.regate ? "The check after a merge waits" : facts.autoContinue ? "Continue waits" : "Your answers wait";
+  const goes = facts.regate ? "The worker runs its check again" : facts.autoContinue ? "Dispatch sends Continue to the worker" : "Your answers go to the worker";
   if (facts.merging) {
     return {
       short: `${waits} for the merge of ${facts.merging}.`,
@@ -194,8 +196,54 @@ export function answerWait(facts: WaitFacts): WaitReason | null {
   if (facts.approval) {
     return {
       short: `${waits}: the approved plan of ${facts.approval} starts first.`,
-      full: `The plan of ${facts.approval} was approved before this ${facts.autoContinue ? "Continue" : "reply"} came, so its work run starts first. Then ${facts.autoContinue ? goes : "your answers go to the worker"}.`,
+      full: `The plan of ${facts.approval} was approved before this ${facts.autoContinue ? "Continue" : "reply"} came, so its work run starts first. Then ${facts.regate ? "the worker runs its check again" : facts.autoContinue ? goes : "your answers go to the worker"}.`,
     };
   }
   return null;
+}
+
+/**
+ * Why the merge of a finished task waits (ticket a-queue-view-shows-the-order-of-all): another merge, the full
+ * run of the checks, or the work folders. Null when only the turn holds it.
+ */
+export function mergeTurnWait(facts: WaitFacts): WaitReason | null {
+  if (facts.merging) return { short: `Its merge waits for the merge of ${facts.merging}.`, full: `Dispatch merges one task at a time: this merge starts when the merge of ${facts.merging} ends.` };
+  if (facts.fullRun) return { short: "Its merge waits for the full run of all checks.", full: "Its merge starts when the scheduled full run of all checks of the project ends." };
+  const users = facts.folders && facts.folders.length > 0 ? facts.folders : facts.folder ? [facts.folder] : facts.editing ? [facts.editing] : [];
+  if (users.length === 0) return null;
+  const names = joinNames(users);
+  return { short: `Its merge waits for a work folder: ${names} ${users.length === 1 ? "uses it" : "use them"}.`, full: `Its merge starts when a work folder is free. In use now: ${names}.` };
+}
+
+/** Why a task waits that nothing else holds: its turn after the task before it in the order, or the next look of Dispatch. */
+export function turnWait(before: string | null): WaitReason {
+  if (before === null) return { short: "Goes on at the next check of Dispatch.", full: "Nothing holds this task. Dispatch looks every few seconds and takes it then." };
+  return { short: `Waits for its turn after ${before}.`, full: `${before} comes before this task in the order of Dispatch.` };
+}
+
+/** A task whose work run goes on when other tasks are merged. */
+export function mergesWait(titles: readonly string[]): WaitReason {
+  const names = joinNames(titles);
+  return { short: `Waits for the merge of ${names}.`, full: `Dispatch tells the worker to go on when ${names} ${titles.length === 1 ? "is" : "are"} merged.` };
+}
+
+/** What a task does in the work folder that it uses now. */
+export type FolderWork = "start" | "work" | "held" | "regate" | "merge" | "checks";
+
+/** The use of a work folder now, in one line. */
+export function folderWorkText(work: FolderWork): string {
+  switch (work) {
+    case "start":
+      return "Its work run starts now.";
+    case "work":
+      return "Its work run works now.";
+    case "held":
+      return "Its work run stopped at a connection error and keeps its place.";
+    case "regate":
+      return "Its check runs again, because another task was merged after its first check.";
+    case "merge":
+      return "Its merge runs now, with the check before it.";
+    case "checks":
+      return "Its picked checks run now.";
+  }
 }

@@ -183,14 +183,15 @@ import { pasteSkipsPane } from "./chattabs";
 import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText, pauseLine } from "./pause";
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
-import { answerWait, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
+import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
 import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, chooseNightMerge, chooseQueued, chooseStart, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, ticketFolder, StartLeases, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
+import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
@@ -3635,72 +3636,29 @@ function approvePlans(): void {
     // user decision 3), so a task that needs its work goes on at night. One try per report. The merge
     // holds the checkout: nothing else starts in this project at this poll. The switch "Auto-merge
     // finished tasks" does the same by day (ticket create-project-settings-option-to-auto).
-    if (night || project.autoMerge) {
-      const name = chooseNightMerge({
-        ...busy,
-        night,
-        auto: project.autoMerge,
-        gate: project.gate.trim() !== "",
-        tasks: tasks.map((task) => ({ name: task.name, waits: mergeWaits(task), state: task.info?.header?.state ?? null, busy: busyTasks.has(task.name), tried: mergeTried(task), held: mergeHeld(task), reportTime: task.info?.report?.modified ?? null })),
-      });
-      const merge = name ? tasks.find((task) => task.name === name) : undefined;
-      if (merge) {
-        nightDone.add(mergeTryKey(merge));
-        void mergeTask(merge, night ? "night" : "auto");
-        continue;
-      }
-    }
-    // A plan that the user approved while the project was not free starts first.
-    const queued = projectBusy(busy) ? undefined : nextQueued(project, tasks);
-    const checkout = otherCheckout(tasks)?.task ?? null;
-    // A reply of the user that waited for the checkout goes out in its place in the queue (ticket
+    // Then a reply of the user that waited for the checkout goes out in its place in the queue (ticket
     // an-answer-waits-in-the-queue-while). Its resumed work run then holds the project. With several
     // work folders it waits only for the folder of its session (ticket the-page-lets-more-than-one-work-run).
-    const replies = waitingReplies(project, tasks);
-    const replyTask = chooseQueued({
-      ...busy,
-      checkout,
-      approval: queued ? { task: queued.name, at: queuedApprovals.get(queueKey(queued))?.at ?? 0 } : null,
-      replies: replies.map((reply) => {
-        const name = reply.key.slice(reply.key.lastIndexOf("\n") + 1);
-        const task = tasks.find((task) => task.name === name);
-        return { task: name, at: reply.at, folder: task ? replyHolder(task, busy.runs) : null };
-      }),
-    });
-    const replied = replyTask ? tasks.find((task) => task.name === replyTask) : undefined;
-    const reply = replied ? replies.find((reply) => reply.key === queueKey(replied)) : undefined;
-    if (replied && reply) {
-      void sendQueuedReply(replied, reply);
+    // Then a plan that the user approved while the project was not free starts, before every other plan.
+    // `nextStep` is the one rule for this order; the Queue view asks it too (ticket a-queue-view-shows-the-order-of-all).
+    const step = nextStep(stepFacts(project, tasks, busy));
+    const task = step ? tasks.find((task) => task.name === step.task) : undefined;
+    if (step?.kind === "merge" && task) {
+      nightDone.add(mergeTryKey(task));
+      void mergeTask(task, night ? "night" : "auto");
       continue;
     }
-    const choice = chooseStart({
-      ...busy,
-      checkout,
-      queued: queued?.name ?? null,
-      auto: project.autoApprove,
-      night,
-      plain: project.startPlain,
-      pipeline: pipelineCap(project),
-      tasks: tasks.map((task) => ({
-        name: task.name,
-        // A plan that still needs the steps for a choice of the user keeps that choice: only a click sends it again.
-        ready: planReady(task) && !task.info?.planUpdate,
-        hold: !!task.info?.hold,
-        // A start that the worker script refused for a work folder waits 60 s.
-        busy: busyTasks.has(task.name) || startRefused(task) || startingOf(task) !== null,
-        planTime: task.info?.plan?.modified ?? null,
-        tried: autoApproved.get(task.name),
-        auto: !!task.info?.auto,
-        blocked: taskLeftovers(project, task.info).length > 0,
-        plain: !!task.info?.plain,
-        nightHold: !!task.info?.nightHold,
-        guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
-      })),
-    });
-    const task = choice ? tasks.find((task) => task.name === choice.task) : undefined;
-    if (!choice || !task?.info?.plan) continue;
+    // `stepFacts` only looks: the approvals and the replies that hold no more leave the queue here.
+    if (!projectBusy(busy)) nextQueued(project, tasks);
+    const replies = waitingReplies(project, tasks);
+    if (step?.kind === "reply" && task) {
+      const reply = replies.find((reply) => reply.key === queueKey(task));
+      if (reply) void sendQueuedReply(task, reply);
+      continue;
+    }
+    if (step?.kind !== "start" || !task?.info?.plan) continue;
     autoApproved.set(task.name, task.info.plan.modified);
-    if (choice.kind === "queued") {
+    if (step.start === "queued") {
       const key = queueKey(task);
       const approval = queuedApprovals.get(key);
       changeCard(key, { approval: null });
@@ -3719,13 +3677,13 @@ function approvePlans(): void {
         markApproval(task, approval.planTime);
         renderChats();
       });
-    } else if (choice.kind === "night") {
+    } else if (step.start === "night") {
       // Night mode: every decision takes its recommended option, and the plan records it.
       const decisions = task.info.decisions ?? [];
       const choices = decisions.map((decision) => ({ decision, answer: decision.options[0]?.choice ?? "" }));
       let written = null as number | null;
       void approveWithDecisions(task, choices, "by night mode (DEFAULT DECISION: all its decisions have a default; the recommended option of each is taken)", (time) => (written = time)).then((started) => queueRefused(task, started, written));
-    } else if (choice.kind === "plain") {
+    } else if (step.start === "plain") {
       // A plan without decisions with "Start plans without decisions" on (ticket simpler-process):
       // the recommended checks go into the plan, as with "Approve plans automatically".
       const checks = checksLine(task);
@@ -3747,6 +3705,63 @@ function approvePlans(): void {
     }
   }
   advanceActions();
+}
+
+/**
+ * The facts of a project for `nextStep` (ticket a-queue-view-shows-the-order-of-all). It changes nothing:
+ * the poll asks it for the next step, and each draw of the Queue view for the order of all steps. `tasks`
+ * is the sorted task list, because the automatic starts take the first task of that list.
+ */
+function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts): StepFacts {
+  const night = nightOf(project.host, project.cwd);
+  const folder = projectKey(project.host, project.cwd);
+  const named = (key: string) => (key.slice(0, key.lastIndexOf("\n")) === folder ? tasks.find((task) => task.name === key.slice(key.lastIndexOf("\n") + 1)) : undefined);
+  return {
+    ...busy,
+    night,
+    auto: project.autoApprove,
+    plain: project.startPlain,
+    autoMerge: project.autoMerge,
+    gate: project.gate.trim() !== "",
+    checkout: otherCheckout(tasks)?.task ?? null,
+    pipeline: pipelineCap(project),
+    approvals: [...queuedApprovals].flatMap(([key, approval]) => {
+      const task = named(key);
+      return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, at: approval.at, ...approvalHolds(project, task, approval.planTime) }] : [];
+    }),
+    replies: [...queuedReplies].flatMap(([key, reply]) => {
+      const task = named(key);
+      return task && replyStands(task, reply) ? [{ task: task.name, at: reply.at, folder: replyHolder(task, busy.runs), waits: busyTasks.has(task.name) || startRefused(task) }] : [];
+    }),
+    starts: tasks.map((task) => ({
+      name: task.name,
+      // A plan that still needs the steps for a choice of the user keeps that choice: only a click sends it again.
+      ready: planReady(task) && !task.info?.planUpdate,
+      hold: !!task.info?.hold,
+      // A start that the worker script refused for a work folder waits 60 s.
+      busy: busyTasks.has(task.name) || startRefused(task) || startingOf(task) !== null,
+      planTime: task.info?.plan?.modified ?? null,
+      tried: autoApproved.get(task.name),
+      auto: !!task.info?.auto,
+      blocked: taskLeftovers(project, task.info).length > 0,
+      plain: !!task.info?.plain,
+      nightHold: !!task.info?.nightHold,
+      guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
+    })),
+    merges:
+      night || project.autoMerge
+        ? tasks.map((task) => ({
+            name: task.name,
+            waits: mergeWaits(task),
+            state: task.info?.header?.state ?? null,
+            busy: busyTasks.has(task.name),
+            tried: mergeTried(task),
+            held: mergeHeld(task),
+            stuck: mergeStuck(task),
+            reportTime: task.info?.report?.modified ?? null,
+          }))
+        : [],
+  };
 }
 
 /** The queued approvals by `queueKey` whose host marker came from the phone (ticket approve-or-reject-a-plan-from-the-phone). */
@@ -3989,6 +4004,29 @@ function markApproval(task: Task, written: number): void {
 }
 
 /**
+ * An approval that waits is for another text: its plan changed (the planner revised it) or left the
+ * planning state. A plan whose work run ran on another computer waits for Approve too (ticket second-computer).
+ */
+function approvalChanged(task: Task, planTime: number): boolean {
+  return (task.info?.state !== "planning" && !awayPlan(task)) || (task.info?.plan?.modified ?? 0) > planTime;
+}
+
+/**
+ * What holds a waiting approval besides the project: `blocked` stays also in a free project, `waits` ends by
+ * itself. The poll and the Queue view read the same holds (ticket a-queue-view-shows-the-order-of-all).
+ */
+function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { blocked: boolean; waits: boolean } {
+  return {
+    // An older time: the list was read before the decisions were written.
+    // A change in a file of the task keeps it queued; the next one can start (ticket leftover-files-block-tasks).
+    blocked: (task.info?.plan?.modified ?? 0) !== planTime || !(planReady(task) || awayPlan(task)) || taskLeftovers(project, task.info).length > 0,
+    // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
+    // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
+    waits: busyTasks.has(task.name) || startRefused(task) || runWaitOf(task) !== null,
+  };
+}
+
+/**
  * The first plan of a project that the user approved while the project was not free and that can
  * start now. An approval whose plan changed (the planner revised it) or left the planning state is
  * dropped: the user approved another text. A window that does not write the queue (`writesQueue`) only skips
@@ -4001,19 +4039,27 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
     if (keyFolder !== folder) continue;
     const task = tasks.find((task) => task.name === name);
     if (!task?.info) continue;
-    const planTime = task.info.plan?.modified ?? 0;
-    // A plan whose work run ran on another computer waits for Approve too (ticket second-computer).
-    if ((task.info.state !== "planning" && !awayPlan(task)) || planTime > modified) {
+    if (approvalChanged(task, modified)) {
       if (writesQueue(project.host)) changeCard(key, { approval: null });
       continue;
     }
-    // An older time: the list was read before the decisions were written.
-    // A change in a file of the task keeps it queued; the next one can start (ticket leftover-files-block-tasks).
-    // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
-    // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
-    if (planTime === modified && (planReady(task) || awayPlan(task)) && !busyTasks.has(task.name) && !startRefused(task) && taskLeftovers(project, task.info).length === 0 && pipelineWait(task, runFacts(project, tasks).runs).length === 0 && runWaitOf(task) === null) return task;
+    const holds = approvalHolds(project, task, modified);
+    if (!holds.blocked && !holds.waits && pipelineWait(task, runFacts(project, tasks).runs).length === 0) return task;
   }
   return undefined;
+}
+
+/**
+ * A waiting reply still has its worker: the task is not stopped, its report is the one that the reply is
+ * for, and no worker of it runs. Else the worker went on without it.
+ */
+function replyStands(task: Task, reply: QueuedReply): boolean {
+  if (!task.info || task.info.state === "stopped") return false;
+  const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
+  // A Continue of a work run that ended without a report has no report (ticket a-work-run-that-ended-without-a-report),
+  // nor has the Continue of a plan run that stopped at an error (ticket a-run-that-stopped-at-a-login-or-limit).
+  const kept = !!task.info.report || workLostOf(task) || planLost(task);
+  return kept && (task.info.report?.modified ?? 0) === reply.record.modified && !live;
 }
 
 /**
@@ -4030,11 +4076,7 @@ function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
     const at = key.lastIndexOf("\n");
     if (key.slice(0, at) !== folder) continue;
     const task = tasks.find((task) => task.name === key.slice(at + 1));
-    const live = !!task?.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
-    // A Continue of a work run that ended without a report has no report (ticket a-work-run-that-ended-without-a-report),
-    // nor has the Continue of a plan run that stopped at an error (ticket a-run-that-stopped-at-a-login-or-limit).
-    const kept = !!task?.info && (!!task.info.report || workLostOf(task) || planLost(task));
-    if (!task?.info || !kept || task.info.state === "stopped" || (task.info.report?.modified ?? 0) !== reply.record.modified || live) {
+    if (!task || !replyStands(task, reply)) {
       if (Math.min(reads.tasks, reads.workers) < (repliesSeen.get(key) ?? 0)) continue;
       changeCard(key, { reply: null });
       // The kept copy of the host goes too (ticket keep-a-reply-that-the-worker-script).
@@ -9533,8 +9575,13 @@ function folderHolders(task: Task, runs?: readonly WorkRun[]): string[] {
  * other tasks use the work folders.
  */
 function mergeHeld(task: Task): boolean {
+  return mergeStuck(task) || folderHolders(task).length > 0;
+}
+
+/** The part of `mergeHeld` that a free work folder does not end: the checkout on its branch, or changed files. */
+function mergeStuck(task: Task): boolean {
   const leftovers = task.project ? taskLeftovers(task.project, task.info) : (task.info?.leftovers ?? dirtyLines);
-  return !!task.info?.branch?.checkedOut || leftovers.length > 0 || folderHolders(task).length > 0;
+  return !!task.info?.branch?.checkedOut || leftovers.length > 0;
 }
 
 /** What the card and the alert know about "Auto-merge finished tasks" for this task. */
@@ -9603,6 +9650,12 @@ function regateHead(task: Task): string {
 /** The words of the re-gate reply (user decision 3), with the name of the base branch. */
 function regateText(base: string): string {
   return `${base} changed after your gate. Run build, tests and nettest.ps1 -Gate again on the merged code, then commit.`;
+}
+
+/** The waiting reply of a task is the request for a new gate run after a merge, not an answer of the user. */
+function regateWaits(task: Task): boolean {
+  const base = task.info?.branch?.base;
+  return !!base && queuedReplyOf(task)?.text === regateText(base);
 }
 
 /**
@@ -15658,6 +15711,35 @@ function openFirstLimitStop(): void {
   });
 }
 
+/**
+ * Shows the card of a task on the board of its project (ticket a-queue-view-shows-the-order-of-all): the
+ * Tickets tab, without a search or a family filter that hides the card, its column and its ticket card
+ * open, and the task card open and in view.
+ */
+function openTaskCard(key: string, name: string): void {
+  setFocusCurrent(key);
+  taskOpenChoice.set(`${key}|${name}`, true);
+  const column = focusColumns.get(key);
+  const record = projectTasks.get(key);
+  const ticket = record?.tickets.find((ticket) => (ticket.task || ticket.id) === name);
+  if (column && record && ticket) {
+    if (!ticketMatches(ticket, column.boardSearchEl.value)) column.boardSearchEl.value = "";
+    const family = familyFilter.get(column.boardColumnsEl);
+    if (family && ticketGroups(record.tickets).get(ticket.id)?.parent !== family) familyFilter.delete(column.boardColumnsEl);
+    const status: BoardColumn = ticket.status === "in-progress" ? taskBoardColumn(projectTaskList(record).find((task) => task.name === name)) : ticket.status;
+    if (columnWidths(key)[status].mode === "min") setColumnWidth(key, status, "regular");
+    // A folded ticket card hides the task card in it.
+    if (isCardFoldedIn(boardFolds(key), status, ticket.id)) toggleTicketFold(key, status, ticket.id);
+  }
+  if (column) setColumnTab(column, "tickets");
+  renderChats();
+  taskCardOpened(key, name);
+  requestAnimationFrame(() => {
+    const cards = [...(column?.boardColumnsEl.querySelectorAll<HTMLElement>(".task") ?? [])];
+    cards.find((el) => el.dataset.task === name)?.scrollIntoView({ block: "center" });
+  });
+}
+
 /** Reads the chat list for the Chats sections of the columns. `poll`: a host whose read is not due keeps its last list. */
 async function refreshChats(poll = false): Promise<void> {
   // Every host gives its chats; a host that does not answer keeps its last list (remote-multi-host).
@@ -16783,10 +16865,11 @@ interface FocusColumn {
   chatsButton: HTMLButtonElement;
   /**
    * The tabs above the work area (ticket title-project-rail-focus-as-the-only): Triage (only with a
-   * triage chat), Tickets and Workers, each a button; Tickets and Workers carry a count.
+   * triage chat), Tickets, Queue and Workers, each a button; all but Triage carry a count.
    */
   tabButtons: Record<ColumnTab, HTMLButtonElement>;
   ticketsCountEl: HTMLElement;
+  queueCountEl: HTMLElement;
   workersCountEl: HTMLElement;
   /** The tab that the user chose last; the shown tab is this one when the column has it, else the first. */
   tab: ColumnTab | undefined;
@@ -16807,6 +16890,8 @@ interface FocusColumn {
   /** The button Archive of the board (ticket the-archive-list-in-the-window); hidden in a project without an archive. */
   boardArchiveEl: HTMLButtonElement;
   boardColumnsEl: HTMLElement;
+  /** The Queue view of the project, in the Queue tab (ticket a-queue-view-shows-the-order-of-all). */
+  queueEl: HTMLElement;
   /** The Commands terminals of the project, below the chat. Hidden without one. */
   commandsEl: HTMLElement;
   /**
@@ -17596,10 +17681,12 @@ function focusColumn(ref: ProjectRef): FocusColumn {
     return button;
   };
   const ticketsCountEl = mapElement("span", "focus-tab-count");
+  const queueCountEl = mapElement("span", "focus-tab-count");
   const workersCountEl = mapElement("span", "focus-tab-count");
   const tabButtons: Record<ColumnTab, HTMLButtonElement> = {
     triage: tabButton("triage", "Triage", "The triage chat of this project"),
     tickets: tabButton("tickets", "Tickets", "The tickets board of this project; the number counts the tickets in Backlog, Scheduled, Planning, Waiting for answer and Working", ticketsCountEl),
+    queue: tabButton("queue", "Queue", "What uses the work folders now, and the order of the tasks that wait; the number counts the tasks that wait for their turn", queueCountEl),
     workers: tabButton("workers", "Workers", "The agent view of Claude Code with the workers of this project; the number counts the workers that work or wait for you", workersCountEl),
   };
   // The Terminal switch right after the tabs (tickets issues-with-details-button,
@@ -17662,9 +17749,12 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   autoNight.dataset.host = ref.host;
   autoNight.dataset.root = ref.root;
   autoEl.append(autoButton, autoNight);
-  tabRowEl.append(tabButtons.triage, tabButtons.tickets, tabButtons.workers, chats, terminal, autoEl);
+  tabRowEl.append(tabButtons.triage, tabButtons.tickets, tabButtons.queue, tabButtons.workers, chats, terminal, autoEl);
   const boardColumnsEl = mapElement("div", "tickets-columns");
   boardEl.append(boardHead, boardColumnsEl);
+  // The Queue view (ticket a-queue-view-shows-the-order-of-all), in the Queue tab.
+  const queueEl = mapElement("div", "focus-queue");
+  queueEl.hidden = true;
   // The Details switch of a panel (tickets title-project-rail-focus-as-the-only, no-details-mode,
   // issues-with-details-button): in the head line above its pane; off at the start.
   const detailsSwitch = (panel: DetailPanel): HTMLButtonElement => {
@@ -17687,7 +17777,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   const triageHeadEl = paneHead("triage");
   const agentsHeadEl = paneHead("agents");
   // The shown tab fills the area; the Commands terminals stay below it in every tab.
-  main.append(triageHeadEl, triageEl, boardEl, agentsHeadEl, agentsEl, commandsEl);
+  main.append(triageHeadEl, triageEl, boardEl, queueEl, agentsHeadEl, agentsEl, commandsEl);
   // Drag handles: the left panel against the chat, and this column against the next one.
   const sideHandle = resizeHandle("side-resize", "Drag to make the left panel wider or narrower; double-click for the usual width");
   // The terminal of Open terminal, between the tasks and the board (ticket when-terminal-is-open-in-focus-mode-it).
@@ -17733,7 +17823,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   dragTerm(termHandle, key, termEl, workEl);
   dragColumns(colHandle, key, el);
   const tab = focusSizes()[key]?.tab;
-  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, workersCountEl, tab, triageEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
+  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, queueCountEl, workersCountEl, tab, triageEl, queueEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
   // A click anywhere on a strip brings the column back; a button or a drag edge keeps its own action.
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
@@ -17821,6 +17911,7 @@ function showColumnTab(column: FocusColumn): ColumnTab {
   const shown = parseTab(column.tab, tabs);
   column.triageEl.hidden = shown !== "triage";
   column.boardEl.hidden = shown !== "tickets";
+  column.queueEl.hidden = shown !== "queue";
   column.agentsEl.hidden = shown !== "workers";
   // A Details switch shows only above a shown pane (ticket issues-with-details-button).
   const { triage, agents } = workspacePanes(column);
@@ -17852,6 +17943,110 @@ function setColumnTab(column: FocusColumn, tab: ColumnTab): void {
   const pane = shown === "workers" ? agents : shown === "triage" ? triage : undefined;
   if (pane) requestAnimationFrame(() => fitPane(pane));
   renderFocus();
+}
+
+/** What a task does in a work folder now, for the Queue view, or null. A stale folder record is no use. */
+function folderUseOf(task: Task, runs: readonly WorkRun[]): QueueTask["use"] {
+  const project = task.project;
+  if (!project) return null;
+  const run = runs.find((one) => one.task === task.name);
+  const merging = mergeRunning(task);
+  const starting = startingOf(task);
+  let work: FolderWork;
+  if (merging) work = "merge";
+  else if (run) work = run.held ? "held" : regated.get(regateKey(task))?.head === regateHead(task) ? "regate" : "work";
+  else if (starting || startHolder(project.host, project.cwd) === task.name || claimedReplies.has(queueKey(task))) work = "start";
+  else if (taskPickState(task) === "running") work = "checks";
+  else return null;
+  const known = ticketFolder({
+    workFolders: !!project.workFolders,
+    running: run !== undefined,
+    merging: true,
+    session: sessionFolder(task),
+    users: project.workFolderUsers,
+    legacyUser: project.workFolderUser,
+    task: task.name,
+  });
+  return { folder: project.workFolders ? (starting?.folder ?? known) : null, work };
+}
+
+/**
+ * The Queue view of a project (ticket a-queue-view-shows-the-order-of-all), or null until the project is
+ * read. The order comes from `stepFacts` and the rule of the poll, with the task list in the order that
+ * the poll reads: an automatic start takes the first task of it.
+ */
+function projectQueue(project: ProjectTasks | undefined): QueueView | null {
+  if (!project) return null;
+  const tasks = projectTaskList(project);
+  const { runs, slots } = runFacts(project, tasks);
+  const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task) || claimedReplies.has(queueKey(task)))?.name ?? null;
+  const waits = new Map(tasks.flatMap((task) => {
+    const wait = mergeWaitOf(task);
+    return wait && wait.kind !== "problem" ? [[task.name, wait.kind === "waits" ? wait.pending : []] as const] : [];
+  }));
+  const waiters = [...waits].map(([task, pending]) => ({ task, pending: pending.map((one) => one.name) }));
+  const order = takeOrder(stepFacts(project, tasks, { merging: project.merging, runs, slots, leased }), waiters);
+  const taken = new Set(order.map((step) => step.task));
+  return queueView({
+    folders: project.workFolders ? slotsOf(project) : 0,
+    fullRun: fullRuns.has(projectKey(project.host, project.cwd)),
+    order,
+    tasks: tasks.map((task): QueueTask => {
+      const reply = queuedReplyOf(task) !== undefined;
+      // A plan that night mode approves waits for its turn like an approval of the user.
+      const approved = approvalQueued(task) || !!nightPlanOf(task)?.approves;
+      const status = taskStatus(task);
+      // A closed ticket asks nothing of the user, and a stopped task was ended by the user.
+      const ticket = project.tickets.find((ticket) => (ticket.task || ticket.id) === task.name);
+      const open = !ticket || ticket.status === "in-progress";
+      return {
+        name: task.name,
+        title: labelOf(task),
+        use: folderUseOf(task, runs),
+        facts: reply || approved || taken.has(task.name) ? { ...shownFacts(task), autoContinue: autoContinueOf(task), regate: regateWaits(task) } : { editing: null, dirty: [] },
+        approved,
+        reply,
+        merges: (waits.get(task.name) ?? []).map((one) => one.title),
+        attention: taskAttentionWait(task)?.kind ?? null,
+        failed: open && status.kind === "failed" && task.info?.state !== "stopped",
+        planning: taskPhase(task) === "planning",
+        status: open ? status : { kind: "done", text: status.text },
+      };
+    }),
+  });
+}
+
+/** Draws the Queue view into its slot; an unchanged view stays in the page, so a poll takes no line away under the pointer. */
+function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
+  const mark = JSON.stringify(view);
+  if (column.queueEl.dataset.mark === mark) return;
+  column.queueEl.dataset.mark = mark;
+  const key = projectKey(column.host, column.root);
+  if (!view) {
+    column.queueEl.replaceChildren(mapElement("p", "queue-note", "Reading…"));
+    return;
+  }
+  const groups = view.groups.map((group) => {
+    const part = mapElement("section", "queue-group");
+    part.dataset.group = group.id;
+    part.append(mapElement("h2", "queue-group-title", group.title));
+    if (group.note) part.append(mapElement("p", "queue-note", group.note));
+    if (group.lines.length === 0) part.append(mapElement("p", "queue-note", "No task waits for its turn."));
+    for (const { place, task: name, title, wait, full } of group.lines) {
+      const line = mapElement(name === null ? "div" : "button", "queue-line");
+      if (place) line.append(mapElement("span", "queue-place", place));
+      line.append(mapElement("span", "queue-title", title), mapElement("span", "queue-wait", wait));
+      if (name === null) line.classList.add("free");
+      else {
+        line.dataset.task = name;
+        line.title = [title, full, "Click to open the card of this task"].filter(Boolean).join("\n");
+        line.addEventListener("click", () => openTaskCard(key, name));
+      }
+      part.append(line);
+    }
+    return part;
+  });
+  column.queueEl.replaceChildren(...(view.notice ? [mapElement("p", "queue-notice", view.notice)] : []), ...groups);
 }
 
 /** A panel of a Focus column with its own Details switch (ticket issues-with-details-button). */
@@ -18126,6 +18321,9 @@ function renderFocus(): void {
     const { triage, agents } = workspacePanes(column);
     // The tabs (ticket title-project-rail-focus-as-the-only): only the slot of the shown tab is visible.
     const shownTab = showColumnTab(column);
+    const queue = projectQueue(projectTasks.get(key));
+    column.queueCountEl.textContent = queue && queue.count > 0 ? String(queue.count) : "";
+    if (shownTab === "queue") renderFocusQueue(column, queue);
     if (triage) moveInto(triage, column.triageEl);
     else if (!showTriage(projectLoad(key), projectNoTriage(key), false)) {
       // "No triage", or a project that loads or could not be read: the column has no Triage tab and its slot stays empty.

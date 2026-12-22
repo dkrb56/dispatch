@@ -594,3 +594,140 @@ export function adoptMarks(facts: MarkFacts): { queue: QueuedApproval[]; seen: S
   added.sort((a, b) => a.at - b.at);
   return { queue: [...queue, ...added], seen, phone, changed: changed || added.length > 0 };
 }
+
+/** An approval of the user that waits in the queue of a project (ticket a-queue-view-shows-the-order-of-all). */
+export interface StepApproval {
+  task: string;
+  /** The time of the click. It counts only against a reply: among the approvals the order of the queue counts. */
+  at: number;
+  /** It cannot start, also in a free project: a file of the task has uncommitted changes, or its plan is not ready. */
+  blocked: boolean;
+  /** Something that ends by itself holds it: a click that runs, a refusal of the last 60 s, or the work run of another task. */
+  waits: boolean;
+}
+
+/** A reply of the user that waits in the queue of a project. */
+export interface StepReply extends QueuedClick {
+  /** A click that runs or a refusal of the last 60 s holds it. */
+  waits?: boolean;
+}
+
+/** A task that can merge by itself, with the part of `held` that a free work folder does not end. */
+export interface StepMerge extends MergeCandidate {
+  /** Uncommitted changes in its files, or the checkout on its branch. */
+  stuck?: boolean;
+}
+
+/** All facts of one project for the choice of its next step (ticket a-queue-view-shows-the-order-of-all). */
+export interface StepFacts extends BusyFacts {
+  /** Night mode of the host of the project. */
+  night: boolean;
+  /** The setting "Approve plans automatically". */
+  auto: boolean;
+  /** The setting "Start plans without decisions". */
+  plain: boolean;
+  /** The switch "Auto-merge finished tasks". */
+  autoMerge: boolean;
+  /** The project has a gate command. */
+  gate: boolean;
+  /** The other task whose branch the main checkout is on, or null. */
+  checkout: string | null;
+  /** The limit of pipeline work runs. */
+  pipeline?: PipelineCap;
+  /** The waiting approvals in the order of the queue, which the user can drag. */
+  approvals: readonly StepApproval[];
+  /** The waiting replies in the order of the clicks. */
+  replies: readonly StepReply[];
+  /** The tasks in the order of the task list, as `chooseStart` sees them. */
+  starts: readonly StartCandidate[];
+  /** The tasks in the order of the task list, as `chooseNightMerge` sees them. */
+  merges: readonly StepMerge[];
+}
+
+/** One step that Dispatch does by itself in a project: a merge, the send of a reply, or the start of a work run. */
+export type Step = { kind: "merge"; task: string } | { kind: "reply"; task: string } | { kind: "start"; task: string; start: StartKind };
+
+/**
+ * The one step of a project at this poll, or null: a merge first, then a waiting reply, then the start of
+ * a work run. The poll (`approvePlans` of main.ts) does this step, and the Queue view shows the steps
+ * that follow (`takeOrder`), so both have one rule (ticket a-queue-view-shows-the-order-of-all).
+ */
+export function nextStep(facts: StepFacts): Step | null {
+  const { merging, runs, slots, leased, night, checkout, pipeline } = facts;
+  const busy: BusyFacts = { merging, runs, slots, leased };
+  const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
+  if (merge !== null) return { kind: "merge", task: merge };
+  // The first approval with no hold. While the project is busy no approval can start, so none holds a reply.
+  const approval = projectBusy(busy) ? undefined : facts.approvals.find((one) => !one.blocked && !one.waits && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
+  const reply = chooseQueued({ ...busy, checkout, approval: approval ? { task: approval.task, at: approval.at } : null, replies: facts.replies.filter((one) => !one.waits) });
+  if (reply !== null) return { kind: "reply", task: reply };
+  const start = chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: [...facts.starts] });
+  return start ? { kind: "start", task: start.task, start: start.kind } : null;
+}
+
+/** A task that goes on by itself when other tasks are merged, with the tasks that are not merged yet. */
+export interface MergeWaiter {
+  task: string;
+  pending: readonly string[];
+}
+
+/** The facts without a task: a step took it. */
+function without(facts: StepFacts, task: string): StepFacts {
+  return {
+    ...facts,
+    approvals: facts.approvals.filter((one) => one.task !== task),
+    replies: facts.replies.filter((one) => one.task !== task),
+    starts: facts.starts.filter((one) => one.name !== task),
+    merges: facts.merges.filter((one) => one.name !== task),
+  };
+}
+
+/** The facts as if every merge, start and work run of now had ended. What only the user can end stays. */
+function freed(facts: StepFacts): StepFacts {
+  return {
+    ...facts,
+    merging: null,
+    leased: null,
+    checkout: null,
+    // A run that stopped at a connection error and whose Continue waits keeps its place before every other task.
+    runs: facts.runs.filter((run) => run.held && facts.replies.some((reply) => reply.task === run.task)),
+    approvals: facts.approvals.map((one) => ({ ...one, waits: false })),
+    replies: facts.replies.map((one) => ({ ...one, folder: null, waits: false })),
+    starts: facts.starts.map((one) => ({ ...one, busy: false })),
+    merges: facts.merges.map((one) => ({ ...one, busy: false, held: !!one.stuck })),
+  };
+}
+
+/**
+ * The steps of a project in the order in which Dispatch takes them, as far as the facts of now say it
+ * (ticket a-queue-view-shows-the-order-of-all): first what `nextStep` gives now, then what it gives as if
+ * the work folders were free (user decision 2). Each step takes its task out, so the list ends. A task
+ * that waits for merges joins as a reply when its last merge is done or in the list. A task that no step
+ * takes is not in the list: something other than the turn holds it.
+ */
+export function takeOrder(facts: StepFacts, waiters: readonly MergeWaiter[] = []): Step[] {
+  const steps: Step[] = [];
+  let now = facts;
+  for (let step = nextStep(now); step; step = nextStep(now)) {
+    steps.push(step);
+    now = without(now, step.task);
+    // A merge holds the project, a work run its folder.
+    now = step.kind === "merge" ? { ...now, merging: step.task } : { ...now, runs: [...now.runs.filter((run) => run.task !== step.task), { task: step.task }] };
+  }
+  const merged = new Set(steps.filter((step) => step.kind === "merge").map((step) => step.task));
+  if (facts.merging) merged.add(facts.merging);
+  let left = waiters.filter((one) => !steps.some((step) => step.task === one.task));
+  now = freed({ ...now, runs: now.runs.filter((run) => !steps.some((step) => step.task === run.task)) });
+  for (;;) {
+    const ready = left.filter((one) => one.pending.every((task) => merged.has(task)));
+    left = left.filter((one) => !ready.includes(one));
+    // Its Continue comes at the end of the merge, after every click of now.
+    if (ready.length > 0) now = { ...now, replies: [...now.replies.filter((reply) => !ready.some((one) => one.task === reply.task)), ...ready.map((one) => ({ task: one.task, at: Infinity }))] };
+    const step = nextStep(now);
+    if (!step) return steps;
+    steps.push(step);
+    if (step.kind === "merge") merged.add(step.task);
+    now = without(now, step.task);
+    now = { ...now, runs: now.runs.filter((run) => run.task !== step.task) };
+  }
+}

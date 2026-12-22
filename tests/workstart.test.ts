@@ -8,7 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, takeOrder, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -140,9 +140,11 @@ test("the choice: nothing starts while the checkout is on the branch of another 
   assert.deepEqual(chooseStart({ ...auto, checkout: null }), { task: NIGHT_PLAN, kind: "auto" });
 });
 
-test("main.ts: approvePlans chooses with chooseStart and every start claims the lease before its call", () => {
+test("main.ts: approvePlans chooses with nextStep and every start claims the lease before its call", () => {
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
-  assert.match(body, /chooseStart\(/);
+  assert.equal(body.split("nextStep(stepFacts(project, tasks, busy))").length - 1, 1, "one choice per project and poll");
+  // The rule stands only in src/workstart.ts (ticket a-queue-view-shows-the-order-of-all).
+  assert.doesNotMatch(MAIN, /chooseNightMerge\(|chooseQueued\(|chooseStart\(/);
   assert.doesNotMatch(body, /void taskAction\(/, "no start outside the lease");
   const leased = MAIN.slice(MAIN.indexOf("async function leasedStart("));
   const head = leased.slice(0, leased.indexOf("\n}\n"));
@@ -200,8 +202,9 @@ test("main.ts: approvePlans marks a task with leftovers as blocked, and the queu
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
   assert.match(body, /blocked: taskLeftovers\(project, task\.info\)\.length > 0/);
   assert.doesNotMatch(body, /dirty: project\.dirty/);
+  assert.match(MAIN.slice(MAIN.indexOf("function approvalHolds("), MAIN.indexOf("function nextQueued(")), /blocked: [^\n]*taskLeftovers\(project, task\.info\)\.length > 0,/);
   const queue = MAIN.slice(MAIN.indexOf("function nextQueued("));
-  assert.match(queue.slice(0, queue.indexOf("\n}\n")), /taskLeftovers\(project, task\.info\)\.length === 0/);
+  assert.match(queue.slice(0, queue.indexOf("\n}\n")), /if \(!holds\.blocked && !holds\.waits && /);
   const facts = MAIN.slice(MAIN.indexOf("function waitFacts("));
   assert.match(facts.slice(0, facts.indexOf("\n}\n")), /task\.info\?\.leftovers \?\?/);
 });
@@ -305,11 +308,12 @@ test("night mode without the switch ignores held", () => {
 
 test("main.ts: approvePlans merges at night before a start, and the line for triage says night mode", () => {
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
-  const merge = body.indexOf("chooseNightMerge(");
-  assert.ok(merge > body.indexOf("nightDefaults(") && merge < body.indexOf("chooseStart("), "the night merge runs after the night answers and before a start");
+  // `nextStep` puts the merge before a reply and a start (its own test).
+  const merge = body.indexOf('step?.kind === "merge"');
+  assert.ok(body.indexOf("nextStep(") > body.indexOf("nightDefaults(") && merge > body.indexOf("nextStep(") && merge < body.indexOf('step.start === "queued"'), "the night merge runs after the night answers and before a start");
   assert.match(body, /gate: project\.gate\.trim\(\) !== ""/);
   assert.match(body, /reportTime: task\.info\?\.report\?\.modified \?\? null/, "the order of the done reports (ticket auto-merge-keep-finish-order-and-re-gate)");
-  assert.match(body, /void mergeTask\(merge, night \? "night" : "auto"\);\n\s*continue;/);
+  assert.match(body, /void mergeTask\(task, night \? "night" : "auto"\);\n\s*continue;/);
   assert.match(MAIN, /`Night mode merged branch \$\{branch\.name\} of \$\{task\.name\}/);
   assert.doesNotMatch(MAIN, /Night mode never merges/);
 });
@@ -343,7 +347,7 @@ test("main.ts: approvePlans passes the plain facts and starts a plain plan with 
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
   assert.match(body, /plain: project\.startPlain,/);
   assert.match(body, /plain: !!task\.info\?\.plain,/);
-  const plain = body.slice(body.indexOf('choice.kind === "plain"'));
+  const plain = body.slice(body.indexOf('step.start === "plain"'));
   assert.match(plain, /writeDecisions\(task, \[\]\)/);
   assert.match(plain, /`Plan \$\{task\.name\} has no decisions: Dispatch started the work run by itself\.\$\{checks\}`/);
   assert.match(MAIN, /startPlain: reply\.startPlainPlans \?\? false,/);
@@ -445,7 +449,7 @@ test("the queue: a waiting reply waits for the checkout and takes its place amon
   assert.equal(chooseStart({ merging: null, runs: world.running ? [{ task: world.running, files: [] }] : [], leased: null, checkout: null, queued: C, auto: false, night: false, tasks: [] }), null);
 });
 
-test("main.ts: every reply of the user goes through replyOrQueue, and approvePlans sends a waiting reply only through chooseQueued", () => {
+test("main.ts: every reply of the user goes through replyOrQueue, and approvePlans sends a waiting reply only through nextStep", () => {
   const fn = (name: string) => {
     const start = MAIN.indexOf(`function ${name}(`);
     assert.ok(start >= 0, `main.ts has the function ${name}`);
@@ -461,8 +465,8 @@ test("main.ts: every reply of the user goes through replyOrQueue, and approvePla
   assert.match(queue, /\.includes\(OTHER_BRANCH\)/);
   assert.match(MAIN, /const OTHER_BRANCH = "the branch of another task";/, "the refusal text of the worker script");
   const approve = fn("approvePlans");
-  assert.match(approve, /chooseQueued\(/);
-  assert.ok(approve.indexOf("chooseQueued(") < approve.indexOf("chooseStart("), "a waiting reply is chosen before a start");
+  assert.ok(approve.indexOf("nextStep(") >= 0 && approve.indexOf("nextStep(") < approve.indexOf('step?.kind === "reply"'), "nextStep chooses the reply");
+  assert.ok(approve.indexOf('step?.kind === "reply"') < approve.indexOf('step?.kind !== "start"'), "a waiting reply goes before a start");
   assert.match(approve, /sendQueuedReply\(/);
   assert.equal(MAIN.split("sendQueuedReply(").length - 1, 2, "one definition and one call: only approvePlans sends a waiting reply");
   assert.match(fn("reportWaits"), /queuedReplies/);
@@ -488,7 +492,7 @@ test("main.ts: an Approve click and a queued approval that a merge refuses wait 
   assert.match(direct, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
   assert.match(direct, /queueApproval\(queueKey\(task\), written, Date\.now\(\)\);/);
   const poll = fn("approvePlans");
-  const queued = poll.slice(poll.indexOf('choice.kind === "queued"'), poll.indexOf('choice.kind === "night"'));
+  const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
   assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
   assert.match(queued, /queueApproval\(key, approval\.planTime, approval\.at\);/, "it keeps its click time and goes to the end");
 });
@@ -521,7 +525,7 @@ test("main.ts: a choice without steps takes no lease and no queue, and its plan 
   assert.doesNotMatch(steps, /leasedStart\(|queueApproval\(|markApproval\(|approveWait\(/);
   assert.ok(steps.indexOf("writeDecisions(task, choices)") < steps.indexOf("saved?.()"));
   assert.ok(steps.indexOf("saved?.()") < steps.indexOf('taskAction(task, "task_approve"'));
-  assert.match(body("approvePlans"), /ready: planReady\(task\) && !task\.info\?\.planUpdate,/);
+  assert.match(body("stepFacts"), /ready: planReady\(task\) && !task\.info\?\.planUpdate,/);
   assert.match(body("nightPlanOf"), /if \(task\.info\?\.planUpdate\) return null;/);
   assert.match(body("taskStatus"), /task\.info\?\.planUpdate \? " · adds the steps for your choice"/);
 });
@@ -569,10 +573,10 @@ test("main.ts: a start that a running work run refuses waits in the queue, and t
   assert.match(direct, /workRunRefusal\(task\)/);
   assert.match(direct, /Its work run starts when the work run of \$\{runner\} ends\./);
   const poll = fn("approvePlans");
-  const queued = poll.slice(poll.indexOf('choice.kind === "queued"'), poll.indexOf('choice.kind === "night"'));
+  const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
   assert.match(queued, /workRunRefusal\(task\) === null\) return;/);
   assert.match(fn("queueRefused"), /workRunRefusal\(task\) === null/);
-  assert.match(fn("nextQueued"), /runWaitOf\(task\) === null\) return task;/);
+  assert.match(fn("approvalHolds"), /waits: [^\n]*runWaitOf\(task\) !== null,/);
   assert.match(fn("waitFacts"), /const editing = workRuns\(tasks\)\[0\]\?\.name \?\? leased \?\? runWaitOf\(task\);/);
 });
 
@@ -696,16 +700,18 @@ test("main.ts: the poll counts the runs against the work folders and holds no ta
   assert.match(poll, /const leased = startHolder\(project\.host, project\.cwd\) \?\? tasks\.find\(\(task\) => startingOf\(task\) \|\| claimedReplies\.has\(queueKey\(task\)\)\)\?\.name \?\? null;/, "a start that prepares a work folder holds the project after a restart");
   assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased \};/);
   assert.match(poll, /startFullRun\(project, projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
-  assert.doesNotMatch(poll, /planFiles/, "no candidate and no reply carries the files of its plan");
-  assert.match(poll, /return \{ task: name, at: reply\.at, folder: task \? replyHolder\(task, busy\.runs\) : null \};/, "the folder of a reply");
-  assert.match(poll, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
+  const step = body("stepFacts");
+  assert.doesNotMatch(poll + step, /planFiles/, "no candidate and no reply carries the files of its plan");
+  assert.match(step, /\{ task: task\.name, at: reply\.at, folder: replyHolder\(task, busy\.runs\), waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \}/, "the folder of a reply");
+  assert.doesNotMatch(step, /changeCard\(|\.delete\(|\.set\(|nextQueued\(|waitingReplies\(/, "a draw of the Queue view removes no approval and no reply");
+  assert.match(step, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
   const facts = body("runFacts");
   assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name, held: errorHeld\(task\) \}\)\)/);
   assert.match(facts, /slots: slotsOf\(project\)/);
   assert.match(body("slotsOf"), /project\?\.workFolders \? Math\.max\(1, project\.workFolderCount\) : 1/);
   assert.match(MAIN, /workFolderCount: reply\.workFolderCount \?\? 1,\n\s*workFolderUsers: reply\.workFolderUsers \?\? \[\],/);
   assert.doesNotMatch(MAIN, /function workRun\(/, "the one run is a list now");
-  assert.match(body("nextQueued"), /!busyTasks\.has\(task\.name\) && !startRefused\(task\) && taskLeftovers/);
+  assert.match(body("approvalHolds"), /waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| /);
   assert.match(body("waitingReplies"), /!busyTasks\.has\(task\.name\) && !startRefused\(task\)/);
   assert.ok(body("sessionFolder").includes(String.raw`/[\\/]\.dispatch[\\/]work[\\/](\d+)[\\/]?$/i`), "the number of the work folder in the folder of the session");
 });
@@ -716,9 +722,9 @@ test("main.ts: a start or a reply that the script refuses for a folder goes back
   assert.match(refusal, /folderWaits\.set\(/);
   assert.match(refusal, /actionErrors\.delete\(task\.name\)/);
   const poll = body("approvePlans");
-  const queued = poll.slice(poll.indexOf('choice.kind === "queued"'), poll.indexOf('choice.kind === "night"'));
+  const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
   assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\.name\) \?\? ""\) === null && !folderOrFilesRefusal\(task\)/);
-  const later = poll.slice(poll.indexOf('choice.kind === "night"'));
+  const later = poll.slice(poll.indexOf('step.start === "night"'));
   assert.equal(later.split("queueRefused(task, started, written)").length - 1, 3, "night, plain and auto starts go into the queue on a refusal");
   const back = body("queueRefused");
   assert.match(back, /folderOrFilesRefusal\(task\)/);
@@ -990,12 +996,8 @@ test("main.ts: the start, the queue, the card and night mode follow the limit of
   assert.match(cap, /ticket\.fields\?\.pipeline === true/);
   assert.match(cap, /ticket\.task \|\| ticket\.id/);
   assert.match(body("pipelineWait"), /pipelineHolders\(pipelineCap\(project\), slotsOf\(project\), runs, task\.name\)/);
-  const poll = body("approvePlans");
-  const start = poll.slice(poll.indexOf("const choice = chooseStart({"));
-  assert.match(start.slice(0, start.indexOf("tasks: tasks.map(")), /pipeline: pipelineCap\(project\),/);
-  const queued = body("nextQueued");
-  assert.match(queued, /!busyTasks\.has\(task\.name\) && !startRefused\(task\) && taskLeftovers/);
-  assert.match(queued, /taskLeftovers\(project, task\.info\)\.length === 0 && pipelineWait\(task, runFacts\(project, tasks\)\.runs\)\.length === 0 && runWaitOf\(task\) === null\) return task;/);
+  assert.match(body("stepFacts"), /pipeline: pipelineCap\(project\),/);
+  assert.match(body("nextQueued"), /if \(!holds\.blocked && !holds\.waits && pipelineWait\(task, runFacts\(project, tasks\)\.runs\)\.length === 0\) return task;/);
   const facts = body("waitFacts");
   const several = facts.slice(facts.indexOf("const { runs } = runFacts(task.project, tasks);"));
   assert.match(several, /pipeline: pipeline\.length > 0 \? \{ tasks: pipeline, limit: task\.project\.pipelineFolders \} : null,/);
@@ -1063,4 +1065,98 @@ test("main.ts: the own place of a held task holds neither its reply nor the word
   assert.match(body("replyHolder"), /others\.length >= slotsOf\(task\.project\)/);
   assert.match(body("folderHolders"), /others\.length >= slots/);
   assert.match(body("earlierApproval"), /errorHeld\(task\)/);
+});
+
+// Ticket a-queue-view-shows-the-order-of-all: one rule for the step of the poll and for the Queue view.
+const stepFacts = (more: Partial<StepFacts> = {}): StepFacts => ({
+  merging: null, runs: [], slots: 2, leased: null, night: false, auto: false, plain: false, autoMerge: false, gate: true, checkout: null, approvals: [], replies: [], starts: [], merges: [], ...more,
+});
+const approved = (task: string, at: number, more: { blocked?: boolean; waits?: boolean } = {}) => ({ task, at, blocked: false, waits: false, ...more });
+const runOf = (task: string, held = false): WorkRun => ({ task, held });
+const names = (steps: Step[]) => steps.map((step) => step.task);
+
+test("nextStep: a merge goes first, then a reply, then a start", () => {
+  const facts = stepFacts({ autoMerge: true, merges: [waiting("m")], replies: [{ task: "r", at: 1 }], approvals: [approved("a", 2)] });
+  assert.deepEqual(nextStep(facts), { kind: "merge", task: "m" });
+  assert.deepEqual(nextStep({ ...facts, autoMerge: false }), { kind: "reply", task: "r" });
+  assert.deepEqual(nextStep({ ...facts, autoMerge: false, replies: [] }), { kind: "start", task: "a", start: "queued" });
+  assert.equal(nextStep(stepFacts()), null);
+});
+
+test("nextStep: the first approval with no hold counts, in the order of the queue and not of the clicks", () => {
+  const queue = [approved("dirty", 1, { blocked: true }), approved("refused", 2, { waits: true }), approved("late-click", 9), approved("early-click", 3)];
+  assert.deepEqual(nextStep(stepFacts({ approvals: queue })), { kind: "start", task: "late-click", start: "queued" });
+  assert.deepEqual(nextStep(stepFacts({ approvals: queue, replies: [{ task: "r", at: 5 }] })), { kind: "reply", task: "r" }, "the click time counts against a reply");
+  const pipeline = { limit: 1, tasks: ["p-runs", "p-next"] };
+  assert.deepEqual(nextStep(stepFacts({ slots: 3, runs: [runOf("p-runs")], pipeline, approvals: [approved("p-next", 1), approved("other", 2)] })), { kind: "start", task: "other", start: "queued" }, "the limit of pipeline work runs skips an approval");
+});
+
+test("nextStep: while every folder is in use no approval holds a reply whose own folder is free", () => {
+  const facts = stepFacts({ runs: [runOf("a"), runOf("b")], approvals: [approved("early", 1)], replies: [{ task: "r", at: 2 }] });
+  assert.deepEqual(nextStep(facts), { kind: "reply", task: "r" });
+  assert.equal(nextStep({ ...facts, replies: [{ task: "r", at: 2, folder: "a" }] }), null);
+  assert.equal(nextStep({ ...facts, replies: [{ task: "r", at: 2, waits: true }] }), null, "a refusal of the last 60 s");
+  assert.equal(nextStep({ ...facts, merging: "m" }), null);
+});
+
+/** The project after `step`: its task leaves the queue; its run or its merge ended before the next poll. */
+function ended(facts: StepFacts, task: string): StepFacts {
+  return {
+    ...facts,
+    approvals: facts.approvals.filter((one) => one.task !== task),
+    replies: facts.replies.filter((one) => one.task !== task),
+    starts: facts.starts.filter((one) => one.name !== task),
+    merges: facts.merges.filter((one) => one.name !== task),
+  };
+}
+
+test("takeOrder gives the same tasks as repeated calls of nextStep in a replay where each run ends", () => {
+  const cases: StepFacts[] = [
+    stepFacts({ approvals: [approved("a", 1), approved("b", 3)], replies: [{ task: "r", at: 2 }] }),
+    stepFacts({ slots: 1, approvals: [approved("b", 3), approved("a", 1)], replies: [{ task: "r", at: 2 }, { task: "s", at: 9 }] }),
+    stepFacts({ auto: true, plain: true, autoMerge: true, approvals: [approved("a", 1)], starts: [candidate("s-1"), { ...candidate("s-2"), plain: true }, { ...candidate("s-3"), hold: true }], merges: [waiting("m-2", { reportTime: 200 }), waiting("m-1", { reportTime: 100 }), waiting("m-3", { state: "failed" })] }),
+    stepFacts({ night: true, replies: [{ task: "r", at: 5 }], starts: [{ ...candidate("n-1"), guess: true }, candidate("n-2")], merges: [waiting("m-1")] }),
+  ];
+  for (const facts of cases) {
+    const replay: Step[] = [];
+    let world = facts;
+    for (let step = nextStep(world); step; step = nextStep(world)) {
+      replay.push(step);
+      world = ended(world, step.task);
+    }
+    assert.deepEqual(takeOrder(facts), replay);
+    // The same order while two other tasks and a merge use the folders: they end before the next step.
+    const full = { ...facts, runs: [runOf("x"), runOf("y")], merging: "z", replies: facts.replies.map((one) => ({ ...one, folder: "x" })) };
+    assert.equal(nextStep(full), null);
+    assert.deepEqual(takeOrder(full), replay);
+  }
+});
+
+test("takeOrder: a step of now comes before a step that waits for a folder", () => {
+  const facts = stepFacts({ runs: [runOf("x")], approvals: [approved("a", 1), approved("b", 3)], replies: [{ task: "r", at: 2, folder: "x" }] });
+  assert.deepEqual(names(takeOrder(facts)), ["a", "r", "b"], "a takes the free folder; then the reply, clicked before b");
+  const own = stepFacts({ runs: [runOf("x"), runOf("y")], approvals: [approved("a", 1)], replies: [{ task: "r", at: 2 }] });
+  assert.deepEqual(names(takeOrder(own)), ["r", "a"], "the folder of the reply is free now");
+});
+
+test("takeOrder leaves out what a free folder does not help", () => {
+  const facts = stepFacts({
+    autoMerge: true,
+    runs: [runOf("x"), runOf("y")],
+    approvals: [approved("dirty", 1, { blocked: true }), approved("refused", 2, { waits: true })],
+    merges: [waiting("m-dirty", { held: true, stuck: true }), waiting("m-folder", { held: true, reportTime: 300 }), waiting("m-tried", { tried: true })],
+  });
+  assert.deepEqual(takeOrder(facts), [{ kind: "merge", task: "m-folder" }, { kind: "start", task: "refused", start: "queued" }]);
+});
+
+test("takeOrder: the Continue of a run that stopped at a connection error goes first", () => {
+  const facts = stepFacts({ slots: 1, runs: [runOf("lost", true)], approvals: [approved("a", 1)], replies: [{ task: "r", at: 2 }, { task: "lost", at: 9 }] });
+  assert.deepEqual(names(takeOrder(facts)), ["lost", "a", "r"]);
+});
+
+test("takeOrder: a task that waits for merges joins when its last merge is done or in the list", () => {
+  const facts = stepFacts({ autoMerge: true, merging: "m-now", merges: [waiting("m-next")], approvals: [approved("a", 1)] });
+  assert.deepEqual(names(takeOrder(facts, [{ task: "w-now", pending: ["m-now"] }])), ["m-next", "a", "w-now"], "after every click of now");
+  assert.deepEqual(names(takeOrder(facts, [{ task: "w-both", pending: ["m-now", "m-next"] }])), ["m-next", "a", "w-both"]);
+  assert.deepEqual(names(takeOrder(facts, [{ task: "w-far", pending: ["m-next", "not-done"] }])), ["m-next", "a"]);
 });

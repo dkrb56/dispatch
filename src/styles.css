@@ -9028,6 +9028,7 @@ body.chats-sized .focus-side {
 
 .focus-triage[hidden],
 .focus-board[hidden],
+.focus-queue[hidden],
 .focus-board-note[hidden] {
   display: none;
 }
@@ -9045,6 +9046,105 @@ body.chats-sized .focus-side {
 .focus-board-note,
 .focus-board-count {
   white-space: nowrap;
+}
+
+/* The Queue view of a column (ticket a-queue-view-shows-the-order-of-all): groups of lines, each line the
+   folder or the place, the ticket title and what the task waits for. */
+.focus-queue {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 2px 12px;
+  overflow-y: auto;
+  font-size: calc(12px * var(--text-scale));
+}
+
+.queue-group {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.queue-group-title {
+  margin: 0;
+  color: var(--text-2);
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+}
+
+.queue-group[data-group="waits"] .queue-group-title {
+  color: var(--wait);
+}
+
+.queue-note {
+  margin: 0 0 2px;
+  color: var(--muted);
+}
+
+.queue-notice {
+  flex: none;
+  margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--wait-line);
+  border-radius: 6px;
+  background: var(--wait-bg);
+  color: var(--text);
+}
+
+.queue-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  align-items: baseline;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+
+button.queue-line {
+  cursor: pointer;
+}
+
+button.queue-line:hover,
+button.queue-line:focus-visible {
+  border-color: var(--accent-line);
+}
+
+.queue-line.free {
+  background: none;
+  color: var(--muted);
+}
+
+.queue-place {
+  flex: none;
+  min-width: 18px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-group[data-group="folders"] .queue-place {
+  min-width: 60px;
+}
+
+.queue-title {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.queue-wait {
+  flex: 1 1 260px;
+  min-width: 0;
+  color: var(--text-2);
 }
 
 /* The search box of the board in Focus (ticket add-search-to-ticket-board), at the right end of the head. */

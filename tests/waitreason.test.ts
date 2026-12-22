@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answerWait, namedFacts, waitReason, type WaitFacts } from "../src/waitreason.ts";
+import { answerWait, namedFacts, waitReason, type WaitFacts, folderWorkText, mergeTurnWait, mergesWait, turnWait } from "../src/waitreason.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -384,4 +384,37 @@ test("main.ts: the card names a task by its title, the lines for triage by its i
   assert.match(body("queueReply"), /replyWait\(task, false\)/, "the id form for triage");
   assert.match(body("waitingReplyCard"), /replyWait\(task\);/, "the title form for the card");
   for (const name of ["openTokenConsumer", "openFirstLimitStop"]) assert.match(body(name), /dataset\.task === /, `${name} finds the card by its id`);
+});
+
+// The texts of the Queue view (ticket a-queue-view-shows-the-order-of-all).
+test("mergeTurnWait: a waiting merge names the merge, the full run or the users of the folders", () => {
+  const free = { editing: null, dirty: [] };
+  assert.equal(mergeTurnWait(free), null);
+  assert.equal(mergeTurnWait({ ...free, merging: "Fix A", folders: ["B", "C"] })?.short, "Its merge waits for the merge of Fix A.");
+  assert.equal(mergeTurnWait({ ...free, fullRun: true })?.short, "Its merge waits for the full run of all checks.");
+  assert.equal(mergeTurnWait({ ...free, folders: ["B", "C"] })?.short, "Its merge waits for a work folder: B and C use them.");
+  assert.equal(mergeTurnWait({ ...free, folder: "B" })?.short, "Its merge waits for a work folder: B uses it.");
+  assert.equal(mergeTurnWait({ ...free, editing: "B" })?.short, "Its merge waits for a work folder: B uses it.");
+});
+
+test("turnWait and mergesWait name the tasks that come first", () => {
+  assert.equal(turnWait(null).short, "Goes on at the next check of Dispatch.");
+  assert.equal(turnWait("Fix A").short, "Waits for its turn after Fix A.");
+  assert.equal(mergesWait(["Fix A"]).short, "Waits for the merge of Fix A.");
+  assert.equal(mergesWait(["Fix A", "Fix B"]).full, "Dispatch tells the worker to go on when Fix A and Fix B are merged.");
+});
+
+test("answerWait: a check after a merge has its own words, and the reply of the user keeps its words", () => {
+  const facts = { editing: null, dirty: [], sessionFolder: { number: 2, task: "Fix A" } };
+  assert.equal(answerWait({ ...facts, regate: true })?.short, "The check after a merge waits for work folder 2, which Fix A uses.");
+  assert.match(answerWait({ ...facts, regate: true })?.full ?? "", /^The worker runs its check again when the work run of Fix A ends/);
+  assert.equal(answerWait({ editing: null, dirty: [], regate: true, approval: "Fix B" })?.full, "The plan of Fix B was approved before this reply came, so its work run starts first. Then the worker runs its check again.");
+  assert.equal(answerWait(facts)?.short, "Your answers wait for work folder 2, which Fix A uses.");
+});
+
+test("folderWorkText: each use of a folder has one line", () => {
+  const uses = ["start", "work", "held", "regate", "merge", "checks"] as const;
+  assert.equal(new Set(uses.map(folderWorkText)).size, uses.length);
+  assert.equal(folderWorkText("merge"), "Its merge runs now, with the check before it.");
+  assert.equal(folderWorkText("regate"), "Its check runs again, because another task was merged after its first check.");
 });

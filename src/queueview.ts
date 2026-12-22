@@ -1,0 +1,177 @@
+// The Queue view of a project (ticket a-queue-view-shows-the-order-of-all): the work folders with the task
+// that uses each one now, the waiting tasks in the order in which Dispatch takes them, the tasks that wait
+// for the user, and the tasks whose plan is being written. Each line has the ticket title and one wait text.
+// The order is not made here: it comes from `takeOrder` in workstart.ts, the rule of the poll.
+// No access to the page, so a test can load this file with Node (tests/queueview.test.ts). main.ts gives the
+// facts, because only it knows the workers, the reports and the queues.
+import type { AttentionKind } from "./attention.ts";
+import { answerWait, type FolderWork, folderWorkText, mergesWait, mergeTurnWait, turnWait, type WaitFacts, waitReason, type WaitReason } from "./waitreason.ts";
+import type { Step } from "./workstart.ts";
+
+/** A started task of the project as the view sees it. */
+export interface QueueTask {
+  name: string;
+  /** The ticket title. */
+  title: string;
+  /** What the task does in a work folder now, with the number of the folder when it is known; else null. */
+  use: { folder: number | null; work: FolderWork } | null;
+  /** What holds the task back, with the ticket titles in place of the ids (`namedFacts`). */
+  facts: WaitFacts;
+  /** The user approved its plan, and the approval waits in the queue. */
+  approved: boolean;
+  /** A reply waits in the queue: an answer of the user, a Continue, or the request for a new check after a merge. */
+  reply: boolean;
+  /** The titles of the tasks whose merge its work run waits for, or an empty list. */
+  merges: readonly string[];
+  /** What the task waits for from the user, as the signal of its card says it, or null. */
+  attention: AttentionKind | null;
+  /** Its run failed or was lost: it goes on only after a click. */
+  failed: boolean;
+  /** Its plan run writes the plan. */
+  planning: boolean;
+  /** The status of its card: its text, and whether it works, waits for the user or is at its end. */
+  status: { kind: "waits" | "working" | "failed" | "done"; text: string };
+}
+
+/** All facts of the view of one project. */
+export interface QueueFacts {
+  /** The number of work folders; 0 with Work folder off: the work runs in the project folder. */
+  folders: number;
+  /** The scheduled full run of every check works now and holds the project. */
+  fullRun: boolean;
+  /** The steps that Dispatch takes, from `takeOrder`. */
+  order: readonly Step[];
+  /** The tasks of the project in the order of the task list. */
+  tasks: readonly QueueTask[];
+}
+
+/** One line: a task, or a free folder (`task` null). */
+export interface QueueLine {
+  /** The folder, or the place in the order; empty in a list without an order. */
+  place: string;
+  task: string | null;
+  title: string;
+  /** What the task waits for or does, in one line. */
+  wait: string;
+  /** The full text for the tooltip. */
+  full: string;
+}
+
+export interface QueueGroup {
+  id: "folders" | "order" | "waits" | "plans";
+  title: string;
+  /** A short line under the title, or empty. */
+  note: string;
+  lines: QueueLine[];
+}
+
+export interface QueueView {
+  /** What holds the whole project, or empty. */
+  notice: string;
+  groups: QueueGroup[];
+  /** The number of tasks that wait for their turn: the count on the tab. */
+  count: number;
+}
+
+/** What each wait for the user asks of the user. */
+const USER_WAITS: Record<AttentionKind, string> = {
+  plan: "Its plan waits for your Approve.",
+  hold: "Its plan has a choice that only you can make.",
+  question: "It has a question for you.",
+  repeat: "Its report still shows a question that you answered.",
+  permission: "It needs a permission from you.",
+  prompt: "Its run waits at a prompt for you.",
+  stuck: "Its run hangs on a background command. Stop the command or the run.",
+  merge: "Its work is done and waits for your Merge.",
+  checks: "Its checks are picked and wait for your click.",
+};
+
+/** A status text of a card as a sentence. */
+function sentence(text: string): string {
+  if (text === "") return "";
+  return `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+}
+
+function line(place: string, task: QueueTask, reason: WaitReason): QueueLine {
+  return { place, task: task.name, title: task.title, wait: reason.short, full: reason.full };
+}
+
+const plain = (text: string): WaitReason => ({ short: text, full: text });
+
+/** The lines of the work folders: one per folder, free ones too. */
+function folderLines(facts: QueueFacts): QueueLine[] {
+  const users = facts.tasks.filter((task) => task.use !== null);
+  const text = (task: QueueTask) => plain(folderWorkText(task.use!.work));
+  if (facts.folders < 1) {
+    if (users.length === 0) return [{ place: "Project folder", task: null, title: "Free", wait: "", full: "" }];
+    return users.map((task) => line("Project folder", task, text(task)));
+  }
+  const slots: (QueueTask | null)[] = Array.from({ length: facts.folders }, () => null);
+  const rest: QueueTask[] = [];
+  for (const task of users) {
+    const at = (task.use!.folder ?? 0) - 1;
+    if (at < 0 || slots[at]) rest.push(task);
+    else slots[at] = task; // Also a folder above the number: it still serves the task whose session runs there.
+  }
+  // A task without a known folder does not take the name of a folder that it may not use.
+  const lines = Array.from(slots, (task, at): QueueLine | null => {
+    if (task) return line(`Folder ${at + 1}`, task, text(task));
+    return at < facts.folders ? { place: `Folder ${at + 1}`, task: null, title: "Free", wait: "", full: "" } : null;
+  }).filter((one) => one !== null);
+  // Its record is not read yet: it takes one free folder, but nobody knows which one.
+  for (const task of rest) {
+    const free = lines.findIndex((one) => one.task === null);
+    if (free >= 0) lines.splice(free, 1);
+    lines.push(line("A folder", task, text(task)));
+  }
+  return lines;
+}
+
+/** The wait of a task in the order: what holds it now, else its turn after the task before it. */
+function stepWait(step: Step, task: QueueTask, before: string | null): WaitReason {
+  const reason = step.kind === "merge" ? mergeTurnWait(task.facts) : step.kind === "start" ? waitReason(task.facts) : task.merges.length > 0 ? mergesWait(task.merges) : answerWait(task.facts);
+  return reason ?? turnWait(before);
+}
+
+/** The view of one project. */
+export function queueView(facts: QueueFacts): QueueView {
+  const byName = new Map(facts.tasks.map((task) => [task.name, task]));
+  const order: QueueLine[] = [];
+  let before: string | null = null;
+  for (const step of facts.order) {
+    const task = byName.get(step.task);
+    // A task at work has its line already; only a stopped run that keeps its folder waits for its next step too.
+    if (!task || (task.use !== null && task.use.work !== "held")) continue;
+    order.push(line(String(order.length + 1), task, stepWait(step, task, before)));
+    before = task.title;
+  }
+  const taken = new Set(order.map((one) => one.task));
+  const waits: QueueLine[] = [];
+  const plans: QueueLine[] = [];
+  const later: QueueLine[] = [];
+  for (const task of facts.tasks) {
+    if (taken.has(task.name)) continue;
+    // A run that waits at a prompt uses its folder and waits for the user: it stands in both groups.
+    if (task.attention !== null) waits.push(line("", task, plain(USER_WAITS[task.attention])));
+    else if (task.use !== null) continue;
+    // No free folder helps these: changed files, an old plan time, or a merge that is not in sight.
+    else if (task.approved) later.push(line("", task, waitReason({ editing: null, dirty: task.facts.dirty }) ?? waitReason(task.facts) ?? plain(sentence(task.status.text))));
+    else if (task.reply) later.push(line("", task, answerWait(task.facts) ?? plain(sentence(task.status.text))));
+    else if (task.merges.length > 0) later.push(line("", task, mergesWait(task.merges)));
+    else if (task.failed) waits.push(line("", task, plain("Its run failed. It goes on only after your click.")));
+    else if (task.status.kind === "waits") waits.push(line("", task, plain(sentence(task.status.text))));
+    else if (task.planning) plans.push(line("", task, plain("Its plan run works now.")));
+    else if (task.status.kind === "working") later.push(line("", task, plain(sentence(task.status.text))));
+  }
+  const groups: QueueGroup[] = [
+    { id: "folders", title: facts.folders < 1 ? "Works now" : "Work folders", note: "", lines: folderLines(facts) },
+    { id: "order", title: "Next, in this order", note: order.length > 1 ? "The order as if the work folders were free now. It can change." : "", lines: [...order, ...later] },
+  ];
+  if (waits.length > 0) groups.push({ id: "waits", title: "Waits for you", note: "", lines: waits });
+  if (plans.length > 0) groups.push({ id: "plans", title: "Plan is being written", note: "", lines: plans });
+  return {
+    notice: facts.fullRun ? "The scheduled run of all checks works now. No merge and no work run starts before it ends." : "",
+    groups,
+    count: order.length + later.length,
+  };
+}
