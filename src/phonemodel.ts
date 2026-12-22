@@ -166,7 +166,8 @@ export interface PhoneDecision {
   title: string;
   /** The recommended option is HOLD: only the user takes it. */
   hold: boolean;
-  options: { kind: string; choice: string; reason: string }[];
+  /** `steps`: the plan holds the steps of this option. An older host does not send it. */
+  options: { kind: string; choice: string; reason: string; steps?: boolean }[];
 }
 
 /** A check of the project for a task (`CheckInfo` in checks.ts). */
@@ -1194,6 +1195,26 @@ export function phoneApproval(plan: PhonePlan, picks: ReadonlyMap<number, string
     else return null;
   }
   return { decisions, checks: plan.checks.filter((check) => checked.has(check.name)).map((check) => check.name) };
+}
+
+/**
+ * The plan has no steps for this answer, so Approve sends it back to planning: the rule of
+ * `needsPlanSteps` in main.ts for one decision. The first option is always ready.
+ */
+export function phoneNeedsSteps(decision: PhoneDecision, answer: string): boolean {
+  if (!decision.options.some((option) => option.steps !== undefined)) return false;
+  const plain = (text: string) => text.replace(/\s+/g, " ").trim().replace(/\.+$/, "").trimEnd();
+  return !decision.options.some((option, at) => (at === 0 || option.steps) && plain(option.choice) === plain(answer));
+}
+
+/** The numbers of the decisions whose answer needs planning first. Own words win over the tapped option, as in `phoneApproval`. */
+export function phoneReplan(plan: Pick<PhonePlan, "decisions">, picks: ReadonlyMap<number, string>, own: ReadonlyMap<number, string>): number[] {
+  return plan.decisions
+    .filter((decision) => {
+      const answer = (own.get(decision.number) ?? "").trim() || picks.get(decision.number);
+      return answer !== undefined && phoneNeedsSteps(decision, answer);
+    })
+    .map((decision) => decision.number);
 }
 
 /** The title of the ticket of a task, by `task` or by id; empty when unknown (`ticketTitle` of alerts.ts, copied here because this file has no imports). */

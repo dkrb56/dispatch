@@ -3,6 +3,7 @@
 // Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { doneTasks, listedTasks, runStarting } from "../src/overview.ts";
 import { phoneLink, phonePinOk, phoneSetup } from "../src/phonelink.ts";
@@ -13,7 +14,7 @@ import { countsMerged, mergeWait } from "../src/mergewait.ts";
 import { isConnectionError } from "../src/errorstop.ts";
 import { NOTHING, nowText, phoneLine } from "../src/nowline.ts";
 import { waitName } from "../src/stuck.ts";
-import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneApproval, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
+import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneNeedsSteps, phoneReplan, phoneApproval, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
 import { boardTickets, type BoardColumn, columnCards, type InProgressView, COLUMNS, countText, type Ticket } from "../src/tickets.ts";
 import { taskTldr } from "../src/tldr.ts";
 import { groupCount } from "../src/topbar.ts";
@@ -623,6 +624,50 @@ test("an approval of the phone waits only for its own plan, and shows as queued"
   const [board] = phoneBoards([project({ list: { tasks, tickets }, error: "" })], tools, viewFromText(null).open);
   assert.deepEqual(board.columns.find((one) => one.status === "in-progress")!.tickets.map((one) => one.ticket.id), ["q"], "a queued approval stands in Working");
   assert.deepEqual(board.columns.find((one) => one.status === "waiting")!.tickets.map((one) => one.ticket.id), ["r"]);
+});
+
+// Ticket the-decisions-window-shows-which-options: the phone says before Approve which answers send the
+// plan back to planning, with the same result as the window on the computer.
+test("phoneReplan: the decisions whose answer needs planning, the same as in the window", () => {
+  const main = read("../src/main.ts");
+  const start = main.indexOf("function needsPlanSteps(");
+  const code = stripTypeScriptTypes(main.slice(start, main.indexOf("\n}\n", start) + 2));
+  const needs = new Function(`${code}\nreturn needsPlanSteps;`)() as (task: unknown, choices: unknown[]) => boolean;
+  const options = [
+    { kind: "default", choice: "Link them.", reason: "", steps: false },
+    { kind: "other", choice: "Copy them", reason: "", steps: false },
+    { kind: "other", choice: "Buy them", reason: "", steps: true },
+  ];
+  const now = { number: 3, title: "Files", hold: false, options };
+  const older = { ...now, options: options.map(({ kind, choice, reason }) => ({ kind, choice, reason })) };
+  const cases: [string, typeof now | typeof older, string, string, boolean][] = [
+    ["the first option", now, "Link them.", "", false],
+    ["an option with steps", now, "Buy them", "", false],
+    ["an option without steps", now, "Copy them", "", true],
+    ["typed words", now, "Buy them", "Copy two of them", true],
+    ["the first option typed", now, "Copy them", " Link \n them ", false],
+    ["an option with steps typed with a dot", now, "Copy them", "Buy them.", false],
+    ["an older host", older, "Copy them", "", false],
+    ["typed words on an older host", older, "Copy them", "Copy two", false],
+  ];
+  for (const [name, decision, pick, words, expected] of cases) {
+    const found = phoneReplan({ decisions: [decision] }, new Map([[3, pick]]), new Map([[3, words]]));
+    assert.deepEqual(found, expected ? [3] : [], name);
+    assert.equal(needs({ info: { state: "planning" } }, [{ decision, answer: words.trim() || pick }]), expected, `${name}: the window`);
+  }
+  assert.deepEqual(options.map((option) => phoneNeedsSteps(now, option.choice)), [false, true, false], "the marks");
+  assert.deepEqual(older.options.map((option) => phoneNeedsSteps(older, option.choice)), [false, false, false], "no mark on an older host");
+  assert.deepEqual(phoneReplan({ decisions: [now] }, new Map(), new Map()), [], "no answer yet");
+  const two = { decisions: [{ ...now, number: 1 }, now] };
+  assert.deepEqual(phoneReplan(two, new Map([[1, "Buy them"], [3, "Copy them"]]), new Map()), [3], "only the decision that causes it");
+});
+
+test("the Plan screen of the phone draws the mark and changes the line at each tap and typed word", () => {
+  const page = read("../src/phone/main.ts");
+  const plan = page.slice(page.indexOf("function planElement("), page.indexOf("\n}\n", page.indexOf("function planElement(")));
+  assert.match(plan, /if \(phoneNeedsSteps\(decision, option\.choice\)\) [^\n]*REPLAN_MARK/);
+  assert.match(plan, /replanNote\(phoneReplan\(plan, state\.picks, state\.own\)\)/);
+  assert.equal(plan.match(/showReplan\(\);/g)?.length, 3, "at the draw, at a tap and at a typed word");
 });
 
 test("the approval: a tapped option or own words per decision, and the checked checks in list order", () => {

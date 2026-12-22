@@ -152,6 +152,15 @@ test("the two rules meet the elements of the window", () => {
   assert.match(MAIN, /button\.classList\.toggle\("selected", at === index\)/);
 });
 
+test("the mark of an option that needs planning is easy to read on the green and on the card", (t) => {
+  const mark = colour(value(".decision-options button .replan", "color"));
+  for (const selector of [SELECTED, ".decision-options button"]) {
+    const ratio = contrast(mark, colour(value(selector, "background")));
+    t.diagnostic(`"needs planning first" on ${selector}: ${ratio.toFixed(2)}`);
+    assert.ok(ratio >= 4.5, `${selector}: contrast ${ratio.toFixed(2)} is under 4.5`);
+  }
+});
+
 test("the text on the green is easy to read", (t) => {
   const muted = colour(value(".decision-options button .recommended", "color"));
   const blue = colour("var(--accent-bg)");

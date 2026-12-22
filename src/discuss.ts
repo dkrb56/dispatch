@@ -25,6 +25,25 @@ export const FOOTER_HINTS = {
   approve: "Your choices go into the plan. The work starts.",
 } as const;
 
+/** The mark of an option that the plan has no steps for (ticket the-decisions-window-shows-which-options). */
+export const REPLAN_MARK = "needs planning first";
+export const REPLAN_MARK_TITLE = "The plan has no steps for this option yet. After Approve the plan goes back to planning, which adds them";
+/** The Approve button, its hint and its tooltip while a selected answer needs planning first. */
+export const REPLAN_LABEL = "Approve and add the steps first";
+export const REPLAN_HINT = "Your choices go into the plan. The plan goes back to planning, which adds the steps.";
+export const REPLAN_TITLE = "Write these choices into the plan and send it back to planning, which adds the missing steps";
+
+/** The line that says which decisions send the plan back to planning, or "" when none does. */
+export function replanNote(numbers: readonly number[]): string {
+  if (numbers.length === 0) return "";
+  const one = numbers.length === 1;
+  const names = one ? String(numbers[0]) : `${numbers.slice(0, -1).join(", ")} and ${numbers[numbers.length - 1]}`;
+  return (
+    `${one ? `Your choice for decision ${names} has` : `Your choices for decisions ${names} have`} no steps in the plan yet. ` +
+    "After Approve the plan goes back to planning, which adds them. The work then starts by itself when no new question is open."
+  );
+}
+
 /** The Ask button and its hint in a project with "No triage" on (ticket no-triage-a-project-switch-no-triage-in, user decision 4). */
 export const CHAT_ASK_LABEL = "Ask about this plan in a Chat";
 export const CHAT_ASK_HINT = "Your question goes to a terminal of this project. Nothing changes.";

@@ -659,6 +659,17 @@ input {
   color: var(--wait);
 }
 
+/* An answer that sends the plan back to planning (ticket the-decisions-window-shows-which-options). */
+.replan,
+.replan-note {
+  color: var(--wait);
+}
+
+.replan {
+  flex: none;
+  font-size: 12px;
+}
+
 .check-row {
   display: flex;
   align-items: center;

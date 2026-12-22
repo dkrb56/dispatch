@@ -7836,6 +7836,13 @@ button.ticket-level {
   display: inline;
 }
 
+/* The plan has no steps for this option: Approve sends the plan back to planning (ticket the-decisions-window-shows-which-options). */
+.decision-options button .replan {
+  margin-left: 6px;
+  color: var(--wait);
+  font-size: calc(11px * var(--text-scale));
+}
+
 .decision-reason {
   margin: 6px 0;
   color: var(--muted);

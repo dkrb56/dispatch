@@ -191,7 +191,7 @@ import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoCon
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
-import { ASK_FIRST, type AskDecision, askAbout, askBlocked, givenAnswers, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
+import { ASK_FIRST, type AskDecision, askAbout, askBlocked, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
@@ -6824,6 +6824,14 @@ function openDecisions(task: Task, ask = false): void {
           mark.textContent = "recommended";
           button.append(mark);
         }
+        // The rule of Approve, asked for this one option: an older host gives no mark.
+        if (needsPlanSteps(task, [{ decision, answer: option.choice }])) {
+          const mark = document.createElement("span");
+          mark.className = "replan";
+          mark.textContent = REPLAN_MARK;
+          mark.title = REPLAN_MARK_TITLE;
+          button.append(mark);
+        }
         const yours = document.createElement("span");
         yours.className = "yours";
         yours.textContent = "your answer";
@@ -7026,10 +7034,19 @@ function updateDecisionsFooter(): void {
   // A start that prepares a work folder says what it waits for (ticket approve-in-the-decisions-window-stays-on).
   const shown = starting ? startingText(starting.folder, starting.line) : null;
   const running = shown ? `${shown.title}. ${shown.line}` : "A click of this task is still running.";
-  document.querySelector("#decisions-reason")!.textContent = [busy ? running : wait, error].filter(Boolean).join("\n");
+  // The answers that send the plan back to planning: such an approval waits for no free project, so the line replaces the wait.
+  const task = decisionsTask;
+  const replan = decisionAnswers(task).filter((answer) => needsPlanSteps(task, [answer])).map(({ decision }) => decision.number);
+  document.querySelector("#decisions-reason")!.textContent = [busy ? running : replanNote(replan) || wait, error].filter(Boolean).join("\n");
   // Text in the question box: only Ask may send it, so Approve and Revise wait.
   const asking = questionPending(askBoxText());
   footerButton("#decisions-approve", busy || asking, asking ? ASK_FIRST : "");
+  const approveButton = document.querySelector<HTMLButtonElement>("#decisions-approve")!;
+  if (!asking && replan.length > 0) approveButton.title = REPLAN_TITLE;
+  // A send that runs shows its spinner in the button.
+  if (!decisionsSending) approveButton.textContent = replan.length > 0 ? REPLAN_LABEL : FOOTER_LABELS.approve;
+  const approveHint = approveButton.nextElementSibling;
+  if (approveHint) approveHint.textContent = replan.length > 0 ? REPLAN_HINT : FOOTER_HINTS.approve;
   // Revise sends the given answers and the text of the box: without both the planner does not know what to change.
   const none = (decisionsTask.info?.decisions ?? []).length === 0;
   const noneWait = !asking && givenAnswers(decisionAnswers(decisionsTask)).length === 0;

@@ -40,6 +40,7 @@ import "./phone.css";
 import { replyText } from "../answers";
 import { defaultChoice, failedChecks, pickState } from "../checks";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TITLE, confirmChoice, confirmQuestion } from "../confirm";
+import { REPLAN_MARK, replanNote } from "../discuss";
 import { durationText } from "../duration";
 import { isConnectionError } from "../errorstop";
 import { countsMerged, mergeWait } from "../mergewait";
@@ -61,6 +62,7 @@ import {
   oldKeyText,
   type PhoneHost,
   phoneLabel,
+  phoneNeedsSteps,
   phoneNumbers,
   type PhonePlace,
   phoneProjectKey,
@@ -80,6 +82,7 @@ import {
   phoneCards,
   ticketsLine,
   type PhoneProject,
+  phoneReplan,
   phoneReply,
   type PhoneLine,
   type PhoneRow,
@@ -1027,6 +1030,13 @@ function planElement(plan: PhonePlan, link: Link, root: string, bar: HTMLElement
     tldr.append(...plan.tldr.map((line) => element("li", "", line.replace(/^\s*[-*]\s+/, ""))));
     block.append(tldr);
   }
+  // Which answers send the plan back to planning; a tap and a typed word draw nothing again, so they call this.
+  const replanEl = element("p", "replan-note");
+  const showReplan = () => {
+    replanEl.textContent = replanNote(phoneReplan(plan, state.picks, state.own));
+    replanEl.hidden = replanEl.textContent === "";
+  };
+  showReplan();
   for (const decision of plan.decisions) {
     const part = element("div", "decision");
     part.append(element("p", "answer-question", `${decision.number}. ${decision.title}`));
@@ -1039,17 +1049,22 @@ function planElement(plan: PhonePlan, link: Link, root: string, bar: HTMLElement
       if (option.reason) text.append(element("span", "option-reason", option.reason));
       button.append(text);
       if (at === 0) button.append(element("span", option.kind === "hold" ? "recommended hold" : "recommended", option.kind === "hold" ? "Only you decide" : "Recommended"));
+      if (phoneNeedsSteps(decision, option.choice)) button.append(element("span", "replan", REPLAN_MARK));
       button.setAttribute("aria-pressed", String(state.picks.get(decision.number) === option.choice));
       button.addEventListener("click", () => {
         state.picks.set(decision.number, option.choice);
         for (const [other, one] of buttons.entries()) one.setAttribute("aria-pressed", String(decision.options[other].choice === option.choice));
+        showReplan();
       });
       return button;
     });
     options.append(...buttons);
     part.append(
       options,
-      typingBox(state.own.get(decision.number) ?? "", "Or write your own answer: it replaces the option", `Your own answer to decision ${decision.number}`, (text) => state.own.set(decision.number, text)),
+      typingBox(state.own.get(decision.number) ?? "", "Or write your own answer: it replaces the option", `Your own answer to decision ${decision.number}`, (text) => {
+        state.own.set(decision.number, text);
+        showReplan();
+      }),
     );
     block.append(part);
   }
@@ -1144,6 +1159,7 @@ function planElement(plan: PhonePlan, link: Link, root: string, bar: HTMLElement
       draw();
     });
     bar.append(approve, reject);
+    block.append(replanEl);
   }
   block.append(errorEl);
   return block;

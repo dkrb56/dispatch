@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ASK_FIRST, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, givenAnswers, questionPending, reviseReason } from "../src/discuss.ts";
+import { ASK_FIRST, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -216,4 +216,37 @@ test("own words count as given, an emptied Other box does not, and a close keeps
 test("Revise is off without an answer and without text", () => {
   assert.match(MAIN, /const noneWait = !asking && givenAnswers\(decisionAnswers\(decisionsTask\)\)\.length === 0;/);
   assert.match(MAIN, /"Choose an answer or type a change in the box first"/);
+});
+
+// Ticket the-decisions-window-shows-which-options: before the click on Approve the window says which
+// options send the plan back to planning.
+test("the yellow line names each decision whose answer needs planning, and is empty without one", () => {
+  assert.equal(replanNote([]), "");
+  assert.match(replanNote([2]), /^Your choice for decision 2 has no steps in the plan yet\. After Approve the plan goes back to planning, which adds them\./);
+  assert.match(replanNote([1, 3]), /^Your choices for decisions 1 and 3 have no steps/);
+  assert.match(replanNote([1, 2, 4]), /^Your choices for decisions 1, 2 and 4 have no steps/);
+  assert.match(replanNote([2]), /the work then starts by itself when no new question is open\.$/i);
+});
+
+test("the mark and the texts of Approve for a choice without steps", () => {
+  assert.equal(REPLAN_MARK, "needs planning first");
+  assert.equal(REPLAN_LABEL, "Approve and add the steps first");
+  for (const text of [REPLAN_MARK_TITLE, REPLAN_HINT, REPLAN_TITLE]) assert.match(text, /back to planning/);
+  assert.doesNotMatch(REPLAN_HINT, /The work starts\./);
+  assert.ok(/<p id="decisions-intro">([\s\S]*?)<\/p>/.exec(HTML)![1].includes(`<b>${REPLAN_MARK}</b>`), "the intro names the mark");
+  const help = HTML.split("\n").find((line) => line.includes("The Decisions window starts with your words"))!;
+  assert.ok(help.includes(`<b>${REPLAN_MARK}</b>`), "the Help names the mark");
+});
+
+/** A top-level function of main.ts as text. */
+const source = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`), MAIN.indexOf("\n}\n", MAIN.indexOf(`function ${name}(`)));
+
+test("the window asks the rule of Approve for each option and for each answer", () => {
+  assert.match(source("openDecisions"), /if \(needsPlanSteps\(task, \[\{ decision, answer: option\.choice \}\]\)\) \{[\s\S]{0,200}REPLAN_MARK/);
+  const footer = source("updateDecisionsFooter");
+  assert.match(footer, /filter\(\(answer\) => needsPlanSteps\(task, \[answer\]\)\)/);
+  assert.match(footer, /busy \? running : replanNote\(replan\) \|\| wait/);
+  assert.match(footer, /if \(!decisionsSending\) approveButton\.textContent = replan\.length > 0 \? REPLAN_LABEL : FOOTER_LABELS\.approve;/, "a running send keeps its spinner, and a ready pick gets the old label back");
+  assert.match(footer, /approveHint\.textContent = replan\.length > 0 \? REPLAN_HINT : FOOTER_HINTS\.approve;/);
+  assert.ok(footer.indexOf('footerButton("#decisions-approve"') < footer.indexOf("approveButton.title = REPLAN_TITLE"), "after the call that sets the normal tooltip");
 });
