@@ -9234,6 +9234,15 @@ button.queue-line:focus-visible {
   color: var(--text-2);
 }
 
+/* About when the run of the task ends or starts (ticket each-line-of-the-queue-shows-about-when). */
+.queue-time {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 /* A task line with its button "Do this first" beside it (ticket a-button-do-this-first-moves-a-task-to). */
 .queue-row {
   display: flex;

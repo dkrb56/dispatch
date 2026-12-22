@@ -292,7 +292,7 @@ fn each_reader_reads_only_the_listed_fields() {
     let runs = [("work".to_string(), SESSION.to_string())];
     assert_eq!(
         flow::run_token_usage(&projects, &runs),
-        vec![flow::RunUsage { run: "work".into(), session: SESSION.into(), models: vec![haiku, opus], steps: 2, repeats: 0, context: 3520, peak: 3520, ended: Some(at("00:20")) }]
+        vec![flow::RunUsage { run: "work".into(), session: SESSION.into(), models: vec![haiku, opus], steps: 2, repeats: 0, context: 3520, peak: 3520, ended: Some(at("00:20")), started: Some(at("00:00")), waited: 80_000 }]
     );
     let evidence = |id: &str, clock: &str, exit: &str, tail: &[&str]| flow::Evidence {
         id: id.into(),

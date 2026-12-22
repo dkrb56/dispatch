@@ -7303,7 +7303,7 @@ static TASK_FACTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMa
 fn facts_bytes(facts: &TranscriptFacts) -> usize {
     use crate::core::size::{list, maybe_text, text};
     let tokens: usize = facts.tokens.iter().map(|usage| text(&usage.model)).sum();
-    let runs: usize = facts.run_tokens.iter().map(|run| text(&run.run) + text(&run.session) + list(&run.models) + run.models.iter().map(|usage| text(&usage.model)).sum::<usize>() + maybe_text(&run.ended)).sum();
+    let runs: usize = facts.run_tokens.iter().map(|run| text(&run.run) + text(&run.session) + list(&run.models) + run.models.iter().map(|usage| text(&usage.model)).sum::<usize>() + maybe_text(&run.ended) + maybe_text(&run.started)).sum();
     let steps: usize = facts.work_steps.iter().map(|step| text(&step.text) + maybe_text(&step.started_at)).sum();
     let waits: usize = facts.work_waits.iter().map(|wait| text(&wait.from) + text(&wait.to)).sum();
     list(&facts.tokens) + tokens + list(&facts.run_tokens) + runs + list(&facts.work_steps) + steps + list(&facts.work_waits) + waits
@@ -17026,6 +17026,8 @@ Blockers: none
             context: peak / 2,
             peak,
             ended: Some(ended.to_string()),
+            started: None,
+            waited: 0,
         }
     }
 

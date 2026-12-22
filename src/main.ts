@@ -192,6 +192,7 @@ import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, l
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
+import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { checkAgainHeadline, checkAgainLine, checkAgainQueued, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
@@ -2597,6 +2598,11 @@ interface RunUsage {
   steps?: number;
   repeats?: number;
   context?: number;
+  /** The last reply of the run as an ISO time, or null. */
+  ended?: string | null;
+  /** The first line of the run as an ISO time, and the ms in which it waited for you (ticket each-line-of-the-queue-shows-about-when); an older host sends none. */
+  started?: string | null;
+  waited?: number;
 }
 
 /** The branch of a task (ticket task-branches), from its branch file and from git. */
@@ -4612,7 +4618,7 @@ function projectWorkers(key: string): Worker[] {
  * (`taskRank`), so the lists never outlive the run: a microtask clears them, and so do `renderChats`
  * and `renderTickets` at their start. A list made for an older worker list is made again.
  */
-let runTaskLists = new Map<ProjectTasks, { workers: Worker[]; sorted?: Task[]; plain?: Task[]; mergePlaces?: Map<string, MergePlace> }>();
+let runTaskLists = new Map<ProjectTasks, { workers: Worker[]; sorted?: Task[]; plain?: Task[]; mergePlaces?: Map<string, MergePlace>; usual?: UsualTimes }>();
 let runTaskListsClear = false;
 
 function clearTaskLists(): void {
@@ -18644,6 +18650,44 @@ function mergePlacesOf(project: ProjectTasks, steps?: ReturnType<typeof projectS
   return places;
 }
 
+/** The measured times of a run for the Queue view (ticket each-line-of-the-queue-shows-about-when). */
+function runFactsOf(usage: RunUsage): RunFacts {
+  const at = (time: string | null | undefined) => (time ? Date.parse(time) : null);
+  return { kind: usage.run === "plan" ? "plan" : "work", started: at(usage.started), waited: usage.waited ?? 0, ended: at(usage.ended) };
+}
+
+const isLive = (worker: Worker): boolean => worker.state === "working" || worker.state === "blocked";
+
+/** The usual time of a plan run and of a work run of a project, from its finished tasks: made once per draw. */
+function usualTimesOf(project: ProjectTasks, tasks: readonly Task[]): UsualTimes {
+  const kept = runTaskLists.get(project);
+  const usual = kept?.usual ?? usualTimes(tasks.filter((task) => task.info?.report && task.info.header?.state === "done" && !task.workers.some(isLive)).map((task) => (task.info?.runTokens ?? []).map(runFactsOf)));
+  if (kept) kept.usual = usual;
+  return usual;
+}
+
+/** The times of the live run of a task, or of its last run while none is live, and the command that the run waits on. */
+function queueRunOf(task: Task, use: QueueTask["use"]): { run: RunFacts | null; command: CommandFacts | null } {
+  const runs = task.info?.runTokens ?? [];
+  const live = task.workers.filter(isLive).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))[0];
+  if (live) {
+    const usage = runs.find((run) => run.session === live.sessionId);
+    // A new run has no reply for some seconds: its worker has the start.
+    const run: RunFacts = usage ? runFactsOf(usage) : { kind: workerRun(task, live) ?? "work", started: live.startedAt, waited: 0, ended: null };
+    const wait = quietWorker(task.workers)?.quiet ?? waitingWorker(task.workers)?.waits;
+    return { run, command: wait?.started ? { name: waitName(wait), started: wait.started, last: wait.last ?? null } : null };
+  }
+  // A start or a reply that goes out now: the times of an earlier run are not its times.
+  if (use !== null && use.work !== "held") return { run: null, command: null };
+  const last = runs.map(runFactsOf).sort((a, b) => (b.ended ?? 0) - (a.ended ?? 0))[0];
+  return { run: last ?? null, command: null };
+}
+
+/** A time of the clock for the Queue view, with its date when `date` is true. */
+function queueClock(millis: number, date: boolean): string {
+  return date ? `${new Date(millis).toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${clockTime(millis)}` : clockTime(millis);
+}
+
 /**
  * The Queue view of a project (ticket a-queue-view-shows-the-order-of-all), or null until the project is
  * read. The order comes from `stepFacts` and the rule of the poll (`projectSteps`). `marked` false: the view as
@@ -18661,6 +18705,10 @@ function projectQueue(project: ProjectTasks | undefined, marked = true): QueueVi
     userOrder: placedNames(projectKey(project.host, project.cwd), marked),
     first: marked ? firstNameOf(projectKey(project.host, project.cwd)) : null,
     numbers: mergePlacesOf(project, steps),
+    now: Date.now(),
+    usual: usualTimesOf(project, tasks),
+    mergeFolder: project.mergeFolder,
+    clock: queueClock,
     tasks: tasks.map((task): QueueTask => {
       const reply = queuedReplyOf(task) !== undefined;
       // A plan that night mode approves waits for its turn like an approval of the user.
@@ -18669,10 +18717,12 @@ function projectQueue(project: ProjectTasks | undefined, marked = true): QueueVi
       // A closed ticket asks nothing of the user, and a stopped task was ended by the user.
       const ticket = project.tickets.find((ticket) => (ticket.task || ticket.id) === task.name);
       const open = !ticket || ticket.status === "in-progress";
+      const use = folderUseOf(task, runs);
       return {
         name: task.name,
         title: labelOf(task),
-        use: folderUseOf(task, runs),
+        use,
+        ...queueRunOf(task, use),
         facts: reply || approved || taken.has(task.name) ? { ...shownFacts(task), autoContinue: autoContinueOf(task), regate: regateWaits(task) } : { editing: null, dirty: [] },
         approved,
         reply,
@@ -18703,16 +18753,17 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
     part.append(mapElement("h2", "queue-group-title", group.title));
     if (group.note) part.append(mapElement("p", "queue-note", group.note));
     if (group.lines.length === 0) part.append(mapElement("p", "queue-note", "No task waits for its turn."));
-    for (const { place, number, task: name, title, wait, full, first, drag } of group.lines) {
+    for (const { place, number, task: name, title, wait, time, full, first, drag } of group.lines) {
       const line: HTMLElement = mapElement(name === null ? "div" : "button", "queue-line");
       if (number !== null) line.append(mapElement("span", "queue-number", String(number)));
       if (first) line.append(mapElement("span", "queue-first", "First"));
       if (place) line.append(mapElement("span", "queue-place", place));
       line.append(mapElement("span", "queue-title", title), mapElement("span", "queue-wait", wait));
+      if (time) line.append(mapElement("span", "queue-time", time));
       if (name === null) line.classList.add("free");
       else {
         line.dataset.task = name;
-        line.title = [title, full, number === null ? "" : `Place ${number} in the order in which the tasks go into main`, "Click to open the card of this task", drag ? "Drag to change the order" : ""].filter(Boolean).join("\n");
+        line.title = [title, full, time && `${time[0].toUpperCase()}${time.slice(1)}`, number === null ? "" : `Place ${number} in the order in which the tasks go into main`, "Click to open the card of this task", drag ? "Drag to change the order" : ""].filter(Boolean).join("\n");
         line.addEventListener("click", () => openTaskCard(key, name));
         line.classList.toggle("draggable", drag);
         if (drag) line.addEventListener("pointerdown", (event) => startQueueDrag(event, line, part, key, name));
@@ -23822,6 +23873,16 @@ function renderPlan(): void {
 
 /** The duration of a running worker moves on this often. */
 const RUN_TICK_MS = 1000;
+/** The minute of the last draw of the Queue view by `tickRunTimes`. */
+let queueMinute = Math.floor(Date.now() / 60_000);
+
+/** Draws the shown Queue views again, so a time that is past does not stay in a line. */
+function tickQueueTimes(): void {
+  if (!focusOn || ticketDragging) return;
+  for (const column of focusProjects.map(focusColumn)) {
+    if (!column.queueEl.hidden && column.queueEl.isConnected) renderFocusQueue(column, projectQueue(projectTasks.get(projectKey(column.host, column.root))));
+  }
+}
 
 /**
  * Moves on the duration of each running worker in the task cards and the Map. The worker list is
@@ -23846,6 +23907,11 @@ function tickRunTimes(): void {
   for (const line of document.querySelectorAll<HTMLElement>("[data-blocks-at]")) {
     const text = promptCountdownLine(Number(line.dataset.blocksAt) - now);
     if (line.textContent !== text) line.textContent = text;
+  }
+  const minute = Math.floor(now / 60_000);
+  if (minute !== queueMinute && !ticketDragging) {
+    queueMinute = minute;
+    tickQueueTimes();
   }
 }
 

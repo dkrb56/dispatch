@@ -115,6 +115,11 @@ pub struct RunUsage {
     pub peak: u64,
     /// The time of the newest main reply of the run, RFC 3339 as Claude Code wrote it.
     pub ended: Option<String>,
+    /// The time of the first main line of the run, RFC 3339 (ticket each-line-of-the-queue-shows-about-when).
+    /// A resumed session copies its old lines, so it keeps the first start.
+    pub started: Option<String>,
+    /// The milliseconds of all waits of the run for a prompt of the user.
+    pub waited: u64,
 }
 
 /// One Bash command of a task with its result, from the transcripts (ticket task-evidence).
@@ -501,6 +506,8 @@ struct Transcript {
     results: Vec<BashResult>,
     /// The step lines of the worker in the order of the file; no agent line gives one.
     steps: Vec<StepMark>,
+    /// The time of the first main line (no agent line) with a time, RFC 3339.
+    first_time: Option<String>,
     /// The time of the last main line (no agent line) with a time, RFC 3339.
     last_time: Option<String>,
     /// The waits for a prompt (ticket title-step-timer-counts-the-wait-for-the): from the last main
@@ -956,6 +963,9 @@ fn read_transcript_line(line: &str, all: bool, read: &mut Transcript) {
                 read.waits.push((last.clone(), time.to_string()));
             }
         }
+        if read.first_time.is_none() {
+            read.first_time = Some(time.to_string());
+        }
         read.last_time = Some(time.to_string());
     }
     match entry.kind.0.as_ref() {
@@ -1147,7 +1157,7 @@ fn transcript_bytes(transcript: &Transcript) -> usize {
     let results: usize = transcript.results.iter().map(|result| text(&result.tail)).sum();
     let steps: usize = transcript.steps.iter().map(|step| text(&step.text) + text(&step.time)).sum();
     let waits: usize = transcript.waits.iter().map(|(from, to)| text(from) + text(to)).sum();
-    list(&transcript.replies) + list(&transcript.models) + models + newest + list(&transcript.uses) + uses + list(&transcript.results) + results + list(&transcript.steps) + steps + maybe_text(&transcript.last_time) + list(&transcript.waits) + waits
+    list(&transcript.replies) + list(&transcript.models) + models + newest + list(&transcript.uses) + uses + list(&transcript.results) + results + list(&transcript.steps) + steps + maybe_text(&transcript.first_time) + maybe_text(&transcript.last_time) + list(&transcript.waits) + waits
 }
 
 /// The size of the kept reads of the transcripts.
@@ -1451,6 +1461,8 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
         let (mut steps, mut tools, mut commands, mut repeats) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
         let (mut context, mut peak) = (0, 0);
         let mut ended: Option<(u64, &String)> = None;
+        let mut started: Option<(u64, &String)> = None;
+        let mut waits = std::collections::BTreeSet::new();
         let mut sums: std::collections::BTreeMap<String, ModelUsage> = std::collections::BTreeMap::new();
         for (file, transcript) in files.iter().zip(&transcripts) {
             if mains.contains(file) {
@@ -1468,6 +1480,12 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
                         ended = Some((*at, time));
                     }
                 }
+                if let Some((at, time)) = transcript.first_time.as_ref().and_then(|time| Some((crate::core::tokens::parse_time(time)?, time))) {
+                    if started.is_none_or(|(oldest, _)| at < oldest) {
+                        started = Some((at, time));
+                    }
+                }
+                waits.extend(&transcript.waits);
                 for bash in transcript.uses.iter().filter(|bash| !bash.sidechain) {
                     if !tools.insert(bash.id.as_str()) {
                         continue;
@@ -1493,6 +1511,8 @@ pub fn run_token_usage(projects: &Path, runs: &[(String, String)]) -> Vec<RunUsa
             context,
             peak,
             ended: ended.map(|(_, time)| time.clone()),
+            started: started.map(|(_, time)| time.clone()),
+            waited: waits.iter().filter_map(|(from, to)| Some(crate::core::tokens::parse_time(to)?.saturating_sub(crate::core::tokens::parse_time(from)?))).sum(),
         });
     }
     list
@@ -1771,9 +1791,9 @@ mod tests {
         assert_eq!(
             usage,
             [
-                RunUsage { run: "plan".into(), session: plan.into(), models: vec![fable(1, 10, 100, 5), haiku(3, 30, 300, 7)], steps: 1, repeats: 0, context: 111, peak: 111, ended: None },
+                RunUsage { run: "plan".into(), session: plan.into(), models: vec![fable(1, 10, 100, 5), haiku(3, 30, 300, 7)], steps: 1, repeats: 0, context: 111, peak: 111, ended: None, started: None, waited: 0 },
                 // The copy counts the copied step too: it is in its context.
-                RunUsage { run: "work".into(), session: work.into(), models: vec![haiku(4, 40, 400, 8), opus(2, 20, 200, 6)], steps: 2, repeats: 0, context: 222, peak: 222, ended: None },
+                RunUsage { run: "work".into(), session: work.into(), models: vec![haiku(4, 40, 400, 8), opus(2, 20, 200, 6)], steps: 2, repeats: 0, context: 222, peak: 222, ended: None, started: None, waited: 0 },
             ]
         );
 
@@ -2019,6 +2039,43 @@ mod tests {
     /// A prompt of the user: a user line with a string content.
     fn prompt_line(text: &str, time: &str) -> String {
         serde_json::json!({"type": "user", "timestamp": time, "message": {"role": "user", "content": text}}).to_string()
+    }
+
+    /// The last reply of a run, with its tokens: only such a reply gives the end of the run.
+    fn last_reply(time: &str) -> String {
+        serde_json::json!({"type": "assistant", "timestamp": time, "message": {"id": "msg_last", "model": "claude-opus-5-5", "content": [{"type": "text", "text": "Done."}], "usage": {"input_tokens": 1, "output_tokens": 1}}}).to_string()
+    }
+
+    #[test]
+    fn run_time_of_a_plain_run_is_its_first_line_to_its_last_reply() {
+        let projects = scratch_projects("run-time");
+        let session = "78787878-0000-0000-0000-000000000001";
+        let lines = [
+            serde_json::json!({"type": "user", "isSidechain": true, "timestamp": "2026-11-18T00:59:00.000Z", "message": {"role": "user", "content": "agent prompt"}}).to_string(),
+            prompt_line("Plan approved", "2026-11-18T01:00:00.000Z"),
+            text_line("Step 1: Read the code", "2026-11-18T01:00:01.000Z"),
+            last_reply("2026-11-18T01:09:00.000Z"),
+        ];
+        fs::write(projects.join("D--project").join(format!("{session}.jsonl")), lines.join("\n") + "\n").unwrap();
+        let usage = run_token_usage(&projects, &[work(session)]);
+        assert_eq!((usage[0].started.as_deref(), usage[0].ended.as_deref(), usage[0].waited), (Some("2026-11-18T01:00:00.000Z"), Some("2026-11-18T01:09:00.000Z"), 0));
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[test]
+    fn run_time_of_a_resumed_run_has_the_first_start_and_the_wait_for_the_answer() {
+        let projects = scratch_projects("run-time-wait");
+        let (first, copy) = ("79797979-0000-0000-0000-000000000001", "79797979-0000-0000-0000-000000000002");
+        let folder = projects.join("D--project");
+        let old = [prompt_line("Plan approved", "2026-11-18T01:00:00.000Z"), text_line("A question for you.", "2026-11-18T01:28:00.000Z")];
+        fs::write(folder.join(format!("{first}.jsonl")), old.join("\n") + "\n").unwrap();
+        let new = [prompt_line("Answer to question 1: Yes", "2026-11-18T09:40:00.000Z"), last_reply("2026-11-18T09:41:00.000Z")];
+        fs::write(folder.join(format!("{copy}.jsonl")), old.join("\n") + "\n" + &new.join("\n") + "\n").unwrap();
+        let usage = run_token_usage(&projects, &[work(first), work(copy)]);
+        assert_eq!((usage[0].started.as_deref(), usage[0].waited), (Some("2026-11-18T01:00:00.000Z"), 0));
+        let wait = (8 * 60 + 12) * 60_000;
+        assert_eq!((usage[1].started.as_deref(), usage[1].ended.as_deref(), usage[1].waited), (Some("2026-11-18T01:00:00.000Z"), Some("2026-11-18T09:41:00.000Z"), wait));
+        fs::remove_dir_all(&projects).unwrap();
     }
 
     #[test]

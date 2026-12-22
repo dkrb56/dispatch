@@ -4,14 +4,22 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AttentionKind } from "../src/attention.ts";
 import { type QueueFacts, type QueueGroup, type QueueTask, queueView } from "../src/queueview.ts";
+import { type RunFacts, usualTimes } from "../src/queuetimes.ts";
 import type { FolderWork, WaitFacts } from "../src/waitreason.ts";
 import { type Step, type StepFacts, takeOrder } from "../src/workstart.ts";
 
 const NONE: WaitFacts = { editing: null, dirty: [] };
 const queued = (name: string, title: string, more: Partial<QueueTask> = {}): QueueTask => ({
-  name, title, use: null, facts: NONE, approved: false, reply: false, merges: [], attention: null, failed: false, planning: false, status: { kind: "done", text: "" }, ...more,
+  name, title, use: null, facts: NONE, approved: false, reply: false, merges: [], attention: null, failed: false, planning: false, status: { kind: "done", text: "" }, run: null, command: null, ...more,
 });
-const facts = (tasks: QueueTask[], more: Partial<QueueFacts> = {}): QueueFacts => ({ folders: 2, fullRun: false, order: [], userOrder: [], first: null, numbers: new Map(), tasks, ...more });
+/** A fixed clock: the tests run at 00:20 of day 1, and a minute is a number. */
+const MINUTE = 60_000;
+const at = (minutes: number) => 24 * 60 * MINUTE + minutes * MINUTE;
+const NOW = at(20);
+const clock = (millis: number, date: boolean) => `${date ? `day ${Math.floor(millis / MINUTE / 1440)} ` : ""}${new Date(millis).toISOString().slice(11, 16)}`;
+const facts = (tasks: QueueTask[], more: Partial<QueueFacts> = {}): QueueFacts => ({
+  folders: 2, fullRun: false, order: [], userOrder: [], first: null, numbers: new Map(), tasks, now: NOW, usual: { plan: null, work: null }, mergeFolder: false, clock, ...more,
+});
 const start = (task: string): Step => ({ kind: "start", task, start: "queued" });
 const group = (view: { groups: QueueGroup[] }, id: QueueGroup["id"]) => view.groups.find((one) => one.id === id);
 const short = (made: QueueGroup | undefined) => made?.lines.map((line) => [line.place, line.task, line.title, line.wait]);
@@ -88,7 +96,8 @@ test("each kind of wait in the order has its own text", () => {
 
 test("a task that only waits for its turn names the task before it", () => {
   const view = queueView(facts([queued("a", "Task A", { approved: true }), queued("b", "Task B", { approved: true })], { order: [start("b"), start("a")] }));
-  assert.deepEqual(group(view, "order")?.lines.map((line) => line.wait), ["Goes on at the next check of Dispatch.", "Waits for its turn after Task B."]);
+  assert.deepEqual(group(view, "order")?.lines.map((line) => line.wait), ["Goes on at the next check of Dispatch.", ""], "the time stands in place of the turn");
+  assert.equal(group(view, "order")?.lines[1].full, "Task B comes before this task in the order of Dispatch.", "the tooltip keeps the old sentence");
 });
 
 test("a task that a free folder does not help stands after the order", () => {
@@ -275,4 +284,144 @@ test("each line of a task has its merge number, and a free folder has none", () 
   assert.deepEqual(shown("plans"), [[6, "plan"]]);
   const folder = queueView(facts([queued("runs", "Task R", { use: { folder: null, work: "work" } })], { folders: 0, numbers }));
   assert.equal(group(folder, "folders")?.lines[0].number, 2);
+});
+
+// Ticket each-line-of-the-queue-shows-about-when: the time of each line, from measured earlier runs.
+const run = (start: number, more: Partial<RunFacts> = {}): RunFacts => ({ kind: "work", started: at(start), waited: 0, ended: null, ...more });
+const works = (name: string, title: string, folder: number | null, start: number, more: Partial<QueueTask> = {}) => queued(name, title, { use: { folder, work: "work" }, run: run(start), ...more });
+const command = (start: number, last: number | null, name = "Full network test") => ({ name, started: at(start), last: last === null ? null : last * MINUTE });
+const times = (tasks: QueueTask[], more: Partial<QueueFacts> = {}) => Object.fromEntries(queueView(facts(tasks, { usual: { plan: 5 * MINUTE, work: 10 * MINUTE }, ...more })).groups.flatMap((one) => one.lines.map((line) => [`${one.id}:${line.task ?? line.place}`, line.time])));
+const waiting = (name: string, more: Partial<QueueTask> = {}) => queued(name, `Task ${name}`, { approved: true, ...more });
+const reply = (task: string): Step => ({ kind: "reply", task });
+const merge = (task: string): Step => ({ kind: "merge", task });
+const CLOCK_TIME = /\d\d:\d\d/;
+
+test("a running task shows about when its run ends", () => {
+  assert.equal(times([works("a", "Task A", 1, 18)])["folders:a"], "ends about 00:30", "00:28, rounded up to 5 minutes");
+  assert.equal(times([works("a", "Task A", 1, 15, { run: run(5, { waited: 10 * MINUTE }) })])["folders:a"], "ends about 00:25", "the wait for an answer is no run time");
+  assert.equal(times([works("a", "Task A", 1, 18, { command: command(10, 28) })])["folders:a"], "\u201cFull network test\u201d ends about 00:40");
+  assert.equal(times([works("a", "Task A", 1, 18, { command: command(10, null) })])["folders:a"], "ends about 00:30", "a command without a last time");
+  const long = times([works("a", "Task A", 1, 18, { command: command(10, 28, "x".repeat(80)) })])["folders:a"];
+  assert.equal(long, `\u201c${"x".repeat(59)}\u2026\u201d ends about 00:40`);
+  assert.equal(times([works("a", "Task A", 1, 18)], { usual: { plan: null, work: 26 * 60 * MINUTE } })["folders:a"], "ends about day 2 02:20", "more than 24 hours ahead");
+});
+
+test("a waiting task shows after which task it starts, and about when", () => {
+  const slow = works("slow", "Fix the slow start", 1, 18, { command: command(10, 28) });
+  const other = works("other", "Add the export button", 2, 5, { run: run(5, { waited: 0 }), command: command(10, 60) });
+  const shown = times([slow, other, waiting("a"), waiting("b"), waiting("c")], { order: [start("a"), start("b"), start("c")] });
+  assert.equal(shown["order:a"], "after Fix the slow start, about 00:40");
+  assert.equal(shown["order:b"], "after Task a, about 00:50", "00:38 and 10 minutes, before the other folder is free");
+  assert.equal(shown["order:c"], "after Task b, about 01:00");
+  assert.equal(times([works("r", "Task R", 1, 18), waiting("a")], { order: [start("a")] })["order:a"], "now", "folder 2 is free");
+  assert.equal(times([works("r", "Task R", null, 18), waiting("a")], { folders: 0, order: [start("a")] })["order:a"], "after Task R, about 00:30", "the project folder");
+});
+
+test("more running tasks than folders: a start waits until one folder is really free", () => {
+  const tasks = [works("a", "Task A", 1, 15), works("b", "Task B", 3, 19), waiting("c")];
+  assert.equal(times(tasks, { folders: 1, order: [start("c")] })["order:c"], "after Task B, about 00:30");
+});
+
+test("a task that waits for the user says so and shows no time", () => {
+  const shown = times([
+    queued("ask", "Task Q", { attention: "question", run: run(1, { ended: at(4) }) }),
+    works("prompt", "Task P", 1, 18, { attention: "prompt", command: command(10, 28) }),
+    works("stuck", "Task S", 2, 18, { attention: "stuck" }),
+    queued("failed", "Task F", { failed: true }),
+    waiting("a"),
+  ], { order: [start("a")] });
+  for (const line of ["waits:ask", "waits:prompt", "folders:prompt", "waits:stuck", "folders:stuck", "waits:failed"]) assert.equal(shown[line], "waits for you", line);
+  assert.equal(shown["order:a"], "after Task P, time not known");
+});
+
+test("a late run and a late command say longer than usual, and the next task has no time", () => {
+  const late = works("late", "Task L", 1, 5);
+  const command18 = works("late", "Task L", 1, 19, { command: command(1, 18) });
+  for (const task of [late, command18]) {
+    const shown = times([task, waiting("a")], { folders: 1, order: [start("a")] });
+    assert.equal(shown["folders:late"], "longer than usual");
+    assert.doesNotMatch(shown["folders:late"], CLOCK_TIME);
+    assert.equal(shown["order:a"], "after Task L, time not known");
+  }
+  // The run is late, but its command still has a known end.
+  const both = times([works("late", "Task L", 1, 5, { command: command(10, 28) }), waiting("a")], { folders: 1, order: [start("a")] });
+  assert.equal(both["order:a"], "after Task L, about 00:40");
+});
+
+test("a line with no measured run says time not known", () => {
+  const usual = { plan: null, work: null };
+  const shown = times([
+    works("runs", "Task R", 1, 18), works("new", "Task N", 2, 18, { run: null, command: command(10, 28) }), waiting("a"),
+    queued("plan", "Task W", { planning: true, run: run(18, { kind: "plan" }) }), queued("picks", "Task C", { status: { kind: "working", text: "picking the checks" } }),
+  ], { usual, order: [start("a")] });
+  assert.equal(shown["folders:runs"], "time not known");
+  assert.equal(shown["folders:new"], "\u201cFull network test\u201d ends about 00:40", "the command has its own last time");
+  assert.equal(shown["order:a"], "after Task R, time not known");
+  assert.equal(shown["plans:plan"], "time not known");
+  assert.equal(shown["order:picks"], "time not known");
+  assert.equal(times([])["folders:Folder 1"], "", "a free folder has no time");
+});
+
+test("a plan run ends after the usual time of a plan run", () => {
+  assert.equal(times([queued("p", "Task P", { planning: true, run: run(18, { kind: "plan" }) })])["plans:p"], "ends about 00:25");
+  assert.equal(times([queued("p", "Task P", { planning: true, run: run(10, { kind: "plan" }) })])["plans:p"], "longer than usual");
+});
+
+test("a merge has no known end: it holds each start, or with a merge folder only the next merge", () => {
+  const merging = queued("m", "Task M", { use: { folder: 2, work: "merge" } });
+  const tasks = [merging, works("r", "Task R", 1, 18), waiting("a"), queued("n", "Task N", { attention: "merge" })];
+  const without = times(tasks, { order: [merge("n"), start("a")] });
+  assert.equal(without["folders:m"], "time not known");
+  assert.equal(without["order:n"], "after Task M, time not known");
+  assert.equal(without["order:a"], "after Task N, time not known");
+  const own = [{ ...merging, use: { folder: 5, work: "merge" as const } }, ...tasks.slice(1)];
+  const withFolder = times(own, { mergeFolder: true, order: [merge("n"), start("a")] });
+  assert.equal(withFolder["order:n"], "after Task M, time not known");
+  assert.equal(withFolder["order:a"], "now", "a merge in the merge folder holds no start");
+  const first = times([works("r", "Task R", 1, 18), waiting("a"), queued("n", "Task N")], { folders: 1, order: [merge("n"), start("a")] });
+  assert.equal(first["order:n"], "after Task R, about 00:30", "a merge without a merge folder waits for a work folder");
+  assert.equal(first["order:a"], "after Task N, time not known");
+});
+
+test("a reply holds the folder for the rest of the usual time", () => {
+  const answer = (worked: number) => queued("r", "Task r", { reply: true, run: run(0, { ended: at(worked) }) });
+  const shown = (worked: number, more: Partial<QueueTask> = {}) => times([{ ...answer(worked), ...more }, waiting("a")], { folders: 1, order: [reply("r"), start("a")] });
+  assert.equal(shown(4)["order:r"], "now");
+  assert.equal(shown(4)["order:a"], "after Task r, about 00:30", "6 minutes are left");
+  assert.equal(shown(12)["order:a"], "after Task r, time not known", "it worked longer than usual already");
+  assert.equal(shown(4, { facts: { ...NONE, regate: true } })["order:a"], "after Task r, time not known", "a new check has no usual time");
+});
+
+test("a stopped run goes on in its own folder", () => {
+  const held = queued("h", "Task H", { use: { folder: 1, work: "held" }, reply: true, run: run(0, { ended: at(4) }) });
+  const shown = times([held, works("r", "Task R", 2, 19), waiting("a")], { order: [reply("h"), start("a")] });
+  assert.equal(shown["folders:h"], "time not known");
+  assert.equal(shown["order:h"], "now");
+  assert.equal(shown["order:a"], "after Task H, about 00:30");
+});
+
+test("a task that something else holds shows no time, also with a free folder", () => {
+  const holds: Partial<QueueTask>[] = [
+    { facts: { ...NONE, pipeline: { tasks: ["Task X"], limit: 1 } } },
+    { facts: { ...NONE, checkout: { task: "Task X", branch: "x", base: "main", note: "" } } },
+    { facts: { ...NONE, editing: "Task X" } },
+    { merges: ["Task X"] },
+  ];
+  for (const more of holds) assert.equal(times([waiting("a", more)], { order: [more.merges ? reply("a") : start("a")] })["order:a"], "time not known");
+  const full = times([works("r", "Task R", 1, 18), waiting("a"), queued("m", "Task M")], { fullRun: true, folders: 1, order: [merge("m"), start("a")] });
+  assert.deepEqual([full["order:m"], full["order:a"]], ["time not known", "time not known"], "the full run of all checks");
+});
+
+test("the usual time is the middle one of the newest 20 finished runs of the same kind", () => {
+  const ended = (minutes: number, day: number, more: Partial<RunFacts> = {}) => ({ kind: "work" as const, started: at(day * 1440), waited: 0, ended: at(day * 1440 + minutes), ...more });
+  assert.deepEqual(usualTimes([]), { plan: null, work: null });
+  assert.deepEqual(usualTimes([[ended(7, 1)]]), { plan: null, work: 7 * MINUTE }, "one run is enough");
+  assert.equal(usualTimes([[ended(1, 1)], [ended(9, 2)], [ended(36, 3)]]).work, 9 * MINUTE);
+  assert.equal(usualTimes([[ended(30, 1, { waited: 20 * MINUTE })]]).work, 10 * MINUTE, "without the wait for an answer");
+  const many = Array.from({ length: 30 }, (_, day) => [ended(day < 10 ? 100 : 8, day)]);
+  assert.equal(usualTimes(many).work, 8 * MINUTE, "older runs do not count");
+  // A resumed session is a copy: it has the start of the first one, and only the last one counts.
+  assert.equal(usualTimes([[ended(4, 1), ended(12, 1)]]).work, 12 * MINUTE);
+  assert.deepEqual(usualTimes([[ended(4, 1, { kind: "plan" }), ended(12, 2)]]), { plan: 4 * MINUTE, work: 12 * MINUTE });
+  assert.equal(usualTimes([[ended(5, 1, { started: null }), ended(0, 2)]]).work, null, "an older host sends no start");
 });
