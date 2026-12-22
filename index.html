@@ -481,10 +481,17 @@
           <button id="meeting-start" title="Dispatch types the first note into the chat that asks first" disabled>Start</button>
           <span id="meeting-reason"></span>
         </div>
+        <section id="meeting-old" aria-labelledby="meeting-old-title">
+          <h3 id="meeting-old-title">Old meetings</h3>
+          <p id="meeting-old-note" hidden></p>
+          <div id="meeting-old-list"></div>
+        </section>
       </div>
       <div id="meeting-talk" hidden></div>
       <div id="meeting-foot" class="meeting-row" hidden>
+        <button id="meeting-back" title="Back to the form and the list of old meetings" hidden>Back</button>
         <span id="meeting-status" role="status"></span>
+        <button id="meeting-delete" title="Delete this meeting for good. Click, then click again to confirm" hidden>Delete</button>
         <button id="meeting-end">End</button>
       </div>
       <div id="meeting-resize" title="Drag to resize the window; double-click for the usual size"></div>
@@ -1052,7 +1059,7 @@
           <li><b>Checks.</b> A project with checks shows them on the Plan ready card as checkboxes, the recommended ones ticked. The worker runs the ticked ones, and the report must name each. With Pick the checks after the work run on, the checks come after the work run instead: an agent picks them from the change, the card shows them with one reason each, and <b>Run checks</b> runs the ticked ones.</li>
           <li><b>Work run.</b> The Plan ready card shows the model and the effort that the plan advises for the work run, marked "recommended". Change them there before Approve. Without your change, the work run uses the advice. "as above Workers" takes the lists above Workers.</li>
           <li><b>Reject</b> sends the plan back with your reason.</li>
-          <li><b>Meeting</b> at the top opens the Meeting room. Pick two open chats, write the subject and click <b>Start</b>: the chats ask and answer each other, and you read along. <b>End</b> stops the talk, and the first chat writes the result.</li>
+          <li><b>Meeting</b> at the top opens the Meeting room. Pick two open chats, write the subject and click <b>Start</b>: the chats ask and answer each other, and you read along. <b>End</b> stops the talk, and the first chat writes the result. Your old meetings stand below the form: click one to read it again.</li>
           <li><b>Cancel</b> ends a task whose plan you no longer need, for example a duplicate. It asks first: <b>Cancel now</b> ends the task, and its ticket goes to Canceled. The plan stays readable there.</li>
           <li><b>Questions.</b> A question of a worker shows its options as buttons. Click one for each question. A question that you answered does not come back as new. The card and the window also have a box for your own words: they go with the options, or alone with <b>Send only my words</b>. Ctrl+V adds a picture to the box, and to the boxes of a check result and of a plan. When the report names pictures, the window has a <b>Pictures</b> button. It opens the same Pictures window as the task card.</li>
           <li><b>Merge.</b> With Task branches on, a finished task shows <b>Merge into &lt;branch&gt;</b>. A branch that waits keeps Merge also after you turn Task branches off.</li>
@@ -1064,7 +1071,7 @@
           <summary>Details</summary>
           <ul>
             <li>Older versions of Dispatch had one main chat for each project. The last one does not show under Chats. The earlier ones show there with a small mark after their title.</li>
-            <li><b>Meeting room.</b> The meeting goes on while its window is closed; the button shows "Meeting 3 of 12" and then "Meeting: result". A message waits while a chat works, waits at a question or while you type there, and the window says so. The chats are told to change, start and approve nothing. The number beside a chat says by how many tokens it grew. A second click on <b>End</b> stops at once, without a result. The talk and the result stay saved on this computer; a meeting that Dispatch closed does not go on.</li>
+            <li><b>Meeting room.</b> The meeting goes on while its window is closed; the button shows "Meeting 3 of 12" and then "Meeting: result". A message waits while a chat works, waits at a question or while you type there, and the window says so. The chats are told to change, start and approve nothing. The number beside a chat says by how many tokens it grew. A second click on <b>End</b> stops at once, without a result. The talk and the result stay saved on this computer; a meeting that Dispatch closed does not go on. <b>Old meetings</b> lists the saved ones, and a second click on <b>Delete</b> removes one.</li>
             <li><b>Older chats</b> at the end of the Chats section holds the chats after the 5 newest. Click it to show or hide them. A search shows them.</li>
             <li>A worker row says <b>Plan run</b> (it reads the code and writes the plan) or <b>Work run</b> (it executes the approved plan). Approve starts the work run as a new session that reads the brief and the approved plan.</li>
             <li>A worker row shows the state, how long the worker took ("42 s", "4 min", "1 h 12 min") and, when the worker started agents, their number ("3 agents"; "3 agents, 2 active"). The start and the end stand in its tooltip. The Map shows the same durations. The second line of a run row starts with the model and the effort of the run, for example "opus · xhigh": the choice of the task, else the lists above Workers, else "default". Its tooltip says where each value comes from. For a run that shows while <b>Details</b> is closed, this line stands under <b>Details</b>.</li>

@@ -146,6 +146,69 @@ pub fn meeting_save(core: &Core, name: String, data: String) -> Result<(), Strin
     meeting_save_in(&core.data_dir()?, &name, &data).map(|_| ())
 }
 
+fn meeting_path(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    Ok(dir.join(MEETINGS_DIR).join(format!("{}.json", meeting_name(name)?)))
+}
+
+/// The fields of a record, or `None` when the file cannot be read or holds something else.
+fn meeting_record(path: &Path) -> Option<Map<String, Value>> {
+    fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn meeting_list_in(dir: &Path) -> Result<Vec<Value>, String> {
+    let entries = match fs::read_dir(dir.join(MEETINGS_DIR)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(err(error)),
+    };
+    let mut list = Vec::new();
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()).filter(|id| meeting_name(id).is_ok()) else { continue };
+        let record = meeting_record(&path).map(|mut record| {
+            let count = record.remove("messages").and_then(|messages| messages.as_array().map(Vec::len)).unwrap_or(0);
+            record.insert("messageCount".into(), count.into());
+            record
+        });
+        let mut record = record.unwrap_or_default();
+        // The name of the file is the id: `meeting_read` and `meeting_delete` go by it.
+        record.insert("id".into(), id.into());
+        list.push(Value::Object(record));
+    }
+    Ok(list)
+}
+
+fn meeting_read_in(dir: &Path, name: &str) -> Result<Value, String> {
+    let mut record = meeting_record(&meeting_path(dir, name)?).ok_or("The file of this meeting cannot be read.")?;
+    record.insert("id".into(), name.into());
+    Ok(Value::Object(record))
+}
+
+fn meeting_delete_in(dir: &Path, name: &str) -> Result<(), String> {
+    match fs::remove_file(meeting_path(dir, name)?) {
+        // Another window of this computer can have deleted it before.
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(err(error)),
+        _ => Ok(()),
+    }
+}
+
+/// Each saved meeting without its messages, with their number. A broken file gives its id only.
+pub fn meeting_list(core: &Core) -> Result<Vec<Value>, String> {
+    meeting_list_in(&core.data_dir()?)
+}
+
+/// One whole record.
+pub fn meeting_read(core: &Core, name: String) -> Result<Value, String> {
+    meeting_read_in(&core.data_dir()?, &name)
+}
+
+/// Removes one record. The copies of its messages in the folder `pasted` stay.
+pub fn meeting_delete(core: &Core, name: String) -> Result<(), String> {
+    meeting_delete_in(&core.data_dir()?, &name)
+}
+
 const SHARED_FILE: &str = "shared.json";
 /// Two windows can change `shared.json` at the same time (the host runs each call on its own
 /// thread): a read and its write happen under this lock, so no change is lost.
@@ -423,6 +486,56 @@ mod tests {
         meeting_save_in(&dir, "m-20261222", "{\"end\":\"limit\"}").unwrap();
         assert_eq!(fs::read_to_string(&record).unwrap(), "{\"end\":\"limit\"}", "the last write stands");
         assert_eq!(fs::read_dir(dir.join(MEETINGS_DIR)).unwrap().count(), 1, "one file for each meeting");
+    }
+
+    /// Ticket the-list-of-old-meetings: the list has each record without its messages.
+    #[test]
+    fn meeting_list_gives_each_record_without_its_messages() {
+        let dir = scratch("meeting-list");
+        meeting_save_in(&dir, "m-1", r#"{"id":"m-1","subject":"Lamp","result":"Blue","messages":[{"text":"a"},{"text":"b"}]}"#).unwrap();
+        meeting_save_in(&dir, "m-2", r#"{"id":"other","subject":"Door"}"#).unwrap();
+        let mut list = meeting_list_in(&dir).unwrap();
+        list.sort_by_key(|one| one["id"].as_str().unwrap().to_string());
+        assert_eq!(list, vec![
+            json!({"id": "m-1", "subject": "Lamp", "result": "Blue", "messageCount": 2}),
+            json!({"id": "m-2", "subject": "Door", "messageCount": 0}),
+        ], "the name of the file is the id");
+        assert_eq!(meeting_read_in(&dir, "m-1").unwrap()["messages"][1]["text"], "b");
+    }
+
+    #[test]
+    fn meeting_list_goes_on_after_a_broken_file() {
+        let dir = scratch("meeting-broken");
+        assert_eq!(meeting_list_in(&dir).unwrap(), Vec::<Value>::new(), "no folder yet");
+        meeting_save_in(&dir, "m-1", r#"{"subject":"Lamp"}"#).unwrap();
+        meeting_save_in(&dir, "m-2", "{\"subject\":").unwrap();
+        meeting_save_in(&dir, "m-3", "[1]").unwrap();
+        let folder = dir.join(MEETINGS_DIR);
+        fs::write(folder.join("m-4.tmp"), "{}").unwrap();
+        fs::write(folder.join("m 5.json"), "{}").unwrap();
+        let mut list = meeting_list_in(&dir).unwrap();
+        list.sort_by_key(|one| one["id"].as_str().unwrap().to_string());
+        assert_eq!(list, vec![json!({"id": "m-1", "subject": "Lamp", "messageCount": 0}), json!({"id": "m-2"}), json!({"id": "m-3"})]);
+        assert!(meeting_read_in(&dir, "m-2").unwrap_err().contains("cannot be read"));
+        meeting_delete_in(&dir, "m-2").unwrap();
+        assert_eq!(meeting_list_in(&dir).unwrap().len(), 2, "a broken file can be deleted");
+    }
+
+    #[test]
+    fn meeting_delete_removes_only_the_named_record() {
+        let dir = scratch("meeting-delete");
+        let first = meeting_save_in(&dir, "m-1", "{}").unwrap();
+        let second = meeting_save_in(&dir, "m-2", "{}").unwrap();
+        let note = meeting_note_in(&dir, "m-1-1", "a message").unwrap();
+        fs::write(dir.join("state.json"), "{}").unwrap();
+        for name in ["", "..", "../state", "a/b", "a\\b", "m.1", "C:m"] {
+            assert!(meeting_read_in(&dir, name).unwrap_err().contains("invalid meeting name"), "{name}");
+            assert!(meeting_delete_in(&dir, name).unwrap_err().contains("invalid meeting name"), "{name}");
+        }
+        assert!(first.exists() && second.exists() && dir.join("state.json").exists());
+        meeting_delete_in(&dir, "m-1").unwrap();
+        assert!(!first.exists() && second.exists() && note.exists(), "the copies of the messages stay");
+        meeting_delete_in(&dir, "m-1").unwrap();
     }
 
     #[test]

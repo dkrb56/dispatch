@@ -292,6 +292,75 @@ export function recordText(meeting: Meeting): string {
   return JSON.stringify({ id, subject, limit, sides, startedAt, endedAt, end, reason, result, messages }, null, 2) + "\n";
 }
 
+/**
+ * A saved meeting as the window shows it (ticket the-list-of-old-meetings). The list has the number
+ * of its messages, the view also the messages. A field that is missing or wrong is empty.
+ */
+export interface SavedMeeting {
+  id: string;
+  /** False: the file cannot be read, and only the id is known. */
+  readable: boolean;
+  subject: string;
+  startedAt: number | null;
+  /** Null: the end is not known. */
+  endedAt: number | null;
+  /** A `MeetingEnd`, or `closed`: Dispatch closed before the end. */
+  end: string;
+  reason: string;
+  result: string | null;
+  /** The project names of the two chats, as the meeting showed them. */
+  names: [string, string];
+  count: number;
+  messages: { side: 0 | 1; text: string; finished: boolean; at: number | null }[];
+}
+
+const fieldsOf = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {});
+const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
+/** A number outside of the range of a date is no time. */
+const timeOf = (value: unknown): number | null => (typeof value === "number" && !Number.isNaN(new Date(value).getTime()) ? value : null);
+
+/** Checks a record that the program read from a file. Null: it has no valid id. */
+export function savedMeeting(record: unknown): SavedMeeting | null {
+  const fields = fieldsOf(record);
+  const { id, subject, sides, result, messageCount } = fields;
+  if (typeof id !== "string" || !/^[A-Za-z0-9-]+$/.test(id)) return null;
+  const projects = Array.isArray(sides) ? sides : [];
+  const messages = (Array.isArray(fields.messages) ? fields.messages : []).flatMap((value) => {
+    const { side, text, finished, at } = fieldsOf(value);
+    return (side === 0 || side === 1) && typeof text === "string" ? [{ side: side as 0 | 1, text, finished: finished === true, at: timeOf(at) }] : [];
+  });
+  return {
+    id,
+    readable: typeof subject === "string" || Array.isArray(sides) || timeOf(fields.startedAt) !== null,
+    subject: textOf(subject),
+    startedAt: timeOf(fields.startedAt),
+    endedAt: timeOf(fields.endedAt),
+    end: textOf(fields.end),
+    reason: textOf(fields.reason),
+    result: typeof result === "string" ? result : null,
+    names: [textOf(fieldsOf(projects[0]).project), textOf(fieldsOf(projects[1]).project)],
+    count: Array.isArray(fields.messages) ? messages.length : typeof messageCount === "number" ? messageCount : 0,
+    messages,
+  };
+}
+
+/** The old meetings, the newest first, without the meeting of this window. */
+export function savedList(records: unknown, current: string | null): SavedMeeting[] {
+  return (Array.isArray(records) ? records : [])
+    .flatMap((record) => savedMeeting(record) ?? [])
+    .filter((meeting) => meeting.id !== current)
+    .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+}
+
+/** Why a saved meeting has no result. Empty with a result. */
+export function endText({ readable, result, end, reason }: SavedMeeting): string {
+  if (!readable) return "This file cannot be read.";
+  if (result !== null) return "";
+  if (end === "now") return "You ended the meeting without a result.";
+  if (end === "failed" && reason !== "") return `The meeting ended: ${reason}`;
+  return reason || "This meeting has no result.";
+}
+
 /** The names of the two chats in the window and in the notes: two projects with one name get the role behind it. */
 export function sideNames(first: string, second: string): [string, string] {
   return first === second ? [`${first} (asks first)`, `${second} (answers)`] : [first, second];

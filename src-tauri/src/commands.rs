@@ -99,6 +99,21 @@ pub fn meeting_save(core: State<Core>, name: String, data: String) -> Result<(),
     store::meeting_save(&core, name, data)
 }
 
+#[tauri::command(async)]
+pub fn meeting_list(core: State<Core>) -> Result<Vec<Value>, String> {
+    store::meeting_list(&core)
+}
+
+#[tauri::command(async)]
+pub fn meeting_read(core: State<Core>, name: String) -> Result<Value, String> {
+    store::meeting_read(&core, name)
+}
+
+#[tauri::command(async)]
+pub fn meeting_delete(core: State<Core>, name: String) -> Result<(), String> {
+    store::meeting_delete(&core, name)
+}
+
 #[tauri::command]
 pub fn shared_load(core: State<Core>) -> Result<Value, String> {
     store::shared_load(&core)

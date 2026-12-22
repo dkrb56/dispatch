@@ -173,7 +173,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { agentViewLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, PLAN_RUN, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME, type TaskPicturesReply, WORK_RUN } from "./archive";
-import { addMessage, askNote, buttonText, canMeet, clampLimit, cleanSubject, clickEnd, DEFAULT_LIMIT, failMeeting, fileText, grewText, holdReason as meetingHold, isOver, lastNote, type Meeting, missedReply, newMeeting, nextStep as nextMeetingStep, noteTag, readReply, recordText, remindNote, REPLY_WAIT_MS, resultNote, setResult, sideNames, startReason, turnState, typedBefore } from "./meeting";
+import { addMessage, askNote, buttonText, canMeet, clampLimit, cleanSubject, clickEnd, DEFAULT_LIMIT, endText, failMeeting, fileText, grewText, holdReason as meetingHold, isOver, lastNote, type Meeting, missedReply, newMeeting, nextStep as nextMeetingStep, noteTag, readReply, recordText, remindNote, REPLY_WAIT_MS, resultNote, savedList, savedMeeting, type SavedMeeting, setResult, sideNames, startReason, turnState, typedBefore } from "./meeting";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
@@ -12300,6 +12300,10 @@ const meetingTalkEl = document.querySelector<HTMLElement>("#meeting-talk")!;
 const meetingFootEl = document.querySelector<HTMLElement>("#meeting-foot")!;
 const meetingStatusEl = document.querySelector<HTMLElement>("#meeting-status")!;
 const meetingEndEl = document.querySelector<HTMLButtonElement>("#meeting-end")!;
+const meetingOldNoteEl = document.querySelector<HTMLElement>("#meeting-old-note")!;
+const meetingOldListEl = document.querySelector<HTMLElement>("#meeting-old-list")!;
+const meetingBackEl = document.querySelector<HTMLButtonElement>("#meeting-back")!;
+const meetingDeleteEl = document.querySelector<HTMLButtonElement>("#meeting-delete")!;
 
 const MEETING_SIZE_KEY = "meeting-size";
 /** The wait between two reads of a chat in a meeting. */
@@ -12353,6 +12357,18 @@ let meetingChats: MeetingChat[] = [];
 /** The number of blocks that the window shows, so a redraw adds only the new ones. */
 let meetingDrawn = { id: "", blocks: 0 };
 let meetingTimer = 0;
+/** The number of the last read of the list of old meetings; an earlier read that ends later is dropped. */
+let meetingListReads = 0;
+/** The old meeting that the window shows. A running meeting shows instead of it. */
+let meetingOld: SavedMeeting | null = null;
+/** The number of the last click that chose what the window shows; a read for an earlier one is dropped. */
+let meetingOldReads = 0;
+/** Delete asks for a second click until this time. */
+let meetingDeleteUntil = 0;
+/** The old meeting could not be deleted. */
+let meetingDeleteError = "";
+/** The titles of the count and of the facts in the header, which are about a running meeting. */
+const meetingHeadTitles = [meetingCountEl.title, meetingFactsEl.title];
 
 const meetingPause = () => new Promise((resolve) => setTimeout(resolve, MEETING_POLL_MS));
 
@@ -12607,6 +12623,9 @@ async function startMeeting(): Promise<void> {
       pane.typed = text.trim() === "" ? undefined : { text, at: 0 };
     }
     meetingRun = run;
+    // An old meeting that the user opened in the meantime gives way.
+    meetingOld = null;
+    meetingOldReads++;
     meetingSubjectEl.value = "";
     renderMeeting();
     void runMeeting(run);
@@ -12639,11 +12658,14 @@ async function fillMeetingLists(): Promise<void> {
   renderMeetingForm();
 }
 
-/** One block of the talk: a message of a chat, or the result. The text is not trusted, as in the chat view. */
-function meetingBlock(run: MeetingRun, side: 0 | 1, kind: string, name: string, at: number, text: string): HTMLElement {
+/**
+ * One block of the talk: a message of a chat, or the result. The text is not trusted, as in the chat
+ * view. `paneId` is the terminal of the chat; an old meeting has none.
+ */
+function meetingBlock(paneId: string | undefined, kind: string, name: string, at: number | null, text: string): HTMLElement {
   const block = mapElement("section", `meeting-message ${kind}`);
   const head = mapElement("div", "meeting-message-head");
-  head.append(mapElement("b", "", name), mapElement("span", "", clockTime(at)));
+  head.append(mapElement("b", "", name), mapElement("span", "", at === null ? "" : clockTime(at)));
   const body = mapElement("div", "markdown");
   body.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false }), { ALLOWED_URI_REGEXP: MEETING_LINK });
   body.addEventListener("click", (event) => {
@@ -12651,7 +12673,7 @@ function meetingBlock(run: MeetingRun, side: 0 | 1, kind: string, name: string, 
     if (!link) return;
     // A link never loads a page in this window.
     event.preventDefault();
-    const pane = panes.get(run.meeting.sides[side].pane);
+    const pane = paneId === undefined ? undefined : panes.get(paneId);
     const href = link.getAttribute("href") ?? "";
     if (pane) void openLink(pane, href);
     else if (/^https?:/i.test(href)) void openUrl(href);
@@ -12666,14 +12688,19 @@ const MEETING_LINK = /^(?:(?:https?|mailto|file):|[a-z]:[\\/]|[^a-z]|[a-z+.-]+(?
 /** Draws the button and, when it is open, the window. */
 function renderMeeting(): void {
   const run = meetingRun;
+  const old = run ? null : meetingOld;
   const text = buttonText(run?.meeting ?? null);
   if (meetingOpenEl.textContent !== text) meetingOpenEl.textContent = text;
   if (!meetingDialog.open) return;
-  meetingFormEl.hidden = run !== null;
-  meetingTalkEl.hidden = meetingFootEl.hidden = run === null;
-  meetingCountEl.hidden = run === null;
+  meetingFormEl.hidden = run !== null || old !== null;
+  meetingTalkEl.hidden = meetingFootEl.hidden = run === null && old === null;
+  meetingCountEl.hidden = run === null && !old?.readable;
+  meetingEndEl.hidden = run === null;
+  meetingBackEl.hidden = meetingDeleteEl.hidden = old === null;
+  [meetingCountEl.title, meetingFactsEl.title] = old ? ["", ""] : meetingHeadTitles;
   if (!run) {
-    meetingFactsEl.textContent = "";
+    if (old) renderOldMeetingHead(old);
+    else meetingFactsEl.textContent = "";
     return;
   }
   const { meeting } = run;
@@ -12686,10 +12713,10 @@ function renderMeeting(): void {
   const before = meetingDrawn.blocks;
   for (; meetingDrawn.blocks < meeting.messages.length; meetingDrawn.blocks++) {
     const message = meeting.messages[meetingDrawn.blocks];
-    meetingTalkEl.append(meetingBlock(run, message.side, message.side === 0 ? "first" : "second", run.names[message.side], message.at, message.text));
+    meetingTalkEl.append(meetingBlock(meeting.sides[message.side].pane, message.side === 0 ? "first" : "second", run.names[message.side], message.at, message.text));
   }
   if (meeting.result !== null && !meetingTalkEl.querySelector(".meeting-message.result")) {
-    meetingTalkEl.append(meetingBlock(run, 0, "result", "Result", meeting.endedAt ?? Date.now(), meeting.result));
+    meetingTalkEl.append(meetingBlock(meeting.sides[0].pane, "result", "Result", meeting.endedAt ?? Date.now(), meeting.result));
     meetingDrawn.blocks++;
   }
   if (atEnd && meetingDrawn.blocks > before) meetingTalkEl.lastElementChild?.scrollIntoView({ block: "start" });
@@ -12720,15 +12747,119 @@ function renderMeetingFacts(run: MeetingRun): void {
 function openMeeting(): void {
   applySavedSize(meetingDialog, MEETING_SIZE_KEY);
   if (!meetingDialog.open) meetingDialog.showModal();
-  renderMeeting();
+  // A window that opens again shows the form and the list, not the last old meeting.
+  leaveOldMeeting();
   if (!meetingRun) {
     renderMeetingForm();
     void fillMeetingLists();
+    void loadOldMeetings();
   } else meetingTalkEl.lastElementChild?.scrollIntoView({ block: "start" });
   window.clearInterval(meetingTimer);
   meetingTimer = window.setInterval(() => {
     if (meetingRun && !isOver(meetingRun.meeting)) renderMeetingFacts(meetingRun);
   }, 1000);
+}
+
+// The old meetings (ticket the-list-of-old-meetings): the records that this computer saved.
+
+function meetingDate(millis: number | null): string {
+  return millis === null ? "" : `${new Date(millis).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} ${clockTime(millis)}`;
+}
+
+/** Reads the old meetings and draws their lines below the form. */
+async function loadOldMeetings(): Promise<void> {
+  const read = ++meetingListReads;
+  let meetings: SavedMeeting[] = [];
+  let note = "";
+  try {
+    meetings = savedList(await windowCall("meeting_list"), meetingRun?.meeting.id ?? null);
+    if (meetings.length === 0) note = "No old meeting is saved.";
+  } catch (error) {
+    note = `Dispatch cannot read the old meetings: ${error}`;
+  }
+  if (read !== meetingListReads) return;
+  meetingOldNoteEl.textContent = note;
+  meetingOldNoteEl.hidden = note === "";
+  meetingOldListEl.replaceChildren(...meetings.map(oldMeetingLine));
+}
+
+function oldMeetingLine(meeting: SavedMeeting): HTMLButtonElement {
+  const line = mapElement("button", "meeting-old-line");
+  line.type = "button";
+  if (meeting.readable) {
+    const facts = [meetingDate(meeting.startedAt), meeting.names.filter(Boolean).join(" and ")];
+    line.append(
+      mapElement("span", "meeting-old-subject", meeting.subject || "No subject"),
+      mapElement("span", "meeting-old-result", meeting.result === null ? "No result" : "Result"),
+      mapElement("span", "meeting-old-facts", facts.filter(Boolean).join(" · ")),
+    );
+  } else line.append(mapElement("span", "meeting-old-subject", `This file cannot be read: ${meeting.id}.json`));
+  line.addEventListener("click", () => void showOldMeeting(meeting));
+  return line;
+}
+
+/** A click on an old meeting: reads its record. A running meeting and a newer click win. */
+async function showOldMeeting(listed: SavedMeeting): Promise<void> {
+  const read = ++meetingOldReads;
+  let meeting = listed;
+  if (listed.readable) {
+    const record = await windowCall("meeting_read", { name: listed.id }).catch(() => null);
+    meeting = savedMeeting(record) ?? { ...listed, readable: false };
+  }
+  if (read !== meetingOldReads || meetingRun) return;
+  meetingOld = meeting;
+  meetingDeleteUntil = 0;
+  meetingDeleteError = "";
+  // `meetingTalkEl` no longer holds what `meetingDrawn` says: the next running meeting draws anew.
+  meetingDrawn = { id: "", blocks: 0 };
+  const { result, names } = meeting;
+  meetingTalkEl.replaceChildren(
+    mapElement("p", "meeting-subject", meeting.subject),
+    ...(result === null ? [] : [meetingBlock(undefined, "result", "Result", meeting.endedAt, result)]),
+    ...meeting.messages.map((message) => meetingBlock(undefined, message.side === 0 ? "first" : "second", names[message.side], message.at, message.text)),
+  );
+  renderMeeting();
+  meetingTalkEl.scrollTop = 0;
+}
+
+/** The header and the foot of an old meeting. */
+function renderOldMeetingHead(old: SavedMeeting): void {
+  const { startedAt, endedAt, count } = old;
+  const took = startedAt !== null && endedAt !== null ? durationText(endedAt - startedAt) : "";
+  meetingCountEl.textContent = `${count} ${count === 1 ? "message" : "messages"}`;
+  meetingFactsEl.textContent = [meetingDate(startedAt), took].filter(Boolean).join(" · ");
+  meetingStatusEl.textContent = meetingDeleteError || endText(old);
+  meetingDeleteEl.textContent = meetingDeleteUntil > Date.now() ? "Delete?" : "Delete";
+}
+
+/** Back to the form and the list of old meetings. */
+function leaveOldMeeting(): void {
+  meetingOld = null;
+  meetingOldReads++;
+  renderMeeting();
+}
+
+/** The first click asks; a second click within 4 s deletes the old meeting. */
+async function meetingDeleteClick(): Promise<void> {
+  const old = meetingOld;
+  if (!old) return;
+  if (meetingDeleteUntil <= Date.now()) {
+    meetingDeleteUntil = Date.now() + 4000;
+    renderMeeting();
+    window.setTimeout(renderMeeting, 4100);
+    return;
+  }
+  meetingDeleteUntil = 0;
+  try {
+    await windowCall("meeting_delete", { name: old.id });
+  } catch (error) {
+    if (meetingOld !== old) return;
+    meetingDeleteError = `The meeting is not deleted: ${error}`;
+    renderMeeting();
+    return;
+  }
+  if (meetingOld === old) leaveOldMeeting();
+  void loadOldMeetings();
 }
 
 /** The button at the foot: End, End now, or New meeting. */
@@ -12740,6 +12871,7 @@ function meetingFootClick(): void {
     meetingRun = null;
     renderMeeting();
     void fillMeetingLists();
+    void loadOldMeetings();
     return;
   }
   run.meeting = clickEnd(run.meeting, Date.now());
@@ -12760,6 +12892,8 @@ function initMeeting(): void {
   for (const input of [meetingFirstEl, meetingSecondEl, meetingSubjectEl, meetingLimitEl]) input.addEventListener("input", renderMeetingForm);
   meetingStartEl.addEventListener("click", () => void startMeeting());
   meetingEndEl.addEventListener("click", meetingFootClick);
+  meetingBackEl.addEventListener("click", leaveOldMeeting);
+  meetingDeleteEl.addEventListener("click", () => void meetingDeleteClick());
 }
 
 // ---- The Actions panel (ticket project-actions) ---------------------------------------------------

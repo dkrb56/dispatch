@@ -43,6 +43,9 @@ const LOCAL_COMMANDS = new Set([
   "menu_record_save",
   // The record of a meeting (ticket meeting-room-two-chats-talk-to-each): the meeting runs in this window.
   "meeting_save",
+  "meeting_list",
+  "meeting_read",
+  "meeting_delete",
   "update_check",
   "update_install",
   "update_installer_open",

@@ -3837,6 +3837,53 @@ button.ticket-level {
   border-top: 1px solid var(--hairline);
 }
 
+/* The old meetings below the form (ticket the-list-of-old-meetings). */
+#meeting-old {
+  flex: none;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+#meeting-old h3 {
+  margin: 0 0 8px;
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 600;
+}
+
+#meeting-old-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.meeting-old-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  padding: 7px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.meeting-old-line:hover {
+  background: var(--card);
+}
+
+.meeting-old-subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meeting-old-result,
+.meeting-old-facts {
+  color: var(--muted);
+}
+
+.meeting-old-facts {
+  grid-column: 1 / -1;
+}
+
 /* The window Archive (ticket the-archive-list-in-the-window): the frame of the tickets window. The
    months with their tickets stand on the left, the details of one ticket on the right. */
 #archive {

@@ -14,6 +14,7 @@ import {
   clampLimit,
   cleanSubject,
   DEFAULT_LIMIT,
+  endText,
   failMeeting,
   FINISHED_MARK,
   grewText,
@@ -31,6 +32,8 @@ import {
   REPLY_OPEN,
   REPLY_WAIT_MS,
   resultNote,
+  savedList,
+  savedMeeting,
   setResult,
   sideNames,
   startReason,
@@ -268,12 +271,66 @@ test("a half sentence from before the meeting counts as typed text; a sent text 
   assert.equal(typedBefore([pasted], []), "What is\nthis?", "a paste that nobody sent still stands there");
 });
 
+/** A record as the list of the program gives it: without its messages, with their number. */
+const listed = (id: string, startedAt: number) => ({ id, subject: `Subject ${id}`, startedAt, endedAt: startedAt + 10, end: "limit", reason: "", result: "Agreed", sides: [side("alpha"), side("beta")], messageCount: 4 });
+
+test("the list of the old meetings has the newest first and leaves out the meeting of this window", () => {
+  const records = [listed("m-old", 100), listed("m-now", 300), { id: "m-broken" }, listed("m-new", 200)];
+  assert.deepEqual(savedList(records, "m-now").map((one) => one.id), ["m-new", "m-old", "m-broken"]);
+  assert.deepEqual(savedList(records, null).map((one) => one.id), ["m-now", "m-new", "m-old", "m-broken"]);
+  const [first] = savedList(records, null);
+  assert.deepEqual([first.subject, first.names, first.count, first.result, first.readable], ["Subject m-now", ["alpha", "beta"], 4, "Agreed", true]);
+});
+
+test("a saved record shows again as the window wrote it", () => {
+  const ended = setResult(clickEnd(say(meeting(), "question"), 1), "Agreed", 5000);
+  const one = savedMeeting(JSON.parse(recordText(ended)))!;
+  assert.deepEqual([one.id, one.subject, one.startedAt, one.endedAt, one.result, one.count], ["m-1", "How is the plan stored?", 1000, 5000, "Agreed", 1]);
+  assert.deepEqual(one.messages, [{ side: 0, text: "question", finished: false, at: 2000 }]);
+});
+
+test("a record with missing or wrong fields breaks neither the list nor the view", () => {
+  for (const records of [null, undefined, "text", 7, {}]) assert.deepEqual(savedList(records, null), []);
+  for (const record of [null, "text", 7, [], {}, { id: 3 }, { id: "../x" }]) assert.equal(savedMeeting(record), null);
+  const bare = savedMeeting({ id: "m-bare" })!;
+  assert.deepEqual([bare.readable, bare.subject, bare.startedAt, bare.endedAt, bare.names, bare.count, bare.result, bare.messages], [false, "", null, null, ["", ""], 0, null, []]);
+  const wrong = savedMeeting({ id: "m-wrong", subject: 4, startedAt: "today", endedAt: {}, sides: [null, { project: 9 }], result: 5, reason: [], end: 2, messages: [null, { side: 2, text: "x", at: 1 }, { side: 1, text: 6, at: 1 }, { side: 1, text: "kept" }] })!;
+  assert.deepEqual([wrong.subject, wrong.startedAt, wrong.endedAt, wrong.names, wrong.result, wrong.reason, wrong.end], ["", null, null, ["", ""], null, "", ""]);
+  assert.deepEqual(wrong.messages, [{ side: 1, text: "kept", finished: false, at: null }]);
+  assert.equal(wrong.count, 1);
+  assert.equal(savedMeeting({ id: "m-far", startedAt: 1e20 })!.startedAt, null, "no date");
+  assert.equal(savedList([null, { id: "m-bare" }, listed("m-a", 1)], null).length, 2);
+});
+
+test("a meeting without a result says why it has none", () => {
+  const text = (record: object) => endText(savedMeeting({ id: "m-1", subject: "s", ...record })!);
+  assert.equal(text({ result: "Agreed", end: "limit" }), "");
+  assert.equal(text({ result: null, end: "now" }), "You ended the meeting without a result.");
+  assert.equal(text({ result: null, end: "failed", reason: "alpha gave no reply." }), "The meeting ended: alpha gave no reply.");
+  const running = JSON.parse(recordText(say(meeting(), "question")));
+  assert.equal(endText(savedMeeting(running)!), "Dispatch closed before the end of this meeting.");
+  assert.equal(text({ result: null }), "This meeting has no result.");
+  assert.equal(endText(savedMeeting({ id: "m-broken" })!), "This file cannot be read.");
+});
+
+test("the calls of the old meetings stay with the window", () => {
+  const backend = read("../src/backend.ts");
+  const calls = read("../src-tauri/src/host/calls.rs");
+  const stays = calls.slice(calls.indexOf("const WINDOW_ONLY"), calls.indexOf("struct Args"));
+  for (const name of ["meeting_list", "meeting_read", "meeting_delete"]) {
+    assert.match(backend, new RegExp(`"${name}"`));
+    assert.match(stays, new RegExp(`"${name}"`));
+    assert.match(read("../src-tauri/src/lib.rs"), new RegExp(`commands::${name},`));
+  }
+});
+
 test("the page has the Meeting button outside the view switch, and the window", () => {
   const html = read("../index.html");
   const main = read("../src/main.ts");
   assert.match(html, /<button id="meeting-open"[^>]*>Meeting<\/button>/);
   assert.ok(html.indexOf('id="meeting-open"') > html.indexOf('id="bar-setup"'));
   assert.match(html, /<dialog id="meeting" /);
+  for (const id of ["meeting-old-list", "meeting-back", "meeting-delete"]) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(read("../src/backend.ts"), /"meeting_save"/);
   assert.doesNotMatch(read("../src/backend.ts"), /"meeting_note"/, "the note file is on the computer of the chat");
   // A meeting starts, approves and answers nothing in Dispatch.
