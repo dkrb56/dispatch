@@ -184,6 +184,7 @@ import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText, pauseLine } f
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
 import { answerWait, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
+import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
@@ -3602,6 +3603,8 @@ function approvePlans(): void {
     // A work run that waits for the merge of other tasks goes on by itself, day and night (ticket
     // a-task-that-waits-for-the-merge-of, user decision 1): the user gave the yes at Approve.
     continueMergeWaits(project, tasks);
+    // So does a work run that stopped at a connection error, before another task takes its place.
+    continueErrorStops(project, tasks);
     // The pick of the checks of a done report, once per report (ticket test-picker-an-agent-picks-the-checks);
     // at night the picked checks run without a click, unless they run at the merge.
     startPicks(project, tasks);
@@ -4256,6 +4259,22 @@ function continueMergeWaits(project: ProjectTasks, tasks: Task[]): void {
     if (nightDone.has(key)) continue;
     nightDone.add(key);
     queueReply(task, answeredRecord(report.modified, [], new Map(), "Continue"), "Continue", autoContinueLine(task.name, wait.tasks.map((one) => one.name)));
+  }
+}
+
+/**
+ * Puts one `Continue` into the reply queue of the project for each task whose work run stopped at a
+ * connection error, when it is due (ticket a-work-run-that-ends-on-an-api-error, `errorStop`). Once per
+ * run; a busy task waits for the next poll, and a Continue of the user goes in place of this one.
+ */
+function continueErrorStops(project: ProjectTasks, tasks: Task[]): void {
+  const folder = projectKey(project.host, project.cwd);
+  for (const task of tasks) {
+    if (busyTasks.has(task.name)) continue;
+    const stop = errorStopOf(task);
+    if (stop?.step !== "send" || queuedReplyOf(task) || replySendingOf(task)) continue;
+    nightDone.add(errorTryKey(folder, task));
+    queueReply(task, answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue"), "Continue", errorContinueLine(task.name, stop.count));
   }
 }
 
@@ -6316,7 +6335,8 @@ function workRuns(tasks: Task[]): Task[] {
     if (info?.state !== "approved" && info?.state !== "working") return false;
     // A run of another computer edits nothing here (ticket second-computer).
     if (task.workers.length === 0) return info.report === null && !info.elsewhere;
-    return task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
+    // A run that stopped at a connection error keeps its place until its Continue went out (ticket a-work-run-that-ends-on-an-api-error).
+    return task.workers.some((worker) => worker.state === "working" || worker.state === "blocked") || errorHeld(task);
   });
 }
 
@@ -6330,7 +6350,7 @@ function slotsOf(project: ProjectTasks | undefined): number {
 
 /** The running work runs of a project and the number of its work folders: the facts of `projectBusy`. */
 function runFacts(project: ProjectTasks, tasks: Task[]): { runs: WorkRun[]; slots: number } {
-  return { runs: workRuns(tasks).map((task) => ({ task: task.name })), slots: slotsOf(project) };
+  return { runs: workRuns(tasks).map((task) => ({ task: task.name, held: errorHeld(task) })), slots: slotsOf(project) };
 }
 
 /**
@@ -6496,7 +6516,7 @@ function replyHolder(task: Task, runs: readonly WorkRun[]): string | null {
   const holder = replyFolderHolder(task);
   if (holder) return holder.task;
   const others = runs.filter((run) => run.task !== task.name);
-  return sessionFolder(task) === null && others.length > 0 && runs.length >= slotsOf(task.project) ? others[0].task : null;
+  return sessionFolder(task) === null && others.length > 0 && others.length >= slotsOf(task.project) ? others[0].task : null;
 }
 
 /**
@@ -7353,7 +7373,8 @@ function waitFacts(task: Task): WaitFacts {
 function earlierApproval(task: Task, tasks: Task[]): string | null {
   const project = task.project;
   const reply = queuedReplyOf(task);
-  if (!project || !reply) return null;
+  // The reply of a held task goes before every approval (`chooseQueued`).
+  if (!project || !reply || errorHeld(task)) return null;
   const { runs, slots } = runFacts(project, tasks);
   if (projectBusy({ merging: project.merging, runs, slots, leased: startHolder(project.host, project.cwd) })) return null;
   const queued = nextQueued(project, tasks);
@@ -8443,7 +8464,7 @@ function queueReply(task: Task, record: AnsweredReport, text: string, line: stri
   changeCard(key, { reply: { key, record, text, line, at: Date.now() }, sent: null });
   const wait = replyWait(task, false).replace(/:\n[\s\S]*$/, ".");
   const said = isAutoContinue(line)
-    ? autoContinueQueued(task.name, wait)
+    ? autoContinueQueued(task.name, wait, isErrorContinue(line))
     : isConflictFollowUp(line)
       ? conflictFollowUpQueued(task.name, wait)
       : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
@@ -8496,7 +8517,8 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
   const title = document.createElement("div");
   title.className = "card-title";
   // The automatic Continue is not a reply of the user (ticket question-possible-bug-a-waiting-task).
-  title.textContent = isAutoContinue(reply.line)
+  const afterError = isErrorContinue(reply.line);
+  title.textContent = afterError ? ERROR_CONTINUE_TITLE : isAutoContinue(reply.line)
     ? "Dispatch sends Continue by itself when the reason below is gone"
     : reply.record.questions.length > 0 ? "Your answers wait to go to the worker" : "Your reply waits to go to the worker";
   const text = document.createElement("div");
@@ -8509,7 +8531,7 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
   actions.className = "actions";
   const back = document.createElement("button");
   back.textContent = "Take back";
-  back.title = "Keep the reply here: the questions show again with your choices";
+  back.title = afterError ? ERROR_TAKE_BACK_TIP : "Keep the reply here: the questions show again with your choices";
   back.disabled = busyTasks.has(task.name);
   back.addEventListener("click", () => takeBackReply(task));
   actions.append(back);
@@ -9456,9 +9478,10 @@ function folderHolders(task: Task, runs?: readonly WorkRun[]): string[] {
     if (slots < 2) {
       const user = project.workFolderUser;
       if (user && user !== task.name && running[0]?.task === user) return [user];
-    } else if (running.length >= slots) {
+    } else {
+      // The own place of a held task holds nothing of it (ticket a-work-run-that-ends-on-an-api-error).
       const others = running.filter((run) => run.task !== task.name).map((run) => run.task);
-      if (others.length > 0) return others;
+      if (others.length >= slots) return others;
     }
   }
   const wait = folderWaits.get(task.name);
@@ -10411,6 +10434,56 @@ function lostError(task: Task): string | null {
   return newestWorker(task.workers)?.error ?? null;
 }
 
+/** The counted stops at a connection error, by `queueKey`: memory only, so a restart starts the count again. */
+const errorStops = new Map<string, StopCount>();
+
+/** The key of the one Continue that Dispatch sends by itself for the stop of the newest run of a task. `folder` is its `projectKey`. */
+function errorTryKey(folder: string, task: Task): string {
+  return `errorstop:${folder}:${task.name}:${newestWorker(task.workers)?.id ?? ""}`;
+}
+
+/**
+ * What Dispatch does about the work run of a task that stopped at a connection error, or null for any
+ * other task (ticket a-work-run-that-ends-on-an-api-error): the rule `errorStop` of src/errorstop.ts. A
+ * task that the user stopped and a plan run have no such stop (`workLostOf`). `workRuns` and `taskStatus`
+ * ask this, so it reads no task list.
+ */
+function errorStopOf(task: Task): ErrorStop | null {
+  if (!workLostOf(task)) return null;
+  const worker = newestWorker(task.workers);
+  if (!worker || !isConnectionError(worker.error, worker.errorKind)) return null;
+  const key = queueKey(task);
+  const stops = countStop(errorStops.get(key), { id: worker.id, startedAt: worker.startedAt, endedAt: worker.endedAt, report: task.info?.report?.modified ?? null });
+  errorStops.set(key, stops);
+  const tried = errorTryKey(projectKey(taskHost(task), taskCwd(task)), task);
+  // Another window can have queued the Continue: this window then sends no second one, also after Take back.
+  if (errorContinueWaits(task)) nightDone.add(tried);
+  // A reply that went out after this run started and did not start a new run: the user looks at it.
+  const sent = !!answeredReports.get(key)?.workers?.includes(worker.id);
+  return errorStop({ endedAt: worker.endedAt, finished: worker.finished, count: stops.count, handled: sent || nightDone.has(tried) }, Date.now());
+}
+
+/** The waiting reply of a task is the Continue that Dispatch sends by itself after a connection error. */
+function errorContinueWaits(task: Task): boolean {
+  const reply = queuedReplyOf(task);
+  return !!reply && isErrorContinue(reply.line);
+}
+
+/**
+ * The work run of a task stopped at a connection error and keeps its place in the project: until its
+ * Continue is due, while that waits in the queue and while it goes out.
+ */
+function errorHeld(task: Task): boolean {
+  const stop = errorStopOf(task);
+  if (!stop) return false;
+  return stop.step !== "ask" || errorContinueWaits(task) || replySendingOf(task);
+}
+
+/** A moment as a short local time for the card. */
+function clockTime(millis: number): string {
+  return new Date(millis).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
 /**
  * The Plan again row of a task whose plan run ended without a plan, or null (ticket
  * a-plan-run-that-ends-without-a-plan). One click starts a new plan run from the brief. A plan run
@@ -10572,6 +10645,14 @@ function continueRow(task: Task): HTMLElement | null {
   if (!workLostOf(task) || replySendingOf(task) || queuedReplyOf(task)) return null;
   const row = document.createElement("div");
   row.className = "task-stop";
+  // When Dispatch sends Continue by itself after a connection error, or why it does not (ticket a-work-run-that-ends-on-an-api-error).
+  const stop = errorStopOf(task);
+  if (stop) {
+    const line = document.createElement("div");
+    line.className = "card-reason";
+    line.textContent = errorStopRow(stop, clockTime);
+    row.append(line);
+  }
   row.append(...continueParts(task, "work"));
   // A refused reply shows its reason under the row until the next click.
   const error = actionError(task);
@@ -10653,6 +10734,8 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (queuedReplyOf(task)) {
     const auto = autoContinueOf(task);
     const why = replyReason(task)?.short.replace(/\.$/, "");
+    // A waiting Continue after a connection error names the stop, also the Continue of the user (ticket a-work-run-that-ends-on-an-api-error).
+    if (errorStopOf(task)) return { kind: "done", text: `${ERROR_STOP_TEXT} · ${why ?? "Continue goes out at the next check"}` };
     if (!why) return { kind: "done", text: auto ? "tasks merged · Continue goes out at the next check" : "answered · goes out when the project is free for it" };
     return { kind: "done", text: `${auto ? "tasks merged" : "answered"} · ${why}` };
   }
@@ -10674,6 +10757,9 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (idle) return { kind: "waits", text: `${idle.run === "plan" ? "Plan run" : idle.run === "work" ? "Work run" : "Worker"} idle, no turn` };
   // A stop of a resumed run shows before the old report does (ticket a-run-that-stops-at-a-usage-limit-after).
   if (limit && (planLost(task) || workLostOf(task))) return { kind: "failed", text: limitStopText(limit.run) };
+  // So does a stop at a connection error, with the time of the next Continue (ticket a-work-run-that-ends-on-an-api-error).
+  const stop = errorStopOf(task);
+  if (stop) return errorStopStatus(stop, clockTime);
   // A run that hangs on a background command says so, not "working" (ticket 1-2).
   const stuck = stuckWorker(task.workers);
   if (stuck) return { kind: "waits", text: stuckStatus(stuck.stuck.since, Date.now()) };

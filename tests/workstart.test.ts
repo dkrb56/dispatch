@@ -4,6 +4,7 @@
 // of a work run started all of them. The source checks read src/main.ts as text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
@@ -666,7 +667,7 @@ test("main.ts: the poll counts the runs against the work folders and holds no ta
   assert.match(poll, /return \{ task: name, at: reply\.at, folder: task \? replyHolder\(task, busy\.runs\) : null \};/, "the folder of a reply");
   assert.match(poll, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
   const facts = body("runFacts");
-  assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name \}\)\)/);
+  assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name, held: errorHeld\(task\) \}\)\)/);
   assert.match(facts, /slots: slotsOf\(project\)/);
   assert.match(body("slotsOf"), /project\?\.workFolders \? Math\.max\(1, project\.workFolderCount\) : 1/);
   assert.match(MAIN, /workFolderCount: reply\.workFolderCount \?\? 1,\n\s*workFolderUsers: reply\.workFolderUsers \?\? \[\],/);
@@ -970,4 +971,63 @@ test("main.ts: the start, the queue, the card and night mode follow the limit of
   const wait = readFileSync(new URL("../src/waitreason.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const answer = wait.slice(wait.indexOf("export function answerWait("), wait.indexOf("\n}\n", wait.indexOf("export function answerWait(")));
   assert.doesNotMatch(answer, /pipeline/, "replies, resumes and Run checks never wait for the limit");
+});
+
+// Ticket a-work-run-that-ends-on-an-api-error: a work run that stopped at a connection error keeps its
+// place until the Continue of Dispatch went out.
+const heldRun = (task: string): WorkRun => ({ task, held: true });
+
+/** `workRuns` and `runFacts` of main.ts as they stand there, with the rule of the stop from the test. */
+function pageRuns(held: string): (project: object, tasks: object[]) => { runs: WorkRun[]; slots: number } {
+  const source = ["workRuns", "slotsOf", "runFacts"].map((name) => `${body(name)}\n}\n`).join("\n");
+  return new Function("errorHeld", `${stripTypeScriptTypes(source)}\nreturn runFacts;`)((task: { name: string }) => task.name === held);
+}
+
+test("the incident of 2026-12-21: the approval of another task does not get the folder of the stopped run", () => {
+  // 13:57:20 UTC: the run in folder 2 ended with "Request timed out". Folder 1 has another run, and an
+  // approval waits. At the next poll, six seconds later, that approval started in folder 2.
+  const STOPPED = "t-20261105T221430000Z-b5d17c29";
+  const project = { workFolders: true, workFolderCount: 2 };
+  const task = (name: string, state: string) => ({ name, info: { state: "working", report: null }, workers: [{ id: name, state }] });
+  const tasks = [task("t-other-run", "working"), task(STOPPED, "done")];
+  const facts = pageRuns(STOPPED)(project, tasks);
+  const start: StartFacts = { merging: null, leased: null, ...facts, queued: "t-approved", auto: false, night: false, tasks: [] };
+  assert.equal(chooseStart(start), null, "the approval waits");
+  assert.deepEqual(facts, { runs: [{ task: "t-other-run", held: false }, { task: STOPPED, held: true }], slots: 2 });
+  // Three minutes later its Continue goes out first, also with the approval clicked long before.
+  const queue: QueuedFacts = { merging: null, leased: null, ...facts, checkout: null, approval: { task: "t-approved", at: 1 }, replies: [{ task: STOPPED, at: 1_000, folder: null }] };
+  assert.equal(chooseQueued(queue), STOPPED);
+});
+
+test("a held run blocks a start and a merge like a running one", () => {
+  const full = { slots: 2, runs: [run("t-1"), heldRun("t-stop")] };
+  assert.equal(projectBusy({ merging: null, leased: null, ...full }), true);
+  assert.equal(chooseNightMerge(autoDay([waiting("a")], full)), null, "no merge takes its folder");
+  assert.equal(chooseNightMerge(autoDay([waiting("a")], { runs: [heldRun("t-stop")] })), null, "one work folder");
+  assert.equal(projectBusy({ merging: null, leased: null, runs: [heldRun("t-stop")] }), true);
+});
+
+test("the reply of a held task goes: its own place does not block it, and it goes before an earlier approval", () => {
+  const one: QueuedFacts = { merging: null, runs: [heldRun("t-stop")], leased: null, checkout: null, approval: null, replies: [{ task: "t-stop", at: 9 }] };
+  assert.equal(chooseQueued(one), "t-stop", "one work folder");
+  assert.equal(chooseQueued({ ...one, approval: { task: "a", at: 1 } }), "t-stop", "before the earlier approval");
+  assert.equal(chooseQueued({ ...one, replies: [{ task: "b", at: 1 }] }), null, "the reply of another task waits");
+  assert.equal(chooseQueued({ ...one, replies: [{ task: "b", at: 1 }, { task: "t-stop", at: 9 }] }), "t-stop", "before an earlier reply");
+  assert.equal(chooseQueued({ ...one, runs: [run("t-1"), heldRun("t-stop")] }), null, "a run of another task uses the one folder");
+  // After a restart two stops can hold one folder: they do not wait for each other.
+  assert.equal(chooseQueued({ ...one, runs: [heldRun("t-stop"), heldRun("t-2")] }), "t-stop");
+  const two: QueuedFacts = { ...one, slots: 2, runs: [run("t-1"), heldRun("t-stop")], approval: { task: "a", at: 1 } };
+  assert.equal(chooseQueued(two), "t-stop", "two work folders");
+  assert.equal(chooseQueued({ ...two, replies: [{ task: "b", at: 2, folder: null }, { task: "t-stop", at: 9 }] }), "t-stop", "an earlier reply does not bring the approval first");
+  assert.equal(chooseQueued({ ...two, replies: [{ task: "t-stop", at: 9, folder: "t-1" }] }), null, "another task uses the folder of its session");
+  for (const busy of [{ merging: "m" }, { leased: "l" }, { checkout: "t-other" }]) {
+    assert.equal(chooseQueued({ ...one, ...busy }), null, JSON.stringify(busy));
+    assert.equal(chooseQueued({ ...two, ...busy }), null, JSON.stringify(busy));
+  }
+});
+
+test("main.ts: the own place of a held task holds neither its reply nor the words of its card", () => {
+  assert.match(body("replyHolder"), /others\.length >= slotsOf\(task\.project\)/);
+  assert.match(body("folderHolders"), /others\.length >= slots/);
+  assert.match(body("earlierApproval"), /errorHeld\(task\)/);
 });

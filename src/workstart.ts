@@ -62,6 +62,11 @@ export class StartLeases {
 /** A running work run of the project (ticket the-page-lets-more-than-one-work-run): its task. */
 export interface WorkRun {
   task: string;
+  /**
+   * The run stopped at a connection error and keeps its place until its Continue went out (ticket
+   * a-work-run-that-ends-on-an-api-error). It holds every other task like a running one.
+   */
+  held?: boolean;
 }
 
 /**
@@ -382,13 +387,19 @@ export interface QueuedFacts extends BusyFacts {
  * With several work folders (ticket the-page-lets-more-than-one-work-run) a reply needs no free folder
  * of its own: it goes to the folder of its session, so it waits only for a merge, a start in
  * flight, the task that uses that folder (`folder`), or the checkout.
+ * The reply of a held task (`WorkRun.held`, ticket a-work-run-that-ends-on-an-api-error) goes before every
+ * approval and every other reply, and its own place does not hold it, also with one work folder.
  */
 export function chooseQueued(facts: QueuedFacts): string | null {
   const several = slotCount(facts) >= 2;
-  if (several ? facts.merging !== null || facts.leased !== null : projectBusy(facts)) return null;
+  if (facts.merging !== null || facts.leased !== null) return null;
   const held = (name: string) => !!facts.checkout && facts.checkout !== name;
-  const reply = [...facts.replies].sort((a, b) => a.at - b.at).find((reply) => !held(reply.task) && !(several && !!reply.folder));
+  const keeps = (name: string) => facts.runs.some((run) => run.held && run.task === name);
+  // With one work folder a running work run holds every reply; held runs do not hold each other.
+  const full = (name: string) => !several && (keeps(name) ? facts.runs.some((run) => !run.held) : projectBusy(facts));
+  const reply = [...facts.replies].sort((a, b) => Number(keeps(b.task)) - Number(keeps(a.task)) || a.at - b.at).find((reply) => !held(reply.task) && !full(reply.task) && !(several && !!reply.folder));
   if (!reply) return null;
+  if (keeps(reply.task)) return reply.task;
   if (facts.approval && !held(facts.approval.task) && facts.approval.at <= reply.at) return null;
   return reply.task;
 }

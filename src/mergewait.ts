@@ -153,7 +153,10 @@ export function autoContinueLine(task: string, ids: readonly string[]): string {
   return `${AUTO_CONTINUE} to ${task}: every task it waited for is merged (${ids.join(", ")}). The worker continues.`;
 }
 
-/** Whether a reply line is the line of the automatic Continue. */
+/**
+ * Whether a reply line is the line of an automatic Continue: after the merges, or after a connection
+ * error (`isErrorContinue` of src/errorstop.ts tells them apart).
+ */
 export function isAutoContinue(line: string): boolean {
   return line.startsWith(AUTO_CONTINUE);
 }
@@ -163,9 +166,13 @@ export function sentReplyText(time: string, auto: boolean): string {
   return auto ? `Dispatch sent Continue to the worker at ${time}.` : `Your waiting answers went to the worker at ${time}.`;
 }
 
-/** The line for triage when the automatic Continue waits in the queue of the project. */
-export function autoContinueQueued(task: string, wait: string): string {
-  return `Every task that ${task} waited for is merged. ${wait} Dispatch sends Continue then by itself; do not send it yourself.`;
+/**
+ * The line for triage when the automatic Continue waits in the queue of the project: after the merges, or
+ * with `afterError` after a connection error (ticket a-work-run-that-ends-on-an-api-error).
+ */
+export function autoContinueQueued(task: string, wait: string, afterError = false): string {
+  const why = afterError ? `The work run of ${task} stopped at a connection error.` : `Every task that ${task} waited for is merged.`;
+  return `${why} ${wait} Dispatch sends Continue then by itself; do not send it yourself.`;
 }
 
 /** The line for triage when the user ends the wait by hand with Go on now. */

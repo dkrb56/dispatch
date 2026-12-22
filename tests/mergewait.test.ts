@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoContinueLine, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "../src/mergewait.ts";
+import { errorContinueLine } from "../src/errorstop.ts";
+import { autoContinueLine, autoContinueQueued, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -122,6 +123,13 @@ test("the line of the automatic Continue says that Dispatch sent it, not the use
   assert.ok(!/the user/i.test(line), line);
   assert.match(line, /t-a, t-b/);
   assert.ok(!isAutoContinue("Permission for t-wait changed in Dispatch. The worker continues."));
+});
+
+test("the Continue after a connection error is automatic too, and its queue line names no merge", () => {
+  // Ticket a-work-run-that-ends-on-an-api-error.
+  assert.ok(isAutoContinue(errorContinueLine("t-wait", 1)));
+  assert.equal(autoContinueQueued("t-wait", "It waits."), "Every task that t-wait waited for is merged. It waits. Dispatch sends Continue then by itself; do not send it yourself.");
+  assert.equal(autoContinueQueued("t-wait", "It waits.", true), "The work run of t-wait stopped at a connection error. It waits. Dispatch sends Continue then by itself; do not send it yourself.");
 });
 
 test("main.ts: the poll sends the automatic Continue at all times through the reply queue", () => {
