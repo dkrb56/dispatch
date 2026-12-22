@@ -147,7 +147,7 @@ test("main.ts: the poll sends the automatic Continue at all times through the re
 
 test("main.ts: a wait for a task is no wait for the user; a problem is", () => {
   const status = MAIN.slice(MAIN.indexOf("function taskStatus("), MAIN.indexOf("function taskAttentionWait("));
-  assert.match(status, /const mergeWait = mergeWaitOf\(task\);\n  if \(mergeWait\) return \{ kind: mergeWait\.kind === "problem" \? "waits" : "done", text: mergeWaitShort\(mergeWait\) \};/);
+  assert.match(status, /const mergeWait = mergeWaitOf\(task\);\n  if \(mergeWait\) return \{ kind: mergeWait\.kind === "problem" \? "waits" : "done", text: mergeWaitShort\(mergeWait\), now: "merge-wait" \};/);
   const attention = MAIN.slice(MAIN.indexOf("function taskAttentionWait("), MAIN.indexOf("function taskBoardColumn("));
   assert.match(attention, /if \(mergeWaitOf\(task\)\?\.kind === "problem"\) return \{ key, kind: "question", stamp: report \};/);
   const waits = MAIN.slice(MAIN.indexOf("function currentWaits("), MAIN.indexOf("function updateAlerts("));

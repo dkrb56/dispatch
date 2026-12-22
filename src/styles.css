@@ -1004,6 +1004,13 @@ button.chat-note {
   overflow-wrap: anywhere;
 }
 
+/* The state word and the time stay on one row. */
+.task.pending .task-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* The time after the state word looks like the state word. */
 .task.pending .task-status .task-time {
   color: inherit;
@@ -1144,14 +1151,19 @@ button.task-head:hover {
   margin-left: auto;
 }
 
-/* The state under the name, in line with the name. */
+/* The status line under the name, in line with the name: what happens now and what the user must do.
+   It wraps, so a narrow card never cuts it (ticket one-clear-status-line-at-the-top-of-the). */
 .task-status {
+  min-width: 0;
   padding-left: 33px;
-  overflow: hidden;
   color: var(--text-2);
   font-size: calc(12px * var(--text-scale));
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+/* What the user must do. */
+.task-action {
+  font-weight: 600;
 }
 
 /* The two short lines under the state: what the task is about, what it did or does. One row
@@ -1182,20 +1194,8 @@ button.task-head:hover {
   white-space: nowrap;
 }
 
-/* Why an approved task waits for the project (task-wait-reason): one row under the state, like a
-   TL;DR line, with the eye of the file rows before it; the tooltip has the full reason. */
-.task-wait {
-  min-width: 0;
-  padding-left: 33px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: calc(12px * var(--text-scale));
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Why a finished task works again (a-task-that-checks-again-after-a-merge): the place of .task-wait, but
-   the text wraps, because the count and the titles stand at its end. */
+/* Why a finished task works again (a-task-that-checks-again-after-a-merge): a line under the
+   status that wraps, because the count and the titles stand at its end. */
 .task-recheck {
   min-width: 0;
   padding-left: 33px;
@@ -11492,13 +11492,12 @@ svg.links {
 }
 
 /* The extended card (overview-card-expand): 800px = 16 slots, twice the usual card. Its two lines of
-   each task and the reason of a waiting approval wrap instead of being cut. */
+   each task wrap instead of being cut. */
 .overview-card.extended {
   width: 800px;
 }
 
-.overview-card.extended .task-tldr span,
-.overview-card.extended .task-wait {
+.overview-card.extended .task-tldr span {
   overflow: visible;
   text-overflow: clip;
   white-space: normal;

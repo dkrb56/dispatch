@@ -206,6 +206,7 @@ import {
   checksText,
   choiceNames,
   defaultChoice,
+  failedChecks,
   type PickInfo,
   type PickState,
   pickDefault,
@@ -226,6 +227,7 @@ import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersio
 import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
+import { nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
 import { quietStatus, quietWorker, type StuckWait, stuckStatus, stuckWorker, waitName } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
@@ -10947,67 +10949,70 @@ Background task: ${wait.task}`;
 const taskOpenChoice = new Map<string, boolean>();
 
 /** The state of a task in one word group, for its header: what waits, what runs, or how it ended. */
-function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"; text: string } {
-  if (approvalQueued(task)) return { kind: "done", text: "approved · starts when the project is free" };
+function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"; text: string; now: NowState } {
+  if (approvalQueued(task)) return { kind: "done", text: "approved · starts when the project is free", now: "approval-waits" };
   // The row names the rule that holds a waiting reply, so a waiting Continue does not look stuck
   // (ticket question-possible-bug-a-waiting-task).
   if (queuedReplyOf(task)) {
     const auto = autoContinueOf(task);
     const why = replyReason(task)?.short.replace(/\.$/, "");
     // A waiting Continue after a connection error names the stop, also the Continue of the user (ticket a-work-run-that-ends-on-an-api-error).
-    if (errorStopOf(task)) return { kind: "done", text: `${ERROR_STOP_TEXT} · ${why ?? "Continue goes out at the next check"}` };
-    if (!why) return { kind: "done", text: auto ? "tasks merged · Continue goes out at the next check" : "answered · goes out when the project is free for it" };
-    return { kind: "done", text: `${auto ? "tasks merged" : "answered"} · ${why}` };
+    if (errorStopOf(task)) return { kind: "done", text: `${ERROR_STOP_TEXT} · ${why ?? "Continue goes out at the next check"}`, now: "reply-waits" };
+    if (!why) return { kind: "done", text: auto ? "tasks merged · Continue goes out at the next check" : "answered · goes out when the project is free for it", now: "reply-waits" };
+    return { kind: "done", text: `${auto ? "tasks merged" : "answered"} · ${why}`, now: "reply-waits" };
   }
-  if (replySendingOf(task)) return { kind: "working", text: SENDING_STATUS };
+  if (replySendingOf(task)) return { kind: "working", text: SENDING_STATUS, now: "reply-sending" };
   const night = nightPlanOf(task);
-  if (night?.approves) return { kind: "done", text: `plan ready · ${night.text}` };
-  if (night) return { kind: "waits", text: `plan ready · waits for you · ${night.why}` };
-  if (planReady(task)) return { kind: "waits", text: "plan ready · waits for you" };
-  if (repeatedQuestionsOf(task)) return { kind: "waits", text: "left your answered question in its report" };
-  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : emptyDecisionWaits(task) ? "waits for you · asks no question" : "has a question for you" };
+  if (night?.approves) return { kind: "done", text: `plan ready · ${night.text}`, now: "plan-night" };
+  if (night) return { kind: "waits", text: `plan ready · waits for you · ${night.why}`, now: "plan-night" };
+  if (planReady(task)) return { kind: "waits", text: "plan ready · waits for you", now: "plan-ready" };
+  if (repeatedQuestionsOf(task)) return { kind: "waits", text: "left your answered question in its report", now: "repeated" };
+  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : emptyDecisionWaits(task) ? "waits for you · asks no question" : "has a question for you", now: permissionWaits(task) ? "permission" : emptyDecisionWaits(task) ? "no-question" : "question" };
   // A wait for other tasks waits for nobody here; a wait that cannot end waits for the user (ticket a-task-that-waits-for-the-merge-of).
   const mergeWait = mergeWaitOf(task);
-  if (mergeWait) return { kind: mergeWait.kind === "problem" ? "waits" : "done", text: mergeWaitShort(mergeWait) };
+  if (mergeWait) return { kind: mergeWait.kind === "problem" ? "waits" : "done", text: mergeWaitShort(mergeWait), now: "merge-wait" };
   // A run whose turn ended without its result waits for Continue (ticket a-worker-that-waits-with-no-turn-does).
   const idle = idleRun(lostWorkers(task));
   // An idle run that stopped at a usage limit says so (ticket if-claude-hourly-or-weekly-limits-are).
   const limit = limitStopOf(task);
-  if (idle && limit) return { kind: "waits", text: limitStopText(limit.run) };
-  if (idle) return { kind: "waits", text: `${idle.run === "plan" ? "Plan run" : idle.run === "work" ? "Work run" : "Worker"} idle, no turn` };
+  if (idle && limit) return { kind: "waits", text: limitStopText(limit.run), now: "limit" };
+  if (idle) return { kind: "waits", text: `${idle.run === "plan" ? "Plan run" : idle.run === "work" ? "Work run" : "Worker"} idle, no turn`, now: "ended" };
   // A stop of a resumed run shows before the old report does (ticket a-run-that-stops-at-a-usage-limit-after).
-  if (limit && (planLost(task) || workLostOf(task))) return { kind: "failed", text: limitStopText(limit.run) };
+  if (limit && (planLost(task) || workLostOf(task))) return { kind: "failed", text: limitStopText(limit.run), now: "limit" };
   // So does a stop at a connection error, with the time of the next Continue (ticket a-work-run-that-ends-on-an-api-error).
   const stop = errorStopOf(task);
-  if (stop) return errorStopStatus(stop, clockTime);
+  if (stop) return { ...errorStopStatus(stop, clockTime), now: "connection" };
   // A run that hangs on a background command says so, not "working" (ticket 1-2).
   const stuck = stuckWorker(task.workers);
-  if (stuck) return { kind: "waits", text: stuckStatus(stuck.stuck.since, Date.now()) };
+  if (stuck) return { kind: "waits", text: stuckStatus(stuck.stuck.since, Date.now()), now: "stuck" };
   // A quiet command that still works is no wait for the user (ticket a-working-test-no-longer-shows-as-stuck).
   const quiet = quietWorker(task.workers);
-  if (quiet) return { kind: "working", text: quietStatus(quiet.quiet.since, Date.now()) };
+  if (quiet) return { kind: "working", text: quietStatus(quiet.quiet.since, Date.now()), now: "quiet" };
   const live = task.workers.find((worker) => worker.state === "working" || worker.state === "blocked");
   if (live) {
     const run = workerRun(task, live);
     const name = run === "plan" ? "Plan run" : run === "work" ? "Work run" : "Worker";
     const steps = run === "plan" && task.info?.planUpdate ? " · adds the steps for your choice" : "";
-    return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt` } : { kind: "working", text: `${name} working${steps}` };
+    return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt`, now: "prompt" } : { kind: "working", text: `${name} working${steps}`, now: "run" };
   }
-  if (mergeWaits(task)) return { kind: "waits", text: mergeRunning(task) ? "merging its branch" : "branch waits for Merge" };
+  if (mergeWaits(task)) return { kind: "waits", text: mergeRunning(task) ? "merging its branch" : "branch waits for Merge", now: mergeRunning(task) ? "merge-runs" : "merge" };
   // The checks picked after the work run (ticket test-picker-an-agent-picks-the-checks).
   const picks = taskPickState(task);
-  if (picks === "picking") return { kind: "working", text: pickStatusText(picks, pickAtMerge(task)) };
-  if (picks === "running") return { kind: "working", text: pickStatusText(picks, pickAtMerge(task)) };
-  if (picks === "picked" || picks === "failed") return { kind: "waits", text: pickStatusText(picks, pickAtMerge(task), task.info?.checked) };
-  if (awayRun(task)) return { kind: "waits", text: "ran on another computer · no worker here" };
-  if (planLost(task)) return { kind: "failed", text: lostError(task) ? PLAN_ERROR_TEXT : "failed · the plan run ended without a plan" };
-  if (workLostOf(task)) return { kind: "failed", text: lostError(task) ? WORK_ERROR_TEXT : WORK_LOST_TEXT };
-  if (task.info?.state === "stopped") return { kind: "failed", text: "stopped" };
-  if (!task.info?.report && task.workers.some((worker) => worker.state === "failed")) return { kind: "failed", text: "failed" };
-  if (reportUnverified(task)) return { kind: "waits", text: `report not verified · ${unverifiedText(task.info?.unverified ?? [], "status")}` };
-  if (task.info?.taken) return { kind: "done", text: "done · taken as done" };
+  if (picks === "picking") return { kind: "working", text: pickStatusText(picks, pickAtMerge(task)), now: "checks-pick" };
+  if (picks === "running") return { kind: "working", text: pickStatusText(picks, pickAtMerge(task)), now: "checks-run" };
+  if (picks === "picked" || picks === "failed") return { kind: "waits", text: pickStatusText(picks, pickAtMerge(task), task.info?.checked), now: picks === "picked" ? "checks-picked" : "checks-failed" };
+  if (awayRun(task)) return { kind: "waits", text: "ran on another computer · no worker here", now: "away" };
+  if (planLost(task)) return { kind: "failed", text: lostError(task) ? PLAN_ERROR_TEXT : "failed · the plan run ended without a plan", now: "ended" };
+  if (workLostOf(task)) return { kind: "failed", text: lostError(task) ? WORK_ERROR_TEXT : WORK_LOST_TEXT, now: "ended" };
+  if (task.info?.state === "stopped") return { kind: "failed", text: "stopped", now: "stopped" };
+  if (!task.info?.report && task.workers.some((worker) => worker.state === "failed")) return { kind: "failed", text: "failed", now: "failed" };
+  if (reportUnverified(task)) return { kind: "waits", text: `report not verified · ${unverifiedText(task.info?.unverified ?? [], "status")}`, now: "unverified" };
+  if (task.info?.taken) return { kind: "done", text: "done · taken as done", now: "done" };
   const state = task.info?.header?.state ?? (task.info?.report ? "done" : task.info?.plan ? `plan ${task.info.state || "written"}` : (task.workers[0]?.state ?? ""));
-  return { kind: /fail|stop/.test(state) ? "failed" : "done", text: state || "done" };
+  if (/fail|stop/.test(state)) return { kind: "failed", text: state, now: "failed" };
+  // A report that is not done here is one that the user answered; the run writes it again.
+  const rest: NowState = task.info?.report ? (state === "done" ? "done" : "answered") : task.info?.state === "planning" ? "plan-starts" : task.info?.state === "approved" || task.info?.state === "working" ? "work-starts" : "done";
+  return { kind: "done", text: state || "done", now: rest };
 }
 
 /**
@@ -11039,6 +11044,117 @@ function taskAttentionWait(task: Task): AttentionWait | null {
   // Picked checks that wait for the click "Run checks" (ticket test-picker-an-agent-picks-the-checks).
   if (taskPickState(task) === "picked" && !pickAtMerge(task)) return { key, kind: "checks", stamp: report };
   return null;
+}
+
+/**
+ * The facts of the status line at the top of a task card (ticket one-clear-status-line-at-the-top-of-the)
+ * for the state that `taskStatus` gave. An action names only a button that the card has. For
+ * `taskElement` only: `taskStatus` runs many times per draw.
+ */
+function taskNow(task: Task, state: NowState): NowFacts {
+  const info = task.info;
+  const newest = newestWorker(task.workers);
+  const clock = (time: number | null | undefined): string => (time ? chatTime(time) : "");
+  const report = clock(info?.report?.modified);
+  // NaN, and so no text, when Dispatch does not know the end.
+  const ended = clock(Date.parse(newest?.reapedAt ?? newest?.endedAt ?? ""));
+  const approve = (info?.decisions ?? []).length > 0 ? "Approve all" : "Approve";
+  const plan = { at: clock(info?.plan?.modified), approve, hold: !!info?.hold };
+  const base = info?.branch?.base ?? "";
+  const live = task.workers.find((worker) => worker.state === "working" || worker.state === "blocked");
+  const run = live ? (workerRun(task, live) ?? null) : null;
+  switch (state) {
+    case "approval-waits": {
+      if (startingOf(task)) return { state: "work-starts" };
+      const facts = shownFacts(task);
+      const waits = waitsFor(facts);
+      const step = /^Decision (\d+) is a step for you/.exec(holdWaitOf(task)?.short ?? "");
+      return { state, at: clock(queuedApprovals.get(queueKey(task))?.at), waits, files: waits !== null && waitsFor({ ...facts, dirty: [] }) === null, step: step ? Number(step[1]) : null };
+    }
+    case "reply-waits": {
+      const reply = regateWaits(task) ? "regate" : errorStopOf(task) ? "error" : autoContinueOf(task) ? "merged" : "answer";
+      return { state, at: clock(queuedReplyOf(task)?.at), reply, waits: waitsFor(shownFacts(task), true) };
+    }
+    case "plan-ready":
+      // The start prepares the work folder: the buttons of the card are off.
+      return startingOf(task) ? { state: "work-starts" } : { state, ...plan };
+    case "plan-night": {
+      if (startingOf(task)) return { state: "work-starts" };
+      const night = nightPlanOf(task);
+      if (!night) return { state: "plan-ready", ...plan };
+      return { state, ...plan, starts: night.approves, text: night.approves ? night.text : night.why };
+    }
+    case "question": {
+      const questions = openQuestions(task);
+      if (confirmQuestion(info?.checkResult ?? [], questions)) return { state: "check-result", at: report };
+      return { state, at: report, count: answerable(questions).length };
+    }
+    case "merge-wait": {
+      const wait = mergeWaitOf(task);
+      const tasks = wait?.kind === "problem" ? wait.problems.map((problem) => problem.task) : wait?.kind === "waits" ? wait.pending : [];
+      // A task that does not exist has no title, only its id.
+      return { state, at: report, titles: tasks.filter((one) => one.exists).map((one) => one.title), wait: wait?.kind ?? "ready" };
+    }
+    case "limit":
+      return { state, run: limitStopOf(task)?.run ?? "work" };
+    case "ended": {
+      const idle = idleRun(lostWorkers(task));
+      if (idle) return { state, run: idle.run ?? null, button: "Continue" };
+      if (!planLost(task)) return { state, run: "work", button: "Continue" };
+      // As `replanRow`: Continue stands there only after an error.
+      return { state, run: "plan", button: lostError(task) || newest?.state === "failed" ? "Continue" : "Plan again" };
+    }
+    case "connection": {
+      const stop = errorStopOf(task);
+      return { state, at: ended, next: !stop || stop.step === "ask" ? null : stop.step === "wait" ? clockTime(stop.at) : "" };
+    }
+    case "stuck": {
+      const wait = stuckWorker(task.workers)?.stuck;
+      return wait ? { state, name: waitName(wait), since: wait.since } : { state: "run", run, since: live?.startedAt ?? null };
+    }
+    case "quiet": {
+      const wait = quietWorker(task.workers)?.quiet;
+      return wait ? { state, name: waitName(wait), since: wait.since } : { state: "run", run, since: live?.startedAt ?? null };
+    }
+    case "prompt":
+      return { state, run };
+    case "run":
+      return { state, run, since: live?.startedAt ?? null, update: !!info?.planUpdate };
+    case "merge": {
+      // The Merge button is off while the checkout is on the branch of the task.
+      const off = !!info?.branch?.checkedOut;
+      if (info?.state === "stopped") return { state: "stopped", at: ended, resume: task.workers.length > 0, merge: off ? null : base };
+      const auto = autoMergeFacts(task);
+      const failed = (auto.tried || isMergeRefusal(actionErrors.get(task.name) ?? "")) && auto.conflict !== "joining";
+      const comes = auto.on && auto.gate && auto.done && !mergeStuck(task);
+      return { state, at: report, base, step: off ? "blocked" : failed ? "failed" : comes ? "auto" : "click" };
+    }
+    case "merge-runs":
+      return { state, base, since: mergeStarts.get(task.name) ?? null };
+    case "checks-run":
+      return { state, since: Date.parse(info?.checked?.started ?? "") || null };
+    case "checks-picked":
+      return { state, button: !pickAtMerge(task) };
+    case "checks-failed":
+      return { state, names: failedChecks(info?.checked) };
+    case "away":
+      return { state, approve: awayPlan(task) ? approve : null };
+    case "unverified":
+      return { state, reason: unverifiedText(info?.unverified ?? [], "status") };
+    case "stopped":
+      return { state, at: ended, resume: task.workers.length > 0, merge: null };
+    case "failed":
+      return { state, at: report || ended, report: !!info?.report };
+    case "done":
+      return { state, at: report || ended };
+    case "check-result":
+    case "permission":
+    case "no-question":
+    case "repeated":
+      return { state, at: report };
+    default:
+      return { state };
+  }
 }
 
 /**
@@ -14994,27 +15110,31 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   top.append(dot, title, taskCopyButton(task, key), time);
   const state = document.createElement("span");
   state.className = "task-status";
-  state.textContent = status.text;
-  // An approved task: a blue "✓ Approved" badge before the rest of its state (ticket when-ticket-is-approved-i-need-more).
+  // What happens now, since when, and what the user must do (ticket one-clear-status-line-at-the-top-of-the).
+  const now = nowLine(taskNow(task, status.now));
+  state.append(now.before);
+  if (now.since !== null) {
+    // `tickRunTimes` moves the time on.
+    const passed = document.createElement("span");
+    passed.dataset.runSince = String(now.since);
+    passed.textContent = durationText(Date.now() - now.since);
+    state.append(passed);
+  }
+  const action = document.createElement("span");
+  action.className = "task-action";
+  action.textContent = now.action;
+  state.append(`${now.after} `, action);
+  // An approval that waits for the project: the tooltip has the full reason.
+  state.title = (approvalQueued(task) ? holdWaitOf(task)?.full : null) ?? nowText(now, Date.now());
+  // An approved task: a blue "✓ Approved" badge before the line (ticket when-ticket-is-approved-i-need-more).
   if (approvedMark(task)) {
     made.classList.add("approved");
     const badge = document.createElement("span");
     badge.className = "task-approved";
     badge.textContent = "✓ Approved";
-    state.textContent = approvalQueued(task) ? "starts when the project is free" : "work run starts";
     state.prepend(badge);
   }
   head.append(top, state);
-  // An approval that waits for the project: what it waits for, short, with an eye; the full reason in the tooltip.
-  const reason = approvalQueued(task) ? holdWaitOf(task) : null;
-  if (reason) {
-    const wait = document.createElement("span");
-    wait.className = "task-wait";
-    wait.title = reason.full;
-    wait.textContent = reason.short;
-    wait.prepend(eyeIcon());
-    head.append(wait);
-  }
   // A finished task that works again only because another task was merged (ticket a-task-that-checks-again-after-a-merge).
   const recheck = recheckOf(task);
   if (recheck) {

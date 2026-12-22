@@ -693,7 +693,7 @@ test("the extended card is wider and shows the lines in full; the page has the b
       .pop();
   assert.equal(value(".overview-card.extended", "width"), `${OVERVIEW_EXTENDED_WIDTH}px`);
   assert.equal(value(".overview-card.extended .task-tldr span", "white-space"), "normal");
-  assert.equal(value(".overview-card.extended .task-wait", "white-space"), "normal");
+  assert.equal(value(".task-status", "white-space"), undefined, "the status line wraps on every card");
   assert.ok(all.some((rule) => rule.selectors.includes(".overview-expand")), "src/styles.css has the size button");
   assert.match(MAIN, /"overview-sizes"/);
   assert.match(MAIN, /overview-expand/);

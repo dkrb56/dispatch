@@ -1,0 +1,199 @@
+// The status line at the top of a task card (ticket one-clear-status-line-at-the-top-of-the): the first
+// sentence says what happens now and since when, the second what the user must do. main.ts gives the
+// facts, because only it knows the workers, the queues and the merges. No access to the page, so a test
+// can load this file with Node (tests/nowline.test.ts).
+import { durationText } from "./duration.ts";
+import type { WaitFacts } from "./waitreason.ts";
+
+export type NowRun = "plan" | "work" | null;
+
+/**
+ * The state of a task with the facts of its line. `since` is the start of a running time in ms, or null
+ * when nobody knows it; `at` is a clock time as ready text, empty without one.
+ */
+export type NowFacts =
+  | { state: "plan-starts" | "work-starts" | "reply-sending" | "answered" | "checks-pick" }
+  | { state: "run"; run: NowRun; since: number | null; update?: boolean }
+  /** `approve` is the text of the Approve button; `hold`: a decision that only the user can take. */
+  | { state: "plan-ready"; at: string; approve: string; hold: boolean }
+  /** `text`: what night mode does (`text` of `nightPlan`), or with `starts` false why it does not (`why`). */
+  | { state: "plan-night"; at: string; approve: string; hold: boolean; starts: boolean; text: string }
+  /** `files`: changed files hold the start; `step`: the decision that names one of them. */
+  | { state: "approval-waits"; at: string; waits: string | null; files: boolean; step: number | null }
+  | { state: "quiet" | "stuck"; name: string; since: number }
+  | { state: "prompt" | "limit"; run: NowRun }
+  | { state: "question"; at: string; count: number }
+  | { state: "check-result" | "permission" | "no-question" | "repeated" | "done"; at: string }
+  /** `reply`: an answer of the user, or a message of Dispatch after merges, after a connection error or for a new check. */
+  | { state: "reply-waits"; at: string; reply: "answer" | "merged" | "error" | "regate"; waits: string | null }
+  | { state: "merge-wait"; at: string; titles: readonly string[]; wait: "waits" | "ready" | "problem" }
+  | { state: "ended"; run: NowRun; button: "Continue" | "Plan again" }
+  /** `next`: the time of the Continue of Dispatch, empty for the next check, null when the user must click. */
+  | { state: "connection"; at: string; next: string | null }
+  /** `blocked`: the Merge button is off, and the card says why. */
+  | { state: "merge"; at: string; base: string; step: "click" | "auto" | "failed" | "blocked" }
+  | { state: "merge-runs"; base: string; since: number | null }
+  | { state: "checks-run"; since: number | null }
+  | { state: "checks-picked"; button: boolean }
+  | { state: "checks-failed"; names: readonly string[] }
+  /** `approve`: the text of the Approve button, or null without one. */
+  | { state: "away"; approve: string | null }
+  | { state: "unverified"; reason: string }
+  /** `merge`: the base branch when the card also has Merge. */
+  | { state: "stopped"; at: string; resume: boolean; merge: string | null }
+  | { state: "failed"; at: string; report: boolean };
+
+/** The name of a state; each return of `taskStatus` in main.ts gives one. */
+export type NowState = NowFacts["state"];
+
+/** The line in parts: the running time from `since` stands between `before` and `after`. */
+export interface NowLine {
+  before: string;
+  since: number | null;
+  after: string;
+  action: string;
+}
+
+/** The second sentence when the user must do nothing. */
+export const NOTHING = "You need to do nothing.";
+
+const line = (before: string, action = NOTHING): NowLine => ({ before, since: null, after: "", action });
+/** "<text>, <time> so far." */
+const running = (text: string, since: number | null): NowLine => (since === null ? line(`${text}.`) : { before: `${text}, `, since, after: " so far.", action: NOTHING });
+/** " since <at>", or nothing without a time. */
+const from = (at: string): string => (at ? ` since ${at}` : "");
+/** ", since <at>", or nothing without a time. */
+const commaFrom = (at: string): string => (at ? `, since ${at}` : "");
+const commaAt = (at: string): string => (at ? `, ${at}` : "");
+const runName = (run: NowRun): string => (run === "plan" ? "plan run" : run === "work" ? "work run" : "worker");
+const commandName = (name: string): string => (name ? `“${name}”` : "A long command");
+
+/** The names as `a`, `a and b` or `a, b and c`. */
+function joinNames(names: readonly string[], word = "and"): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")} ${word} ${names[names.length - 1]}`;
+}
+
+/**
+ * What a task waits for, in a few words after "waits for", or null when nothing holds it. The order is
+ * that of `waitReason`, and with `reply` that of `answerWait`. The facts hold titles (`namedFacts`).
+ */
+export function waitsFor(facts: WaitFacts, reply = false): string | null {
+  if (facts.merging) return `the merge of ${facts.merging}`;
+  if (reply && facts.fullRun) return "the full run of all checks";
+  if (facts.folders && facts.folders.length > 0) return "a free work folder";
+  if (!reply && facts.pipeline && facts.pipeline.tasks.length > 0) return `the end of ${joinNames(facts.pipeline.tasks, "or")}`;
+  if (facts.folder) return `the work run of ${facts.folder}`;
+  if (facts.editing) return `the work run of ${facts.editing}`;
+  if (facts.checkout) return `the project folder, which ${facts.checkout.task} uses`;
+  if (reply) return facts.approval ? `the start of ${facts.approval}` : null;
+  const changed = facts.dirty.length;
+  return changed > 0 ? `${changed} changed ${changed === 1 ? "file" : "files"} of this task` : null;
+}
+
+/** What the user does with a plan that waits. */
+function planAction(approve: string, hold: boolean): string {
+  return hold ? "Click Decisions and choose." : `Read it, then click ${approve} or Reject.`;
+}
+
+export function nowLine(facts: NowFacts): NowLine {
+  switch (facts.state) {
+    case "plan-starts":
+      return line("The plan run starts now.");
+    case "work-starts":
+      return line("The plan is approved, and the work run starts now.");
+    case "run": {
+      const plan = facts.update ? "The plan run adds the steps for your choice" : "The plan run writes the plan";
+      return running(facts.run === "plan" ? plan : facts.run === "work" ? "The work run does the approved plan" : "The worker works", facts.since);
+    }
+    case "plan-ready":
+      return line(`The plan is ready${from(facts.at)}.`, planAction(facts.approve, facts.hold));
+    case "plan-night": {
+      const ready = `The plan is ready${from(facts.at)}`;
+      if (facts.starts) return line(`${ready}, and ${facts.text}.`);
+      const why = facts.text === "a HOLD decision" ? "a decision that only you can take" : facts.text;
+      return line(`${ready}, but night mode leaves it to you: ${why}.`, planAction(facts.approve, facts.hold));
+    }
+    case "approval-waits": {
+      if (!facts.waits) return line("The plan is approved, and the work run starts soon.");
+      const action = facts.step !== null ? `Do the step of decision ${facts.step} yourself.` : facts.files ? "Commit or undo these files, then it starts." : NOTHING;
+      return line(`The plan is approved and waits for ${facts.waits}${commaFrom(facts.at)}.`, action);
+    }
+    case "quiet":
+      return running(`${commandName(facts.name)} is running`, facts.since);
+    case "stuck":
+      return { before: `${commandName(facts.name)} has done nothing for `, since: facts.since, after: ".", action: "Click Stop the command or Stop the run." };
+    case "prompt":
+      return line(`The ${runName(facts.run)} waits for your permission.`, "Open the run and answer it.");
+    case "question":
+      return line(`The worker has ${facts.count > 1 ? `${facts.count} questions` : "a question"} for you${from(facts.at)}.`, "Answer below.");
+    case "check-result":
+      return line(`A check result waits for you${from(facts.at)}.`, "Click Confirm, or write what to change.");
+    case "permission":
+      return line(`The worker may not do a step${commaFrom(facts.at)}.`, "Change the rule, then click Continue.");
+    case "no-question":
+      return line(`The worker waits but asks no question${commaFrom(facts.at)}.`, "Read the report, then click Continue or Stop.");
+    case "repeated":
+      return line(`The worker asks again what you answered${commaFrom(facts.at)}.`, "Click Continue, Send the answer again or Stop.");
+    case "reply-waits": {
+      const { waits, reply } = facts;
+      const wait = waits ? `waits for ${waits}${commaFrom(facts.at)}.` : "";
+      if (reply === "answer") return line(`Your answer ${wait || "goes to the worker soon."}`);
+      if (reply === "regate") return line(`The new check after a merge ${wait || "starts soon."}`);
+      return line(`${reply === "error" ? "The connection to Claude failed" : "The other tasks are merged"}, and this task ${wait || "goes on soon."}`);
+    }
+    case "reply-sending":
+      return line("Your answer goes to the worker now.");
+    case "answered":
+      return line("The worker has your answer.");
+    case "merge-wait":
+      if (facts.wait === "ready") return line("The other tasks are merged, and this task goes on soon.");
+      if (facts.wait === "waits") return line(`This task waits for the merge of ${joinNames(facts.titles)}${commaFrom(facts.at)}.`);
+      return line(
+        facts.titles.length > 0 ? `This task waits for ${joinNames(facts.titles)}, which cannot finish.` : "This task waits for a task that cannot finish.",
+        "Click Go on now, or stop this task.",
+      );
+    case "limit":
+      return line(`The usage limit of Claude stopped the ${runName(facts.run)}.`, "Click Continue when the limit is over.");
+    case "ended":
+      return line(`The ${runName(facts.run)} stopped before it was done.`, `Click ${facts.button}.`);
+    case "connection":
+      if (facts.next === null) return line(`The connection to Claude stopped the work run${commaAt(facts.at)}.`, "Click Continue.");
+      return line(`The connection to Claude failed, and Dispatch sends Continue ${facts.next ? `at ${facts.next}` : "soon"}.`);
+    case "merge": {
+      const done = `The work is done${from(facts.at)}`;
+      if (facts.step === "auto") return line(`${done}, and Dispatch merges it by itself.`);
+      if (facts.step === "failed") return line("The merge did not go through.", "Read the reason below, then click Merge again.");
+      if (facts.step === "blocked") return line(`${done}, but the merge cannot start yet.`, "Read the reason below.");
+      return line(`${done}.`, `Click Merge into ${facts.base}.`);
+    }
+    case "merge-runs":
+      return running(`The work goes into ${facts.base} now`, facts.since);
+    case "checks-pick":
+      return line("Dispatch picks the checks for this work now.");
+    case "checks-run":
+      return running("The checks are running", facts.since);
+    case "checks-picked":
+      return facts.button ? line("The checks for this work are picked.", "Click Run checks.") : line("The checks for this work are picked and run at the merge.");
+    case "checks-failed":
+      return line(`${facts.names.length === 1 ? "This check" : "These checks"} failed: ${joinNames(facts.names)}.`, "Read the result below.");
+    case "away":
+      return line("This task ran on another computer.", `Get its result from there${facts.approve ? `, or click ${facts.approve} to run it here` : ""}.`);
+    case "unverified":
+      return line(`The report is not proved: ${facts.reason}.`, "Read it, then click Take as done.");
+    case "stopped": {
+      const merge = facts.merge ? `Merge into ${facts.merge}` : "";
+      const action = facts.resume ? `Click Resume to go on${merge ? `, or ${merge}` : ""}.` : merge ? `Click ${merge}.` : NOTHING;
+      return line(`This task is stopped${from(facts.at)}.`, action);
+    }
+    case "failed":
+      return line(`The work failed${commaAt(facts.at)}.`, facts.report ? "Read the report." : "Open the run and read why.");
+    case "done":
+      return line(`The work is done${from(facts.at)}.`);
+  }
+}
+
+/** The whole line as one text, for the tooltip and the tests. */
+export function nowText(shown: NowLine, now: number): string {
+  return `${shown.before}${shown.since === null ? "" : durationText(now - shown.since)}${shown.after} ${shown.action}`;
+}

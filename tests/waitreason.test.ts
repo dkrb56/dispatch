@@ -64,12 +64,10 @@ test("every short line has 12 words at most and no line break", () => {
   }
 });
 
-test("the line meets the page: main.ts draws it with the eye, the style cuts it, the Help names it", () => {
+test("the reason meets the page: the tooltip of the status line has it in full, the Help names it", () => {
   assert.match(MAIN, /from "\.\/waitreason"/);
-  assert.match(MAIN, /"task-wait"/);
-  assert.match(MAIN, /wait\.prepend\(eyeIcon\(\)\)/);
-  assert.match(CSS, /\.task-wait \{[^}]*text-overflow: ellipsis/);
-  assert.match(HTML, /with an eye before it, which work run it waits for/);
+  assert.match(MAIN, /state\.title = \(approvalQueued\(task\) \? holdWaitOf\(task\)\?\.full : null\) \?\?/);
+  assert.match(HTML, /says at its top which work run it waits for/);
 });
 
 test("a merge holds the work run first, before another work run and changed files (ticket task-branches)", () => {
