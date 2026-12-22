@@ -35,11 +35,22 @@ export interface SharedSent {
   message?: string;
 }
 
+/**
+ * An approval that waits for its project: the time of the approved plan file, the time of the click, and
+ * its place in the start order of the project (a smaller place starts first; a drag can give a fraction).
+ */
+export interface SharedApproval {
+  planTime: number;
+  at: number;
+  place: number;
+}
+
 /** The board of one project: for each kind the entries by task name. */
 export interface ProjectBoard {
   answered: Record<string, SharedAnswer>;
   replies: Record<string, SharedReply>;
   sent: Record<string, SharedSent>;
+  approvals: Record<string, SharedApproval>;
 }
 
 /** The boards of the projects of a backend, by path key (no host). */
@@ -104,6 +115,42 @@ export function readSent(value: unknown): SharedSent | null {
   return sent;
 }
 
+/** An entry of the kind `approvals`, or null when one of its three numbers is missing. */
+export function readApproval(value: unknown): SharedApproval | null {
+  const { planTime, at, place } = fields(value);
+  return typeof planTime === "number" && typeof at === "number" && typeof place === "number" ? { planTime, at, place } : null;
+}
+
+/** Approvals by key in their start order: by place, then by the time of the click, then by key, so every window gets the same order. */
+export function approvalOrder(approvals: Iterable<readonly [string, SharedApproval]>): [string, SharedApproval][] {
+  return [...approvals]
+    .map(([key, approval]): [string, SharedApproval] => [key, approval])
+    .sort(([a, one], [b, two]) => one.place - two.place || one.at - two.at || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The place of a new approval: after every one of `approvals`, the approvals of its project. */
+export function nextPlace(approvals: Iterable<SharedApproval>): number {
+  let last = 0;
+  for (const { place } of approvals) last = Math.max(last, place);
+  return last + 1;
+}
+
+/**
+ * The places that change when the approval `dropped` moves to its place in `order`, the keys of its
+ * project in their new start order. Only the dropped one changes, so the write of a drop cannot bring back
+ * an approval that another window just removed. When no number fits between its neighbours (equal
+ * places), the project gets the places 1..n, and each place that differs is in the result.
+ */
+export function droppedPlaces(places: ReadonlyMap<string, number>, order: readonly string[], dropped: string): Map<string, number> {
+  const at = order.indexOf(dropped);
+  if (at < 0) return new Map();
+  const before = places.get(order[at - 1]) ?? -Infinity;
+  const after = places.get(order[at + 1]) ?? Infinity;
+  const place = before === -Infinity ? (after === Infinity ? 1 : after - 1) : after === Infinity ? before + 1 : (before + after) / 2;
+  if (before < place && place < after) return new Map([[dropped, place]]);
+  return new Map(order.map((key, index): [string, number] => [key, index + 1]).filter(([key, one]) => places.get(key) !== one));
+}
+
 /** The entries of one kind that `read` takes. */
 function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null): Record<string, Entry> {
   const entries: Record<string, Entry> = {};
@@ -117,8 +164,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent) };
+    const { answered, replies, sent, approvals } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval) };
   }
   return board;
 }
@@ -146,7 +193,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

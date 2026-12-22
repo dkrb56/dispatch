@@ -1373,7 +1373,7 @@ test("a drop of a waiting approved card changes the start order of its project o
   assert.deepEqual(queuedDropKeys(keys, "q", ["x", "y"], "y", 0), ["p\na", "q\ny", "p\nb", "p\nc", "q\nx"], "the other project moves alone");
   const drag = MAIN.slice(MAIN.indexOf("function startTicketDrag("), MAIN.indexOf("function startCardDrag("));
   assert.match(drag, /queuedDropKeys\(/);
-  assert.match(drag, /saveQueued\(\)/);
+  assert.match(drag, /droppedPlaces\(places, order, .*\)\) changeCard\(key, \{ approval: \{ \.\.\.queuedApprovals\.get\(key\)!, place \} \}\);/);
 });
 
 test("family filter: the board narrows to one family", () => {

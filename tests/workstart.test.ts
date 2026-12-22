@@ -485,13 +485,11 @@ test("main.ts: an Approve click and a queued approval that a merge refuses wait 
   const direct = click.slice(0, click.indexOf("busyTasks.add("));
   assert.match(direct, /approveWithDecisions\(/);
   assert.match(direct, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
-  assert.match(direct, /queuedApprovals\.set\(queueKey\(task\), written\)/);
-  assert.match(direct, /saveQueued\(\)/);
+  assert.match(direct, /queueApproval\(queueKey\(task\), written, Date\.now\(\)\);/);
   const poll = fn("approvePlans");
   const queued = poll.slice(poll.indexOf('choice.kind === "queued"'), poll.indexOf('choice.kind === "night"'));
   assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
-  assert.match(queued, /queuedApprovals\.set\(key, planTime\)/);
-  assert.match(queued, /queuedApprovalTimes\.set\(key, clickTime\)/);
+  assert.match(queued, /queueApproval\(key, approval\.planTime, approval\.at\);/, "it keeps its click time and goes to the end");
 });
 
 // Ticket an-approval-waits-while-a-running-work: in a project without work folders the change of a
@@ -690,8 +688,7 @@ test("main.ts: a start or a reply that the script refuses for a folder goes back
   assert.equal(later.split("queueRefused(task, started, written)").length - 1, 3, "night, plain and auto starts go into the queue on a refusal");
   const back = body("queueRefused");
   assert.match(back, /folderOrFilesRefusal\(task\)/);
-  assert.match(back, /queuedApprovals\.set\(key, written\)/);
-  assert.match(back, /saveQueued\(\)/);
+  assert.match(back, /queueApproval\(queueKey\(task\), written, Date\.now\(\)\);/);
   const click = body("approveOrQueue");
   assert.match(click.slice(0, click.indexOf("busyTasks.add(")), /merge === null && !folderOrFilesRefusal\(task\)/);
   assert.match(click, /approveWait\(task\)\.replace\(/, "the triage line names the wait");
@@ -888,13 +885,29 @@ test("main.ts: each queue path writes the host marker, and every window adopts e
   assert.match(refused, /markApproval\(task, written\);/);
   const plans = MAIN.slice(MAIN.indexOf("function approvePlans(): void {"), MAIN.indexOf("function adoptApprovalMarks(): void {"));
   assert.match(plans, /adoptApprovalMarks\(\);/);
-  assert.match(plans, /queuedApprovals\.set\(key, planTime\);[\s\S]{0,200}markApproval\(task, planTime\);/, "a refused queued start writes its marker again");
+  assert.match(plans, /queueApproval\(key, approval\.planTime, approval\.at\);[\s\S]{0,200}markApproval\(task, approval\.planTime\);/, "a refused queued start writes its marker again");
   assert.match(plans, /markedApprovals\.delete\(key\);/, "the start uses the marker up");
   const adoption = MAIN.slice(MAIN.indexOf("function adoptApprovalMarks(): void {"), MAIN.indexOf("function adoptApprovalMarks(): void {") + 2000);
   assert.match(adoption, /adoptMarks\(/);
   const mark = MAIN.slice(MAIN.indexOf("function markApproval("), MAIN.indexOf("function markApproval(") + 800);
   assert.match(mark, /"task_approve_mark"/);
   assert.match(mark, /console\.warn\(/);
+});
+
+// Ticket the-host-keeps-the-approval-queue-and: the queue stands on the board of the host.
+test("main.ts: the approvals change only through changeCard, and a task read changes them only in the driving window", () => {
+  assert.match(MAIN, /facts\.approvals = \{ \[task\]: change\.approval \};/, "changeCard writes the kind");
+  assert.match(body("queueApproval"), /changeCard\(key, \{ approval: \{ planTime, at, place \} \}\);/);
+  assert.match(body("cancelQueued"), /changeCard\(queueKey\(task\), \{ approval: null \}\);/);
+  assert.match(body("writesQueue"), /return !boardHosts\.has\(host\) \|\| driverOf\(host\);/);
+  assert.match(body("adoptApprovalMarks"), /if \(writesQueue\(keyHost\(key, LOCAL\)\)\) changeCard\(key, \{ approval: null \}\);[\s\S]*else markedApprovals\.add\(key\);/, "another window keeps the key of a removal that it does not write");
+  assert.match(body("adoptApprovalMarks"), /!queuedApprovals\.has\(entry\.key\) && writesQueue\(keyHost\(entry\.key, LOCAL\)\)\) queueApproval\(/);
+  assert.match(body("nextQueued"), /if \(writesQueue\(project\.host\)\) changeCard\(key, \{ approval: null \}\);\n\s*continue;/, "a draw in another window changes nothing");
+  const take = body("takeBoard");
+  assert.ok(take.indexOf("oldApprovals.set(key, approval);") > 0 && take.indexOf("oldApprovals.set(key, approval);") < take.indexOf("cancelledMarks.set(key,"), "the old approvals leave the queue before the guards");
+  const load = MAIN.indexOf("\n  loadQueued();");
+  assert.ok(load > 0 && load < MAIN.indexOf("takeBoard(host, state.board, boardWrites.get(host) ?? 0);", load), "the old approvals load before the first board");
+  assert.ok(MAIN.lastIndexOf('call(host, "shared_load")', load) > 0 && !MAIN.slice(MAIN.lastIndexOf('call(host, "shared_load")', load), load).includes("takeBoard("), "no board of the start comes before them");
 });
 
 // Ticket pipeline-tickets-use-at-most-a-set: with 3 work folders and a limit of 1, while pipeline task

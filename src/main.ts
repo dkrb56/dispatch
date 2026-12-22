@@ -234,7 +234,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { type BoardPatch, DRIVER_CLAIM_MS, mergePatch, parseShared, patchedBoard, type SharedAnswer, type SharedBoard, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2893,11 +2893,19 @@ let checksAtMergeOn = false;
 const autoApproved = new Map<string, number>();
 /**
  * The plans that the user approved while their work run could not start yet (another work run
- * edited the project, or it had uncommitted changes): the project key and task name, and the time
- * of the plan file with the decisions written in. In the order of the clicks; in localStorage
- * `queued-approvals`. A changed plan file drops its approval.
+ * edited the project, or it had uncommitted changes), by `queueKey`: the time of the plan file with
+ * the decisions written in, the time of the click (0 from an old version), by which a waiting reply takes
+ * its place among them (ticket an-answer-waits-in-the-queue-while), and the place. In the start order
+ * (`approvalOrder`): the order of the clicks until a drag. They stand on the board of the backend
+ * (ticket the-host-keeps-the-approval-queue-and), so every window shows the same order: change them only
+ * with `queueApproval` and `changeCard`. A changed plan file drops its approval.
  */
-const queuedApprovals = new Map<string, number>();
+const queuedApprovals = new Map<string, SharedApproval>();
+/**
+ * The approvals that this window kept in localStorage before the board, by `queueKey`: each waits for a
+ * task read of its project (`handOverApprovals`).
+ */
+const oldApprovals = new Map<string, SharedApproval>();
 /**
  * The answers of the HOLD decisions of a queued approval by `queueKey` (ticket hold-step-action), with
  * the time of the plan file that `approveOrQueue` wrote. Memory only: after a restart the card names
@@ -2905,11 +2913,6 @@ const queuedApprovals = new Map<string, number>();
  */
 const holdPicks = new Map<string, { written: number; picks: Map<number, string> }>();
 const QUEUED_KEY = "queued-approvals";
-/**
- * The time of the click of each queued approval by `queueKey` (ticket an-answer-waits-in-the-queue-while):
- * a waiting reply takes its place among the approvals by it. An approval saved by an older version has 0.
- */
-const queuedApprovalTimes = new Map<string, number>();
 /**
  * The replies of the user that wait for the checkout (ticket an-answer-waits-in-the-queue-while):
  * answers, a Confirm or a Continue that came while the checkout was on the branch of another task, by
@@ -2946,6 +2949,7 @@ function taskCwd(task: Task): string {
   return task.project?.cwd ?? tasksCwd;
 }
 
+/** The approvals of this window in localStorage, in their start order; the board of a backend replaces its own (`takeBoard`). */
 function loadQueued(): void {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(QUEUED_KEY) ?? "[]");
@@ -2955,19 +2959,10 @@ function loadQueued(): void {
       // The key is `<project key>\n<task>`; a project key without a host belongs to the first backend.
       const at = entry[0].indexOf("\n");
       const key = at < 0 ? entry[0] : `${hostedKey(entry[0].slice(0, at))}${entry[0].slice(at)}`;
-      queuedApprovals.set(key, entry[1]);
-      queuedApprovalTimes.set(key, typeof entry[2] === "number" ? entry[2] : 0);
+      queuedApprovals.set(key, { planTime: entry[1], at: typeof entry[2] === "number" ? entry[2] : 0, place: queuedApprovals.size + 1 });
     }
   } catch {
     // A broken entry holds no approval.
-  }
-}
-
-function saveQueued(): void {
-  try {
-    localStorage.setItem(QUEUED_KEY, JSON.stringify([...queuedApprovals].map(([key, time]) => [key, time, queuedApprovalTimes.get(key) ?? 0])));
-  } catch {
-    // The approvals stay for this run of the app.
   }
 }
 
@@ -3013,8 +3008,8 @@ function markAnswered(task: Task, record: AnsweredReport): void {
   changeCard(queueKey(task), { answered: record });
 }
 
-// The board (ticket every-window-shows-the-same-cards): the answered reports, the waiting replies and the
-// replies that went out stand in the shared file of the backend that does the work, so every window shows
+// The board (ticket every-window-shows-the-same-cards): the answered reports, the waiting replies, the
+// replies that went out and the waiting approvals stand in the shared file of the backend that does the work, so every window shows
 // the same cards. A click changes the maps of this window at once and writes only its own entries; each
 // poll takes the board of the backend (`takeBoard`).
 
@@ -3030,7 +3025,7 @@ const boardWrites = new Map<HostId, number>();
 const repliesSeen = new Map<string, number>();
 
 /** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
-function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null }): void {
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null }): void {
   const cut = key.lastIndexOf("\n");
   const task = key.slice(cut + 1);
   const host = keyHost(key, LOCAL);
@@ -3051,9 +3046,33 @@ function changeCard(key: string, change: { answered?: AnsweredReport; reply?: Qu
     else sentReplies.delete(key);
     facts.sent = { [task]: change.sent };
   }
+  if (change.approval !== undefined) {
+    if (change.approval) queuedApprovals.set(key, change.approval);
+    else queuedApprovals.delete(key);
+    const sorted = approvalOrder(queuedApprovals);
+    queuedApprovals.clear();
+    for (const [one, approval] of sorted) queuedApprovals.set(one, approval);
+    facts.approvals = { [task]: change.approval };
+  }
   if (!boardHosts.has(host)) return saveOwnFacts();
   boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, { [keyPath(key.slice(0, cut))]: facts }));
   void saveBoard(host).catch((error) => console.warn("save of the shared board failed", backendName(host), error));
+}
+
+/** Puts an approval at the end of the queue of its project; `at`: the time of the click. */
+function queueApproval(key: string, planTime: number, at: number): void {
+  const project = key.slice(0, key.lastIndexOf("\n") + 1);
+  const place = nextPlace([...queuedApprovals].filter(([one]) => one.startsWith(project)).map(([, approval]) => approval));
+  changeCard(key, { approval: { planTime, at, place } });
+}
+
+/**
+ * Whether this window writes what a task read says about the approvals of a backend. On a board only the
+ * window that drives the host does: two windows with reads of different ages would undo each other. The
+ * clicks of the user write in every window.
+ */
+function writesQueue(host: HostId): boolean {
+  return !boardHosts.has(host) || driverOf(host);
 }
 
 /** Writes the waiting changes of the board of a backend and takes its reply. Throws when the backend does not take them. */
@@ -3088,6 +3107,7 @@ function saveOwnFacts(): void {
   try {
     localStorage.setItem(QUEUED_REPLIES_KEY, serializeQueuedReplies([...queuedReplies].filter(own).map(([, reply]) => reply)));
     localStorage.setItem(ANSWERED_KEY, serializeAnswered(new Map([...oldAnswered, ...[...answeredReports].filter(own)])));
+    localStorage.setItem(QUEUED_KEY, JSON.stringify([...oldApprovals, ...[...queuedApprovals].filter(own)].map(([key, { planTime, at }]) => [key, planTime, at])));
   } catch {
     // The facts stay for this run of the app.
   }
@@ -3106,7 +3126,8 @@ function takeFacts<Entry>(facts: Map<string, Entry>, host: HostId, entries: [str
  * Takes the board of a backend from a read or a write whose place among the writes is `began`
  * (`boardWrites`); true when a fact changed. A read that began before the last write of this window is
  * older than the click and changes nothing. The first board of a backend also gets the facts that this
- * window kept itself and that the board does not have (user decision 2). Null: an older host.
+ * window kept itself and that the board does not have (user decision 2); its old approvals first wait for
+ * a task read (`handOverApprovals`). Null: an older host.
  */
 function takeBoard(host: HostId, board: SharedBoard | null, began: number): boolean {
   if ((boardWrites.get(host) ?? 0) !== began) return false;
@@ -3117,7 +3138,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   }
   if (!boardHosts.has(host)) {
     boardHosts.add(host);
-    const has = (kind: "answered" | "replies" | "sent", key: string): boolean => {
+    const has = (kind: keyof ProjectBoard, key: string): boolean => {
       const cut = key.lastIndexOf("\n");
       return key.slice(cut + 1) in (board[keyPath(key.slice(0, cut))]?.[kind] ?? {});
     };
@@ -3125,6 +3146,12 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [key, answered] of [...answeredReports].filter(mine)) if (!has("answered", key)) changeCard(key, { answered });
     for (const [key, reply] of [...queuedReplies].filter(mine)) if (!has("replies", key)) changeCard(key, { reply });
     for (const [key, sent] of [...sentReplies].filter(mine)) if (!has("sent", key)) changeCard(key, { sent });
+    // Out of the queue before the guards below, which would take them for approvals that another window took back.
+    for (const [key, approval] of [...queuedApprovals].filter(mine)) {
+      if (has("approvals", key)) continue;
+      oldApprovals.set(key, approval);
+      queuedApprovals.delete(key);
+    }
     // The old store lets them go only when the board has them.
     void saveBoard(host).then(saveOwnFacts, () => undefined);
   }
@@ -3132,11 +3159,13 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const answered: [string, AnsweredReport][] = [];
   const replies: QueuedReply[] = [];
   const sent: [string, SharedSent][] = [];
+  const queued: [string, SharedApproval][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
     for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
     for (const [task, reply] of Object.entries(kinds.replies)) replies.push({ key: key(task), ...reply });
     for (const [task, one] of Object.entries(kinds.sent)) sent.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.approvals)) queued.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
   const waiting = new Map(replies.map((reply) => [reply.key, reply]));
@@ -3147,7 +3176,18 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     repliesSeen.delete(key);
   }
   for (const reply of replies) if (queuedReplies.get(reply.key)?.at !== reply.at) repliesSeen.set(reply.key, Date.now());
-  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent)];
+  const approvals = new Map(approvalOrder(queued));
+  for (const [key, { planTime }] of queuedApprovals) {
+    if (keyHost(key, LOCAL) !== host || approvals.has(key)) continue;
+    // Another window took this approval back or started it: a task read from before that still shows its
+    // host marker and must not queue it again.
+    cancelledMarks.set(key, { planTime, at: Date.now() });
+    markedApprovals.delete(key);
+    phoneApprovals.delete(key);
+  }
+  // A new approval, or one that came back after a refused start, ends the guard.
+  for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals])];
   return changes.includes(true);
 }
 
@@ -3612,7 +3652,7 @@ function approvePlans(): void {
     const replyTask = chooseQueued({
       ...busy,
       checkout,
-      approval: queued ? { task: queued.name, at: queuedApprovalTimes.get(queueKey(queued)) ?? 0 } : null,
+      approval: queued ? { task: queued.name, at: queuedApprovals.get(queueKey(queued))?.at ?? 0 } : null,
       replies: replies.map((reply) => {
         const name = reply.key.slice(reply.key.lastIndexOf("\n") + 1);
         const task = tasks.find((task) => task.name === name);
@@ -3653,25 +3693,21 @@ function approvePlans(): void {
     autoApproved.set(task.name, task.info.plan.modified);
     if (choice.kind === "queued") {
       const key = queueKey(task);
-      const planTime = queuedApprovals.get(key);
-      const clickTime = queuedApprovalTimes.get(key) ?? 0;
-      queuedApprovals.delete(key);
-      saveQueued();
+      const approval = queuedApprovals.get(key);
+      changeCard(key, { approval: null });
       const where = phoneApprovals.delete(key) ? "on the phone" : "in Dispatch";
       // The start uses the host marker up: the next read must not take its absence for a Cancel.
       markedApprovals.delete(key);
       void leasedStart(task, () => taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name}, approved earlier by the user ${where}: the project is free now, and the work run started.`)).then((started) => {
         // A merge that the list did not show refused the start (ticket
         // approve-during-a-merge-is-refused-by-the), or a work folder (ticket
-        // the-page-lets-more-than-one-work-run): the approval waits in the queue again.
-        if (started || planTime === undefined) return;
+        // the-page-lets-more-than-one-work-run): the approval waits at the end of the queue again.
+        if (started || !approval) return;
         // Or the running work run of another task (ticket an-approval-waits-while-a-running-work).
         if (mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
         actionErrors.delete(task.name);
-        queuedApprovals.set(key, planTime);
-        queuedApprovalTimes.set(key, clickTime);
-        markApproval(task, planTime);
-        saveQueued();
+        queueApproval(key, approval.planTime, approval.at);
+        markApproval(task, approval.planTime);
         renderChats();
       });
     } else if (choice.kind === "night") {
@@ -3711,27 +3747,61 @@ let phoneApprovals = new Set<string>();
  * any window (ticket work-run-starts-minutes-after-resume): only these leave the queue when the marker goes.
  */
 let markedApprovals = new Set<string>();
-/** The approvals with a host marker that the user took back in this window, by `queueKey`, with their plan time: until the next read shows the marker gone. */
-const cancelledMarks = new Map<string, number>();
+/**
+ * The approvals that left the queue by a Cancel approval in a window, or by a start of another window, by
+ * `queueKey`: the plan time and the time of the guard. Their host marker queues nothing until a task read
+ * that began later shows it gone.
+ */
+const cancelledMarks = new Map<string, { planTime: number; at: number }>();
 
 /**
- * Takes the waiting approvals of the host into the queue of the window (tickets
+ * The old approvals of this window (`oldApprovals`) after a task read of their project. The host
+ * marker decides (ticket the-host-keeps-the-approval-queue-and, user decision 1): with a marker of the same
+ * plan the approval joins the queue with its click time, in the old order; without one the user may
+ * have taken it back in another window, so it goes and the plan shows Approve. A window that does not
+ * write the queue keeps a marked one until the board has it.
+ */
+function handOverApprovals(): void {
+  let changed = false;
+  for (const [key, old] of oldApprovals) {
+    const cut = key.lastIndexOf("\n");
+    const project = projectTasks.get(key.slice(0, cut));
+    if (!project) continue;
+    const task = projectTaskList(project).find((one) => one.name === key.slice(cut + 1));
+    const marked = !!task && planReady(task) && task.info?.approved === old.planTime && !cancelledMarks.has(key);
+    if (marked && !queuedApprovals.has(key)) {
+      if (!writesQueue(project.host)) continue;
+      queueApproval(key, old.planTime, old.at);
+    }
+    oldApprovals.delete(key);
+    changed = true;
+  }
+  if (changed) saveOwnFacts();
+}
+
+/**
+ * Takes the waiting approvals of the host into the queue (tickets
  * approve-or-reject-a-plan-from-the-phone and work-run-starts-minutes-after-resume): the phone and each
  * window write a marker with the plan time, and the window that drives the host starts the work run when
  * the project is free, whichever window or phone took the click. An approval whose marker went (Cancel
- * approval elsewhere) leaves the queue.
+ * approval elsewhere) leaves the queue. Only the window that writes the queue of the host puts this on the
+ * board (`writesQueue`); the others read it there.
  */
 function adoptApprovalMarks(): void {
-  const queue = [...queuedApprovals].map(([key, planTime]) => ({ key, planTime, at: queuedApprovalTimes.get(key) ?? 0 }));
+  handOverApprovals();
+  const queue = [...queuedApprovals].map(([key, { planTime, at }]) => ({ key, planTime, at }));
   const tasks = [...projectTasks.values()].flatMap((project) =>
     projectTaskList(project).map((task) => {
       const key = queueKey(task);
       const approved = task.info?.approved ?? null;
+      const guard = cancelledMarks.get(key);
+      const guarded = guard !== undefined && approved === guard.planTime;
+      if (guard && !guarded && (taskReadTimes.get(projectKey(project.host, project.cwd)) ?? 0) > guard.at) cancelledMarks.delete(key);
       return {
         key,
         ready: planReady(task),
         planTime: task.info?.plan?.modified ?? null,
-        approved: approved !== null && cancelledMarks.get(key) === approved ? null : approved,
+        approved: guarded ? null : approved,
         approvedAt: task.info?.approvedAt ?? null,
         desktop: !!task.info?.approvedDesktop,
       };
@@ -3741,12 +3811,16 @@ function adoptApprovalMarks(): void {
   markedApprovals = next.seen;
   phoneApprovals = next.phone;
   if (!next.changed) return;
-  queuedApprovals.clear();
-  for (const entry of next.queue) {
-    queuedApprovals.set(entry.key, entry.planTime);
-    queuedApprovalTimes.set(entry.key, entry.at);
+  const kept = new Set(next.queue.map((entry) => entry.key));
+  for (const key of [...queuedApprovals.keys()]) {
+    if (kept.has(key)) continue;
+    if (writesQueue(keyHost(key, LOCAL))) changeCard(key, { approval: null });
+    // The driver takes it off the board; when this window drives before that, it must still see that the marker went.
+    else markedApprovals.add(key);
   }
-  saveQueued();
+  for (const entry of next.queue) {
+    if (!queuedApprovals.has(entry.key) && writesQueue(keyHost(entry.key, LOCAL))) queueApproval(entry.key, entry.planTime, entry.at);
+  }
 }
 
 /** The kept replies of the host that the user took back in this window, by `queueKey`, with their time: until the next read shows the file gone. */
@@ -3888,19 +3962,15 @@ function startRefused(task: Task): boolean {
 function queueRefused(task: Task, started: boolean, written: number | null): void {
   // A running work run of another task in the files of this task holds it too (ticket an-approval-waits-while-a-running-work).
   if (started || written === null || (!folderOrFilesRefusal(task) && workRunRefusal(task) === null)) return;
-  const key = queueKey(task);
-  queuedApprovals.delete(key);
-  queuedApprovals.set(key, written);
-  queuedApprovalTimes.set(key, Date.now());
+  queueApproval(queueKey(task), written, Date.now());
   markApproval(task, written);
-  saveQueued();
   renderChats();
 }
 
 /**
- * Writes the host marker of an approval that waits in the queue of this window (ticket
+ * Writes the host marker of an approval that waits in the queue (ticket
  * work-run-starts-minutes-after-resume), so the window that drives the host starts it. `written` is the
- * plan time with the decisions in. An older host has no such call: the approval then waits only in this
+ * plan time with the decisions in. A much older host has no such call: the approval then waits only in this
  * window, as before, and the card shows no error.
  */
 function markApproval(task: Task, written: number): void {
@@ -3912,11 +3982,12 @@ function markApproval(task: Task, written: number): void {
 /**
  * The first plan of a project that the user approved while the project was not free and that can
  * start now. An approval whose plan changed (the planner revised it) or left the planning state is
- * dropped: the user approved another text.
+ * dropped: the user approved another text. A window that does not write the queue (`writesQueue`) only skips
+ * it: every window calls this for the text of a card.
  */
 function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
   const folder = projectKey(project.host, project.cwd);
-  for (const [key, modified] of [...queuedApprovals]) {
+  for (const [key, { planTime: modified }] of [...queuedApprovals]) {
     const [keyFolder, name] = key.split("\n");
     if (keyFolder !== folder) continue;
     const task = tasks.find((task) => task.name === name);
@@ -3924,8 +3995,7 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
     const planTime = task.info.plan?.modified ?? 0;
     // A plan whose work run ran on another computer waits for Approve too (ticket second-computer).
     if ((task.info.state !== "planning" && !awayPlan(task)) || planTime > modified) {
-      queuedApprovals.delete(key);
-      saveQueued();
+      if (writesQueue(project.host)) changeCard(key, { approval: null });
       continue;
     }
     // An older time: the list was read before the decisions were written.
@@ -7082,12 +7152,9 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
     let runner = null as string | null;
     if (merge === null && !folderOrFilesRefusal(task) && (runner = workRunRefusal(task)) === null) return false;
     actionErrors.delete(task.name);
-    queuedApprovals.delete(queueKey(task));
-    queuedApprovals.set(queueKey(task), written);
-    queuedApprovalTimes.set(queueKey(task), Date.now());
+    queueApproval(queueKey(task), written, Date.now());
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
     markApproval(task, written);
-    saveQueued();
     autoApproved.set(task.name, written);
     const why = merge !== null ? `Its work run starts when the merge of ${merge} ends.` : runner !== null ? `Its work run starts when the work run of ${runner} ends.` : approveWait(task).replace(/:\n[\s\S]*$/, ".") || "Its work run starts when a work folder is free.";
     tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}. ${why} Dispatch starts its work run then; do not start it yourself.`);
@@ -7102,12 +7169,9 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
   busyTasks.delete(task.name);
   if (written === null) return false;
   saved?.();
-  queuedApprovals.delete(queueKey(task));
-  queuedApprovals.set(queueKey(task), written);
-  queuedApprovalTimes.set(queueKey(task), Date.now());
+  queueApproval(queueKey(task), written, Date.now());
   holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
   markApproval(task, written);
-  saveQueued();
   autoApproved.set(task.name, written);
   tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}.${checks} ${wait.replace(/:\n[\s\S]*$/, ".")} Dispatch starts its work run then; do not start it yourself.`);
   // The plan file changed: the next refresh reads it again.
@@ -7119,15 +7183,15 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
 
 /** Cancels an approval that waits for the project. The decisions stay written in the plan. */
 function cancelQueued(task: Task): void {
-  const planTime = queuedApprovals.get(queueKey(task));
-  if (planTime === undefined || !queuedApprovals.delete(queueKey(task))) return;
-  saveQueued();
+  const planTime = queuedApprovals.get(queueKey(task))?.planTime;
+  if (planTime === undefined) return;
+  changeCard(queueKey(task), { approval: null });
   phoneApprovals.delete(queueKey(task));
   markedApprovals.delete(queueKey(task));
   // An approval of the phone or of any window has its marker on the host: it goes too, or the next poll
   // queues it again. A marker that this window wrote and no read showed yet goes as well (ticket
   // work-run-starts-minutes-after-resume); a read that began before the removal must not queue it again.
-  cancelledMarks.set(queueKey(task), task.info?.approved ?? planTime);
+  cancelledMarks.set(queueKey(task), { planTime: task.info?.approved ?? planTime, at: Date.now() });
   const shown = !!task.info?.approved;
   call(taskHost(task), "task_approve_cancel", { cwd: taskCwd(task), id: task.name }).catch((error) => {
     // An older host without markers knows no such call: the approval was only in this window.
@@ -7296,7 +7360,7 @@ function earlierApproval(task: Task, tasks: Task[]): string | null {
   if (!queued || queued.name === task.name) return null;
   const checkout = otherCheckout(tasks)?.task ?? null;
   if (checkout && checkout !== queued.name) return null;
-  return (queuedApprovalTimes.get(queueKey(queued)) ?? 0) <= reply.at ? queued.name : null;
+  return (queuedApprovals.get(queueKey(queued))?.at ?? 0) <= reply.at ? queued.name : null;
 }
 
 /** Fills a text box with one child per part of the lines (headings, labels, numbers, bullets, gaps). */
@@ -13462,7 +13526,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     return task ? { rank: taskRank(task), time: taskTime(task) } : { rank: 3, time: ticket.updated };
   };
   // Working goes in the order of its work (ticket working-column-tickets-should-be-listed): works now, starts,
-  // the approval queue of this window in its order, night mode in the order of the task list, then the rest.
+  // the approval queue of the host in its order, night mode in the order of the task list, then the rest.
   const queuedNames = [...queuedApprovals.keys()].filter((entry) => entry.startsWith(`${key}
 `)).map((entry) => entry.slice(key.length + 1));
   const taskOrder = [...taskByName.keys()];
@@ -14256,7 +14320,7 @@ ${ticket.id}`) && (ticket.status === "new" || ticket.status === "backlog")) {
  * Planning takes a New or Backlog ticket: the drop starts its plan now (`planTicketNow`, ticket
  * start-the-plan-of-a-scheduled-ticket-by) and saves no move.
  * A waiting approved card of Working (`data-queued`) drops only in Working of its project, between the
- * other queued cards: the drop changes the start order of the approval queue of this window
+ * other queued cards: the drop changes the start order of the approval queue of the host
  * (`queuedDropKeys`, ticket change-the-start-order-of-the-waiting) and saves no move.
  */
 function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string, ticket: Ticket): void {
@@ -14383,10 +14447,9 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
       const old = [...queuedApprovals.keys()];
       const keys = queuedTarget ? queuedDropKeys(old, project, queuedTarget.names, queuedName, queuedTarget.index) : old;
       if (keys.some((key, at) => key !== old[at])) {
-        const values = new Map(queuedApprovals);
-        queuedApprovals.clear();
-        for (const key of keys) queuedApprovals.set(key, values.get(key)!);
-        saveQueued();
+        const order = keys.filter((key) => key.startsWith(`${project}\n`));
+        const places = new Map(order.map((key) => [key, queuedApprovals.get(key)!.place]));
+        for (const [key, place] of droppedPlaces(places, order, `${project}\n${queuedName}`)) changeCard(key, { approval: { ...queuedApprovals.get(key)!, place } });
       }
       renderTickets();
     } else if (drop?.status === "planning") {
@@ -23293,7 +23356,9 @@ async function start(): Promise<void> {
   // whole PC and the old browser value turn no project on.
   for (const [host, state] of shared) nightStates.set(host, new Set(Object.keys(state?.nights ?? {})));
   loadTriageRecords(shared.map(([host, state]) => [host, state?.triage] as const));
-  // The answers and the waiting replies of the board, before the first task read shows a card.
+  // The approvals that this window kept itself come first: the first board of a backend decides about them.
+  loadQueued();
+  // The answers, the waiting replies and the approvals of the board, before the first task read shows a card.
   for (const [host, state] of shared) if (state) takeBoard(host, state.board, boardWrites.get(host) ?? 0);
   for (const saved of loaded?.tabs ?? []) {
     const tab = "layout" in saved ? saved : { id: saved.id, layout: saved, focus: saved.id };
@@ -23327,7 +23392,6 @@ async function start(): Promise<void> {
     button.addEventListener("click", () => void setView(savedView(button.dataset.mode)));
   }
   focusSplitEl.addEventListener("click", () => setFocusSplit(toggleSplit(focusSplit)));
-  loadQueued();
   let mode = "focus";
   try {
     mode = localStorage.getItem("view-mode") ?? "focus";
