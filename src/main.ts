@@ -193,7 +193,7 @@ import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, rev
 import { adoptMarks, answerFolderNote, type BusyFacts, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
-import { failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline } from "./mergefail";
+import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
@@ -9654,9 +9654,10 @@ const regated = new Map<string, { head: string; at: number }>();
 
 /**
  * The gate refusal before a re-gate reply, by task name: the error text, the time of the gate log and
- * the time of the reply. The card shows it as old until the next merge try or the merge.
+ * the time of the reply. The card shows it as old until the next merge try or the merge. `choice`:
+ * the report named a check result then, so the card says that the earlier choice holds.
  */
-const oldRefusals = new Map<string, { error: string; logTime: number; sentAt: number }>();
+const oldRefusals = new Map<string, { error: string; logTime: number; sentAt: number; choice: boolean }>();
 
 /** The key of `regated`: the project and the task, without the report time. */
 function regateKey(task: Task): string {
@@ -9666,11 +9667,6 @@ function regateKey(task: Task): string {
 /** The base commit of a waiting branch; the report time from an older host without `baseHead`. */
 function regateHead(task: Task): string {
   return task.info?.branch?.baseHead || String(task.info?.report?.modified ?? "");
-}
-
-/** The words of the re-gate reply (user decision 3), with the name of the base branch. */
-function regateText(base: string): string {
-  return `${base} changed after your gate. Run build, tests and nettest.ps1 -Gate again on the merged code, then commit.`;
 }
 
 /** The waiting reply of a task is the request for a new gate run after a merge, not an answer of the user. */
@@ -9690,13 +9686,15 @@ async function regateTask(task: Task, base: string, refusal: GateRefusal, error:
   if (regated.get(key)?.head === head) return;
   const sentAt = Date.now();
   regated.set(key, { head, at: sentAt });
+  // Read now: the work run rewrites its report.
+  const choice = (task.info?.checkResult ?? []).some((line) => line.trim() !== "");
   let logTime = sentAt;
   try {
     logTime = (await statFile(taskHost(task), null, refusal.log))?.modified ?? sentAt;
   } catch {
     logTime = sentAt;
   }
-  oldRefusals.set(task.name, { error, logTime, sentAt });
+  oldRefusals.set(task.name, { error, logTime, sentAt, choice });
   const line = `Auto-merge: the gate of ${task.name} was older than ${base}; Dispatch asked the work run for a new gate run.`;
   await taskAction(task, "task_reply", { id: task.name, text: regateText(base) }, line);
 }
@@ -14913,6 +14911,12 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       const card = document.createElement("div");
       card.className = "task-card";
       card.append(...refusalBlock(task, before, old));
+      if (old.choice) {
+        const earlier = document.createElement("div");
+        earlier.className = "card-reason";
+        earlier.textContent = EARLIER_CHOICE;
+        card.prepend(earlier);
+      }
       body.append(card);
     }
     // The damaged task files (ticket damaged-task-files-no-commit-and-a).

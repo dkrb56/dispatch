@@ -97,6 +97,22 @@ export function freshOnly(tail: readonly string[]): boolean {
   return lines.length > 0 && lines.every((line) => /^fresh: FAIL\b/.test(line.full));
 }
 
+/**
+ * The words of the re-gate reply (user decision 3), with the name of the base branch. The earlier
+ * choice of checks holds for the new gate run (ticket a-repeated-check-takes-the-same-tests-as).
+ */
+export function regateText(base: string): string {
+  return (
+    `${base} changed after your gate. Run build, tests and nettest.ps1 -Gate again on the merged code, then commit. ` +
+    "The choice of checks that the user already gave for this task still holds. Run the same checks. " +
+    "Do not ask for the choice again. Keep it under ## Check result of your report, and call it the earlier choice. " +
+    "Two exceptions: no earlier choice exists, or the list of files that the task changed is different now."
+  );
+}
+
+/** The line of the task card while a new gate run takes the earlier choice of checks. */
+export const EARLIER_CHOICE = "Checks again with your earlier choice";
+
 /** The file name of a log path with `\` or `/`. */
 export function logName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;

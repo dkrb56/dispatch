@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { FAIL_CUT, failLines, freshOnly, gateRefusal, isMergeMessage, logName, mergeMessageLine, mergeMessageSent, refusalHeadline } from "../src/mergefail.ts";
+import { EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isMergeMessage, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "../src/mergefail.ts";
 import { autoContinueLine } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -165,11 +165,33 @@ test("main.ts: a fresh-only refusal sends the re-gate reply once per base commit
   const regate = MAIN.slice(MAIN.indexOf("async function regateTask("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function regateTask(")));
   assert.match(regate, /regated\.get\(key\)\?\.head === head\) return;/);
   assert.match(regate, /taskAction\(task, "task_reply", \{ id: task\.name, text: regateText\(base\) \}, line\)/);
-  assert.ok(MAIN.includes("`${base} changed after your gate. Run build, tests and nettest.ps1 -Gate again on the merged code, then commit.`"));
   const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
   assert.ok(card.includes("function refusalBlock("), "refusalBlock stands between mergeCard and branchRow");
   assert.match(card, /Refused before the new gate run/);
   assert.match(card, /Dispatch asked the work run for a new gate run on/);
+});
+
+// Ticket a-repeated-check-takes-the-same-tests-as: a new gate run after a merge takes the earlier choice.
+test("regateText: asks for the new gate run and says that the earlier choice of checks holds", () => {
+  const text = regateText("main");
+  assert.match(text, /^main changed after your gate\. Run build, tests and nettest\.ps1 -Gate again on the merged code, then commit\./);
+  assert.match(text, /choice of checks that the user already gave for this task still holds/);
+  assert.match(text, /Run the same checks/);
+  assert.match(text, /Do not ask for the choice again/);
+  assert.match(text, /## Check result/);
+  assert.match(text, /earlier choice/);
+  assert.match(text, /no earlier choice exists/);
+  assert.match(text, /list of files that the task changed is different now/);
+});
+
+test("main.ts: the card names the earlier choice only when the report had a check result", () => {
+  const regate = MAIN.slice(MAIN.indexOf("async function regateTask("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function regateTask(")));
+  const choice = "const choice = (task.info?.checkResult ?? []).some((line) => line.trim() !== \"\");";
+  assert.ok(regate.includes(choice), "choice comes from checkResult");
+  assert.ok(regate.indexOf(choice) < regate.indexOf("await "), "read before the first await");
+  assert.match(regate, /oldRefusals\.set\(task\.name, \{ error, logTime, sentAt, choice \}\)/);
+  assert.match(MAIN, /if \(old\.choice\) \{[^}]*textContent = EARLIER_CHOICE;[^}]*card\.prepend\(/);
+  assert.equal(EARLIER_CHOICE, "Checks again with your earlier choice");
 });
 
 const HEADLINE = "refused: the gate command failed with exit code 1, so nothing was merged.";
