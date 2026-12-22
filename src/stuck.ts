@@ -1,15 +1,19 @@
 // A run that hangs on a background command (ticket 1-2): the worker ended its turn to wait for the
 // end notice of a background command, and for 30 minutes neither the command's output file nor
-// the transcript changed. The host gives the command as `stuck` of the worker; the card head says
-// "Stuck" and the open card offers "Stop the command" (`worker_stop_command`) and "Stop the run".
+// the transcript changed. When the command did no work in that time, the host gives it as `stuck` of
+// the worker; the card head says "Stuck" and the open card offers "Stop the command"
+// (`worker_stop_command`) and "Stop the run". When a command still used processor time, the host
+// gives it as `quiet`; the card counts as working (ticket a-working-test-no-longer-shows-as-stuck).
 // No access to the page, so a test can load this file with Node (tests/stuck.test.ts).
 import { durationText } from "./duration.ts";
 
-/** The background command that a hung run waits on, as `worker_list` gives it. */
+/** The background command that a quiet run waits on, as `worker_list` gives it. */
 export interface StuckWait {
   /** The id of the background task in Claude Code. */
   task: string;
-  /** The first line of the command. */
+  /** The words of the worker for the command; null without them, absent from an older host. */
+  description?: string | null;
+  /** The whole command, 2,000 characters at most; an older host gives its first line. */
   command: string;
   /** The output file of the command; null when the transcript does not name it. */
   output: string | null;
@@ -20,6 +24,21 @@ export interface StuckWait {
 /** The status of the card head of a stuck run: "Stuck: waits 9 h 39 min on a background command". */
 export function stuckStatus(since: number, now: number): string {
   return `Stuck: waits ${durationText(now - since)} on a background command`;
+}
+
+/** The status of the card head of a quiet run whose command still works: "Quiet for 33 min, still working". */
+export function quietStatus(since: number, now: number): string {
+  return `Quiet for ${durationText(now - since)}, still working`;
+}
+
+/** The name of the command on the card: the description of the worker, else the first line of the command. */
+export function waitName(wait: StuckWait): string {
+  return wait.description?.trim() || wait.command.trim().split(/\r?\n/)[0];
+}
+
+/** The first worker of a task that works and waits on a quiet background command that still works. */
+export function quietWorker<W extends { state: string | null; quiet?: StuckWait | null }>(workers: readonly W[]): (W & { quiet: StuckWait }) | undefined {
+  return workers.find((worker): worker is W & { quiet: StuckWait } => worker.state === "working" && !!worker.quiet);
 }
 
 /** The first worker of a task that works and waits on a hung background command. */

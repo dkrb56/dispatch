@@ -175,7 +175,7 @@ fn each_reader_reads_only_the_listed_fields() {
             "id": id, "name": name, "cwd": CWD, "sessionId": SESSION, "startedAt": started, "endedAt": null,
             "state": state, "status": status, "waitingFor": null, "prompt": null, "pid": pid, "held": true,
             "agents": 0, "agentsActive": 0, "result": null, "finished": null, "reason": null, "reportState": null,
-            "error": null, "errorKind": null, "reapedAt": null, "superseded": false, "idle": false, "stuck": null,
+            "error": null, "errorKind": null, "reapedAt": null, "superseded": false, "idle": false, "stuck": null, "quiet": null,
         })
     };
     assert_eq!(
@@ -339,7 +339,11 @@ fn each_reader_reads_only_the_listed_fields() {
         ]),
         "the items of the chat view"
     );
-    assert_eq!(chats::background_output(&transcript, "bsleep14"), Some(("sleep 2400".to_string(), Some("/tmp/claude/tasks/bsleep14.output".to_string()))));
+    assert_eq!(chats::background_output(&transcript, "bsleep14"), Some(chats::BackgroundCommand {
+        description: Some("Wait for the build".to_string()),
+        command: "sleep 2400".to_string(),
+        output: Some("/tmp/claude/tasks/bsleep14.output".to_string()),
+    }));
     assert_eq!(chats::worker_error(&[project.clone()], SESSION), Some(("Usage limit reached, resets at 3pm".to_string(), Some("rate_limit".to_string()))));
 
     fs::remove_dir_all(&claude).unwrap();

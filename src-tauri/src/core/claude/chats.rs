@@ -224,18 +224,24 @@ pub struct Worker {
     /// For a `working` run of the pipeline that is not `idle`: the background command that it waits
     /// on when the wait looks hung (ticket 1-2). The job has an open shell task that started at least
     /// `STUCK_LIMIT_MS` ago, the transcript got no write for that time, and no output file of an open
-    /// task grew in that time. None for every other worker.
+    /// task grew in that time, and no open command did work (`CommandWork`). None for every other worker.
     #[serde(skip_deserializing)]
     stuck: Option<StuckWait>,
+    /// As `stuck`, but an open command still did work in that time: the first such command (ticket
+    /// a-working-test-no-longer-shows-as-stuck). Its own field: an older window reads `stuck` as hung.
+    #[serde(skip_deserializing)]
+    quiet: Option<StuckWait>,
 }
 
-/// The background command that a hung run waits on (ticket 1-2).
+/// The background command that a quiet run waits on (ticket 1-2).
 #[derive(Serialize, Debug, PartialEq, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct StuckWait {
     /// The id of the background task, `fan[].id` of the job state.
     task: String,
-    /// The first line of the command.
+    /// The words of the worker for the command, None when the call has none.
+    description: Option<String>,
+    /// The whole command, cut at `COMMAND_CHARS` characters.
     command: String,
     /// The output file of the command, None when the transcript does not name it.
     output: Option<String>,
@@ -397,12 +403,25 @@ pub(super) fn job_fan(text: &str) -> Vec<FanTask> {
         .collect()
 }
 
-/// The first line of the command of the background task `task` and its output file, from the text
+/// What the transcript says about a background command (ticket a-working-test-no-longer-shows-as-stuck).
+#[derive(Debug, PartialEq, Clone)]
+pub(super) struct BackgroundCommand {
+    /// `input.description` of the Bash call, the words of the worker.
+    pub(super) description: Option<String>,
+    /// The whole command, cut at `COMMAND_CHARS` characters.
+    pub(super) command: String,
+    pub(super) output: Option<String>,
+}
+
+/// The tooltip of a card shows this much of a command.
+const COMMAND_CHARS: usize = 2_000;
+
+/// The command of the background task `task`, its description and its output file, from the text
 /// of a transcript (ticket 1-2). The result line of the Bash call names the task in
 /// `toolUseResult.backgroundTaskId` and the file in `toolUseResult.backgroundOutputPath`; its
-/// `tool_use_id` leads to the call with `input.command` (Claude Code 2.1.337, job b5119916). None
-/// without the result line or the call.
-pub(super) fn background_output(transcript: &str, task: &str) -> Option<(String, Option<String>)> {
+/// `tool_use_id` leads to the call with `input.command` and `input.description` (Claude Code
+/// 2.1.337, job b5119916). None without the result line or the call.
+pub(super) fn background_output(transcript: &str, task: &str) -> Option<BackgroundCommand> {
     let parts = |line: &Value| line.get("message").and_then(|message| message.get("content")).and_then(Value::as_array).cloned().unwrap_or_default();
     let (use_id, output) = transcript.lines().filter(|line| line.contains(task)).find_map(|line| {
         let line: Value = serde_json::from_str(line).ok()?;
@@ -414,21 +433,191 @@ pub(super) fn background_output(transcript: &str, task: &str) -> Option<(String,
         let use_id = parts(&line).iter().find(|part| part.get("type").and_then(Value::as_str) == Some("tool_result"))?.get("tool_use_id")?.as_str()?.to_string();
         Some((use_id, output))
     })?;
-    let command = transcript.lines().filter(|line| line.contains(&use_id)).find_map(|line| {
+    let (description, command) = transcript.lines().filter(|line| line.contains(&use_id)).find_map(|line| {
         let line: Value = serde_json::from_str(line).ok()?;
         parts(&line).iter().find_map(|part| {
             if part.get("type").and_then(Value::as_str) != Some("tool_use") || part.get("id").and_then(Value::as_str) != Some(use_id.as_str()) {
                 return None;
             }
-            Some(part.get("input")?.get("command")?.as_str()?.lines().next().unwrap_or_default().trim().to_string())
+            let input = part.get("input")?;
+            let description = input.get("description").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+            Some((description, input.get("command")?.as_str()?.trim().chars().take(COMMAND_CHARS).collect()))
         })
     })?;
-    Some((command, output))
+    Some(BackgroundCommand { description, command, output })
 }
 
 /// A wait on a background command counts as stuck after this time without a sign of life (ticket
 /// 1-2, user decision 2).
 const STUCK_LIMIT_MS: u64 = 30 * 60_000;
+
+/// The shortest time over which the processor time of a command is compared.
+const WORK_WINDOW_MS: u64 = 60_000;
+/// A command worked in a window when it used at least this share of one processor core, in percent.
+/// Measured on 2026-12-22 over 3 minutes: see `.claude/memory.md`, ticket
+/// a-working-test-no-longer-shows-as-stuck.
+const WORK_PERCENT: u64 = 5;
+/// A command without work gets its sign only after this time of measurement.
+const WORK_FIRST_MS: u64 = 5 * 60_000;
+/// Several windows ask at once: a sample needs this distance to the last one.
+const WORK_SAMPLE_MS: u64 = 4_000;
+
+/// Whether an open background command works (ticket a-working-test-no-longer-shows-as-stuck).
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum WorkSign {
+    /// It used processor time in the last `STUCK_LIMIT_MS`.
+    Works,
+    /// It used none, or this computer gives no processor times.
+    Idle,
+    /// The measurement is younger than `WORK_FIRST_MS` and saw no work yet.
+    Unknown,
+}
+
+/// A process at one sample.
+#[derive(Debug, PartialEq, Clone, Copy)]
+struct ProcessSample {
+    pid: u32,
+    /// Milliseconds since the Unix epoch. Windows gives an id again soon, so the id and the start
+    /// time together name a process.
+    started: u64,
+    /// The processor time since the start, in milliseconds.
+    used: u64,
+}
+
+/// The processor time of one open background command with its child processes, from sample to
+/// sample. One sample shows no work; the difference of two does.
+#[derive(Debug, Default)]
+struct CommandWork {
+    /// The processes of the last sample by id and start time, with the processor time of each.
+    seen: HashMap<(u32, u64), u64>,
+    first_at: Option<u64>,
+    /// The last try, also when it found no process.
+    tried_at: Option<u64>,
+    window_at: u64,
+    window_used: u64,
+    worked_at: Option<u64>,
+}
+
+/// Whether `used` milliseconds of processor time in `time` milliseconds count as work. A share, not
+/// a sum: after a gap in the reads the window is as long as the gap.
+fn is_work(used: u64, time: u64) -> bool {
+    time > 0 && used.saturating_mul(100) >= time.saturating_mul(WORK_PERCENT)
+}
+
+impl CommandWork {
+    /// Whether the time for the next sample came.
+    fn due(&self, now: u64) -> bool {
+        self.tried_at.is_none_or(|at| now.abs_diff(at) >= WORK_SAMPLE_MS)
+    }
+
+    /// Adds a sample: the growth of each known process and the whole time of each new one. The time
+    /// of a process at the first sample has no known age and does not count. New processes alone
+    /// are no work: a wait loop starts them too.
+    fn add(&mut self, now: u64, processes: &[ProcessSample]) {
+        self.tried_at = Some(now);
+        if self.first_at.is_none() {
+            if processes.is_empty() {
+                return;
+            }
+            (self.first_at, self.window_at) = (Some(now), now);
+        } else {
+            self.window_used += processes
+                .iter()
+                .map(|process| process.used.saturating_sub(self.seen.get(&(process.pid, process.started)).copied().unwrap_or(0)))
+                .sum::<u64>();
+        }
+        self.seen = processes.iter().map(|process| ((process.pid, process.started), process.used)).collect();
+        let time = now.saturating_sub(self.window_at);
+        if time >= WORK_WINDOW_MS {
+            if is_work(self.window_used, time) {
+                self.worked_at = Some(now);
+            }
+            (self.window_at, self.window_used) = (now, 0);
+        }
+    }
+
+    /// Without any process found: idle, so a wait that nobody can measure still shows as stuck.
+    fn sign(&self, now: u64) -> WorkSign {
+        let Some(first_at) = self.first_at else { return WorkSign::Idle };
+        if self.worked_at.is_some_and(|at| now.saturating_sub(at) < STUCK_LIMIT_MS) {
+            return WorkSign::Works;
+        }
+        if now.saturating_sub(first_at) < WORK_FIRST_MS { WorkSign::Unknown } else { WorkSign::Idle }
+    }
+}
+
+/// The living processes of a command: those of `seen` (id and start time, of the last sample or the
+/// top process) and all below them. A process of `seen` that ended still leads to its children: Git
+/// Bash can replace a process. A process whose parent ended before any sample belongs to the command
+/// when its console host does (`console_host`).
+fn command_processes(parents: &HashMap<u32, u32>, times: impl Fn(u32) -> Option<(u64, u64)>, host: impl Fn(u32) -> Option<u32>, seen: &[(u32, u64)]) -> Vec<ProcessSample> {
+    let sample = |pid: u32| times(pid).map(|(started, used)| ProcessSample { pid, started, used });
+    // Each process of the command with its start time; `found` holds the living ones.
+    let mut known: HashMap<u32, u64> = HashMap::new();
+    let mut found: HashMap<u32, ProcessSample> = HashMap::new();
+    for &(pid, started) in seen {
+        if !parents.contains_key(&pid) {
+            known.insert(pid, started);
+        } else if let Some(process) = sample(pid).filter(|process| process.started == started) {
+            known.insert(pid, started);
+            found.insert(pid, process);
+        }
+    }
+    let orphans: Vec<(u32, u32)> = parents.iter().filter(|(_, parent)| !parents.contains_key(parent)).filter_map(|(&pid, _)| Some((pid, host(pid)?))).collect();
+    loop {
+        let below = parents.iter().filter(|(pid, _)| !found.contains_key(pid)).filter_map(|(&pid, parent)| {
+            let started = known.get(parent)?;
+            sample(pid).filter(|process| process.started >= *started)
+        });
+        let hosted = orphans.iter().filter(|(pid, host)| !found.contains_key(pid) && found.contains_key(host)).filter_map(|&(pid, _)| sample(pid));
+        let more: Vec<ProcessSample> = below.chain(hosted).collect();
+        if more.is_empty() {
+            return found.into_values().collect();
+        }
+        for process in more {
+            known.insert(process.pid, process.started);
+            found.insert(process.pid, process);
+        }
+    }
+}
+
+/// The measured work of each open background command, by job id and task id as `STUCK_OUTPUTS`. Each
+/// call of the worker list keeps only the commands that it saw.
+static COMMAND_WORK: std::sync::OnceLock<Mutex<HashMap<(String, String), CommandWork>>> = std::sync::OnceLock::new();
+
+/// Samples each open command of the job `job` with the session process `session`, and gives the sign
+/// of each. `parents` keeps the process list for the other runs of the same call.
+fn command_signs(job: &str, session: Option<u32>, fan: &[FanTask], now: u64, parents: &mut Option<HashMap<u32, u32>>) -> Vec<WorkSign> {
+    use crate::core::info::{console_host, process_started_ms, process_times};
+    let Some(session) = session.filter(|_| cfg!(windows)) else { return vec![WorkSign::Idle; fan.len()] };
+    let mut kept = COMMAND_WORK.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    fan.iter()
+        .map(|task| {
+            let work = kept.entry((job.to_string(), task.id.clone())).or_default();
+            if work.due(now) {
+                let parents = parents.get_or_insert_with(parent_pids);
+                let mut seen: Vec<(u32, u64)> = work.seen.keys().copied().collect();
+                if seen.is_empty() {
+                    seen.extend(command_process(parents, process_started_ms, session, task.started_at).and_then(|pid| Some((pid, process_started_ms(pid)?))));
+                }
+                work.add(now, &if seen.is_empty() { Vec::new() } else { command_processes(parents, process_times, console_host, &seen) });
+            }
+            work.sign(now)
+        })
+        .collect()
+}
+
+/// What a quiet wait shows: the index of the command to name and whether it works. `oldest` is the
+/// command of `stuck_of`. A run with one working command is not hung: that command, the first of
+/// them. Else None while a sign is unknown.
+fn quiet_wait(fan: &[FanTask], signs: &[WorkSign], oldest: usize) -> Option<(usize, bool)> {
+    let works = fan.iter().zip(signs).enumerate().filter(|(_, (_, sign))| **sign == WorkSign::Works).min_by_key(|(_, (task, _))| task.started_at);
+    match works {
+        Some((i, _)) => Some((i, true)),
+        None if signs.contains(&WorkSign::Unknown) => None,
+        None => Some((oldest, false)),
+    }
+}
 
 /// The index of the open background command that a run waits on when the wait looks hung, else None
 /// (ticket 1-2). Stuck: the transcript got no write for `limit` (`transcript_at`), each task started
@@ -445,10 +634,10 @@ fn stuck_of(fan: &[FanTask], transcript_at: Option<u64>, output_at: impl Fn(&Fan
     fan.iter().enumerate().min_by_key(|(_, task)| task.started_at).map(|(i, _)| i)
 }
 
-/// The command and the output file of each background task that the stuck check looked up, by job id
+/// What the transcript says about each background task that the stuck check looked up, by job id
 /// and task id: the transcript of a run can be several MB, and it is read once per task. Each call
 /// of the worker list keeps only the tasks that it looked up.
-static STUCK_OUTPUTS: std::sync::OnceLock<Mutex<HashMap<(String, String), (String, Option<String>)>>> = std::sync::OnceLock::new();
+static STUCK_OUTPUTS: std::sync::OnceLock<Mutex<HashMap<(String, String), BackgroundCommand>>> = std::sync::OnceLock::new();
 
 /// The modified time of a file in milliseconds since the Unix epoch.
 fn modified_ms(path: &Path) -> Option<u64> {
@@ -464,16 +653,17 @@ fn transcript_path(projects: &[PathBuf], session_id: &str) -> Option<PathBuf> {
     projects.iter().map(|project| project.join(format!("{session_id}.jsonl"))).find(|path| path.is_file())
 }
 
-/// The background command that the job `job` of the session `session_id` waits on when the wait looks
-/// hung (ticket 1-2). `looked` gets the keys of `STUCK_OUTPUTS` that this call used.
-fn stuck_wait(projects: &[PathBuf], job: &str, session_id: &str, fan: &[FanTask], now: u64, looked: &mut Vec<(String, String)>) -> Option<StuckWait> {
+/// The background command that the job `job` of the session `session_id` waits on when the wait is
+/// quiet for `STUCK_LIMIT_MS` (ticket 1-2), and whether that command still works by `signs`.
+/// `looked` gets the keys of `STUCK_OUTPUTS` that this call used.
+fn stuck_wait(projects: &[PathBuf], job: &str, session_id: &str, fan: &[FanTask], signs: &[WorkSign], now: u64, looked: &mut Vec<(String, String)>) -> Option<(StuckWait, bool)> {
     let transcript = transcript_path(projects, session_id)?;
     let transcript_at = modified_ms(&transcript);
     // The checks without the output files first: most runs end here, before any read of the transcript.
     stuck_of(fan, transcript_at, |_| None, now, STUCK_LIMIT_MS)?;
     let mut kept = STUCK_OUTPUTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut text: Option<String> = None;
-    let outputs: Vec<(String, Option<String>)> = fan
+    let outputs: Vec<BackgroundCommand> = fan
         .iter()
         .map(|task| {
             let key = (job.to_string(), task.id.clone());
@@ -481,7 +671,7 @@ fn stuck_wait(projects: &[PathBuf], job: &str, session_id: &str, fan: &[FanTask]
             kept.entry(key)
                 .or_insert_with(|| {
                     let text = text.get_or_insert_with(|| fs::read(&transcript).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default());
-                    background_output(text, &task.id).unwrap_or_else(|| (task.label.lines().next().unwrap_or_default().trim().to_string(), None))
+                    background_output(text, &task.id).unwrap_or_else(|| BackgroundCommand { description: None, command: task.label.trim().to_string(), output: None })
                 })
                 .clone()
         })
@@ -489,11 +679,12 @@ fn stuck_wait(projects: &[PathBuf], job: &str, session_id: &str, fan: &[FanTask]
     drop(kept);
     let output_at = |task: &FanTask| {
         let i = fan.iter().position(|other| other.id == task.id)?;
-        modified_ms(Path::new(outputs[i].1.as_deref()?))
+        modified_ms(Path::new(outputs[i].output.as_deref()?))
     };
-    let i = stuck_of(fan, transcript_at, output_at, now, STUCK_LIMIT_MS)?;
-    let (command, output) = outputs[i].clone();
-    Some(StuckWait { task: fan[i].id.clone(), command, output, since: transcript_at? })
+    let oldest = stuck_of(fan, transcript_at, output_at, now, STUCK_LIMIT_MS)?;
+    let (i, works) = quiet_wait(fan, signs, oldest)?;
+    let BackgroundCommand { description, command, output } = outputs[i].clone();
+    Some((StuckWait { task: fan[i].id.clone(), description, command, output, since: transcript_at? }, works))
 }
 
 /// Why a job stopped, from the text of its `state.json`: its `needs` field, trimmed and at most 200
@@ -936,6 +1127,9 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
     // The stuck check (ticket 1-2): the time of this call and the kept commands that it looked up.
     let now_ms = now.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
     let mut stuck_looked: Vec<(String, String)> = Vec::new();
+    // The open commands that this call saw, and the process list, read once and only for them.
+    let mut commands_seen: Vec<(String, String)> = Vec::new();
+    let mut parents: Option<HashMap<u32, u32>> = None;
     for (i, worker) in workers.iter_mut().enumerate() {
         // A quiet worker has its facts from its record.
         if quiet[i] {
@@ -979,7 +1173,14 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
             let fan = text.as_deref().map(job_fan).unwrap_or_default();
             if let (false, false, Some(session_id)) = (worker.idle, fan.is_empty(), worker.session_id.as_deref()) {
                 worker_part!("stuck check");
-                worker.stuck = stuck_wait(&projects, &worker.id, session_id, &fan, now_ms, &mut stuck_looked);
+                // Each read samples the commands: their work must be known when minute 30 comes.
+                commands_seen.extend(fan.iter().map(|task| (worker.id.clone(), task.id.clone())));
+                let signs = command_signs(&worker.id, worker.pid, &fan, now_ms, &mut parents);
+                match stuck_wait(&projects, &worker.id, session_id, &fan, &signs, now_ms, &mut stuck_looked) {
+                    Some((wait, true)) => worker.quiet = Some(wait),
+                    Some((wait, false)) => worker.stuck = Some(wait),
+                    None => {}
+                }
                 worker_part!("rest");
             }
         }
@@ -1021,6 +1222,9 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
     }
     if let Some(kept) = STUCK_OUTPUTS.get() {
         kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|key, _| stuck_looked.contains(key));
+    }
+    if let Some(kept) = COMMAND_WORK.get() {
+        kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|key, _| commands_seen.contains(key));
     }
     // The state of the report of each done work run with its result, from the same project cache.
     // A report is read again only when its time or its length in the folder list changed.
@@ -1462,7 +1666,10 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
 
 #[cfg(test)]
 mod stuck_tests {
-    use super::{background_output, command_process, job_fan, stuck_of, FanTask, STUCK_LIMIT_MS};
+    use super::{
+        background_output, command_process, command_processes, is_work, job_fan, quiet_wait, stuck_of, BackgroundCommand, CommandWork, FanTask, ProcessSample, WorkSign, COMMAND_CHARS,
+        STUCK_LIMIT_MS,
+    };
     use std::collections::HashMap;
 
     const MIN: u64 = 60_000;
@@ -1492,11 +1699,164 @@ mod stuck_tests {
         let result = r#"{"type":"user","message":{"content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"Command running in background with ID: b9x. Output is being written to: C:\\T\\b9x.output.","is_error":false}]},"toolUseResult":{"stdout":"","backgroundTaskId":"b9x","backgroundOutputPath":"C:\\T\\b9x.output"}}"#;
         let other = r#"{"type":"user","message":{"content":[{"tool_use_id":"toolu_8","type":"tool_result","content":"ok"}]},"toolUseResult":{"stdout":"b9x"}}"#;
         let transcript = format!("{other}\n{call}\n{result}\n");
-        assert_eq!(background_output(&transcript, "b9x"), Some(("cd x && sleep 2400".to_string(), Some("C:\\T\\b9x.output".to_string()))));
+        let found = |output: Option<&str>| Some(BackgroundCommand { description: None, command: "cd x && sleep 2400\necho done".to_string(), output: output.map(str::to_string) });
+        assert_eq!(background_output(&transcript, "b9x"), found(Some("C:\\T\\b9x.output")));
         assert_eq!(background_output(&transcript, "b0"), None, "a task that the transcript does not name");
         assert_eq!(background_output(&format!("{other}\n{result}\n"), "b9x"), None, "a result without its call");
         let no_file = result.replace(r#","backgroundOutputPath":"C:\\T\\b9x.output""#, "");
-        assert_eq!(background_output(&format!("{call}\n{no_file}\n"), "b9x"), Some(("cd x && sleep 2400".to_string(), None)));
+        assert_eq!(background_output(&format!("{call}\n{no_file}\n"), "b9x"), found(None));
+    }
+
+    /// The Starminer run of 2026-12-21: the first line of the command was a log note, the test stood later.
+    #[test]
+    fn the_description_names_the_command() {
+        let call = |input: serde_json::Value| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_9", "name": "Bash", "input": input}]}}).to_string();
+        let result = r#"{"type":"user","message":{"content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"ok"}]},"toolUseResult":{"backgroundTaskId":"b9x"}}"#;
+        let read = |input: serde_json::Value| background_output(&format!("{}\n{result}\n", call(input)), "b9x").unwrap();
+        let command = "cat >> logs/a.md <<'EOF'\nnote\nEOF\npowershell -File scripts/nettest.ps1 -Gate";
+        let named = read(serde_json::json!({"command": command, "description": " Run the full gate network test with summary "}));
+        assert_eq!(named.description.as_deref(), Some("Run the full gate network test with summary"));
+        assert_eq!(named.command, command, "all lines of the command");
+        assert_eq!(read(serde_json::json!({"command": "sleep 1", "description": " "})).description, None, "an empty description names nothing");
+        assert_eq!(read(serde_json::json!({"command": "é".repeat(COMMAND_CHARS + 5)})).command.chars().count(), COMMAND_CHARS);
+    }
+
+    fn process(pid: u32, started: u64, used: u64) -> ProcessSample {
+        ProcessSample { pid, started, used }
+    }
+
+    /// Samples a command each 5 seconds for `time`, from `from` on; `processes` gives the processes at
+    /// each time after `from`. Returns the time of the last sample.
+    fn run(work: &mut CommandWork, from: u64, time: u64, processes: impl Fn(u64) -> Vec<ProcessSample>) -> u64 {
+        for after in (0..=time).step_by(5_000) {
+            work.add(from + after, &processes(after));
+        }
+        from + time
+    }
+
+    #[test]
+    fn a_quiet_command_with_working_children_is_not_stuck() {
+        let start = 1_000 * MIN;
+        // A shell that waits, and children that each run 20 seconds with a tenth of a core.
+        let mut work = CommandWork::default();
+        let now = run(&mut work, start, 33 * MIN, |after| {
+            let child = after / 20_000;
+            vec![process(1, start, 30), process(100 + child as u32, start + child * 20_000, (after % 20_000) / 10)]
+        });
+        assert_eq!(work.sign(now), WorkSign::Works);
+        let fan = [task("test", start)];
+        let oldest = stuck_of(&fan, Some(start), |_| None, now, STUCK_LIMIT_MS).expect("quiet for 33 minutes");
+        assert_eq!(quiet_wait(&fan, &[work.sign(now)], oldest), Some((0, true)), "it shows as quiet, not as stuck");
+        // One working command is enough, and the card names that one.
+        let two = [task("sleep", start), task("test", start + MIN)];
+        assert_eq!(quiet_wait(&two, &[WorkSign::Idle, WorkSign::Works], 0), Some((1, true)));
+        assert_eq!(quiet_wait(&two, &[WorkSign::Unknown, WorkSign::Idle], 0), None, "not known yet");
+        // A gap of 40 minutes in the reads: the growth counts as a share of the gap.
+        let later = now + 40 * MIN;
+        work.add(later, &[process(1, start, 30), process(900, now + MIN, 39 * MIN / 10)]);
+        assert_eq!(work.sign(later), WorkSign::Works);
+    }
+
+    #[test]
+    fn a_command_that_sleeps_or_polls_for_a_file_is_stuck() {
+        let start = 1_000 * MIN;
+        let fan = [task("wait", start)];
+        let stuck = |work: &CommandWork, now: u64| quiet_wait(&fan, &[work.sign(now)], stuck_of(&fan, Some(start), |_| None, now, STUCK_LIMIT_MS).unwrap());
+        let mut sleep = CommandWork::default();
+        let now = run(&mut sleep, start, 30 * MIN, |_| vec![process(1, start, 46), process(2, start + 10, 15)]);
+        assert_eq!(stuck(&sleep, now), Some((0, false)), "sleep 2400");
+        // `until grep ...; do sleep 5; done`: a new short process at each sample.
+        let mut poll = CommandWork::default();
+        let now = run(&mut poll, start, 30 * MIN, |after| vec![process(1, start, 46 + after / 200), process(100 + (after / 5_000) as u32, start + after, 31)]);
+        assert_eq!(stuck(&poll, now), Some((0, false)), "a wait loop");
+        // No process found: the rule of ticket 1-2 alone.
+        let mut none = CommandWork::default();
+        let now = run(&mut none, start, 30 * MIN, |_| Vec::new());
+        assert_eq!(stuck(&none, now), Some((0, false)), "no process of the command");
+    }
+
+    #[test]
+    fn a_command_that_stops_its_work_is_stuck_after_30_minutes() {
+        let start = 1_000 * MIN;
+        let mut work = CommandWork::default();
+        let end = run(&mut work, start, 10 * MIN, |after| vec![process(1, start, after)]);
+        let now = run(&mut work, end + 5_000, 29 * MIN, |_| vec![process(1, start, 10 * MIN)]);
+        assert_eq!(work.sign(now), WorkSign::Works, "29 minutes after the work");
+        let now = run(&mut work, now + 5_000, 2 * MIN, |_| vec![process(1, start, 10 * MIN)]);
+        assert_eq!(work.sign(now), WorkSign::Idle, "31 minutes after the work");
+    }
+
+    #[test]
+    fn a_command_seen_late_needs_5_minutes_of_measurement() {
+        let start = 1_000 * MIN;
+        // First seen 40 minutes after its start: its processor time until then has no known age.
+        let seen = start + 40 * MIN;
+        let mut work = CommandWork::default();
+        let now = run(&mut work, seen, 4 * MIN, |_| vec![process(1, start, 20 * MIN)]);
+        assert_eq!(work.sign(now), WorkSign::Unknown, "after 4 minutes");
+        let now = run(&mut work, now + 5_000, MIN, |_| vec![process(1, start, 20 * MIN)]);
+        assert_eq!(work.sign(now), WorkSign::Idle, "after 5 minutes");
+        let mut busy = CommandWork::default();
+        let now = run(&mut busy, seen, MIN, |after| vec![process(1, start, 20 * MIN + after)]);
+        assert_eq!(busy.sign(now), WorkSign::Works, "work shows after one window");
+        assert!(!busy.due(now + 3_000) && busy.due(now + 4_000), "several windows ask at once");
+    }
+
+    /// The tree of an inner `bash` script, measured on 2026-12-22: the parent 8412 of the script
+    /// lived some milliseconds, and the script shares the console host 69944 of the command.
+    #[test]
+    fn command_processes_follows_dead_parents_and_the_console_host() {
+        let parents: HashMap<u32, u32> = [(50908, 4), (4, 0), (59436, 50908), (47744, 59436), (69944, 47744), (39988, 8412), (83672, 39988), (70, 8413), (80, 59436)].into_iter().collect();
+        let starts: HashMap<u32, u64> = [(50908, 10), (59436, 100), (47744, 101), (69944, 101), (39988, 106), (83672, 107), (70, 105), (80, 50)].into_iter().collect();
+        let times = |pid: u32| starts.get(&pid).map(|&at| (at, 1));
+        let host = |pid: u32| match pid {
+            39988 => Some(69944),
+            70 => Some(10756),
+            _ => None,
+        };
+        let pids = |seen: &[(u32, u64)]| {
+            let mut pids: Vec<u32> = command_processes(&parents, times, host, seen).iter().map(|process| process.pid).collect();
+            pids.sort_unstable();
+            pids
+        };
+        assert_eq!(pids(&[(59436, 100)]), [39988, 47744, 59436, 69944, 83672], "not a process of another console, not one older than its parent");
+        assert_eq!(pids(&[(8412, 105)]), [39988, 83672], "a seen process that ended leads to its child");
+        assert_eq!(pids(&[(59436, 99)]), [] as [u32; 0], "the id belongs to another process now");
+    }
+
+    /// A busy child and a wait loop, each below a shell, as the worker list reads them.
+    #[cfg(windows)]
+    #[test]
+    fn real_processes_give_the_right_sign_of_work() {
+        use crate::core::info::{console_host, parent_pids, process_started_ms, process_times, NoWindow};
+        use std::time::{Duration, Instant};
+        let shell = |script: &str| std::process::Command::new("cmd").args(["/c", "powershell", "-NoProfile", "-Command", script]).no_window().spawn().unwrap();
+        let mut children = [shell("while ($true) { }"), shell("while (-not (Test-Path 'C:\\no-such-file-of-dispatch')) { cmd /c ver | Out-Null; Start-Sleep 3 }")];
+        // The start of PowerShell itself uses processor time.
+        std::thread::sleep(Duration::from_secs(5));
+        let began = Instant::now();
+        let mut works = [CommandWork::default(), CommandWork::default()];
+        let mut found = [0, 0];
+        for turn in 0..5 {
+            if turn > 0 {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            let parents = parent_pids();
+            for (i, work) in works.iter_mut().enumerate() {
+                let top = children[i].id();
+                let processes = command_processes(&parents, process_times, console_host, &[(top, process_started_ms(top).unwrap())]);
+                found[i] = processes.len();
+                work.add(began.elapsed().as_millis() as u64, &processes);
+            }
+        }
+        let time = began.elapsed().as_millis() as u64;
+        for child in &mut children {
+            crate::core::rules_check::end_tree(child.id());
+            let _ = child.wait();
+        }
+        assert!(found.iter().all(|&count| count >= 2), "the child of each shell: {found:?}");
+        assert!(is_work(works[0].window_used, time), "the busy child used {} ms in {time} ms", works[0].window_used);
+        assert!(!is_work(works[1].window_used, time), "the wait loop used {} ms in {time} ms", works[1].window_used);
     }
 
     #[test]

@@ -536,16 +536,22 @@ pub(crate) fn parent_pids() -> HashMap<u32, u32> {
     parents
 }
 
-/// The start time of a process: not read on other systems, where process ids do not come back soon.
+/// The start time of a process in milliseconds since 1970, or none when `process_times` gives none.
+pub(crate) fn process_started_ms(pid: u32) -> Option<u64> {
+    process_times(pid).map(|(started, _)| started)
+}
+
+/// The times of a process: not read on other systems, where process ids do not come back soon.
 #[cfg(not(windows))]
-pub(crate) fn process_started_ms(_pid: u32) -> Option<u64> {
+pub(crate) fn process_times(_pid: u32) -> Option<(u64, u64)> {
     None
 }
 
-/// The start time of a process in milliseconds since 1970, or none when it does not run or its
-/// times cannot be read (a process of another user).
+/// The start time of a process in milliseconds since 1970 and the processor time that it used
+/// (kernel plus user) in milliseconds, or none when it does not run or its times cannot be read (a
+/// process of another user).
 #[cfg(windows)]
-pub(crate) fn process_started_ms(pid: u32) -> Option<u64> {
+pub(crate) fn process_times(pid: u32) -> Option<(u64, u64)> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     // SAFETY: the four FILETIME values live for the call, and the process handle is closed.
@@ -562,8 +568,44 @@ pub(crate) fn process_started_ms(pid: u32) -> Option<u64> {
             return None;
         }
         // 100 ns steps since 1601-01-01; 11,644,473,600 s lie between 1601 and 1970.
-        let ticks = (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime);
-        (ticks / 10_000).checked_sub(11_644_473_600_000)
+        let ticks = |time: &FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        let started = (ticks(&times[0]) / 10_000).checked_sub(11_644_473_600_000)?;
+        Some((started, (ticks(&times[2]) + ticks(&times[3])) / 10_000))
+    }
+}
+
+/// The console host of a process: not read on other systems.
+#[cfg(not(windows))]
+pub(crate) fn console_host(_pid: u32) -> Option<u32> {
+    None
+}
+
+/// The process id of the console host (`conhost.exe`) of a process, or none without a console or
+/// when it cannot be read. All processes of one background command of Claude Code share one host. A
+/// program that Git Bash starts from its own folder, such as an inner `bash` script, has a dead
+/// parent that lived only some milliseconds; its console host still names its command (measured
+/// 2026-12-22, ticket a-working-test-no-longer-shows-as-stuck).
+#[cfg(windows)]
+pub(crate) fn console_host(pid: u32) -> Option<u32> {
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(process: HANDLE, class: i32, info: *mut core::ffi::c_void, length: u32, returned: *mut u32) -> i32;
+    }
+    /// `ProcessConsoleHostProcess`: a process id whose two low bits are flags.
+    const CONSOLE_HOST: i32 = 49;
+    // SAFETY: `host` has the size that the class needs and lives for the call; the handle is closed.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut host: usize = 0;
+        let status = NtQueryInformationProcess(process, CONSOLE_HOST, (&raw mut host).cast(), size_of::<usize>() as u32, std::ptr::null_mut());
+        CloseHandle(process);
+        let host = u32::try_from(host & !3).ok()?;
+        (status >= 0 && host != 0).then_some(host)
     }
 }
 

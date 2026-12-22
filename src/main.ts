@@ -223,7 +223,7 @@ import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersio
 import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
-import { type StuckWait, stuckStatus, stuckWorker } from "./stuck";
+import { quietStatus, quietWorker, type StuckWait, stuckStatus, stuckWorker, waitName } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
@@ -506,6 +506,11 @@ interface Worker {
    * new line of its transcript: that command (ticket 1-2). Null otherwise; absent from an older host.
    */
   stuck?: StuckWait | null;
+  /**
+   * As `stuck`, but the command still used processor time in the last 30 minutes, so the run works
+   * (ticket a-working-test-no-longer-shows-as-stuck). Null otherwise; absent from an older host.
+   */
+  quiet?: StuckWait | null;
 }
 
 /** The permission prompt of a worker (`WorkerPrompt` in chats.rs). */
@@ -10504,18 +10509,19 @@ function idleRow(task: Task): HTMLElement | null {
 /**
  * The row of a run that hangs on a background command (ticket 1-2): the command, its output file,
  * "Stop the command" (ends the command; the run gets its end notice and goes on) and "Stop the run"
- * (arms the Stop row above, which keeps its confirmation).
+ * (arms the Stop row above, which keeps its confirmation). A quiet command that still works gives
+ * the two lines without the buttons (ticket a-working-test-no-longer-shows-as-stuck, user decision 3).
  */
 function stuckRow(task: Task): HTMLElement | null {
   const worker = stuckWorker(task.workers);
-  if (!worker) return null;
-  const { stuck } = worker;
+  const wait = worker?.stuck ?? quietWorker(task.workers)?.quiet;
+  if (!wait) return null;
   const busy = busyTasks.has(task.name);
   const row = document.createElement("div");
   row.className = "task-stop";
-  const facts = `Command: ${stuck.command}
-Output file: ${stuck.output ?? "not found"}
-Background task: ${stuck.task}`;
+  const facts = `Command: ${wait.command}
+Output file: ${wait.output ?? "not found"}
+Background task: ${wait.task}`;
   const line = (text: string) => {
     const made = document.createElement("div");
     made.className = "card-reason";
@@ -10523,6 +10529,9 @@ Background task: ${stuck.task}`;
     made.title = facts;
     return made;
   };
+  row.append(line(`Waits on: ${waitName(wait)}`), line(wait.output ? `Output: ${wait.output}` : "Output file not found"));
+  if (!worker) return row;
+  const { stuck } = worker;
   const button = (text: string, title: string, click: () => void) => {
     const made = document.createElement("button");
     made.textContent = text;
@@ -10539,7 +10548,7 @@ Background task: ${stuck.task}`;
     stopArmed.add(task.name);
     renderChats();
   });
-  row.append(line(`Waits on: ${stuck.command}`), line(stuck.output ? `Output: ${stuck.output}` : "Output file not found"), stopCommand, stopRun);
+  row.append(stopCommand, stopRun);
   const error = actionError(task);
   if (error) row.append(error);
   return row;
@@ -10580,6 +10589,9 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   // A run that hangs on a background command says so, not "working" (ticket 1-2).
   const stuck = stuckWorker(task.workers);
   if (stuck) return { kind: "waits", text: stuckStatus(stuck.stuck.since, Date.now()) };
+  // A quiet command that still works is no wait for the user (ticket a-working-test-no-longer-shows-as-stuck).
+  const quiet = quietWorker(task.workers);
+  if (quiet) return { kind: "working", text: quietStatus(quiet.quiet.since, Date.now()) };
   const live = task.workers.find((worker) => worker.state === "working" || worker.state === "blocked");
   if (live) {
     const run = workerRun(task, live);
