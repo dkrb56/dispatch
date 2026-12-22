@@ -106,6 +106,46 @@ pub fn menu_record_save(core: &Core, name: String, data: String) -> Result<(), S
     save_menu_record_in(&core.data_dir()?, &name, &data)
 }
 
+/// The folder of the records of the Meeting room (ticket meeting-room-two-chats-talk-to-each): one
+/// file for each meeting, in the data folder of the window.
+pub const MEETINGS_DIR: &str = "meetings";
+
+/// The name of a meeting or of one of its messages becomes a part of a file name: letters, digits
+/// and `-` only.
+fn meeting_name(name: &str) -> Result<&str, String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("invalid meeting name: {name}"));
+    }
+    Ok(name)
+}
+
+fn write_meeting_file(dir: &Path, folder: &str, file: &str, text: &str) -> Result<PathBuf, String> {
+    let folder = dir.join(folder);
+    fs::create_dir_all(&folder).map_err(err)?;
+    let path = folder.join(file);
+    write_atomic(&path, text.as_bytes())?;
+    Ok(path)
+}
+
+fn meeting_note_in(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
+    write_meeting_file(dir, "pasted", &format!("meeting-{}.md", meeting_name(name)?), text)
+}
+
+fn meeting_save_in(dir: &Path, name: &str, data: &str) -> Result<PathBuf, String> {
+    write_meeting_file(dir, MEETINGS_DIR, &format!("{}.json", meeting_name(name)?), data)
+}
+
+/// Writes a message of a meeting as a file into the folder `pasted` and gives its path. Setup pipeline
+/// lets the chats of a project read that folder. The other chat reads the message from this file.
+pub fn meeting_note(core: &Core, name: String, text: String) -> Result<String, String> {
+    Ok(meeting_note_in(&core.data_dir()?, &name, &text)?.to_string_lossy().into_owned())
+}
+
+/// Writes the record of a meeting into the data folder of the window; an earlier record of it goes.
+pub fn meeting_save(core: &Core, name: String, data: String) -> Result<(), String> {
+    meeting_save_in(&core.data_dir()?, &name, &data).map(|_| ())
+}
+
 const SHARED_FILE: &str = "shared.json";
 /// Two windows can change `shared.json` at the same time (the host runs each call on its own
 /// thread): a read and its write happen under this lock, so no change is lost.
@@ -369,6 +409,30 @@ mod tests {
         let path = dir.join(name);
         fs::create_dir_all(&path).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    /// Ticket meeting-room-two-chats-talk-to-each: the message file and the record.
+    #[test]
+    fn meeting_files_go_into_their_folders() {
+        let dir = scratch("meeting-files");
+        let note = meeting_note_in(&dir, "m-20261222-3", "a message").unwrap();
+        assert_eq!(note, dir.join("pasted").join("meeting-m-20261222-3.md"));
+        assert_eq!(fs::read_to_string(&note).unwrap(), "a message");
+        let record = meeting_save_in(&dir, "m-20261222", "{}").unwrap();
+        assert_eq!(record, dir.join(MEETINGS_DIR).join("m-20261222.json"));
+        meeting_save_in(&dir, "m-20261222", "{\"end\":\"limit\"}").unwrap();
+        assert_eq!(fs::read_to_string(&record).unwrap(), "{\"end\":\"limit\"}", "the last write stands");
+        assert_eq!(fs::read_dir(dir.join(MEETINGS_DIR)).unwrap().count(), 1, "one file for each meeting");
+    }
+
+    #[test]
+    fn meeting_names_that_are_wrong_write_nothing() {
+        let dir = scratch("meeting-names");
+        for name in ["", "..", "../m-1", "a/b", "a\\b", "m 1", "m.1", "C:m", "m-\u{e4}"] {
+            assert!(meeting_note_in(&dir, name, "text").unwrap_err().contains("invalid meeting name"), "{name}");
+            assert!(meeting_save_in(&dir, name, "{}").unwrap_err().contains("invalid meeting name"), "{name}");
+        }
+        assert!(!dir.join("pasted").exists() && !dir.join(MEETINGS_DIR).exists());
     }
 
     #[test]

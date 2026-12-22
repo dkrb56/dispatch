@@ -2918,6 +2918,7 @@ button.task-head:hover {
 
 /* The corner that resizes the tickets window; main.ts keeps the size in localStorage. */
 #archive-resize,
+#meeting-resize,
 #tickets-resize,
 #git-state-resize {
   position: absolute;
@@ -3654,6 +3655,186 @@ button.ticket-level {
 
 .ticket-details-pictures .pictures-line {
   margin: 0;
+}
+
+/* The Meeting room (ticket meeting-room-two-chats-talk-to-each): the form before the start, then the
+   talk of two chats with one block per message. The two sides differ by the edge and its colour. */
+#bar #meeting-open {
+  border: 1px solid var(--hairline);
+  color: var(--text);
+}
+
+#meeting {
+  width: min(900px, 94vw);
+  height: 80vh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 50%);
+  color: var(--text);
+  font-size: calc(13px * var(--text-scale));
+  position: relative;
+}
+
+#meeting[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+#meeting::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+
+#meeting header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 8px 8px 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+#meeting h2 {
+  margin: 0;
+  font-size: calc(16px * var(--text-scale));
+  font-weight: 600;
+}
+
+#meeting-facts {
+  flex: 1;
+  color: var(--muted);
+}
+
+#meeting-close {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font-size: calc(18px * var(--text-scale));
+  cursor: pointer;
+}
+
+#meeting-close:hover {
+  background: var(--card);
+  color: var(--text);
+}
+
+#meeting-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  overflow-y: auto;
+}
+
+#meeting-form p {
+  margin: 0;
+  color: var(--muted);
+}
+
+#meeting-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#meeting-form select,
+#meeting-form textarea {
+  width: 100%;
+}
+
+#meeting-form textarea {
+  box-sizing: border-box;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+#meeting-form textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+#meeting-limit {
+  width: 90px;
+}
+
+#meeting-start:enabled {
+  border-color: transparent;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.meeting-row {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  align-items: center;
+}
+
+#meeting-reason,
+#meeting-status {
+  flex: 1;
+  color: var(--muted);
+}
+
+#meeting-talk {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 20px;
+  overflow-y: auto;
+}
+
+.meeting-subject {
+  margin: 0 0 14px;
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+.meeting-message {
+  margin: 0 60px 12px 0;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-left: 3px solid var(--accent-line);
+  border-radius: 8px;
+  background: var(--card);
+}
+
+.meeting-message.second {
+  margin: 0 0 12px 60px;
+  border-left-color: var(--work-line);
+}
+
+.meeting-message.result {
+  margin-right: 0;
+  border-color: var(--wait-line);
+}
+
+.meeting-message-head {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+}
+
+.meeting-message-head b {
+  color: var(--text);
+}
+
+.meeting-message .markdown {
+  overflow-wrap: anywhere;
+}
+
+#meeting-foot {
+  padding: 10px 28px 10px 20px;
+  border-top: 1px solid var(--hairline);
 }
 
 /* The window Archive (ticket the-archive-list-in-the-window): the frame of the tickets window. The

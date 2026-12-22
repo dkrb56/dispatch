@@ -41,6 +41,8 @@ const LOCAL_COMMANDS = new Set([
   "screen_load",
   // The record of the menu reads (ticket menu-read-recorder): the screen is in this window.
   "menu_record_save",
+  // The record of a meeting (ticket meeting-room-two-chats-talk-to-each): the meeting runs in this window.
+  "meeting_save",
   "update_check",
   "update_install",
   "update_installer_open",

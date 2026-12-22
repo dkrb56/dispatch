@@ -46,6 +46,8 @@ pub fn run() {
             commands::screen_save,
             commands::screen_load,
             commands::menu_record_save,
+            commands::meeting_note,
+            commands::meeting_save,
             commands::shared_load,
             commands::shared_set,
             commands::pane_info,

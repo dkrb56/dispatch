@@ -33,8 +33,8 @@ pub enum Reply {
 
 /// The commands of the page that stay with the window (docs/remote-client.md, "What stays with
 /// the window").
-const WINDOW_ONLY: [&str; 9] =
-    ["state_load", "state_save", "screen_save", "screen_load", "menu_record_save", "update_check", "update_install", "update_installer_open", "voice_speech"];
+const WINDOW_ONLY: [&str; 10] =
+    ["state_load", "state_save", "screen_save", "screen_load", "menu_record_save", "meeting_save", "update_check", "update_install", "update_installer_open", "voice_speech"];
 
 struct Args<'a>(&'a Map<String, Value>);
 
@@ -187,6 +187,7 @@ pub fn run(
         "night_morning" => json(info::night_morning(a.req("root")?)),
         "night_state" => json(info::night_state(a.req("root")?)),
         "file_read" => info::file_read(a.req("path")?).map(Reply::Bytes),
+        "meeting_note" => json(store::meeting_note(core, a.req("name")?, a.req("text")?)?),
         "image_save" => json(info::image_save(core, body.ok_or("the request has no image bytes")?)?),
         "chat_list" => {
             // The pane of a chat that runs in a terminal of another window is not the caller's.

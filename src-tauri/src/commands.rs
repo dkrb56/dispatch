@@ -89,6 +89,16 @@ pub fn menu_record_save(core: State<Core>, name: String, data: String) -> Result
     store::menu_record_save(&core, name, data)
 }
 
+#[tauri::command(async)]
+pub fn meeting_note(core: State<Core>, name: String, text: String) -> Result<String, String> {
+    store::meeting_note(&core, name, text)
+}
+
+#[tauri::command(async)]
+pub fn meeting_save(core: State<Core>, name: String, data: String) -> Result<(), String> {
+    store::meeting_save(&core, name, data)
+}
+
 #[tauri::command]
 pub fn shared_load(core: State<Core>) -> Result<Value, String> {
     store::shared_load(&core)
