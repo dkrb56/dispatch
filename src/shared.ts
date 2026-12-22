@@ -46,6 +46,36 @@ export interface SharedApproval {
 }
 
 /**
+ * The request for a new gate run of a finished task, because its base changed after the gate (ticket
+ * the-host-keeps-the-re-gate-the-old-gate). `head`: the base commit of the request, one request per commit.
+ * `at`: the time of the reply to the work run. `old`: the refusal before the request, which the card shows
+ * as old until the next merge try; `logTime`: the time of its gate log; `choice`: the report named a check
+ * result then, so the card says that the earlier choice holds.
+ */
+export interface SharedRegate {
+  head: string;
+  at: number;
+  old?: { error: string; logTime: number; choice: boolean };
+}
+
+/** The place group (`taskRank`) of a task when its merge started; its card keeps it while the merge runs. `at`: the start. */
+export interface SharedRank {
+  rank: number;
+  at: number;
+}
+
+/**
+ * A conflict follow-up that went out: the base and branch commits of the refusal, the report time and the
+ * time of the send. One per pair of commits.
+ */
+export interface SharedConflict {
+  base: string;
+  branch: string;
+  modified: number;
+  at: number;
+}
+
+/**
  * The place of a task in the order that the user set by a drag (ticket the-user-sets-the-order-of-the-queue-by):
  * one order per project for its start, its replies and its merge, until the task is done. `at`: the time of the write.
  */
@@ -96,6 +126,9 @@ export interface ProjectBoard {
   first: Record<string, SharedFirst>;
   rechecks: Record<string, SharedRecheck>;
   numbers: Record<string, SharedNumber>;
+  regates: Record<string, SharedRegate>;
+  ranks: Record<string, SharedRank>;
+  conflicts: Record<string, SharedConflict>;
 }
 
 /** The boards of the projects of a backend, by path key (no host). */
@@ -164,6 +197,26 @@ export function readSent(value: unknown): SharedSent | null {
 export function readApproval(value: unknown): SharedApproval | null {
   const { planTime, at, place } = fields(value);
   return typeof planTime === "number" && typeof at === "number" && typeof place === "number" ? { planTime, at, place } : null;
+}
+
+/** An entry of the kind `regates`, or null without its commit or its time; a broken `old` goes, so the commit still counts. */
+export function readRegate(value: unknown): SharedRegate | null {
+  const { head, at, old } = fields(value);
+  if (typeof head !== "string" || typeof at !== "number") return null;
+  const { error, logTime, choice } = fields(old);
+  return typeof error === "string" && typeof logTime === "number" ? { head, at, old: { error, logTime, choice: choice === true } } : { head, at };
+}
+
+/** An entry of the kind `ranks`, or null when one of its two numbers is missing. */
+export function readRank(value: unknown): SharedRank | null {
+  const { rank, at } = fields(value);
+  return typeof rank === "number" && typeof at === "number" ? { rank, at } : null;
+}
+
+/** An entry of the kind `conflicts`, or null when one of its two commits or two times is missing. */
+export function readConflict(value: unknown): SharedConflict | null {
+  const { base, branch, modified, at } = fields(value);
+  return typeof base === "string" && typeof branch === "string" && typeof modified === "number" && typeof at === "number" ? { base, branch, modified, at } : null;
 }
 
 /** An entry of the kind `places`, or null when one of its two numbers is missing. */
@@ -295,8 +348,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent, approvals, places, first, rechecks, numbers } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck), numbers: readKind(numbers, readNumber) };
+    const { answered, replies, sent, approvals, places, first, rechecks, numbers, regates, ranks, conflicts } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck), numbers: readKind(numbers, readNumber), regates: readKind(regates, readRegate), ranks: readKind(ranks, readRank), conflicts: readKind(conflicts, readConflict) };
   }
   return board;
 }
@@ -324,7 +377,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks", "numbers"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks", "numbers", "regates", "ranks", "conflicts"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

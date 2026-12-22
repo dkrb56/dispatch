@@ -164,6 +164,10 @@ test("main.ts: a fresh-only refusal sends the re-gate reply once per base commit
   assert.ok(merge.indexOf("regateTask(") > end, "the reply goes out after the finally block");
   const regate = MAIN.slice(MAIN.indexOf("async function regateTask("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function regateTask(")));
   assert.match(regate, /regated\.get\(key\)\?\.head === head\) return;/);
+  const headWrite = regate.indexOf("changeCard(key, { regate: { head, at: sentAt } });");
+  assert.ok(headWrite > 0 && headWrite < regate.indexOf("await "), "the commit stands on the board before the first await");
+  const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("\n}\n", MAIN.indexOf("function storeProjectTasks(")));
+  assert.match(store, /if \(branch\.merge && \(regated\.has\(card\)[^;]*writesQueue\(record\.host\)\) changeCard\(card, \{ regate: null, rank: null, conflict: null \}\);/);
   assert.match(regate, /taskAction\(task, "task_reply", \{ id: task\.name, text: regateText\(base\) \}, line\)/);
   const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
   assert.ok(card.includes("function refusalBlock("), "refusalBlock stands between mergeCard and branchRow");
@@ -189,7 +193,7 @@ test("main.ts: the card names the earlier choice only when the report had a chec
   const choice = "const choice = (task.info?.checkResult ?? []).some((line) => line.trim() !== \"\");";
   assert.ok(regate.includes(choice), "choice comes from checkResult");
   assert.ok(regate.indexOf(choice) < regate.indexOf("await "), "read before the first await");
-  assert.match(regate, /oldRefusals\.set\(task\.name, \{ error, logTime, sentAt, choice \}\)/);
+  assert.match(regate, /changeCard\(key, \{ regate: \{ head, at: sentAt, old: \{ error, logTime, choice \} \} \}\)/);
   assert.match(MAIN, /if \(old\.choice\) \{[^}]*textContent = EARLIER_CHOICE;[^}]*card\.prepend\(/);
   assert.equal(EARLIER_CHOICE, "Checks again with your earlier choice");
 });
@@ -319,7 +323,7 @@ test("main.ts: a failed check goes to the worker after the finally, once per pai
   const at = MAIN.indexOf("async function sendFailedCheck(");
   const send = MAIN.slice(at, MAIN.indexOf("\n}\n", at));
   assert.match(send, /if \(!branch \|\| failedCheckSent\(fresh\) \|\| replyComes\(fresh\)\) return;/);
-  assert.ok(send.indexOf("failedCheckSent(") < send.indexOf("conflictSent.set(") && send.indexOf("saveConflictSent();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  assert.ok(send.indexOf("failedCheckSent(") < send.indexOf("checkAgainSent.set(") && send.indexOf("saveOwnFacts();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
   assert.match(MAIN, /return `again:\$\{projectKey\(/, "its own key, so a conflict of the same commits still goes out");
   assert.match(MAIN, /return !!sent && sent\.base === pair\.base && sent\.branch === pair\.branch;/);
   const queue = MAIN.slice(MAIN.indexOf("function queueReply("), MAIN.indexOf("function queuedReplyOf("));

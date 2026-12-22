@@ -241,7 +241,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRecheck, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2864,8 +2864,9 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
     if (missing && missingFileGone(missing, { plan: Boolean(info.plan), branchFile: Boolean(info.branch) })) actionErrors.delete(info.name);
     const branch = info.branch;
     if (!branch) continue;
-    // A merged branch needs no old refusal (ticket auto-merge-keep-finish-order-and-re-gate).
-    if (branch.merge) oldRefusals.delete(info.name);
+    // A merged branch needs no re-gate, no place and no conflict follow-up (ticket the-host-keeps-the-re-gate-the-old-gate).
+    const card = `${key}\n${info.name}`;
+    if (branch.merge && (regated.has(card) || mergeRanks.has(card) || conflictSent.has(card)) && writesQueue(record.host)) changeCard(card, { regate: null, rank: null, conflict: null });
     const error = actionErrors.get(info.name);
     if (error && refusalGoes(error, { merged: Boolean(branch.merge), dirty: info.leftovers ?? record.dirty })) actionErrors.delete(info.name);
     const old = before?.infos.find((one) => one.name === info.name);
@@ -3116,7 +3117,8 @@ function markAnswered(task: Task, record: AnsweredReport): void {
 }
 
 // The board (ticket every-window-shows-the-same-cards): the answered reports, the waiting replies, the
-// replies that went out and the waiting approvals stand in the shared file of the backend that does the work, so every window shows
+// replies that went out, the waiting approvals, the re-gate requests with their old refusal, the places of running merges
+// and the conflict follow-ups stand in the shared file of the backend that does the work, so every window shows
 // the same cards. A click changes the maps of this window at once and writes only its own entries; each
 // poll takes the board of the backend (`takeBoard`).
 
@@ -3132,7 +3134,7 @@ const boardWrites = new Map<HostId, number>();
 const repliesSeen = new Map<string, number>();
 
 /** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
-function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; first?: SharedFirst | null; recheck?: SharedRecheck | null }): void {
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; first?: SharedFirst | null; recheck?: SharedRecheck | null; regate?: SharedRegate | null; rank?: SharedRank | null; conflict?: SharedConflict | null }): void {
   const cut = key.lastIndexOf("\n");
   const task = key.slice(cut + 1);
   const host = keyHost(key, LOCAL);
@@ -3176,6 +3178,21 @@ function changeCard(key: string, change: { answered?: AnsweredReport; reply?: Qu
     else recheckMarks.delete(key);
     facts.rechecks = { [task]: change.recheck };
   }
+  if (change.regate !== undefined) {
+    if (change.regate) regated.set(key, change.regate);
+    else regated.delete(key);
+    facts.regates = { [task]: change.regate };
+  }
+  if (change.rank !== undefined) {
+    if (change.rank) mergeRanks.set(key, change.rank);
+    else mergeRanks.delete(key);
+    facts.ranks = { [task]: change.rank };
+  }
+  if (change.conflict !== undefined) {
+    if (change.conflict) conflictSent.set(key, change.conflict);
+    else conflictSent.delete(key);
+    facts.conflicts = { [task]: change.conflict };
+  }
   if (!boardHosts.has(host)) return saveOwnFacts();
   boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, { [keyPath(key.slice(0, cut))]: facts }));
   void saveBoard(host).catch((error) => console.warn("save of the shared board failed", backendName(host), error));
@@ -3189,7 +3206,7 @@ function queueApproval(key: string, planTime: number, at: number): void {
 }
 
 /**
- * Whether this window writes what a task read says about the approvals of a backend. On a board only the
+ * Whether this window writes what a task read says about the approvals and the merged branches of a backend. On a board only the
  * window that drives the host does: two windows with reads of different ages would undo each other. The
  * clicks of the user write in every window.
  */
@@ -3259,6 +3276,9 @@ function saveOwnFacts(): void {
     localStorage.setItem(QUEUED_KEY, JSON.stringify([...oldApprovals, ...[...queuedApprovals].filter(own)].map(([key, { planTime, at }]) => [key, planTime, at])));
     localStorage.setItem(PLACES_KEY, JSON.stringify([...queuePlacesOf].filter(own)));
     localStorage.setItem(FIRST_KEY, JSON.stringify([...firstOf].filter(own)));
+    // The keys of before the board, so an older version of Dispatch reads them too.
+    const followUps = [...[...conflictSent].filter(own).map(([key, sent]): [string, SharedConflict] => [`${CONFLICT_PREFIX}${key.replace("\n", ":")}`, sent]), ...checkAgainSent];
+    localStorage.setItem(CONFLICT_SENT_KEY, JSON.stringify(followUps.sort((one, two) => two[1].at - one[1].at).slice(0, CONFLICT_SENT_LIMIT)));
   } catch {
     // The facts stay for this run of the app.
   }
@@ -3301,6 +3321,9 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     // One first task per project: a mark on the board goes before the mark of this window.
     for (const [key, first] of [...firstOf].filter(mine)) if (Object.keys(board[keyPath(key.slice(0, key.lastIndexOf("\n")))]?.first ?? {}).length === 0) changeCard(key, { first });
     for (const [key, recheck] of [...recheckMarks].filter(mine)) if (!has("rechecks", key)) changeCard(key, { recheck });
+    for (const [key, regate] of [...regated].filter(mine)) if (!has("regates", key)) changeCard(key, { regate });
+    for (const [key, rank] of [...mergeRanks].filter(mine)) if (!has("ranks", key)) changeCard(key, { rank });
+    for (const [key, conflict] of [...conflictSent].filter(mine)) if (!has("conflicts", key)) changeCard(key, { conflict });
     // Out of the queue before the guards below, which would take them for approvals that another window took back.
     for (const [key, approval] of [...queuedApprovals].filter(mine)) {
       if (has("approvals", key)) continue;
@@ -3319,6 +3342,9 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const firsts: [string, SharedFirst][] = [];
   const rechecks: [string, SharedRecheck][] = [];
   const numbers: [string, SharedNumber][] = [];
+  const regates: [string, SharedRegate][] = [];
+  const ranks: [string, SharedRank][] = [];
+  const conflicts: [string, SharedConflict][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
     for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
@@ -3329,6 +3355,9 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [task, one] of Object.entries(kinds.first)) firsts.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.rechecks)) rechecks.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.numbers)) numbers.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.regates)) regates.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.ranks)) ranks.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.conflicts)) conflicts.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
   const waiting = new Map(replies.map((reply) => [reply.key, reply]));
@@ -3350,7 +3379,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   }
   // A new approval, or one that came back after a refused start, ends the guard.
   for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
-  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(firstOf, host, firsts), takeFacts(recheckMarks, host, rechecks)];
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(firstOf, host, firsts), takeFacts(recheckMarks, host, rechecks), takeFacts(regated, host, regates), takeFacts(mergeRanks, host, ranks), takeFacts(conflictSent, host, conflicts)];
   // No card of a window shows them, so they are no change to draw.
   takeFacts(sharedNumbers, host, numbers);
   return changes.includes(true);
@@ -6891,7 +6920,7 @@ function taskList(workers: Worker[], infos: TaskInfo[], project?: ProjectTasks, 
  */
 function taskRank(task: Task): number {
   // A merge that runs keeps the place of the card from before the merge.
-  const kept = mergeRanks.get(task.name);
+  const kept = mergeRanks.get(queueKey(task))?.rank;
   if (kept !== undefined && mergeRunning(task)) return kept;
   const waits = taskAttentionWait(task) !== null;
   if (taskStatus(task).kind === "working" && !waits) return 0;
@@ -9845,29 +9874,26 @@ function autoMergeComes(task: Task): boolean {
 const mergeStarts = new Map<string, number>();
 
 /**
- * The place group (`taskRank`) of a task when its merge in this window started, by task name (ticket
- * when-i-click-merge-into-main-then-card): the card keeps its place in Working and in the Tasks list
- * while the merge runs. A click, night mode and auto-merge all store it; the end of the merge deletes it.
+ * The place group (`taskRank`) of a task when its merge started, by `queueKey` (ticket
+ * when-i-click-merge-into-main-then-card), from the board of the backend (`changeCard`): the card keeps
+ * its place in Working and in the Tasks list of every window while the merge runs. A click, night mode and
+ * auto-merge all store it; the end of the merge deletes it.
  */
-const mergeRanks = new Map<string, number>();
+const mergeRanks = new Map<string, SharedRank>();
 
 /**
- * The re-gate replies of this window (ticket auto-merge-keep-finish-order-and-re-gate), by project key
- * and task name: the base head for which Dispatch asked the work run for a new gate run, and when.
- * One reply per base commit; a restart of the window forgets them.
+ * The re-gate replies (ticket auto-merge-keep-finish-order-and-re-gate), by `queueKey`, from the board of
+ * the backend (`changeCard`): the base head for which Dispatch asked the work run for a new gate run, and
+ * when. One reply per base commit, for all windows. `old`: the gate refusal before the reply; the card
+ * shows it as old until the next merge try or the merge, also after a restart.
  */
-const regated = new Map<string, { head: string; at: number }>();
+const regated = new Map<string, SharedRegate>();
 
-/**
- * The gate refusal before a re-gate reply, by task name: the error text, the time of the gate log and
- * the time of the reply. The card shows it as old until the next merge try or the merge. `choice`:
- * the report named a check result then, so the card says that the earlier choice holds.
- */
-const oldRefusals = new Map<string, { error: string; logTime: number; sentAt: number; choice: boolean }>();
-
-/** The key of `regated`: the project and the task, without the report time. */
-function regateKey(task: Task): string {
-  return `regate:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+/** The gate refusal before the re-gate reply of a task, with the times of its log and of the reply, or null. */
+function oldRefusalOf(task: Task): { refusal: GateRefusal; logTime: number; sentAt: number; choice: boolean } | null {
+  const entry = regated.get(queueKey(task));
+  const refusal = entry?.old ? gateRefusal(entry.old.error) : null;
+  return entry?.old && refusal ? { refusal, logTime: entry.old.logTime, sentAt: entry.at, choice: entry.old.choice } : null;
 }
 
 /** The base commit of a waiting branch; the report time from an older host without `baseHead`. */
@@ -9920,12 +9946,12 @@ function replyComes(task: Task): boolean {
  * on the card as old, with the time of its gate log.
  */
 async function regateTask(task: Task, base: string, refusal: GateRefusal, error: string): Promise<void> {
-  const key = regateKey(task);
+  const key = queueKey(task);
   const head = regateHead(task);
   if (regated.get(key)?.head === head) return;
   if (replyComes(currentTask(task))) return;
   const sentAt = Date.now();
-  regated.set(key, { head, at: sentAt });
+  changeCard(key, { regate: { head, at: sentAt } });
   // Read now: the work run rewrites its report.
   const choice = (task.info?.checkResult ?? []).some((line) => line.trim() !== "");
   let logTime = sentAt;
@@ -9934,65 +9960,61 @@ async function regateTask(task: Task, base: string, refusal: GateRefusal, error:
   } catch {
     logTime = sentAt;
   }
-  oldRefusals.set(task.name, { error, logTime, sentAt, choice });
+  changeCard(key, { regate: { head, at: sentAt, old: { error, logTime, choice } } });
   const line = `Auto-merge: the gate of ${task.name} was older than ${base}; Dispatch asked the work run for a new gate run.`;
-  const card = queueKey(task);
-  const before = recheckMarks.get(card) ?? null;
-  changeCard(card, { recheck: recheckRecord(task, base) });
+  const before = recheckMarks.get(key) ?? null;
+  changeCard(key, { recheck: recheckRecord(task, base) });
   if (await taskAction(task, "task_reply", { id: task.name, text: regateText(base) }, line)) return;
   // The script keeps a request that finds every folder in use, and the queue sends it later: that is a new check run too.
   const now = currentTask(task);
   const kept = now.info?.kept;
   if (regateWaits(now) || (kept?.report === task.info?.report?.modified && kept?.text === regateText(base))) return;
-  changeCard(card, { recheck: before });
+  changeCard(key, { recheck: before });
   renderChats();
 }
 
-/** The key of `conflictSent` in localStorage. */
+/** The key in localStorage of `checkAgainSent`, and of `conflictSent` for the backends without a board. */
 const CONFLICT_SENT_KEY = "conflict-follow-ups";
 /** The store keeps the newest follow-ups only, by the time of the send. */
 const CONFLICT_SENT_LIMIT = 200;
 
-/** A conflict follow-up that went out: the commits of the refusal, the report time and when it went. */
-interface ConflictSent extends CommitPair {
-  modified: number;
-  at: number;
-}
+/** The start of the key of a conflict follow-up in localStorage: `conflict:<project key>:<task>`. */
+const CONFLICT_PREFIX = "conflict:";
 
 /**
- * The conflict follow-ups (ticket a-finished-task-whose-merge-has-a), by `conflictKey`: one per pair
- * of base and branch commits. In localStorage `conflict-follow-ups` (user decision 3), so a restart
- * sends no second follow-up for the same commits.
+ * The conflict follow-ups (ticket a-finished-task-whose-merge-has-a), by `queueKey`, from the board of the
+ * backend (`changeCard`): one per pair of base and branch commits, for all windows. For a backend without a
+ * board in localStorage `conflict-follow-ups` (`saveOwnFacts`), so a restart sends no second follow-up
+ * for the same commits.
  */
 const conflictSent = loadConflictSent();
+/** The follow-ups of failed check-again commands, by `checkAgainKey`: of this window only, in the same store. */
+const checkAgainSent = new Map(savedFollowUps().filter(([key]) => !key.startsWith(CONFLICT_PREFIX)));
 
-function loadConflictSent(): Map<string, ConflictSent> {
+/** The follow-ups in localStorage, with their keys there. */
+function savedFollowUps(): [string, SharedConflict][] {
   try {
     const list: unknown = JSON.parse(localStorage.getItem(CONFLICT_SENT_KEY) ?? "[]");
-    if (!Array.isArray(list)) return new Map();
-    const known = list.filter((entry): entry is [string, ConflictSent] => {
-      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") return false;
-      const value = entry[1] as Partial<ConflictSent> | null;
-      return !!value && typeof value.base === "string" && typeof value.branch === "string" && typeof value.modified === "number" && typeof value.at === "number";
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((entry: unknown): [string, SharedConflict][] => {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") return [];
+      const sent = readConflict(entry[1]);
+      return sent ? [[entry[0], sent]] : [];
     });
-    return new Map(known);
   } catch {
-    return new Map();
+    return [];
   }
 }
 
-function saveConflictSent(): void {
-  const newest = [...conflictSent].sort((one, two) => two[1].at - one[1].at).slice(0, CONFLICT_SENT_LIMIT);
-  try {
-    localStorage.setItem(CONFLICT_SENT_KEY, JSON.stringify(newest));
-  } catch {
-    // The follow-ups stay known for this run of the app.
-  }
-}
-
-/** The key of `conflictSent`: the project and the task, without the report time. */
-function conflictKey(task: Task): string {
-  return `conflict:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+/** The conflict follow-ups in localStorage by `queueKey`: a task name has no colon, the path of a project can have one. */
+function loadConflictSent(): Map<string, SharedConflict> {
+  return new Map(
+    savedFollowUps().flatMap(([key, sent]): [string, SharedConflict][] => {
+      const cut = key.lastIndexOf(":");
+      if (!key.startsWith(CONFLICT_PREFIX) || cut < CONFLICT_PREFIX.length) return [];
+      return [[`${key.slice(CONFLICT_PREFIX.length, cut)}\n${key.slice(cut + 1)}`, sent]];
+    }),
+  );
 }
 
 /** The base and branch commits of a waiting branch; the report time from an older host without the hashes. */
@@ -10008,7 +10030,7 @@ function commitPair(task: Task): CommitPair {
  */
 function conflictState(task: Task): "joining" | "again" | undefined {
   if (!conflictFiles(actionErrors.get(task.name) ?? "")) return undefined;
-  const sent = conflictSent.get(conflictKey(task));
+  const sent = conflictSent.get(queueKey(task));
   const pair = commitPair(task);
   if (!sent || sent.base !== pair.base || sent.branch !== pair.branch) return undefined;
   return sent.modified === (task.info?.report?.modified ?? 0) ? "joining" : "again";
@@ -10024,26 +10046,25 @@ async function sendConflictFollowUp(task: Task, error: string): Promise<void> {
   const fresh = currentTask(task);
   const branch = fresh.info?.branch;
   if (!branch) return;
-  const key = conflictKey(fresh);
+  const key = queueKey(fresh);
   const pair = commitPair(fresh);
   const files = conflictFollowUp(error, pair, conflictSent.get(key));
   if (!files) return;
   if (replyComes(fresh)) return;
   const modified = fresh.info?.report?.modified ?? 0;
-  conflictSent.set(key, { ...pair, modified, at: Date.now() });
-  saveConflictSent();
+  changeCard(key, { conflict: { ...pair, modified, at: Date.now() } });
   const text = conflictFollowUpText(branch.base, files);
   await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, conflictFollowUpLine(fresh.name, branch.base, files));
 }
 
-/** The key in `conflictSent` of the follow-up after a failed check-again command. */
+/** The key in `checkAgainSent` of the follow-up after a failed check-again command. */
 function checkAgainKey(task: Task): string {
   return `again:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
 }
 
 /** The follow-up after a failed check-again command went out for the commits of now. */
 function failedCheckSent(task: Task): boolean {
-  const sent = conflictSent.get(checkAgainKey(task));
+  const sent = checkAgainSent.get(checkAgainKey(task));
   const pair = commitPair(task);
   return !!sent && sent.base === pair.base && sent.branch === pair.branch;
 }
@@ -10060,8 +10081,8 @@ async function sendFailedCheck(task: Task, error: string): Promise<void> {
   const branch = fresh.info?.branch;
   if (!branch || failedCheckSent(fresh) || replyComes(fresh)) return;
   const modified = fresh.info?.report?.modified ?? 0;
-  conflictSent.set(checkAgainKey(fresh), { ...commitPair(fresh), modified, at: Date.now() });
-  saveConflictSent();
+  checkAgainSent.set(checkAgainKey(fresh), { ...commitPair(fresh), modified, at: Date.now() });
+  saveOwnFacts();
   const text = checkAgainText(branch.base, refusal);
   await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, checkAgainLine(fresh.name, branch.base, refusal.command));
 }
@@ -10087,17 +10108,20 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   const branch = task.info?.branch;
   if (!branch || busyTasks.has(task.name)) return;
   busyTasks.add(task.name);
-  // The place before the merge: a running merge no longer counts as a wait for the user.
-  mergeRanks.set(task.name, taskRank(task));
+  // The place before the merge: a running merge no longer counts as a wait for the user. The new try takes
+  // the old refusal away; its base commit stays, so the same commit gets no second re-gate reply.
+  const key = queueKey(task);
+  const asked = regated.get(key);
+  changeCard(key, { rank: { rank: taskRank(task), at: Date.now() }, ...(asked && { regate: { head: asked.head, at: asked.at } }) });
   mergeStarts.set(task.name, Date.now());
   actionErrors.delete(task.name);
-  oldRefusals.delete(task.name);
   renderChats();
   // A refusal only for "fresh" with the switch on, after a click too (user decision 2): the re-gate
   // reply goes out after the `finally`, because `taskAction` takes `busyTasks` itself.
   let regate: { refusal: GateRefusal; error: string } | null = null;
   // The refusal text for the conflict follow-up (ticket a-finished-task-whose-merge-has-a), sent after the `finally` too.
   let refused = "";
+  let merged = false;
   try {
     const host = taskHost(task);
     const cwd = taskCwd(task);
@@ -10109,8 +10133,9 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // Night mode and auto-merge leave a task that changed a judge file to the click (ticket
     // judge-files-need-the-user-s-click); the refusal names the file on the card.
     const result = await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
+    merged = true;
     folderWaits.delete(task.name);
-    if (recheckMarks.has(queueKey(task))) changeCard(queueKey(task), { recheck: null });
+    if (recheckMarks.has(key)) changeCard(key, { recheck: null });
     // The first line names the merge commit; with "Push after the merge" a second line says what the
     // push did (ticket simpler-process).
     const [first = "", pushed = ""] = result.split(/\r?\n/);
@@ -10140,7 +10165,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   } finally {
     busyTasks.delete(task.name);
     mergeStarts.delete(task.name);
-    mergeRanks.delete(task.name);
+    changeCard(key, merged ? { rank: null, regate: null, conflict: null } : { rank: null });
     tasksShown = "";
     try {
       await refreshTasks();
@@ -10223,9 +10248,8 @@ function mergeCard(task: Task): HTMLElement {
     card.append(...checkAgainBlock(task, again));
   } else {
     // The refusal before a re-gate reply, as old (ticket auto-merge-keep-finish-order-and-re-gate).
-    const old = oldRefusals.get(task.name);
-    const before = old ? gateRefusal(old.error) : null;
-    if (old && before) card.append(...refusalBlock(task, before, old));
+    const old = oldRefusalOf(task);
+    if (old) card.append(...refusalBlock(task, old.refusal, old));
     const error = actionError(task);
     if (error) card.append(error);
   }
@@ -10358,7 +10382,7 @@ function refusalBlock(task: Task, refusal: GateRefusal, old: { logTime: number; 
     sent.className = "card-reason";
     sent.textContent = `Dispatch asked the work run for a new gate run on ${chatTime(old.sentAt)}, because ${base} changed after the gate.`;
     lines.push(sent);
-  } else if (freshOnly(refusal.tail) && regated.get(regateKey(task))?.head === regateHead(task)) {
+  } else if (freshOnly(refusal.tail) && regated.get(queueKey(task))?.head === regateHead(task)) {
     const already = document.createElement("div");
     already.className = "card-reason";
     already.textContent = `Dispatch asked for a new gate run on this ${base} commit already. Click Merge, or answer the work run yourself.`;
@@ -15498,12 +15522,11 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     if (info?.branch) body.append(branchRow(info.branch, task.project ? task.project.pushAfterMerge : pushAfterMerge));
     // The refusal before a re-gate reply, as old, while the new work run runs (ticket
     // auto-merge-keep-finish-order-and-re-gate): the Merge card is not drawn then.
-    const old = oldRefusals.get(task.name);
-    const before = old ? gateRefusal(old.error) : null;
-    if (old && before && task.workers.some((worker) => worker.state === "working" || worker.state === "blocked")) {
+    const old = oldRefusalOf(task);
+    if (old && task.workers.some((worker) => worker.state === "working" || worker.state === "blocked")) {
       const card = document.createElement("div");
       card.className = "task-card";
-      card.append(...refusalBlock(task, before, old));
+      card.append(...refusalBlock(task, old.refusal, old));
       if (old.choice) {
         const earlier = document.createElement("div");
         earlier.className = "card-reason";

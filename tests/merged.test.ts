@@ -337,8 +337,8 @@ test("main.ts: no conflict message and no new check request goes out while an an
   const conflict = fn("sendConflictFollowUp");
   const regate = fn("regateTask");
   const held = "if (replyComes(fresh)) return;";
-  assert.ok(conflict.includes(held) && conflict.indexOf(held) < conflict.indexOf("conflictSent.set("), "nothing is remembered as sent");
-  assert.ok(regate.includes("if (replyComes(currentTask(task))) return;") && regate.indexOf("replyComes(") < regate.indexOf("regated.set("));
+  assert.ok(conflict.includes(held) && conflict.indexOf(held) < conflict.indexOf("changeCard(key, { conflict:"), "nothing is remembered as sent");
+  assert.ok(regate.includes("if (replyComes(currentTask(task))) return;") && regate.indexOf("replyComes(") < regate.indexOf("changeCard(key, { regate:"));
   const at = MAIN.indexOf("function replyComes(");
   const body = MAIN.slice(at, MAIN.indexOf("\n}\n", at));
   assert.match(body, /!!task\.project\?\.mergeFolder && /, "switch off: as before");
@@ -352,9 +352,13 @@ test("main.ts: mergeTask sends the conflict follow-up after the finally, through
   const send = MAIN.slice(MAIN.indexOf("async function sendConflictFollowUp("), MAIN.indexOf("/** The merge of the task runs now"));
   assert.match(send, /const fresh = currentTask\(task\);/);
   assert.match(send, /conflictFollowUp\(error, pair, conflictSent\.get\(key\)\)/);
-  assert.ok(send.indexOf("saveConflictSent();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  const pairWrite = send.indexOf("changeCard(key, { conflict: { ...pair, modified, at: Date.now() } });");
+  assert.ok(pairWrite > 0 && pairWrite < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  // Ticket the-host-keeps-the-re-gate-the-old-gate: the end of a merge takes the place off the board, a merge also the rest.
+  const rankEnd = body.indexOf("changeCard(key, merged ? { rank: null, regate: null, conflict: null } : { rank: null });");
+  assert.ok(rankEnd > body.indexOf("} finally {") && rankEnd < body.indexOf("await refreshTasks();"), "the place goes before the task read");
   assert.match(send, /replyOrQueue\(fresh, answeredRecord\(modified, \[\], new Map\(\), text\), text, conflictFollowUpLine\(fresh\.name, branch\.base, files\)\)/);
-  // User decision 3: the pairs live in localStorage, so a restart sends no second follow-up.
+  // User decision 3: the pairs live on the board, for an older host in localStorage, so a restart sends no second follow-up.
   assert.match(MAIN, /const CONFLICT_SENT_KEY = "conflict-follow-ups";/);
   assert.match(MAIN, /localStorage\.setItem\(CONFLICT_SENT_KEY, /);
   assert.match(MAIN, /localStorage\.getItem\(CONFLICT_SENT_KEY\)/);

@@ -40,7 +40,7 @@ test("the board of an older host is null, and a broken board has no entries", ()
   assert.equal(parseShared({ nights: {}, triage: {} }).board, null, "the window keeps these facts itself");
   assert.equal(parseShared({ board: null }).board, null);
   for (const board of [{}, [], "text", 3]) assert.deepEqual(parseShared({ board }).board, {}, JSON.stringify(board));
-  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {} };
+  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} };
   assert.deepEqual(parseShared({ board: { a: null, b: { sent: [1], replies: "x" } } }).board, { a: none, b: none });
 });
 
@@ -172,6 +172,32 @@ test("the board: a new check run needs its report time, its write time and its c
   assert.deepEqual(patchedBoard(parseShared({ board: { "d:\\p": { rechecks: { full } } } }).board!, patch)["d:\\p"].rechecks, { next: { ...full, count: 3 } }, "a patch writes the kind");
 });
 
+// Ticket the-host-keeps-the-re-gate-the-old-gate: the facts of a merge for every window.
+test("the board: a re-gate needs its commit and its time, and a broken old refusal leaves the commit", () => {
+  const full = { head: "abc", at: 9, old: { error: "refused", logTime: 8, choice: true } };
+  const bare = { head: "abc", at: 9 };
+  const entries = { full, bare, "no-choice": { ...full, old: { error: "refused", logTime: 8 } }, "no-log-time": { ...full, old: { error: "refused" } }, "no-error": { ...full, old: { logTime: 8 } }, "text-old": { ...full, old: "x" }, "no-head": { ...full, head: 3 }, "no-at": { ...full, at: "9" }, text: "x", none: null };
+  assert.deepEqual(boardOf("regates", entries)?.regates, { full, bare, "no-choice": { ...full, old: { ...full.old, choice: false } }, "no-log-time": bare, "no-error": bare, "text-old": bare });
+  const patch: BoardPatch = { "d:\\p": { regates: { full: null, next: bare } } };
+  assert.deepEqual(patchedBoard(parseShared({ board: { "d:\\p": { regates: { full } } } }).board!, patch)["d:\\p"].regates, { next: bare }, "a patch writes the kind");
+});
+
+test("the board: the place of a running merge needs its rank and its time", () => {
+  const full = { rank: 0, at: 9 };
+  const entries = { full, "no-rank": { at: 9 }, "text-rank": { rank: "1", at: 9 }, "no-at": { rank: 1 }, text: "x", none: null };
+  assert.deepEqual(boardOf("ranks", entries)?.ranks, { full });
+  const patch: BoardPatch = { "d:\\p": { ranks: { full: null, next: { rank: 1, at: 10 } } } };
+  assert.deepEqual(patchedBoard(parseShared({ board: { "d:\\p": { ranks: { full } } } }).board!, patch)["d:\\p"].ranks, { next: { rank: 1, at: 10 } }, "a patch writes the kind");
+});
+
+test("the board: a conflict follow-up needs its two commits and its two times", () => {
+  const full = { base: "b1", branch: "c1", modified: 7, at: 9 };
+  const entries = { full, "no-base": { ...full, base: undefined }, "no-branch": { ...full, branch: 1 }, "no-modified": { ...full, modified: "7" }, "no-at": { ...full, at: null }, text: "x", none: null };
+  assert.deepEqual(boardOf("conflicts", entries)?.conflicts, { full });
+  const patch: BoardPatch = { "d:\\p": { conflicts: { full: null, next: { ...full, base: "b2" } } } };
+  assert.deepEqual(patchedBoard(parseShared({ board: { "d:\\p": { conflicts: { full } } } }).board!, patch)["d:\\p"].conflicts, { next: { ...full, base: "b2" } }, "a patch writes the kind");
+});
+
 // Ticket the-phone-shows-the-merge-number-of-each: the driving window writes the merge numbers for the phone page.
 test("the board: a merge number needs its number and its write time", () => {
   const full = { number: 2, waits: true, at: 9 };
@@ -195,7 +221,7 @@ test("a change that waits for the host stands over a read of the board", () => {
   const sent = (at: number) => ({ modified: 7, at, auto: false });
   const board = parseShared({ board: { a: { sent: { x: sent(1), y: sent(2) } }, b: { sent: { z: sent(3) } } } }).board!;
   const patch: BoardPatch = { a: { sent: { x: null, w: sent(4) } } };
-  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {} } });
+  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} } });
   assert.deepEqual(board.a.sent, { x: sent(1), y: sent(2) }, "the read board stays as it is");
 });
 
