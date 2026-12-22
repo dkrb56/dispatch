@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod archive;
 pub mod builds;
+pub mod commandtimes;
 pub mod claude;
 pub mod context;
 pub mod endlog;

@@ -42,7 +42,7 @@ import { defaultChoice, failedChecks, pickState } from "../checks";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TITLE, confirmChoice, confirmQuestion } from "../confirm";
 import { durationText } from "../duration";
 import { countsMerged, mergeWait } from "../mergewait";
-import { phoneLine } from "../nowline";
+import { afterTime, phoneLine } from "../nowline";
 import { doneTasks, listedTasks, runStarting } from "../overview";
 import {
   addedKeyText,
@@ -1199,7 +1199,8 @@ function placeElements(row: PhoneRow | null): { number: HTMLElement[]; mark: HTM
 
 /** The status line of a task: what happens and since when, then what the user must do. The draw at each read moves a running time on. */
 function lineElement(className: string, line: PhoneLine): HTMLElement {
-  const made = element("span", className, `${line.before}${line.since === null ? "" : durationText(Date.now() - line.since)}${line.after} `);
+  const passed = line.since === null ? null : Date.now() - line.since;
+  const made = element("span", className, `${line.before}${passed === null ? line.after : durationText(passed) + afterTime(line, passed)} `);
   made.append(element("span", "line-action", line.action));
   return made;
 }

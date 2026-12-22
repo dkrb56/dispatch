@@ -175,7 +175,7 @@ fn each_reader_reads_only_the_listed_fields() {
             "id": id, "name": name, "cwd": CWD, "sessionId": SESSION, "startedAt": started, "endedAt": null,
             "state": state, "status": status, "waitingFor": null, "prompt": null, "pid": pid, "held": true,
             "agents": 0, "agentsActive": 0, "result": null, "finished": null, "reason": null, "reportState": null,
-            "error": null, "errorKind": null, "reapedAt": null, "superseded": false, "idle": false, "stuck": null, "quiet": null,
+            "error": null, "errorKind": null, "reapedAt": null, "superseded": false, "idle": false, "stuck": null, "quiet": null, "waits": null,
         })
     };
     assert_eq!(
@@ -193,6 +193,8 @@ fn each_reader_reads_only_the_listed_fields() {
     assert_eq!((file.pid, file.session_id.as_str()), (4242, SESSION));
     assert_eq!((file.kind.as_deref(), file.name.as_deref(), file.status.as_deref()), (Some("interactive"), Some("Triage"), Some("idle")));
     assert_eq!(file.bridge_session_id.as_deref(), Some("session_01remote"));
+    assert_eq!(session::session_status(&claude, 4242).as_deref(), Some("idle"));
+    assert_eq!(session::session_status(&claude, 1), None);
 
     // The job state and the timeline.
     let state = fs::read_to_string(job.join("state.json")).unwrap();
@@ -202,6 +204,9 @@ fn each_reader_reads_only_the_listed_fields() {
     let fan = chats::job_fan(&state);
     assert_eq!(fan.len(), 1, "the open background commands");
     assert_eq!((fan[0].id.as_str(), fan[0].label.as_str(), fan[0].started_at), ("bsleep14", "sleep 2400", 1797156030000));
+    let ended = chats::job_ended(&state);
+    assert_eq!(ended.len(), 1, "the ended background commands");
+    assert_eq!((ended[0].task.id.as_str(), ended[0].task.started_at, ended[0].done_at, ended[0].failed), ("bdone15", 1797156000000, 1797156020000, true));
     let timeline = fs::read_to_string(job.join("timeline.jsonl")).unwrap();
     assert_eq!(chats::timeline_end(&timeline), Some((at("03:00"), Some("blocked".to_string()))));
 
@@ -343,6 +348,7 @@ fn each_reader_reads_only_the_listed_fields() {
         description: Some("Wait for the build".to_string()),
         command: "sleep 2400".to_string(),
         output: Some("/tmp/claude/tasks/bsleep14.output".to_string()),
+        key: "sleep 2400".to_string(),
     }));
     assert_eq!(chats::worker_error(&[project.clone()], SESSION), Some(("Usage limit reached, resets at 3pm".to_string(), Some("rate_limit".to_string()))));
 

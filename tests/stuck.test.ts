@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitName } from "../src/stuck.ts";
+import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "../src/stuck.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -46,6 +46,15 @@ test("only a working worker with a quiet wait counts as quiet, and it is not stu
   assert.equal(quietWorker([done, older]), undefined);
   assert.equal(quietWorker([done, older, quiet])?.id, "c");
   assert.equal(stuckWorker([done, older, quiet]), undefined);
+});
+
+test("only a working worker whose turn ended before a command waits", () => {
+  const done = { id: "a", state: "done", waits: wait };
+  const older = { id: "b", state: "working" };
+  const waits = { id: "c", state: "working", waits: { ...wait, started: SINCE, last: null }, quiet: null, stuck: null };
+  assert.equal(waitingWorker([done, older]), undefined);
+  assert.equal(waitingWorker([done, older, waits])?.id, "c");
+  assert.equal(quietWorker([waits]), undefined, "the board does not call it quiet");
 });
 
 test("the description names the command, else its first line", () => {

@@ -208,6 +208,11 @@ const RUN = (state: string, fields: Partial<PhoneWorker> = {}) => worker("t [wor
 /** The states with a time, a name or a count that the older cases do not have: the task, its line, and its kind (unchanged by the ticket). */
 const LINES: [PhoneTask, string, string][] = [
   [task({ state: "working" }, [RUN("working", { quiet: WAIT })]), "“Full network test” is running, 35 min so far. You need to do nothing.", "working"],
+  // Ticket the-task-card-shows-when-a-long-test-can: the time from the start of the command, and its last time.
+  [task({ state: "working" }, [RUN("working", { waits: { ...WAIT, since: 99, started: 10, last: 58 * 60_000 } })]), "“Full network test” is running, 35 min so far, last time 58 min. You need to do nothing.", "working"],
+  [task({ state: "working" }, [RUN("working", { quiet: { ...WAIT, since: 99, started: 10, last: 34 * 60_000 } })]), "“Full network test” is running, 35 min so far, longer than the last time (34 min). You need to do nothing.", "working"],
+  [task({ state: "working" }, [RUN("working", { waits: { ...WAIT, started: 10, last: null } })]), "“Full network test” is running, 35 min so far. End time not known. You need to do nothing.", "working"],
+  [task({ state: "working" }, [RUN("working", { stuck: { ...WAIT, started: 5, last: 58 * 60_000 } })]), "“Full network test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
   [task({ state: "working" }, [RUN("working", { stuck: WAIT })]), "“Full network test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
   [task({ state: "working" }, [RUN("working", { stuck: { ...WAIT, description: null } })]), "“npm test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
   [task({ state: "working" }, [RUN("working", { idle: true })]), "The work run stopped before it was done. Continue it on the computer.", "working"],

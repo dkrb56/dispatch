@@ -20,7 +20,8 @@ export type NowFacts =
   | { state: "plan-night"; at: string; approve: string; hold: boolean; starts: boolean; text: string }
   /** `files`: changed files hold the start; `step`: the decision that names one of them. */
   | { state: "approval-waits"; at: string; waits: string | null; files: boolean; step: number | null }
-  | { state: "quiet" | "stuck"; name: string; since: number }
+  /** `last` as in `NowLine`; a stuck command does not show it. */
+  | { state: "quiet" | "stuck"; name: string; since: number; last?: number | null }
   | { state: "prompt" | "limit"; run: NowRun }
   | { state: "question"; at: string; count: number }
   | { state: "check-result" | "permission" | "no-question" | "repeated" | "done"; at: string }
@@ -52,6 +53,8 @@ export interface NowLine {
   since: number | null;
   after: string;
   action: string;
+  /** The time of the last run of the same command in ms, null when nobody measured one; absent when the line does not name it. */
+  last?: number | null;
 }
 
 /** The second sentence when the user must do nothing. */
@@ -120,8 +123,11 @@ export function nowLine(facts: NowFacts): NowLine {
       const action = facts.step !== null ? `Do the step of decision ${facts.step} yourself.` : facts.files ? "Commit or undo these files, then it starts." : NOTHING;
       return line(`The plan is approved and waits for ${facts.waits}${commaFrom(facts.at)}.`, action);
     }
-    case "quiet":
-      return running(`${commandName(facts.name)} is running`, facts.since);
+    case "quiet": {
+      const shown = running(`${commandName(facts.name)} is running`, facts.since);
+      // An older host sends no `last`: then the line says nothing about it.
+      return facts.last === undefined ? shown : { ...shown, last: facts.last };
+    }
     case "stuck":
       return { before: `${commandName(facts.name)} has done nothing for `, since: facts.since, after: ".", action: "Click Stop the command or Stop the task." };
     case "prompt":
@@ -265,7 +271,23 @@ function phoneAction(facts: NowFacts, continues: boolean): string {
   }
 }
 
+/**
+ * The text after the running time `passed` (ms) with the time of the last run of the same command
+ * (ticket the-task-card-shows-when-a-long-test-can): " so far, last time 58 min.". It compares whole
+ * minutes, as it shows them, so it never says "58 min so far, longer than the last time (58 min)".
+ */
+export function afterTime(shown: Pick<NowLine, "after" | "last">, passed: number): string {
+  const { after, last } = shown;
+  if (last === undefined) return after;
+  if (last === null) return `${after} End time not known.`;
+  const minutes = (ms: number): number => Math.floor(ms / 60_000);
+  const text = minutes(passed) > minutes(last) ? `longer than the last time (${durationText(last)})` : `last time ${durationText(last)}`;
+  return `${after.replace(/\.$/, "")}, ${text}.`;
+}
+
 /** The whole line as one text, for the tooltip and the tests. */
 export function nowText(shown: NowLine, now: number): string {
-  return `${shown.before}${shown.since === null ? "" : durationText(now - shown.since)}${shown.after} ${shown.action}`;
+  if (shown.since === null) return `${shown.before}${shown.after} ${shown.action}`;
+  const passed = now - shown.since;
+  return `${shown.before}${durationText(passed)}${afterTime(shown, passed)} ${shown.action}`;
 }

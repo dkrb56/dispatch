@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { NOTHING, type NowFacts, nowLine, nowText, type NowState, phoneLine, waitsFor } from "../src/nowline.ts";
+import { afterTime, NOTHING, type NowFacts, nowLine, nowText, type NowState, phoneLine, waitsFor } from "../src/nowline.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -12,7 +12,8 @@ const CSS = read("../src/styles.css");
 const HTML = read("../index.html");
 
 const NOW = Date.parse("2026-12-22T10:00:00Z");
-const since = NOW - 35 * 60_000;
+const MIN = 60_000;
+const since = NOW - 35 * MIN;
 const at = "22 Dec, 09:25";
 
 const CASES: [NowFacts, string][] = [
@@ -44,6 +45,13 @@ const CASES: [NowFacts, string][] = [
   [{ state: "work-starts" }, "The plan is approved, and the work run starts now. You need to do nothing."],
   [{ state: "quiet", name: "Full network test", since }, "“Full network test” is running, 35 min so far. You need to do nothing."],
   [{ state: "quiet", name: "", since }, "A long command is running, 35 min so far. You need to do nothing."],
+  // Ticket the-task-card-shows-when-a-long-test-can: the time of the last run of the same command.
+  [{ state: "quiet", name: "Full network test", since, last: 58.4 * MIN }, "“Full network test” is running, 35 min so far, last time 58 min. You need to do nothing."],
+  [{ state: "quiet", name: "Full network test", since, last: null }, "“Full network test” is running, 35 min so far. End time not known. You need to do nothing."],
+  [
+    { state: "quiet", name: "Full network test", since: NOW - 65 * MIN, last: 58.4 * MIN },
+    "“Full network test” is running, 1 h 5 min so far, longer than the last time (58 min). You need to do nothing.",
+  ],
   [{ state: "stuck", name: "Full network test", since }, "“Full network test” has done nothing for 35 min. Click Stop the command or Stop the task."],
   [{ state: "stuck", name: "", since }, "A long command has done nothing for 35 min. Click Stop the command or Stop the task."],
   [{ state: "prompt", run: "work" }, "The work run waits for your permission. Open the run and answer it."],
@@ -117,10 +125,19 @@ test("each state has a case, two sentences, and an action or no need to act at t
   assert.deepEqual([...new Set(CASES.map(([facts]) => facts.state))].sort(), Object.keys(all).sort());
   for (const [facts, text] of CASES) {
     const { action } = nowLine(facts);
-    assert.equal(text.split(/(?<=\.) (?=[A-Z])/).length, 2, text);
+    assert.equal(text.split(/(?<=\.) (?=[A-Z])/).length, text.includes("End time not known.") ? 3 : 2, text);
     assert.ok(text.endsWith(`. ${action}`), text);
     assert.ok(action === NOTHING || /^(Read|Click|Commit|Do|Open|Answer|Change|Get)\b/.test(action), action);
   }
+});
+
+test("the text after the time compares whole minutes, and an older host gets no last time", () => {
+  const after = (passed: number, last?: number | null) => afterTime({ after: " so far.", last }, passed);
+  assert.equal(after(58.9 * MIN, 58.4 * MIN), " so far, last time 58 min.", "the same minute is not longer");
+  assert.equal(after(59 * MIN, 58.4 * MIN), " so far, longer than the last time (58 min).");
+  assert.equal(after(MIN, 64 * MIN), " so far, last time 1 h 4 min.");
+  assert.equal(after(MIN, null), " so far. End time not known.");
+  assert.equal(after(MIN), " so far.");
 });
 
 // Ticket the-phone-page-shows-the-same-status: the second sentence of the phone, with Continue on the row and without it.
@@ -196,6 +213,9 @@ test("the card shows the line, and the line wraps", () => {
   const card = MAIN.slice(start, MAIN.indexOf("\n}\n", start));
   assert.match(card, /nowLine\(taskNow\(task, status\.now\)\)/);
   assert.match(card, /dataset\.runSince = String\(/, "the running time moves on without a new draw");
+  assert.match(card, /dataset\.afterLast = String\(now\.last\)/, "the last time turns into \"longer\" without a new draw");
+  const tick = MAIN.slice(MAIN.indexOf("function tickRunTimes("));
+  assert.match(tick.slice(0, tick.indexOf("\n}\n")), /\[data-after-since\]/);
   assert.doesNotMatch(card, /task-wait/);
   const rule = /\n\.task-status \{([^}]*)\}/.exec(CSS)?.[1] ?? "";
   assert.match(rule, /overflow-wrap: anywhere/);

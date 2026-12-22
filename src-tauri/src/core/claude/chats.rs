@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::claude::cli;
-use crate::core::claude::session::{find_claude_session, running_sessions};
+use crate::core::claude::session::{find_claude_session, running_sessions, session_status};
+use crate::core::commandtimes::{command_key, last_time, read_times, record_time, CommandTime, LONG_COMMAND_MS, TIMES_FILE};
 use crate::core::info::{is_descendant, parent_pids};
 use crate::core::{err, Core};
 
@@ -231,6 +232,11 @@ pub struct Worker {
     /// a-working-test-no-longer-shows-as-stuck). Its own field: an older window reads `stuck` as hung.
     #[serde(skip_deserializing)]
     quiet: Option<StuckWait>,
+    /// For a `working` run of the pipeline whose turn ended while a background command runs: the
+    /// command that runs longest, from `LONG_COMMAND_MS` on (ticket
+    /// the-task-card-shows-when-a-long-test-can). None while the run is `stuck` or `quiet`.
+    #[serde(skip_deserializing)]
+    waits: Option<StuckWait>,
 }
 
 /// The background command that a quiet run waits on (ticket 1-2).
@@ -247,6 +253,13 @@ pub struct StuckWait {
     output: Option<String>,
     /// The last write of the transcript, in milliseconds since the Unix epoch.
     since: u64,
+    /// The start of the command, in the same unit.
+    started: u64,
+    /// The measured time of the last run of the same command in milliseconds, None without one.
+    last: Option<u64>,
+    /// `BackgroundCommand::key` of the command.
+    #[serde(skip)]
+    key: String,
 }
 
 /// The permission prompt of a worker, read from the screen of its session (ticket
@@ -403,6 +416,37 @@ pub(super) fn job_fan(text: &str) -> Vec<FanTask> {
         .collect()
 }
 
+/// A background command that ended.
+#[derive(Debug, PartialEq, Clone)]
+pub(super) struct EndedTask {
+    pub(super) task: FanTask,
+    /// Milliseconds since the Unix epoch.
+    pub(super) done_at: u64,
+    /// It ended with an error, or something killed it.
+    pub(super) failed: bool,
+}
+
+/// The ended background commands of a job, from the entries of `fan` that `job_fan` leaves out:
+/// Claude Code keeps an ended command there with `doneAt` (ticket the-task-card-shows-when-a-long-test-can).
+pub(super) fn job_ended(text: &str) -> Vec<EndedTask> {
+    let Ok(state) = serde_json::from_str::<Value>(text) else { return Vec::new() };
+    let Some(fan) = state.get("fan").and_then(Value::as_array) else { return Vec::new() };
+    fan.iter()
+        .filter(|task| task.get("kind").and_then(Value::as_str) == Some("shell"))
+        .filter_map(|task| {
+            Some(EndedTask {
+                task: FanTask {
+                    id: task.get("id")?.as_str()?.to_string(),
+                    label: task.get("label").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    started_at: task.get("startedAt")?.as_u64()?,
+                },
+                done_at: task.get("doneAt")?.as_u64()?,
+                failed: task.get("failed").and_then(Value::as_bool).unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
 /// What the transcript says about a background command (ticket a-working-test-no-longer-shows-as-stuck).
 #[derive(Debug, PartialEq, Clone)]
 pub(super) struct BackgroundCommand {
@@ -411,6 +455,8 @@ pub(super) struct BackgroundCommand {
     /// The whole command, cut at `COMMAND_CHARS` characters.
     pub(super) command: String,
     pub(super) output: Option<String>,
+    /// `command_key` of the command before the cut; empty when only a cut text is known.
+    pub(super) key: String,
 }
 
 /// The tooltip of a card shows this much of a command.
@@ -441,10 +487,10 @@ pub(super) fn background_output(transcript: &str, task: &str) -> Option<Backgrou
             }
             let input = part.get("input")?;
             let description = input.get("description").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
-            Some((description, input.get("command")?.as_str()?.trim().chars().take(COMMAND_CHARS).collect()))
+            Some((description, input.get("command")?.as_str()?.trim().to_string()))
         })
     })?;
-    Some(BackgroundCommand { description, command, output })
+    Some(BackgroundCommand { description, command: command.chars().take(COMMAND_CHARS).collect(), output, key: command_key(&command) })
 }
 
 /// A wait on a background command counts as stuck after this time without a sign of life (ticket
@@ -634,7 +680,7 @@ fn stuck_of(fan: &[FanTask], transcript_at: Option<u64>, output_at: impl Fn(&Fan
     fan.iter().enumerate().min_by_key(|(_, task)| task.started_at).map(|(i, _)| i)
 }
 
-/// What the transcript says about each background task that the stuck check looked up, by job id
+/// What the transcript says about each background task that the worker list looked up, by job id
 /// and task id: the transcript of a run can be several MB, and it is read once per task. Each call
 /// of the worker list keeps only the tasks that it looked up.
 static STUCK_OUTPUTS: std::sync::OnceLock<Mutex<HashMap<(String, String), BackgroundCommand>>> = std::sync::OnceLock::new();
@@ -653,6 +699,30 @@ fn transcript_path(projects: &[PathBuf], session_id: &str) -> Option<PathBuf> {
     projects.iter().map(|project| project.join(format!("{session_id}.jsonl"))).find(|path| path.is_file())
 }
 
+/// What the transcript says about each task of `fan`, from `STUCK_OUTPUTS` or from one read of the
+/// transcript. A task that the transcript does not name has the text of its label, which Claude
+/// Code can have cut. `looked` gets the keys of `STUCK_OUTPUTS` that this call used.
+fn background_commands(transcript: &Path, job: &str, fan: &[FanTask], looked: &mut Vec<(String, String)>) -> Vec<BackgroundCommand> {
+    let mut kept = STUCK_OUTPUTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut text: Option<String> = None;
+    fan.iter()
+        .map(|task| {
+            let key = (job.to_string(), task.id.clone());
+            looked.push(key.clone());
+            kept.entry(key)
+                .or_insert_with(|| {
+                    let text = text.get_or_insert_with(|| fs::read(transcript).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default());
+                    background_output(text, &task.id).unwrap_or_else(|| {
+                        let command = task.label.trim().to_string();
+                        let key = if command.ends_with('…') { String::new() } else { command_key(&command) };
+                        BackgroundCommand { description: None, command, output: None, key }
+                    })
+                })
+                .clone()
+        })
+        .collect()
+}
+
 /// The background command that the job `job` of the session `session_id` waits on when the wait is
 /// quiet for `STUCK_LIMIT_MS` (ticket 1-2), and whether that command still works by `signs`.
 /// `looked` gets the keys of `STUCK_OUTPUTS` that this call used.
@@ -661,30 +731,78 @@ fn stuck_wait(projects: &[PathBuf], job: &str, session_id: &str, fan: &[FanTask]
     let transcript_at = modified_ms(&transcript);
     // The checks without the output files first: most runs end here, before any read of the transcript.
     stuck_of(fan, transcript_at, |_| None, now, STUCK_LIMIT_MS)?;
-    let mut kept = STUCK_OUTPUTS.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut text: Option<String> = None;
-    let outputs: Vec<BackgroundCommand> = fan
-        .iter()
-        .map(|task| {
-            let key = (job.to_string(), task.id.clone());
-            looked.push(key.clone());
-            kept.entry(key)
-                .or_insert_with(|| {
-                    let text = text.get_or_insert_with(|| fs::read(&transcript).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default());
-                    background_output(text, &task.id).unwrap_or_else(|| BackgroundCommand { description: None, command: task.label.trim().to_string(), output: None })
-                })
-                .clone()
-        })
-        .collect();
-    drop(kept);
+    let outputs = background_commands(&transcript, job, fan, looked);
     let output_at = |task: &FanTask| {
         let i = fan.iter().position(|other| other.id == task.id)?;
         modified_ms(Path::new(outputs[i].output.as_deref()?))
     };
     let oldest = stuck_of(fan, transcript_at, output_at, now, STUCK_LIMIT_MS)?;
     let (i, works) = quiet_wait(fan, signs, oldest)?;
-    let BackgroundCommand { description, command, output } = outputs[i].clone();
-    Some((StuckWait { task: fan[i].id.clone(), description, command, output, since: transcript_at? }, works))
+    Some((wait_of(&fan[i], outputs[i].clone(), transcript_at?), works))
+}
+
+/// The wait on `task`, still without the time of its last run.
+fn wait_of(task: &FanTask, command: BackgroundCommand, since: u64) -> StuckWait {
+    let BackgroundCommand { description, command, output, key } = command;
+    StuckWait { task: task.id.clone(), description, command, output, since, started: task.started_at, last: None, key }
+}
+
+/// The open command that runs longest, when it is `LONG_COMMAND_MS` old and the run does nothing
+/// but wait (ticket the-task-card-shows-when-a-long-test-can): `status` of the session file is `shell`
+/// after the end of the turn while a command runs (measured 2026-12-22, Claude Code 2.1.354).
+/// `claude agents` says `busy` then too.
+fn waits_on<'a>(fan: &'a [FanTask], now: u64, status: impl FnOnce() -> Option<String>) -> Option<&'a FanTask> {
+    let oldest = fan.iter().min_by_key(|task| task.started_at)?;
+    (now.saturating_sub(oldest.started_at) >= LONG_COMMAND_MS && status().as_deref() == Some("shell")).then_some(oldest)
+}
+
+/// The file with the command times of the project of each task that the worker list looked up, by
+/// job id and task id: `Project::find` costs file calls. Pruned as `STUCK_OUTPUTS`.
+static TIMES_FILES: std::sync::OnceLock<Mutex<HashMap<(String, String), Option<PathBuf>>>> = std::sync::OnceLock::new();
+
+/// The file with the command times of the project of `cwd`.
+fn times_file(cwd: &str) -> Option<PathBuf> {
+    Some(crate::core::pipeline::Project::find(cwd).ok()?.work_dir().join(TIMES_FILE))
+}
+
+/// `times_file` for a task, kept for the next calls.
+fn times_file_of(job: &str, task: &str, cwd: &str, looked: &mut Vec<(String, String)>) -> Option<PathBuf> {
+    let key = (job.to_string(), task.to_string());
+    looked.push(key.clone());
+    let mut kept = TIMES_FILES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    kept.entry(key).or_insert_with(|| times_file(cwd)).clone()
+}
+
+/// The ended commands whose time `record_commands` handled, by job id and task id.
+static TIMED: std::sync::OnceLock<Mutex<std::collections::HashSet<(String, String)>>> = std::sync::OnceLock::new();
+
+/// Writes the time of each newly ended long command of a run into the file of its project. Each
+/// command is handled once: Claude Code keeps its entry in the job state. `timed` gets its key.
+fn record_commands(projects: &[PathBuf], job: &str, session_id: &str, cwd: &str, ended: &[EndedTask], looked: &mut Vec<(String, String)>, timed: &mut Vec<(String, String)>) {
+    for EndedTask { task, done_at, failed } in ended {
+        let ms = done_at.saturating_sub(task.started_at);
+        if ms < LONG_COMMAND_MS {
+            continue;
+        }
+        let key = (job.to_string(), task.id.clone());
+        timed.push(key.clone());
+        if !TIMED.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(key) {
+            continue;
+        }
+        let Some(path) = times_file_of(job, &task.id, cwd, looked) else { continue };
+        if read_times(&path).iter().any(|time| time.task == task.id) {
+            continue;
+        }
+        let Some(transcript) = transcript_path(projects, session_id) else { continue };
+        let Some(command) = background_commands(&transcript, job, std::slice::from_ref(task), looked).pop().filter(|command| !command.key.is_empty()) else { continue };
+        // A time that cannot be written is lost: the next run of the command gives a new one.
+        let _ = record_time(&path, CommandTime { task: task.id.clone(), key: command.key, ms, end: *done_at, failed: *failed, stopped: false });
+    }
+}
+
+/// The time of the last run of the command of `wait`.
+fn last_run(job: &str, wait: &StuckWait, cwd: &str, looked: &mut Vec<(String, String)>) -> Option<u64> {
+    last_time(&read_times(&times_file_of(job, &wait.task, cwd, looked)?), &wait.key)
 }
 
 /// Why a job stopped, from the text of its `state.json`: its `needs` field, trimmed and at most 200
@@ -1130,6 +1248,8 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
     // The open commands that this call saw, and the process list, read once and only for them.
     let mut commands_seen: Vec<(String, String)> = Vec::new();
     let mut parents: Option<HashMap<u32, u32>> = None;
+    // The ended long commands that this call saw.
+    let mut timed: Vec<(String, String)> = Vec::new();
     for (i, worker) in workers.iter_mut().enumerate() {
         // A quiet worker has its facts from its record.
         if quiet[i] {
@@ -1170,6 +1290,11 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
             if worker.status.as_deref() == Some("idle") {
                 worker.settle_idle(text.as_deref().and_then(job_finished));
             }
+            if let (Some(text), Some(session_id)) = (text.as_deref(), worker.session_id.as_deref()) {
+                worker_part!("stuck check");
+                record_commands(&projects, &worker.id, session_id, &cwd, &job_ended(text), &mut stuck_looked, &mut timed);
+                worker_part!("rest");
+            }
             let fan = text.as_deref().map(job_fan).unwrap_or_default();
             if let (false, false, Some(session_id)) = (worker.idle, fan.is_empty(), worker.session_id.as_deref()) {
                 worker_part!("stuck check");
@@ -1179,7 +1304,16 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
                 match stuck_wait(&projects, &worker.id, session_id, &fan, &signs, now_ms, &mut stuck_looked) {
                     Some((wait, true)) => worker.quiet = Some(wait),
                     Some((wait, false)) => worker.stuck = Some(wait),
-                    None => {}
+                    None => {
+                        let status = || session_status(claude?, worker.pid?);
+                        if let (Some(task), Some(transcript)) = (waits_on(&fan, now_ms, status), transcript_path(&projects, session_id)) {
+                            let command = background_commands(&transcript, &worker.id, std::slice::from_ref(task), &mut stuck_looked).pop();
+                            worker.waits = command.zip(modified_ms(&transcript)).map(|(command, since)| wait_of(task, command, since));
+                        }
+                    }
+                }
+                for wait in [&mut worker.stuck, &mut worker.quiet, &mut worker.waits].into_iter().flatten() {
+                    wait.last = last_run(&worker.id, wait, &cwd, &mut stuck_looked);
                 }
                 worker_part!("rest");
             }
@@ -1225,6 +1359,12 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
     }
     if let Some(kept) = COMMAND_WORK.get() {
         kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|key, _| commands_seen.contains(key));
+    }
+    if let Some(kept) = TIMES_FILES.get() {
+        kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|key, _| stuck_looked.contains(key));
+    }
+    if let Some(kept) = TIMED.get() {
+        kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|key| timed.contains(key));
     }
     // The state of the report of each done work run with its result, from the same project cache.
     // A report is read again only when its time or its length in the folder list changed.
@@ -1643,13 +1783,12 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).map_err(err)?;
-    let session = sessions
-        .iter()
-        .find(|session| {
-            session.get("id").and_then(Value::as_str) == Some(job.as_str())
-                && session.get("kind").and_then(Value::as_str) == Some("background")
-                && session.get("state").and_then(Value::as_str) == Some("working")
-        })
+    let entry = sessions.iter().find(|session| {
+        session.get("id").and_then(Value::as_str) == Some(job.as_str())
+            && session.get("kind").and_then(Value::as_str) == Some("background")
+            && session.get("state").and_then(Value::as_str) == Some("working")
+    });
+    let session = entry
         .and_then(|session| session.get("pid")?.as_u64())
         .and_then(|pid| u32::try_from(pid).ok())
         .ok_or("The run has no process now.")?;
@@ -1659,6 +1798,12 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
     let parents = parent_pids();
     let pid = command_process(&parents, crate::core::info::process_started_ms, session, open.started_at)
         .ok_or("Dispatch found no process of this command. Use Stop the task.")?;
+    // Before the end of the command: the worker list, here or in a host, then adds no time for it. A
+    // note that cannot be written must not hold the stop.
+    if let Some(path) = entry.and_then(|session| session.get("cwd")?.as_str()).and_then(times_file) {
+        let end = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        let _ = record_time(&path, CommandTime { task: task.clone(), end, stopped: true, ..Default::default() });
+    }
     crate::core::rules_check::end_tree(pid);
     crate::core::watch::mark_workers();
     Ok(format!("ended the process {pid} of the command {task}"))
@@ -1667,8 +1812,8 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
 #[cfg(test)]
 mod stuck_tests {
     use super::{
-        background_output, command_process, command_processes, is_work, job_fan, quiet_wait, stuck_of, BackgroundCommand, CommandWork, FanTask, ProcessSample, WorkSign, COMMAND_CHARS,
-        STUCK_LIMIT_MS,
+        background_output, command_process, command_processes, is_work, job_ended, job_fan, quiet_wait, stuck_of, waits_on, BackgroundCommand, CommandWork, EndedTask, FanTask, ProcessSample, WorkSign,
+        COMMAND_CHARS, STUCK_LIMIT_MS,
     };
     use std::collections::HashMap;
 
@@ -1690,6 +1835,92 @@ mod stuck_tests {
         assert_eq!(job_fan(r#"{"state":"working"}"#), vec![]);
         assert_eq!(job_fan(r#"{"fan":null}"#), vec![]);
         assert_eq!(job_fan("{\"fan\":"), vec![]);
+        let ended = EndedTask { task: FanTask { id: "bcljdymtz".into(), label: "sleep 2400".into(), started_at: 1797586172040 }, done_at: 1797587995338, failed: true };
+        assert_eq!(job_ended(text), vec![ended.clone()]);
+        assert_eq!(job_ended(&text.replace(",\"failed\":true", "")), vec![EndedTask { failed: false, ..ended }]);
+        assert_eq!(job_ended("{\"fan\":"), vec![]);
+    }
+
+    /// Ticket the-task-card-shows-when-a-long-test-can: only a run whose turn ended waits.
+    #[test]
+    fn a_run_waits_on_its_oldest_command_after_a_minute() {
+        let now = 100 * MIN;
+        let fan = [task("new", now - 10), task("old", now - MIN)];
+        let wait = |fan: &[FanTask], status: Option<&str>| waits_on(fan, now, || status.map(str::to_string)).map(|task| task.id.clone());
+        assert_eq!(wait(&fan, Some("shell")).as_deref(), Some("old"));
+        assert_eq!(wait(&fan, Some("busy")), None, "the turn goes on");
+        assert_eq!(wait(&fan, None), None, "no session file");
+        assert_eq!(wait(&[], Some("shell")), None);
+        assert_eq!(waits_on(&fan[..1], now, || panic!("a young command reads no session file")), None);
+    }
+
+    /// Ticket the-task-card-shows-when-a-long-test-can, with the commands and times of the Starminer jobs
+    /// 07aae8f9 and dd7359ac: the end of a command writes its time into the project, and the next run of
+    /// the same command, here with a log note before it, shows that time.
+    #[test]
+    fn a_waiting_run_shows_the_last_time_of_its_command() {
+        use super::{workers_of, UNIX_EPOCH};
+        use serde_json::json;
+        let base = std::env::temp_dir().join(format!("dispatch-command-wait-{}", std::process::id()));
+        let (claude, project) = (base.join(".claude"), base.join("project"));
+        let put = |path: std::path::PathBuf, text: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        std::fs::create_dir_all(project.join(".dispatch")).unwrap();
+        let gate = "powershell -File scripts/nettest.ps1 -Gate > .claude/state/nettest-run.out 2>&1; node scripts/nettest-summary.mjs --out .claude/state/nettest-run.out";
+        let first = format!("cd \"D:/gamedev/git-repos/Starminer/.dispatch/work/2\" && {gate}");
+        let second = format!("cat >> logs/a.md <<'EOF'\nnote\nEOF\ncd \"D:/gamedev/git-repos/Starminer/.dispatch/work/1\" && {gate}");
+        let now = std::time::SystemTime::now();
+        let now_ms = now.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let session = "11111111-2222-3333-4444-555555555555";
+        // The lines of both commands in the transcript of the one run.
+        let lines = |task: &str, command: &str| {
+            let call = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": format!("toolu_{task}"), "name": "Bash", "input": {"command": command, "description": "Full gate network test"}}]}});
+            let result = json!({"type": "user", "message": {"content": [{"tool_use_id": format!("toolu_{task}"), "type": "tool_result", "content": "ok"}]}, "toolUseResult": {"backgroundTaskId": task}});
+            format!("{call}\n{result}\n")
+        };
+        put(claude.join("projects").join("p").join(format!("{session}.jsonl")), lines("b71h1nh7s", &first) + &lines("be107wxdl", &second));
+        let status = |status: &str| put(claude.join("sessions").join("4242.json"), json!({"pid": 4242, "sessionId": session, "status": status}).to_string());
+        let label = |command: &str| format!("{}…", command.chars().take(100).collect::<String>());
+        let fan = |list: serde_json::Value| put(claude.join("jobs").join("07aae8f9").join("state.json"), json!({"state": "working", "inFlight": {"tasks": 1, "queued": 0}, "fan": list}).to_string());
+        let read = || {
+            let entry = json!({"id": "07aae8f9", "kind": "background", "name": "t-1 [work]", "cwd": project, "sessionId": session, "startedAt": now_ms - 100 * MIN, "state": "working", "status": "busy", "pid": 4242});
+            let workers = workers_of(vec![entry], Some(&claude), &mut Default::default(), &mut Default::default(), now);
+            serde_json::to_value(&workers[0]).unwrap()
+        };
+        let started = now_ms - 95 * MIN;
+        let open = |task: &str, command: &str, started: u64| json!({"id": task, "kind": "shell", "label": label(command), "startedAt": started});
+
+        // The first run: no earlier time. While the turn goes on, the run does not wait.
+        status("shell");
+        fan(json!([open("b71h1nh7s", &first, now_ms - 35 * MIN)]));
+        let worker = read();
+        assert_eq!((&worker["quiet"], &worker["stuck"]), (&json!(null), &json!(null)));
+        assert_eq!(worker["waits"]["started"], now_ms - 35 * MIN);
+        assert_eq!((&worker["waits"]["last"], &worker["waits"]["description"]), (&json!(null), &json!("Full gate network test")));
+        assert!(worker["waits"].get("key").is_none());
+        status("busy");
+        assert_eq!(read()["waits"], json!(null));
+
+        // It ends with an error after 3,504 s; the next run finds that time.
+        let mut ended = open("b71h1nh7s", &first, started);
+        (ended["doneAt"], ended["failed"]) = (json!(started + 3_504_105), json!(true));
+        fan(json!([ended]));
+        assert_eq!(read()["waits"], json!(null));
+        let times = project.join(".dispatch").join("work").join("command-times.json");
+        let written = std::fs::read_to_string(&times).unwrap();
+        fan(json!([ended, open("be107wxdl", &second, now_ms - 2 * MIN)]));
+        status("shell");
+        let worker = read();
+        assert_eq!((&worker["waits"]["task"], &worker["waits"]["last"]), (&json!("be107wxdl"), &json!(3_504_105)));
+        assert_eq!(std::fs::read_to_string(&times).unwrap(), written, "one record per run");
+        // A damaged file counts as empty. Without the ended command: a worker list of another test can
+        // forget that its time was written.
+        fan(json!([open("be107wxdl", &second, now_ms - 2 * MIN)]));
+        std::fs::write(&times, "[{").unwrap();
+        assert_eq!(read()["waits"]["last"], json!(null));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// The Bash call and its result line as Claude Code 2.1.337 writes them (job b5119916).
@@ -1699,7 +1930,7 @@ mod stuck_tests {
         let result = r#"{"type":"user","message":{"content":[{"tool_use_id":"toolu_9","type":"tool_result","content":"Command running in background with ID: b9x. Output is being written to: C:\\T\\b9x.output.","is_error":false}]},"toolUseResult":{"stdout":"","backgroundTaskId":"b9x","backgroundOutputPath":"C:\\T\\b9x.output"}}"#;
         let other = r#"{"type":"user","message":{"content":[{"tool_use_id":"toolu_8","type":"tool_result","content":"ok"}]},"toolUseResult":{"stdout":"b9x"}}"#;
         let transcript = format!("{other}\n{call}\n{result}\n");
-        let found = |output: Option<&str>| Some(BackgroundCommand { description: None, command: "cd x && sleep 2400\necho done".to_string(), output: output.map(str::to_string) });
+        let found = |output: Option<&str>| Some(BackgroundCommand { description: None, command: "cd x && sleep 2400\necho done".to_string(), output: output.map(str::to_string), key: "cd x && sleep 2400 echo done".to_string() });
         assert_eq!(background_output(&transcript, "b9x"), found(Some("C:\\T\\b9x.output")));
         assert_eq!(background_output(&transcript, "b0"), None, "a task that the transcript does not name");
         assert_eq!(background_output(&format!("{other}\n{result}\n"), "b9x"), None, "a result without its call");
@@ -1717,6 +1948,9 @@ mod stuck_tests {
         let named = read(serde_json::json!({"command": command, "description": " Run the full gate network test with summary "}));
         assert_eq!(named.description.as_deref(), Some("Run the full gate network test with summary"));
         assert_eq!(named.command, command, "all lines of the command");
+        assert_eq!(named.key, "powershell -File scripts/nettest.ps1 -Gate", "the note does not matter");
+        let long = format!("cat >> a.md <<'EOF'\n{}\nEOF\nnpm test", "é".repeat(COMMAND_CHARS));
+        assert_eq!(read(serde_json::json!({"command": long})).key, "npm test", "the key comes from the whole command");
         assert_eq!(read(serde_json::json!({"command": "sleep 1", "description": " "})).description, None, "an empty description names nothing");
         assert_eq!(read(serde_json::json!({"command": "é".repeat(COMMAND_CHARS + 5)})).command.chars().count(), COMMAND_CHARS);
     }

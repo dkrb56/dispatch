@@ -40,6 +40,8 @@ export interface PhoneWorker {
   /** The background command on which the run waits: one that still works, and one that hangs. */
   quiet?: PhoneCommandWait | null;
   stuck?: PhoneCommandWait | null;
+  /** The command on which the run waits after its turn, before the wait counts as quiet or hung. */
+  waits?: PhoneCommandWait | null;
 }
 
 /** A background command (`StuckWait` of stuck.ts). */
@@ -49,6 +51,9 @@ export interface PhoneCommandWait {
   command: string;
   output: string | null;
   since: number;
+  /** The start of the command, and the time of its last run (null without one); both absent from an older host. */
+  started?: number;
+  last?: number | null;
 }
 
 export interface PhoneFile {
@@ -107,6 +112,7 @@ export interface PhoneLine {
   since: number | null;
   after: string;
   action: string;
+  last?: number | null;
 }
 
 type PhoneRun = "plan" | "work" | null;
@@ -117,7 +123,7 @@ export type PhoneFacts =
   | { state: "run"; run: PhoneRun; since: number | null }
   | { state: "plan-ready"; at: string; approve: string; hold: boolean }
   | { state: "approval-waits"; at: string; waits: string; files: false; step: null }
-  | { state: "quiet" | "stuck"; name: string; since: number }
+  | { state: "quiet" | "stuck"; name: string; since: number; last?: number | null }
   | { state: "prompt" | "limit"; run: PhoneRun }
   | { state: "question"; at: string; count: number }
   | { state: "check-result" | "permission" | "no-question" | "done"; at: string }
@@ -866,8 +872,8 @@ function idleWorker(task: PhoneTask): PhoneWorker | null {
   return newestWorker({ ...task, workers: task.workers.filter((worker) => worker.state === "working" && worker.idle === true) });
 }
 
-/** The first working worker that waits on a background command: a hung one, or one that still works. */
-const commandWait = (task: PhoneTask, kind: "stuck" | "quiet") => task.workers.find((worker) => worker.state === "working" && worker[kind])?.[kind] ?? null;
+/** The first working worker that waits on a background command: a hung one, one that still works, or one before its quiet time. */
+const commandWait = (task: PhoneTask, kind: "stuck" | "quiet" | "waits") => task.workers.find((worker) => worker.state === "working" && worker[kind])?.[kind] ?? null;
 
 /** The state of a task with a worker that works or waits at a prompt, in the order of `taskStatus` of main.ts. */
 function liveState(task: PhoneTask, worker: PhoneWorker): PhoneState {
@@ -875,7 +881,8 @@ function liveState(task: PhoneTask, worker: PhoneWorker): PhoneState {
   if (idle) return idle.errorKind === "rate_limit" && task.info?.state !== "stopped" ? "limit" : "ended";
   if (commandWait(task, "stuck")) return "stuck";
   if (commandWait(task, "quiet")) return "quiet";
-  return worker.state === "blocked" ? "prompt" : "run";
+  if (worker.state === "blocked") return "prompt";
+  return commandWait(task, "waits") ? "quiet" : "run";
 }
 
 /** The state of a branch that is not merged: only a done report without open work, or a stopped task, has a Merge. */
@@ -975,10 +982,13 @@ function phoneNow(
     case "question":
       if (row.answer?.kind === "confirm") return { state: "check-result", at: report };
       return { state, at: report, count: (info?.questions ?? []).filter((question) => question.options.length > 0).length };
-    case "stuck":
-    case "quiet": {
+    case "stuck": {
       const wait = commandWait(task, state);
       return wait ? { state, name: tools.waitName(wait), since: wait.since } : working;
+    }
+    case "quiet": {
+      const wait = commandWait(task, state) ?? commandWait(task, "waits");
+      return wait ? { state, name: tools.waitName(wait), since: wait.started ?? wait.since, last: wait.last } : working;
     }
     case "run":
       return working;

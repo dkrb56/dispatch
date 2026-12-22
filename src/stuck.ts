@@ -19,6 +19,10 @@ export interface StuckWait {
   output: string | null;
   /** The last write of the transcript, in milliseconds since 1970. */
   since: number;
+  /** The start of the command, in milliseconds since 1970; absent from an older host. */
+  started?: number;
+  /** The measured time of the last run of the same command in ms; null without one, absent from an older host. */
+  last?: number | null;
 }
 
 /** The status of the card head of a stuck run: "Stuck: waits 9 h 39 min on a background command". */
@@ -47,6 +51,14 @@ export const STOP_COMMAND_LINE = "Ends this command. The worker continues withou
 /** The first worker of a task that works and waits on a quiet background command that still works. */
 export function quietWorker<W extends { state: string | null; quiet?: StuckWait | null }>(workers: readonly W[]): (W & { quiet: StuckWait }) | undefined {
   return workers.find((worker): worker is W & { quiet: StuckWait } => worker.state === "working" && !!worker.quiet);
+}
+
+/**
+ * The first worker of a task whose turn ended while a background command runs, before the wait counts
+ * as quiet or stuck (ticket the-task-card-shows-when-a-long-test-can).
+ */
+export function waitingWorker<W extends { state: string | null; waits?: StuckWait | null }>(workers: readonly W[]): (W & { waits: StuckWait }) | undefined {
+  return workers.find((worker): worker is W & { waits: StuckWait } => worker.state === "working" && !!worker.waits);
 }
 
 /** The first worker of a task that works and waits on a hung background command. */

@@ -35,6 +35,18 @@ pub(crate) struct SessionFile {
     pub(crate) bridge_session_id: Option<String>,
 }
 
+/// Whether `folder` below `parent` is the folder with the jobs of Claude Code, `.claude/jobs`. Text
+/// can stand before the folder name in `parent`.
+pub(crate) fn is_jobs_folder(parent: &str, folder: &str) -> bool {
+    folder == "jobs" && parent.ends_with(".claude")
+}
+
+/// The `status` of the session of the process `pid`: `shell` when the turn ended and a background
+/// command still runs. None without the file.
+pub(crate) fn session_status(claude: &Path, pid: u32) -> Option<String> {
+    serde_json::from_slice::<SessionFile>(&fs::read(claude.join("sessions").join(format!("{pid}.json"))).ok()?).ok()?.status
+}
+
 /// Reads the session file of each Claude Code session that runs, with the change time of the file.
 pub(crate) fn running_sessions(claude: &Path) -> Vec<(SessionFile, SystemTime)> {
     let Ok(entries) = fs::read_dir(claude.join("sessions")) else {

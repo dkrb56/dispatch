@@ -228,8 +228,8 @@ import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersio
 import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
-import { nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
-import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitName } from "./stuck";
+import { afterTime, nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
+import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
@@ -517,6 +517,11 @@ interface Worker {
    * (ticket a-working-test-no-longer-shows-as-stuck). Null otherwise; absent from an older host.
    */
   quiet?: StuckWait | null;
+  /**
+   * The command on which a run waits after the end of its turn, from its first minute on and while the
+   * run is not `quiet` or `stuck` (ticket the-task-card-shows-when-a-long-test-can). Absent from an older host.
+   */
+  waits?: StuckWait | null;
 }
 
 /** The permission prompt of a worker (`WorkerPrompt` in chats.rs). */
@@ -11120,7 +11125,7 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
     const run = workerRun(task, live);
     const name = run === "plan" ? "Plan run" : run === "work" ? "Work run" : "Worker";
     const steps = run === "plan" && task.info?.planUpdate ? " · adds the steps for your choice" : "";
-    return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt`, now: "prompt" } : { kind: "working", text: `${name} working${steps}`, now: "run" };
+    return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt`, now: "prompt" } : { kind: "working", text: `${name} working${steps}`, now: waitingWorker(task.workers) ? "quiet" : "run" };
   }
   if (mergeWaits(task)) return { kind: "waits", text: mergeRunning(task) ? "merging its branch" : "branch waits for Merge", now: mergeRunning(task) ? "merge-runs" : "merge" };
   // The checks picked after the work run (ticket test-picker-an-agent-picks-the-checks).
@@ -11240,8 +11245,9 @@ function taskNow(task: Task, state: NowState): NowFacts {
       return wait ? { state, name: waitName(wait), since: wait.since } : { state: "run", run, since: live?.startedAt ?? null };
     }
     case "quiet": {
-      const wait = quietWorker(task.workers)?.quiet;
-      return wait ? { state, name: waitName(wait), since: wait.since } : { state: "run", run, since: live?.startedAt ?? null };
+      const wait = quietWorker(task.workers)?.quiet ?? waitingWorker(task.workers)?.waits;
+      // An older host sends no start: then the time counts from the last sign of the run.
+      return wait ? { state, name: waitName(wait), since: wait.started ?? wait.since, last: wait.last } : { state: "run", run, since: live?.startedAt ?? null };
     }
     case "prompt":
       return { state, run };
@@ -15289,11 +15295,22 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     passed.dataset.runSince = String(now.since);
     passed.textContent = durationText(Date.now() - now.since);
     state.append(passed);
+    const after = document.createElement("span");
+    after.textContent = afterTime(now, Date.now() - now.since);
+    if (now.last != null) {
+      // `tickRunTimes` also turns "last time" into "longer than the last time".
+      after.dataset.afterSince = String(now.since);
+      after.dataset.afterLast = String(now.last);
+      after.dataset.afterText = now.after;
+    }
+    state.append(after);
+  } else {
+    state.append(now.after);
   }
   const action = document.createElement("span");
   action.className = "task-action";
   action.textContent = now.action;
-  state.append(`${now.after} `, action);
+  state.append(" ", action);
   // An approval that waits for the project: the tooltip has the full reason.
   state.title = (approvalQueued(task) ? holdWaitOf(task)?.full : null) ?? nowText(now, Date.now());
   // An approved task: a blue "✓ Approved" badge before the line (ticket when-ticket-is-approved-i-need-more).
@@ -23738,6 +23755,10 @@ function tickRunTimes(): void {
   for (const time of document.querySelectorAll<HTMLElement>("[data-run-since]")) {
     const text = durationText(now - Number(time.dataset.runSince));
     if (time.textContent !== text) time.textContent = text;
+  }
+  for (const after of document.querySelectorAll<HTMLElement>("[data-after-since]")) {
+    const text = afterTime({ after: after.dataset.afterText ?? "", last: Number(after.dataset.afterLast) }, now - Number(after.dataset.afterSince));
+    if (after.textContent !== text) after.textContent = text;
   }
   for (const reply of document.querySelectorAll<HTMLElement>("[data-reply-at]")) {
     const counter = replyCounter(now - Number(reply.dataset.replyAt));
