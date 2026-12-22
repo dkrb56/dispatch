@@ -2,6 +2,10 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.28 (2026-12-22)
+- The button Meeting opens the Meeting room: two open chats ask and answer each other about a subject, Dispatch carries each message, and the user reads along; the meeting ends after a number of messages, when both chats are finished or at a click, and the first chat writes the result; the talk is saved on this computer.
+- The Meeting room lists the saved meetings below the form with subject, date and both projects; a click shows the result and the whole talk, and a second click on Delete removes the meeting.
+
 ## 0.2.27 (2026-12-22)
 - An option that the plan has no steps for shows "needs planning first"; with such a pick a yellow line names the decision and the button says "Approve and add the steps first"; the phone shows the same mark and line.
 - A plan that comes back with new questions shows which decisions the user answered, for example "8 answered, 6 open"; the window and the phone mark and select the earlier answers, open questions stand first in the window; Approve, Approve all and night mode keep the earlier answers; Revise writes a changed answer into the plan first.
