@@ -191,6 +191,7 @@ import { showTriage, triageCard, triagePanesToClose, withoutTriage, type Project
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
@@ -4501,7 +4502,7 @@ function projectWorkers(key: string): Worker[] {
  * (`taskRank`), so the lists never outlive the run: a microtask clears them, and so do `renderChats`
  * and `renderTickets` at their start. A list made for an older worker list is made again.
  */
-let runTaskLists = new Map<ProjectTasks, { workers: Worker[]; sorted?: Task[]; plain?: Task[] }>();
+let runTaskLists = new Map<ProjectTasks, { workers: Worker[]; sorted?: Task[]; plain?: Task[]; mergePlaces?: Map<string, MergePlace> }>();
 let runTaskListsClear = false;
 
 function clearTaskLists(): void {
@@ -14561,6 +14562,18 @@ function ticketCard(
     runSpinner.style.setProperty("--spin-shift", `${-(Date.now() % 800)}ms`);
     top.prepend(runSpinner);
   }
+  // The place in the merge order, first on both lines that a folded card keeps (ticket a-big-number-on-each-ticket-card-shows).
+  const mergePlace = ticketTask && record ? mergePlacesOf(record).get(ticketTask.name) : undefined;
+  if (mergePlace) {
+    const number = mapElement("span", "ticket-merge-number", String(mergePlace.number));
+    number.title = `${mergePlace.number === 1 ? "This task goes into main next" : `Place ${mergePlace.number} in the order in which the tasks go into main`}. The number can change.`;
+    top.prepend(number);
+  }
+  if (mergePlace?.waitsForUser) {
+    const mark = mapElement("span", "ticket-merge-waits", "waits for you");
+    mark.title = "This task cannot go into main before you did something: its card says what.";
+    meta.append(mark);
+  }
   // A task that waits for the user: an orange frame (ticket tickets-which-are-waiting-for-me-should).
   // One state class per card from cardFrame: waits, working, approved, parts (a dashed frame), failed or finished.
   const frame = cardFrame(ticket, ticketTask, tickets);
@@ -18320,12 +18333,11 @@ function folderUseOf(task: Task, runs: readonly WorkRun[]): QueueTask["use"] {
 }
 
 /**
- * The Queue view of a project (ticket a-queue-view-shows-the-order-of-all), or null until the project is
- * read. The order comes from `stepFacts` and the rule of the poll, with the task list in the order that
- * the poll reads: an automatic start takes the first task of it.
+ * The steps that Dispatch takes in a project (`takeOrder`), with the facts behind them: the running work runs
+ * and the tasks that wait for merges. The task list has the order that the poll reads: an automatic start
+ * takes the first task of it.
  */
-function projectQueue(project: ProjectTasks | undefined): QueueView | null {
-  if (!project) return null;
+function projectSteps(project: ProjectTasks) {
   const tasks = projectTaskList(project);
   const { runs, slots } = runFacts(project, tasks);
   const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task) || claimedReplies.has(queueKey(task)))?.name ?? null;
@@ -18334,13 +18346,66 @@ function projectQueue(project: ProjectTasks | undefined): QueueView | null {
     return wait && wait.kind !== "problem" ? [[task.name, wait.kind === "waits" ? wait.pending : []] as const] : [];
   }));
   const waiters = [...waits].map(([task, pending]) => ({ task, pending: pending.map((one) => one.name) }));
-  const order = takeOrder(stepFacts(project, tasks, { merging: project.merging, runs, slots, leased }), waiters);
+  return { tasks, runs, waits, order: takeOrder(stepFacts(project, tasks, { merging: project.merging, runs, slots, leased }), waiters) };
+}
+
+/**
+ * The merge number of each started task of a project (ticket a-big-number-on-each-ticket-card-shows), by task
+ * name: one source for the ticket cards and the Queue view, made once per draw. Do not call it from
+ * `taskStatus`, `nightPlanOf` or `taskAttentionWait`: it calls them, so that would be an endless loop.
+ */
+function mergePlacesOf(project: ProjectTasks, steps?: ReturnType<typeof projectSteps>): Map<string, MergePlace> {
+  const made = runTaskLists.get(project)?.mergePlaces;
+  if (made) return made;
+  const { tasks, runs, waits, order } = steps ?? projectSteps(project);
+  const tickets = new Map(project.tickets.map((ticket) => [ticket.task || ticket.id, ticket]));
+  const starts = startHolder(project.host, project.cwd);
+  const places = mergePlaces(tasks.map((task): MergeTask => {
+    const info = task.info;
+    const ticket = tickets.get(task.name);
+    const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
+    const stopped = info?.state === "stopped";
+    const report = info?.report ? (info.header?.state ?? null) : null;
+    const working = runs.some((run) => run.task === task.name && !run.held);
+    // An answer to a plan run starts no work run.
+    const answering = info?.state !== "planning" && (claimedReplies.has(queueKey(task)) || replySendingOf(task));
+    const finished = stopped ? mergeWaits(task) : report === "done" && info?.header?.needs !== "merge" && !live && !queuedReplyOf(task);
+    const runStarts = task.workers.flatMap((worker) => (workerRun(task, worker) === "work" && worker.startedAt ? [worker.startedAt] : []));
+    const status = taskStatus(task).kind;
+    return {
+      name: task.name,
+      started: info !== null && (!ticket || ticket.status === "in-progress") && (!stopped || finished),
+      merged: countsMerged({ branchMerge: info?.branch ? info.branch.merge : null, reportState: report, live }),
+      merging: mergeRunning(task),
+      starting: starts === task.name || startingOf(task) !== null || answering,
+      working,
+      finished,
+      time: working ? (runStarts.length > 0 ? Math.min(...runStarts) : null) : finished ? (info?.report?.modified ?? null) : null,
+      stage: info?.state !== "planning" || approvalQueued(task) ? "work" : planReady(task) ? "plan" : "planning",
+      pending: (waits.get(task.name) ?? []).map((one) => one.name),
+      asks: status === "failed" || status === "waits" || taskAttentionWait(task) !== null,
+    };
+  }), order, placedNames(projectKey(project.host, project.cwd)));
+  const kept = runTaskLists.get(project);
+  if (kept) kept.mergePlaces = places;
+  return places;
+}
+
+/**
+ * The Queue view of a project (ticket a-queue-view-shows-the-order-of-all), or null until the project is
+ * read. The order comes from `stepFacts` and the rule of the poll (`projectSteps`).
+ */
+function projectQueue(project: ProjectTasks | undefined): QueueView | null {
+  if (!project) return null;
+  const steps = projectSteps(project);
+  const { tasks, runs, waits, order } = steps;
   const taken = new Set(order.map((step) => step.task));
   return queueView({
     folders: project.workFolders ? slotsOf(project) : 0,
     fullRun: fullRuns.has(projectKey(project.host, project.cwd)),
     order,
     userOrder: placedNames(projectKey(project.host, project.cwd)),
+    numbers: mergePlacesOf(project, steps),
     tasks: tasks.map((task): QueueTask => {
       const reply = queuedReplyOf(task) !== undefined;
       // A plan that night mode approves waits for its turn like an approval of the user.
@@ -18383,14 +18448,15 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
     part.append(mapElement("h2", "queue-group-title", group.title));
     if (group.note) part.append(mapElement("p", "queue-note", group.note));
     if (group.lines.length === 0) part.append(mapElement("p", "queue-note", "No task waits for its turn."));
-    for (const { place, task: name, title, wait, full, drag } of group.lines) {
+    for (const { place, number, task: name, title, wait, full, drag } of group.lines) {
       const line: HTMLElement = mapElement(name === null ? "div" : "button", "queue-line");
+      if (number !== null) line.append(mapElement("span", "queue-number", String(number)));
       if (place) line.append(mapElement("span", "queue-place", place));
       line.append(mapElement("span", "queue-title", title), mapElement("span", "queue-wait", wait));
       if (name === null) line.classList.add("free");
       else {
         line.dataset.task = name;
-        line.title = [title, full, "Click to open the card of this task", drag ? "Drag to change the order" : ""].filter(Boolean).join("\n");
+        line.title = [title, full, number === null ? "" : `Place ${number} in the order in which the tasks go into main`, "Click to open the card of this task", drag ? "Drag to change the order" : ""].filter(Boolean).join("\n");
         line.addEventListener("click", () => openTaskCard(key, name));
         line.classList.toggle("draggable", drag);
         if (drag) line.addEventListener("pointerdown", (event) => startQueueDrag(event, line, part, key, name));

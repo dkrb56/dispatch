@@ -1751,3 +1751,15 @@ test("a Done or Canceled card shows the time of its end", () => {
   for (const status of ["backlog", "new", "in-progress"] as const) assert.equal(endTime({ status, updated: 300, moved: 200 }), null);
   assert.equal(MAIN.split('chatTime(ended ?? ticket.created)').length, 2);
 });
+
+test("the card and the Queue view show the merge number from one source", () => {
+  const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(body("ticketCard"), /mergePlacesOf\(record\)\.get\(ticketTask\.name\)/);
+  assert.match(body("projectQueue"), /numbers: mergePlacesOf\(project, steps\),/);
+  assert.match(body("mergePlacesOf"), /mergePlaces\(tasks\.map/);
+  assert.match(body("projectSteps"), /takeOrder\(stepFacts\(/, "the steps of the poll");
+  assert.equal(MAIN.split("takeOrder(").length, 2, "no other order in the page");
+  // The number stands first in the top line and the mark first in the tags: a folded card keeps both lines.
+  assert.match(body("ticketCard"), /top\.prepend\(number\);[^]*meta\.append\(mark\);[^]*meta\.append\(tag, levelTag\);/);
+  assert.match(CSS, /\.ticket-merge-number \{[^}]*font-size: calc\(28px \* var\(--text-scale\)\);/);
+});

@@ -2958,6 +2958,27 @@ button.task-head:hover {
   cursor: text;
 }
 
+/* The place of the task in the merge order: the largest text of the card (ticket a-big-number-on-each-ticket-card-shows). */
+.ticket-merge-number {
+  flex: none;
+  margin-right: 4px;
+  color: var(--text);
+  font-size: calc(28px * var(--text-scale));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ticket-merge-waits {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--wait-line);
+  border-radius: 8px;
+  background: var(--wait-bg);
+  color: var(--wait);
+  white-space: nowrap;
+}
+
 .ticket-rename {
   flex: 1;
   min-width: 0;
@@ -9172,6 +9193,16 @@ button.queue-line:focus-visible {
 
 .queue-group[data-group="folders"] .queue-place {
   min-width: 60px;
+}
+
+/* The merge number of a line, as on the card of the task (ticket a-big-number-on-each-ticket-card-shows). */
+.queue-number {
+  flex: none;
+  min-width: 24px;
+  font-size: calc(20px * var(--text-scale));
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 
 .queue-title {
