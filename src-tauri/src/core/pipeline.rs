@@ -2748,6 +2748,43 @@ function Job-InFlight($Worker) {
   try { ([int64]"0$($flight.tasks)" -gt 0) -or ([int64]"0$($flight.queued)" -gt 0) } catch { $false }
 }
 
+# The connection errors of Claude Code: the list CONNECTION_ERRORS of src/errorstop.ts of Dispatch. A
+# test holds the two lists equal.
+$ConnectionErrors = @('\brequest timed out\b', '\bresponse stopped arriving\b', '\bconnection (?:refused|lost)\b', '\bcan.?t reach the api server\b', '\boverloaded\b')
+
+# True when the job of the worker stopped at a connection error in the last 10 minutes (ticket
+# the-worker-script-keeps-the-folder-after): the last whole line of ~\.claude\jobs\<id>\timeline.jsonl has
+# the state blocked and the error as its detail. The detail of a normal end is a free summary, so the
+# text must also start as an error does. A missing file, a bad line or a bad time counts as no stop.
+function Job-ConnectionStop($Worker) {
+  $jobId = "$($Worker.id)"
+  $userHome = if ($OnWindows) { $env:USERPROFILE } else { $env:HOME }
+  if ($jobId -notmatch '^[A-Za-z0-9-]+$' -or -not $userHome) { return $false }
+  $file = [IO.Path]::Combine($userHome, '.claude', 'jobs', $jobId, 'timeline.jsonl')
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+  try { $lines = @(Get-Content -LiteralPath $file -Tail 20 -Encoding UTF8 -ErrorAction Stop) } catch { return $false }
+  $last = $null
+  foreach ($line in $lines) {
+    # The last line can be half written.
+    try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+    if ($entry.at -is [string] -or $entry.at -is [datetime]) { $last = $entry }
+  }
+  if ($null -eq $last -or "$($last.state)" -ne 'blocked') { return $false }
+  $detail = "$($last.detail)"
+  if ($detail -notmatch '^\s*(API Error:|Request timed out)') { return $false }
+  if (@($ConnectionErrors | Where-Object { $detail -match $_ }).Count -eq 0) { return $false }
+  # PowerShell 7 gives the time as a DateTime, Windows PowerShell as text.
+  if ($last.at -is [datetime]) { $at = $last.at.ToUniversalTime() }
+  else {
+    $time = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse($last.at, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$time)) { return $false }
+    $at = $time.UtcDateTime
+  }
+  $age = ([datetime]::UtcNow - $at).TotalMinutes
+  # A time in the future (the clock was changed) must not hold the folder for longer.
+  $age -lt 10 -and $age -gt -1
+}
+
 # The arguments of a start of claude: the prompt first (--tools and --allowedTools take a list and
 # would take a prompt after them as a list item), then --resume and $Session when $Session is not
 # empty, then --bg and --name with the run name, then $Flags.
@@ -3406,7 +3443,8 @@ function Listed-Workers {
 # The ticket that holds a work folder: the script of the record still runs (a record with the use
 # start holds only then), or the use is work and
 # the work run of that ticket still runs, waits at a prompt or is idle with no turn (a follow-up
-# continues it in that folder). Else $null: a stale record is
+# continues it in that folder), or stopped at a connection error in the last 10 minutes (Error-Hold).
+# Else $null: a stale record is
 # overwritten by the next user. No file time and no reflog decides; the time of the record only
 # tells the script of the record from a later process with the same id (Owner-Runs).
 function Record-Holder([int]$N = $script:FolderNo) {
@@ -3414,10 +3452,28 @@ function Record-Holder([int]$N = $script:FolderNo) {
   if ($null -eq $record -or -not $record.ticket) { return $null }
   if ($record.pid -ne "$PID" -and (Owner-Runs $record.pid $record.since)) { return $record.ticket }
   if ($record.use -eq 'work') {
-    $state = Worker-State (Find-Worker (Listed-Workers) $record.ticket 'work')
+    $worker = Find-Worker (Listed-Workers) $record.ticket 'work'
+    $state = Worker-State $worker
     if ($state -eq 'working' -or $state -eq 'blocked' -or $state -eq 'idle') { return $record.ticket }
+    if ($state -eq 'done' -and (Error-Hold $record.ticket $worker)) { return $record.ticket }
   }
   $null
+}
+
+# True when the work run $Worker of the task $Ticket stopped at a connection error in the last 10
+# minutes and its folder waits for its Continue (ticket the-worker-script-keeps-the-folder-after). Never
+# for the task itself, else its own reply is refused; not after Stop; and not when the run wrote its
+# report: then nothing goes on in the folder.
+function Error-Hold([string]$Ticket, $Worker) {
+  if ($Ticket -eq $Id -or "$($Worker.state)" -ne 'blocked') { return $false }
+  $state = Join-Path $Reports "$Ticket.state"
+  if ((Test-Path -LiteralPath $state) -and "$(Get-Content -LiteralPath $state -Raw)".Trim() -eq 'stopped') { return $false }
+  $report = Join-Path $Reports "$Ticket.md"
+  if (Test-Path -LiteralPath $report -PathType Leaf) {
+    $written = [DateTimeOffset]::new((Get-Item -LiteralPath $report).LastWriteTimeUtc).ToUnixTimeMilliseconds()
+    if (-not $Worker.startedAt -or $written -ge [int64]$Worker.startedAt) { return $false }
+  }
+  Job-ConnectionStop $Worker
 }
 
 # A path in the form of this system for a comparison: on Windows with \ and without the prefix \\?\,
@@ -24593,6 +24649,135 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert!(same_folder(&read(&fake.join("cwd.txt")), &one), "{}", read(&fake.join("cwd.txt")));
             assert_eq!(current_branch(&project).as_deref(), Some(base.as_str()));
             clean(&project);
+        }
+
+        /// A home folder with the timeline of the job `bg-1`, the job id of the fake worker: a step at
+        /// work, then the end of the turn `minutes` ago with the text `detail`, then a line that is only
+        /// half written. The variables make the script read it.
+        fn stopped_home(project: &Project, minutes: u64, detail: &str) -> String {
+            let home = project.reports.join("scratch-home");
+            let at = |ago: u64| crate::core::tickets::iso(now_ms() - ago * 60_000);
+            let lines = [json!({ "at": at(minutes + 1), "state": "working" }), json!({ "at": at(minutes), "state": "blocked", "detail": detail, "text": detail })];
+            let file = home.join(".claude").join("jobs").join("bg-1").join("timeline.jsonl");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            write_file(&file, &format!("{}\n{}\n{{\"at\":\"20", lines[0], lines[1])).unwrap();
+            home.to_string_lossy().into_owned()
+        }
+
+        /// The script while the work run of t-1 is the listed worker with its turn ended (`blocked`
+        /// without the status `waiting`), as after a connection error.
+        fn run_after_stop(project: &Project, fake: &Path, home: &str, args: &[&str]) -> (i32, String) {
+            let one = project.work_folder_at(1).to_string_lossy().into_owned();
+            run_script_env(project, fake, "blocked", args, &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one.as_str()), ("USERPROFILE", home), ("HOME", home), ("DISPATCH_FOLDER_WAIT", "2")])
+        }
+
+        /// Ticket the-worker-script-keeps-the-folder-after: after a connection error of the work run of
+        /// t-1, Approve and Merge of t-2 are refused; 11 minutes after the stop, or after Stop, they go.
+        #[test]
+        fn a_connection_error_keeps_the_folder_from_an_approve_and_a_merge() {
+            let (project, fake, base) = work_project("work-error-hold");
+            let cwd = project.root.to_string_lossy().into_owned();
+            plan_and_approve(&project, &fake, "t-1");
+            plan_only(&project, &fake, "t-2");
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            // The curly apostrophe needs a read as UTF-8.
+            let home = stopped_home(&project, 1, "API Error: Can\u{2019}t reach the API server");
+            let (code, out) = run_after_stop(&project, &fake, &home, &["approve", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the work folder of this project is in use (task t-1); the run starts when it is free"), "{out}");
+            assert_eq!(folder_branch(&project.work_folder_at(1)), "task/t-1");
+            let home = stopped_home(&project, 11, "API Error: Connection lost mid-response.");
+            let (code, out) = run_after_stop(&project, &fake, &home, &["approve", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&project.work_folder_at(1)), "task/t-2");
+
+            write_report(&project, "t-2");
+            set_merge_gate(cwd, shell("cmd /c exit 0\n", "exit 0\n").to_string()).unwrap();
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let head = git_out(&project, &["rev-parse", &base]);
+            let home = stopped_home(&project, 1, "Request timed out. If the API is slow to answer, set API_TIMEOUT_MS.");
+            let (code, out) = run_after_stop(&project, &fake, &home, &["merge", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the work folder of this project is in use (task t-1); the merge starts when it is free"), "{out}");
+            assert_eq!(git_out(&project, &["rev-parse", &base]), head);
+            // Stop frees the folder at once.
+            let (code, out) = run_after_stop(&project, &fake, &home, &["stop", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            let (code, out) = run_after_stop(&project, &fake, &home, &["merge", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-2.txt")]).is_some());
+            assert_no_merge_left(&project);
+            clean(&project);
+        }
+
+        /// The kept folder is for the stopped task: with 2 work folders t-2 takes folder 2, and the
+        /// reply of t-1 goes into folder 1 in the same minutes.
+        #[test]
+        fn a_reply_after_a_connection_error_goes_into_the_kept_folder() {
+            let (project, fake, _base) = work_project("work-error-reply");
+            set_work_folder_count(&project, 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            plan_and_approve(&project, &fake, "t-1");
+            plan_only(&project, &fake, "t-2");
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let home = stopped_home(&project, 1, "API Error: The response stopped arriving.");
+            let (code, out) = run_after_stop(&project, &fake, &home, &["approve", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
+            fs::remove_file(fake.join("cwd.txt")).unwrap();
+            let (code, out) = run_after_stop(&project, &fake, &home, &["reply", "t-1", "Continue"]);
+            assert_eq!(code, 0, "{out}");
+            let call = last_call(&fake);
+            assert!(call.contains(&"--resume".to_string()) && !call.contains(&"--fork-session".to_string()), "{call:?}");
+            assert!(same_folder(&read(&fake.join("cwd.txt")), &one), "{}", read(&fake.join("cwd.txt")));
+            clean(&project);
+        }
+
+        /// Every other end frees the folder at once: a summary that only speaks of a lost connection, an
+        /// error that Continue cannot help, and a report of this run. A report that is older than the
+        /// run ends nothing.
+        #[test]
+        fn other_ends_of_a_run_keep_no_work_folder() {
+            let (project, fake, _base) = work_project("work-error-other");
+            let one = project.work_folder_at(1);
+            plan_and_approve(&project, &fake, "t-1");
+            for (ticket, detail) in [("t-2", "Fixed the text for connection lost; request timed out too"), ("t-3", "API Error: Autocompact is thrashing")] {
+                plan_only(&project, &fake, ticket);
+                write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+                let home = stopped_home(&project, 1, detail);
+                let (code, out) = run_after_stop(&project, &fake, &home, &["approve", ticket]);
+                assert_eq!(code, 0, "{detail}: {out}");
+                assert_eq!(folder_branch(&one), format!("task/{ticket}"));
+            }
+            plan_only(&project, &fake, "t-4");
+            write_report(&project, "t-1");
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let home = stopped_home(&project, 1, "API Error: 529 Overloaded.");
+            let worker = |started: u64| {
+                let worker = json!([{ "id": "bg-1", "name": "t-1 [work]", "sessionId": "sess-1", "startedAt": started, "state": "blocked" }]);
+                write_file(&fake.join("agents.json"), &worker.to_string()).unwrap();
+            };
+            worker(now_ms() + 1_000);
+            let (code, out) = run_after_stop(&project, &fake, &home, &["approve", "t-4"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("is in use (task t-1)"), "{out}");
+            worker(now_ms() - 60_000);
+            let (code, out) = run_after_stop(&project, &fake, &home, &["approve", "t-4"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-4");
+            clean(&project);
+        }
+
+        /// The script and the window know the same connection errors: the list of `src/errorstop.ts`.
+        #[test]
+        fn the_work_folder_rule_has_the_connection_errors_of_the_window() {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("src").join("errorstop.ts");
+            let window = read(&path);
+            let list = window.split_once("const CONNECTION_ERRORS = [").unwrap().1.split_once("];").unwrap().0;
+            let rules: Vec<String> = list.split(", ").map(|rule| format!("'{}'", rule.strip_prefix('/').and_then(|rule| rule.strip_suffix("/i")).unwrap_or_else(|| panic!("not a rule /.../i: {rule}")))).collect();
+            assert!(rules.len() >= 5, "{rules:?}");
+            let line = format!("$ConnectionErrors = @({})", rules.join(", "));
+            assert!(WORKER_SCRIPT.contains(&line), "the worker script lacks the line of src/errorstop.ts:\n{line}");
         }
 
         /// User decision 1: a reply and a check run go into the folder where the session of the work run

@@ -1,2 +1,2 @@
 {"at":"2026-12-13T10:00:00.000Z","state":"working"}
-{"at":"2026-12-13T10:03:00.000Z","state":"blocked"}
+{"at":"2026-12-13T10:03:00.000Z","state":"blocked","detail":"API Error: Connection lost mid-response. The response above may be incomplete."}

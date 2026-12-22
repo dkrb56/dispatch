@@ -136,8 +136,9 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("job state", "fan[].failed", "chats::job_ended: the command ended with an error, or something killed it."),
     ("job state", "fan[].startedAt", "chats::job_fan (milliseconds; a stuck or quiet wait needs a command older than 30 minutes), chats::command_signs and chats::stop_command (the process that started near that time). chats::waits_on and chats::job_ended: the start of the running time."),
     ("job state", "reapedMidWorkAt", "chats::job_reaped: the time at which the daemon found the job dead while it worked."),
-    ("job timeline", "at", "chats::timeline_end: the end of a worker, from the last line with a text `at`."),
-    ("job timeline", "state", "chats::timeline_end: the state of the last step (`blocked` for a question, `working` for a crash)."),
+    ("job timeline", "at", "chats::timeline_end: the end of a worker, from the last line with a text `at`. Job-ConnectionStop of the worker script block, the same."),
+    ("job timeline", "state", "chats::timeline_end: the state of the last step (`blocked` for a question, `working` for a crash). Job-ConnectionStop of the worker script block: only `blocked`."),
+    ("job timeline", "detail", "Job-ConnectionStop of the worker script block: the message of a run that stopped at a connection error; it keeps the work folder for 10 minutes."),
     ("agent meta", "description", "flow::flow_of: what the session asked the agent to do."),
     ("agent meta", "toolUseId", "flow::flow_of: the tool call of the session that started the agent."),
     ("agent meta", "finished", "flow::flow_of: Claude Code marked the agent as finished."),
@@ -438,7 +439,7 @@ mod tests {
         assert!(begins.len() == 1 && ends.len() == 1, "the worker script needs each mark of the block once: begin at {begins:?}, end at {ends:?}");
         let (begin, end) = (begins[0], ends[0]);
         assert!(begin < end, "the mark #region Claude Code calls stands after its #endregion");
-        let patterns = ["& claude", "'jobs'", "state.json"];
+        let patterns = ["& claude", "'jobs'", "state.json", "timeline.jsonl"];
         let outside: Vec<String> = lines
             .iter()
             .enumerate()
