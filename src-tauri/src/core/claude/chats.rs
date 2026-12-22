@@ -1658,7 +1658,7 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
     let open = fan.iter().find(|open| open.id == task).ok_or("The command already ended.")?;
     let parents = parent_pids();
     let pid = command_process(&parents, crate::core::info::process_started_ms, session, open.started_at)
-        .ok_or("Dispatch found no process of this command. Use Stop the run.")?;
+        .ok_or("Dispatch found no process of this command. Use Stop the task.")?;
     crate::core::rules_check::end_tree(pid);
     crate::core::watch::mark_workers();
     Ok(format!("ended the process {pid} of the command {task}"))

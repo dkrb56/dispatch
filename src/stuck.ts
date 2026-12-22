@@ -2,7 +2,7 @@
 // end notice of a background command, and for 30 minutes neither the command's output file nor
 // the transcript changed. When the command did no work in that time, the host gives it as `stuck` of
 // the worker; the card head says "Stuck" and the open card offers "Stop the command"
-// (`worker_stop_command`) and "Stop the run". When a command still used processor time, the host
+// (`worker_stop_command`); "Stop the task" of the Stop row stands above it. When a command still used processor time, the host
 // gives it as `quiet`; the card counts as working (ticket a-working-test-no-longer-shows-as-stuck).
 // No access to the page, so a test can load this file with Node (tests/stuck.test.ts).
 import { durationText } from "./duration.ts";
@@ -35,6 +35,14 @@ export function quietStatus(since: number, now: number): string {
 export function waitName(wait: StuckWait): string {
   return wait.description?.trim() || wait.command.trim().split(/\r?\n/)[0];
 }
+
+/** The line below "Stop the task": what ends, and what stays. */
+export function stopTaskLine(run: "plan run" | "work run"): string {
+  return run === "work run" ? "Ends the work. The changes so far stay. Resume starts it again." : "Ends the planning. Resume starts it again.";
+}
+
+/** The line below "Stop the command". */
+export const STOP_COMMAND_LINE = "Ends this command. The worker continues without its result.";
 
 /** The first worker of a task that works and waits on a quiet background command that still works. */
 export function quietWorker<W extends { state: string | null; quiet?: StuckWait | null }>(workers: readonly W[]): (W & { quiet: StuckWait }) | undefined {

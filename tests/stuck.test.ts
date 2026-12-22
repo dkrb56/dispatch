@@ -2,8 +2,18 @@
 // The worker is modelled on the Starminer work run of job b5119916, which waited 9 h 39 min.
 // Run: node --test tests/
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { quietStatus, quietWorker, type StuckWait, stuckStatus, stuckWorker, waitName } from "../src/stuck.ts";
+import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitName } from "../src/stuck.ts";
+
+const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+
+/** The source text of a top-level function of main.ts, up to the closing brace at the line start. */
+function mainFunction(name: string): string {
+  const start = MAIN.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `main.ts has the function ${name}`);
+  return MAIN.slice(start, MAIN.indexOf("\n}\n", start));
+}
 
 const MIN = 60_000;
 const SINCE = Date.parse("2026-12-17T23:10:18Z");
@@ -44,4 +54,20 @@ test("the description names the command, else its first line", () => {
   assert.equal(waitName({ ...wait, command, description: null }), "cat >> logs/a.md <<'EOF'");
   assert.equal(waitName({ ...wait, command, description: " " }), "cat >> logs/a.md <<'EOF'");
   assert.equal(waitName(wait), wait.command, "an older host sends no description");
+});
+
+test("each stop button has a line that says what ends and what goes on", () => {
+  assert.equal(stopTaskLine("work run"), "Ends the work. The changes so far stay. Resume starts it again.");
+  assert.equal(stopTaskLine("plan run"), "Ends the planning. Resume starts it again.");
+  assert.equal(STOP_COMMAND_LINE, "Ends this command. The worker continues without its result.");
+});
+
+test("the card has one button for the task and one for the command, each with its line", () => {
+  const stop = mainFunction("stopRow");
+  assert.match(stop, /button\("Stop the task"/);
+  assert.match(stop, /stopTaskLine\(run\)/);
+  const stuck = mainFunction("stuckRow");
+  assert.match(stuck, /button\("Stop the command"/);
+  assert.match(stuck, /STOP_COMMAND_LINE/);
+  assert.doesNotMatch(stuck, /Stop the run|stopArmed/);
 });

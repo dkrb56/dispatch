@@ -122,7 +122,7 @@ export function nowLine(facts: NowFacts): NowLine {
     case "quiet":
       return running(`${commandName(facts.name)} is running`, facts.since);
     case "stuck":
-      return { before: `${commandName(facts.name)} has done nothing for `, since: facts.since, after: ".", action: "Click Stop the command or Stop the run." };
+      return { before: `${commandName(facts.name)} has done nothing for `, since: facts.since, after: ".", action: "Click Stop the command or Stop the task." };
     case "prompt":
       return line(`The ${runName(facts.run)} waits for your permission.`, "Open the run and answer it.");
     case "question":

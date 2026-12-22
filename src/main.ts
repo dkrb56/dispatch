@@ -229,7 +229,7 @@ import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
 import { nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
-import { quietStatus, quietWorker, type StuckWait, stuckStatus, stuckWorker, waitName } from "./stuck";
+import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitName } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
@@ -10613,11 +10613,15 @@ function stopRow(task: Task): HTMLElement | null {
   if (isMergeRefusal(actionErrors.get(task.name) ?? "")) actionErrors.delete(task.name);
   const error = actionError(task);
   if (!stopArmed.has(task.name)) {
+    const what = document.createElement("span");
+    what.className = "task-stop-text";
+    what.textContent = stopTaskLine(run);
     row.append(
-      button("Stop", `Stop the ${run} of ${labelOf(task)}. A second click confirms`, () => {
+      button("Stop the task", `Stop the ${run} of ${labelOf(task)}. A second click confirms`, () => {
         stopArmed.add(task.name);
         renderChats();
       }),
+      what,
     );
     if (error) row.append(error);
     return row;
@@ -10951,9 +10955,9 @@ function idleRow(task: Task): HTMLElement | null {
 
 /**
  * The row of a run that hangs on a background command (ticket 1-2): the command, its output file,
- * "Stop the command" (ends the command; the run gets its end notice and goes on) and "Stop the run"
- * (arms the Stop row above, which keeps its confirmation). A quiet command that still works gives
- * the two lines without the buttons (ticket a-working-test-no-longer-shows-as-stuck, user decision 3).
+ * "Stop the command" (ends the command; the run gets its end notice and goes on) with its line below.
+ * The Stop row above ends the task. A quiet command that still works gives the two lines without
+ * the button (ticket a-working-test-no-longer-shows-as-stuck, user decision 3).
  */
 function stuckRow(task: Task): HTMLElement | null {
   const worker = stuckWorker(task.workers);
@@ -10987,11 +10991,10 @@ Background task: ${wait.task}`;
     const note = `Task ${task.name}: the user ended the hung background command ${stuck.task} of its run in Dispatch; the run goes on.`;
     void taskAction(task, "worker_stop_command", { job: worker.id, task: stuck.task }, note);
   });
-  const stopRun = button("Stop the run", `Stop the run of ${labelOf(task)}. The Stop row asks to confirm`, () => {
-    stopArmed.add(task.name);
-    renderChats();
-  });
-  row.append(stopCommand, stopRun);
+  const what = document.createElement("span");
+  what.className = "task-stop-text";
+  what.textContent = STOP_COMMAND_LINE;
+  row.append(stopCommand, what);
   const error = actionError(task);
   if (error) row.append(error);
   return row;
@@ -15342,7 +15345,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     // Stop stands under the runs that it stops.
     const stop = stopRow(task);
     if (stop) body.append(stop);
-    // A run that hangs on a background command: its command and the two ways out (ticket 1-2).
+    // A run that hangs on a background command: its command and the way to end only that (ticket 1-2).
     const stuck = stuckRow(task);
     if (stuck) body.append(stuck);
     // A stopped task has no Stop row, so its Resume row takes that place.
