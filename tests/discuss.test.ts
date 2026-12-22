@@ -4,8 +4,9 @@
 // The page checks read src/main.ts and index.html as text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
-import { ASK_FIRST, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
+import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -207,8 +208,8 @@ test("Revise with one answered decision sends only that answer, also a click on 
 });
 
 test("own words count as given, an emptied Other box does not, and a close keeps the mark", () => {
-  assert.match(MAIN, /answer: own, own: true, given: true \}/);
-  assert.match(MAIN, /select\(other\.value\.trim\(\) \? -1 : 0\);\s*give\(-1\);\s*updateDecisionsFooter\(\);/);
+  assert.deepEqual(windowAnswer({ options: [{ choice: "Blue" }] }, "Green", -1, false), { answer: "Green", own: true, given: true });
+  assert.match(MAIN, /select\(other\.value\.trim\(\) \? -1 : home\);\s*give\(-1\);\s*updateDecisionsFooter\(\);/);
   assert.match(MAIN, /picks\.set\(decision\.number, \{ index, given: buttons\[index\]\.classList\.contains\("given"\) \}\)/);
   assert.match(MAIN, /if \(kept\?\.given\) give\(kept\.index\);/);
 });
@@ -240,6 +241,98 @@ test("the mark and the texts of Approve for a choice without steps", () => {
 
 /** A top-level function of main.ts as text. */
 const source = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`), MAIN.indexOf("\n}\n", MAIN.indexOf(`function ${name}(`)));
+
+// Ticket the-decisions-window-and-the-card-mark: a plan that comes back with new questions shows which
+// decisions the user answered before, and every way to approve keeps those answers.
+interface Asked {
+  number: number;
+  title: string;
+  options: { choice: string }[];
+  answered?: EarlierAnswer;
+}
+/** `decisionLines` of main.ts: the lines that go into the section User decisions. */
+const decisionLines = new Function(`${stripTypeScriptTypes(`${source("decisionName")}\n}\n${source("decisionLines")}\n}`)}\nreturn decisionLines;`)() as (choices: { decision: Asked; answer: string; own?: boolean }[]) => string[];
+const asked = (number: number, answered?: EarlierAnswer): Asked => ({ number, title: `Question ${number}. More words.`, options: [{ choice: `First ${number}` }, { choice: `Second ${number}` }], ...(answered ? { answered } : {}) });
+/** The plan of the ticket: decisions 1 to 8 with an answer, 9 to 14 without one. */
+const FOURTEEN = Array.from({ length: 14 }, (_, at) => {
+  const number = at + 1;
+  if (number === 3) return asked(number, { text: "Second 3", own: false, option: 1 });
+  if (number === 5) return asked(number, { text: "First 5", own: true, option: 0 });
+  if (number === 7) return asked(number, { text: "Both, please", own: true, option: null });
+  return number <= 8 ? asked(number, { text: `First ${number}`, own: false, option: 0 }) : asked(number);
+});
+/** The lines of the plan for decisions 1 to 8. */
+const EIGHT = ["1. Question 1: First 1", "2. Question 2: First 2", "3. Question 3: Second 3", "4. Question 4: First 4", "5. Question 5: First 5 (the user's own words)", "6. Question 6: First 6", "7. Question 7: Both, please (the user's own words)", "8. Question 8: First 8"];
+/** The answers of the window as it opens: what `openDecisions` selects, and no click. */
+const untouched = (decisions: Asked[]) =>
+  decisions.map((decision) => {
+    const earlier = earlierAnswer(decision);
+    const typed = earlier && earlier.option === null ? earlier.text : "";
+    return { decision, ...windowAnswer(decision, typed, typed ? -1 : (earlier?.option ?? 0), false) };
+  });
+
+test("the count says how many decisions have an earlier answer, and nothing without one", () => {
+  assert.equal(answerCount(FOURTEEN), "8 answered, 6 open");
+  assert.equal(answerCount(FOURTEEN.slice(8)), "");
+  assert.equal(answerCount([]), "");
+  // An answer that names no option of the plan any more counts as open.
+  const lost = asked(1, { text: "Third", own: false, option: null });
+  assert.equal(earlierAnswer(lost), null);
+  assert.equal(answerCount([lost, asked(2)]), "");
+  assert.equal(answerCount([lost, FOURTEEN[1]]), "1 answered, 1 open");
+  assert.match(earlierLine(lost), /"Third".*no longer an option/);
+  assert.equal(earlierLine(FOURTEEN[6]), 'Your earlier answer: "Both, please"');
+  assert.equal(earlierLine(FOURTEEN[2]), "", "the option has the mark");
+  assert.equal(earlierLine(asked(1)), "");
+});
+
+test("Approve in the window writes the same lines for the eight answers, and the first option of the open ones", () => {
+  const lines = decisionLines(untouched(FOURTEEN));
+  assert.deepEqual(lines.slice(0, 8), EIGHT);
+  assert.deepEqual(lines.slice(8), [9, 10, 11, 12, 13, 14].map((number) => `${number}. Question ${number}: First ${number}`));
+  // A click on the option of the earlier answer keeps its text and its mark.
+  assert.deepEqual(windowAnswer(FOURTEEN[4], "", 0, true), { answer: "First 5", own: true, given: true });
+  assert.equal(windowAnswer(FOURTEEN[4], "", 1, true).answer, "Second 5");
+  assert.ok(!windowAnswer(FOURTEEN[4], "", 1, true).own);
+});
+
+test("Approve all and night mode keep the earlier answers and take the first option of the open decisions", () => {
+  assert.deepEqual(decisionLines(approvalChoices(FOURTEEN)), decisionLines(untouched(FOURTEEN)));
+  // Without earlier answers: the first option of each decision, as before.
+  const open = FOURTEEN.slice(8);
+  assert.deepEqual(approvalChoices(open), open.map((decision) => ({ decision, answer: decision.options[0].choice })));
+  assert.deepEqual(approvalChoices([{ number: 1, title: "Colour", options: [] }]).map(({ answer }) => answer), [""]);
+  assert.deepEqual(approvalChoices([asked(1, { text: "Third", own: false, option: null })]).map(({ answer }) => answer), ["First 1"]);
+  assert.equal(MAIN.match(/approvalChoices\(decisions\)/g)?.length, 2, "the click on the card and the night start");
+});
+
+test("Revise without a click sends no earlier answer, also not own words in the box", () => {
+  assert.deepEqual(givenAnswers(untouched(FOURTEEN)), []);
+  assert.deepEqual(changedAnswers(untouched(FOURTEEN)), []);
+  // Changed words in the box are a new answer.
+  assert.deepEqual(windowAnswer(FOURTEEN[6], "Both, but small", -1, false), { answer: "Both, but small", own: true, given: true });
+});
+
+test("Revise writes a changed earlier answer with all the other earlier answers", () => {
+  const answers = untouched(FOURTEEN);
+  answers[2] = { decision: FOURTEEN[2], ...windowAnswer(FOURTEEN[2], "", 0, true) };
+  answers[9] = { decision: FOURTEEN[9], ...windowAnswer(FOURTEEN[9], "", 1, true) };
+  assert.deepEqual(decisionLines(changedAnswers(answers)), EIGHT.map((line, at) => (at === 2 ? "3. Question 3: First 3" : line)));
+  // An answer to an open question alone, and a click on the same answer again, write nothing.
+  answers[2] = { decision: FOURTEEN[2], ...windowAnswer(FOURTEEN[2], "", 1, true) };
+  assert.deepEqual(changedAnswers(answers), []);
+  const revise = MAIN.slice(MAIN.indexOf('reviseButton.addEventListener("click"'), MAIN.indexOf('reviseButton.addEventListener("click"') + 2000);
+  assert.ok(revise.indexOf("writeDecisionLines(task, changed)") > 0 && revise.indexOf("writeDecisionLines(task, changed)") < revise.indexOf('"task_reject"'), "the write comes first");
+  assert.match(revise, /if \(written === null\) return false;/);
+});
+
+test("the card and the window show the count and the marks, and the intro and the Help name them", () => {
+  assert.deepEqual([ANSWERED_MARK, OPEN_MARK, EARLIER_MARK], ["Answered", "Open", "your earlier answer"]);
+  assert.match(MAIN, /decide\.textContent = count \? [^\n]*: waiting > 0 \? `Decisions · \$\{waiting\} wait` : `Decisions \(\$\{decisions\.length\}\)`;/, "the old text without an earlier answer");
+  const intro = /<p id="decisions-intro">([\s\S]*?)<\/p>/.exec(HTML)![1];
+  const help = HTML.split("\n").find((line) => line.includes("The Decisions window starts with your words"))!;
+  for (const text of [intro, help]) for (const mark of [ANSWERED_MARK, OPEN_MARK, EARLIER_MARK]) assert.ok(text.includes(`<b>${mark}</b>`), mark);
+});
 
 test("the window asks the rule of Approve for each option and for each answer", () => {
   assert.match(source("openDecisions"), /if \(needsPlanSteps\(task, \[\{ decision, answer: option\.choice \}\]\)\) \{[\s\S]{0,200}REPLAN_MARK/);

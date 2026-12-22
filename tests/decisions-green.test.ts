@@ -161,6 +161,22 @@ test("the mark of an option that needs planning is easy to read on the green and
   }
 });
 
+// Ticket the-decisions-window-and-the-card-mark: "Answered" and "Open" at the title, and "your earlier answer" on the option.
+test("the marks of answered and open decisions are easy to read", (t) => {
+  const pairs: [string, string, string][] = [
+    ["Answered", value(".decision-title .badge.answered", "color"), value(".decision-title .badge.answered", "background")],
+    ["Open", value(".decision-title .badge.open", "color"), value(".decision-title .badge.open", "background")],
+    ["your earlier answer on the green", value(".decision-options button .earlier", "color"), value(SELECTED, "background")],
+    ["your earlier answer on the card", value(".decision-options button .earlier", "color"), value(".decision-options button", "background")],
+    ["the line of the earlier answer", value(".decision-earlier", "color"), "var(--surface)"],
+  ];
+  for (const [name, text, fill] of pairs) {
+    const ratio = contrast(colour(text), colour(fill));
+    t.diagnostic(`"${name}": ${ratio.toFixed(2)}`);
+    assert.ok(ratio >= 4.5, `${name}: contrast ${ratio.toFixed(2)} is under 4.5`);
+  }
+});
+
 test("the text on the green is easy to read", (t) => {
   const muted = colour(value(".decision-options button .recommended", "color"));
   const blue = colour("var(--accent-bg)");

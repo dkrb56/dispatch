@@ -44,6 +44,92 @@ export function replanNote(numbers: readonly number[]): string {
   );
 }
 
+/**
+ * The answer of the user that stands in the plan already (`EarlierAnswer` in pipeline.rs, ticket
+ * the-decisions-window-and-the-card-mark). `option`: the index of the option with the same words, or null.
+ */
+export interface EarlierAnswer {
+  text: string;
+  own: boolean;
+  option: number | null;
+}
+
+/** A decision as far as these rules need it. An older host sends no `answered`. */
+export interface AnswerableDecision {
+  options: readonly { choice: string }[];
+  answered?: EarlierAnswer;
+}
+
+/** The marks at the title of a decision, and the mark of the option that the user chose before. */
+export const ANSWERED_MARK = "Answered";
+export const OPEN_MARK = "Open";
+export const EARLIER_MARK = "your earlier answer";
+
+/** The earlier answer that still counts, or null: an option that the plan does not have any more leaves the decision open. */
+export function earlierAnswer(decision: AnswerableDecision): EarlierAnswer | null {
+  const answered = decision.answered;
+  return answered && (answered.own || answered.option !== null) ? answered : null;
+}
+
+/** "8 answered, 6 open" for the card and the title of the window, or "" when no decision has an earlier answer. */
+export function answerCount(decisions: readonly AnswerableDecision[]): string {
+  const answered = decisions.filter((decision) => earlierAnswer(decision) !== null).length;
+  return answered > 0 ? `${answered} answered, ${decisions.length - answered} open` : "";
+}
+
+/** The line that shows an earlier answer which no option carries, or "". */
+export function earlierLine(decision: AnswerableDecision): string {
+  const answered = decision.answered;
+  if (!answered || answered.option !== null) return "";
+  return `Your earlier answer: "${answered.text}"${answered.own ? "" : ". It is no longer an option of this plan, so this question is open"}`;
+}
+
+/** An answer as it goes into the plan. `given`: the user clicked or typed it in this window. */
+export interface PlanAnswer {
+  answer: string;
+  own?: boolean;
+  given?: boolean;
+}
+
+/**
+ * The answer of one decision in the window: `typed` is the text under Other, `index` the selected
+ * option, `clicked` whether the user clicked it. An earlier answer that the user left as it is keeps
+ * its text and its mark of own words, and does not count as given: Revise sends only new answers.
+ */
+export function windowAnswer(decision: AnswerableDecision, typed: string, index: number, clicked: boolean): PlanAnswer {
+  const earlier = earlierAnswer(decision);
+  if (typed !== "") return { answer: typed, own: true, given: !(earlier && earlier.option === null && earlier.text === typed) };
+  if (earlier && earlier.option === index) return { answer: earlier.text, own: earlier.own, given: clicked };
+  return { answer: decision.options[Math.max(index, 0)]?.choice ?? "", given: clicked };
+}
+
+/** The answers of Approve all and of night mode: the earlier answer of a decision, else its first option (user decision 1). */
+export function approvalChoices<T extends AnswerableDecision>(decisions: readonly T[]): { decision: T; answer: string; own?: boolean }[] {
+  return decisions.map((decision) => {
+    const earlier = earlierAnswer(decision);
+    return earlier ? { decision, answer: earlier.text, own: earlier.own } : { decision, answer: decision.options[0]?.choice ?? "" };
+  });
+}
+
+/**
+ * What Revise writes into the plan before its message: every earlier answer, the changed ones with
+ * the new words, or nothing when the user changed none. Without this write the old answer comes back
+ * with the new plan. The write replaces the whole section, so it needs the unchanged answers too.
+ */
+export function changedAnswers<T extends AnswerableDecision>(answers: readonly (PlanAnswer & { decision: T })[]): (PlanAnswer & { decision: T })[] {
+  let changed = false;
+  const lines = answers.flatMap((one) => {
+    const earlier = one.decision.answered;
+    if (!earlier) return [];
+    if (one.given && (one.answer !== earlier.text || !!one.own !== earlier.own)) {
+      changed = true;
+      return [one];
+    }
+    return [{ decision: one.decision, answer: earlier.text, own: earlier.own }];
+  });
+  return changed ? lines : [];
+}
+
 /** The Ask button and its hint in a project with "No triage" on (ticket no-triage-a-project-switch-no-triage-in, user decision 4). */
 export const CHAT_ASK_LABEL = "Ask about this plan in a Chat";
 export const CHAT_ASK_HINT = "Your question goes to a terminal of this project. Nothing changes.";

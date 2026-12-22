@@ -7795,6 +7795,35 @@ button.ticket-level {
   font-weight: 600;
 }
 
+/* The marks of a plan that came back with new questions (ticket the-decisions-window-and-the-card-mark). */
+.decision-title .badge.answered {
+  background: var(--work-bg);
+  color: var(--work);
+}
+
+.decision-title .badge.open {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.decision-options button .earlier {
+  margin-left: 6px;
+  color: var(--text);
+  font-size: calc(11px * var(--text-scale));
+}
+
+/* A click on that option shows "your answer" in its place. */
+.decision-options button.given .earlier {
+  display: none;
+}
+
+/* An earlier answer that no option has: own words, or an option that is gone. */
+.decision-earlier {
+  margin: 4px 0 6px;
+  color: var(--text-2);
+  font-size: calc(12px * var(--text-scale));
+}
+
 .decision-options {
   display: flex;
   flex-wrap: wrap;

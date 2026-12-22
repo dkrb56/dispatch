@@ -14,7 +14,7 @@ import { countsMerged, mergeWait } from "../src/mergewait.ts";
 import { isConnectionError } from "../src/errorstop.ts";
 import { NOTHING, nowText, phoneLine } from "../src/nowline.ts";
 import { waitName } from "../src/stuck.ts";
-import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneNeedsSteps, phoneReplan, phoneApproval, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
+import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneNeedsSteps, phoneReplan, phoneApproval, phoneFirstPicks, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
 import { boardTickets, type BoardColumn, columnCards, type InProgressView, COLUMNS, countText, type Ticket } from "../src/tickets.ts";
 import { taskTldr } from "../src/tldr.ts";
 import { groupCount } from "../src/topbar.ts";
@@ -682,6 +682,43 @@ test("the approval: a tapped option or own words per decision, and the checked c
   assert.equal(phoneApproval(plan, new Map([[1, "Red"]]), new Map([[2, "  "]]), new Set()), null, "a decision without an answer");
   assert.equal(phoneApproval(plan, new Map([[1, "Red"], [2, "Huge"]]), new Map(), new Set()), null, "an option that the plan does not have");
   assert.deepEqual(phoneApproval({ ...plan, decisions: [] }, new Map(), new Map(), new Set()), { decisions: [], checks: [] }, "a plan without decisions");
+});
+
+// Ticket the-decisions-window-and-the-card-mark: the phone starts with the answers that stand in the plan.
+test("the phone starts with the earlier answers and sends them unchanged", () => {
+  const size = { ...DECISIONS[1], number: 3 };
+  const decisions = [
+    { ...DECISIONS[0], answered: { text: "Red", own: false, option: 1 } },
+    { ...DECISIONS[1], answered: { text: "large.", own: true, option: 0 } },
+    { ...size, answered: { text: "Medium", own: true, option: null } },
+    { ...size, number: 4 },
+    { ...size, number: 5, answered: { text: "Huge", own: false, option: null } },
+  ];
+  const plan = phonePlan(task({ ...READY, decisions }), tools, new Set())!;
+  const first = phoneFirstPicks(plan.decisions);
+  assert.deepEqual([...first.picks], [[1, "Red"], [2, "Large"], [3, "Large"], [4, "Large"], [5, "Large"]]);
+  assert.deepEqual([...first.own], [[3, "Medium"]]);
+  assert.deepEqual(phoneApproval(plan, first.picks, first.own, new Set())?.decisions, [
+    { number: 1, answer: "Red", own: false },
+    { number: 2, answer: "large.", own: true },
+    { number: 3, answer: "Medium", own: true },
+    { number: 4, answer: "Large", own: false },
+    { number: 5, answer: "Large", own: false },
+  ]);
+  assert.deepEqual(phoneApproval(plan, new Map([...first.picks, [2, "Small"]]), first.own, new Set())?.decisions[1], { number: 2, answer: "Small", own: false }, "a tap on another option");
+  // The host takes a choice only in the exact words of an option.
+  const dot = [{ ...DECISIONS[0], answered: { text: "Red.", own: false, option: 1 } }];
+  assert.deepEqual(phoneApproval({ ...plan, decisions: dot }, phoneFirstPicks(dot).picks, new Map(), new Set())?.decisions, [{ number: 1, answer: "Red", own: false }]);
+  // Without earlier answers: the first option of each decision, as before; a decision without options has none.
+  assert.deepEqual([...phoneFirstPicks([...DECISIONS, { ...size, options: [] }]).picks], [[1, "Blue"], [2, "Large"]]);
+  assert.equal(phoneFirstPicks(DECISIONS).own.size, 0);
+});
+
+test("the Plan screen of the phone marks the earlier answers", () => {
+  const page = read("../src/phone/main.ts");
+  assert.match(page, /phoneFirstPicks\(plan\.decisions\)/);
+  const plan = page.slice(page.indexOf("function planElement("), page.indexOf("\n}\n", page.indexOf("function planElement(")));
+  for (const name of ["ANSWERED_MARK", "OPEN_MARK", "EARLIER_MARK", "earlierLine(decision)"]) assert.ok(plan.includes(name), name);
 });
 
 // Ticket the-phone-page-follows-the-new-mobile: what a row offers, the row of an open screen, the projects of the New ticket screen.

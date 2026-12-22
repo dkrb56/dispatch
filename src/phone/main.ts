@@ -40,7 +40,7 @@ import "./phone.css";
 import { replyText } from "../answers";
 import { defaultChoice, failedChecks, pickState } from "../checks";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TITLE, confirmChoice, confirmQuestion } from "../confirm";
-import { REPLAN_MARK, replanNote } from "../discuss";
+import { ANSWERED_MARK, answerCount, EARLIER_MARK, earlierAnswer, earlierLine, OPEN_MARK, REPLAN_MARK, replanNote } from "../discuss";
 import { durationText } from "../duration";
 import { isConnectionError } from "../errorstop";
 import { countsMerged, mergeWait } from "../mergewait";
@@ -78,6 +78,7 @@ import {
   PHONE_EFFORTS,
   PHONE_MODELS,
   phoneApproval,
+  phoneFirstPicks,
   phoneBoards,
   phoneCards,
   ticketsLine,
@@ -929,10 +930,10 @@ const planStates = new Map<
 function planState(link: Link, plan: PhonePlan) {
   let state = planStates.get(markKey(link, plan.mark));
   if (!state) {
-    // The recommended option, the first one, is chosen at first; the pickers start at the advice of the plan.
-    const picks = new Map(plan.decisions.filter((decision) => decision.options.length > 0).map((decision) => [decision.number, decision.options[0].choice]));
+    // The earlier answer, else the recommended option (the first one), is chosen at first; the pickers start at the advice of the plan.
+    const { picks, own } = phoneFirstPicks(plan.decisions);
     const checked = new Set(plan.checks.filter((check) => check.checked).map((check) => check.name));
-    state = { picks, own: new Map(), checked, model: plan.work?.model ?? "", effort: plan.work?.effort ?? "", rejecting: false, reason: "", error: "", busy: false };
+    state = { picks, own, checked, model: plan.work?.model ?? "", effort: plan.work?.effort ?? "", rejecting: false, reason: "", error: "", busy: false };
     planStates.set(markKey(link, plan.mark), state);
   }
   return state;
@@ -1039,7 +1040,14 @@ function planElement(plan: PhonePlan, link: Link, root: string, bar: HTMLElement
   showReplan();
   for (const decision of plan.decisions) {
     const part = element("div", "decision");
-    part.append(element("p", "answer-question", `${decision.number}. ${decision.title}`));
+    const question = element("p", "answer-question", `${decision.number}. ${decision.title}`);
+    const earlier = earlierAnswer(decision);
+    // A plan without an earlier answer has no marks (ticket the-decisions-window-and-the-card-mark).
+    if (earlier) question.prepend(element("span", "mark answered", ANSWERED_MARK));
+    else if (answerCount(plan.decisions)) question.prepend(element("span", "mark open", OPEN_MARK));
+    part.append(question);
+    const before = earlierLine(decision);
+    if (before) part.append(element("p", "earlier-line", before));
     const options = element("div", "options");
     const buttons = decision.options.map((option, at) => {
       const button = element("button", "option");
@@ -1049,6 +1057,7 @@ function planElement(plan: PhonePlan, link: Link, root: string, bar: HTMLElement
       if (option.reason) text.append(element("span", "option-reason", option.reason));
       button.append(text);
       if (at === 0) button.append(element("span", option.kind === "hold" ? "recommended hold" : "recommended", option.kind === "hold" ? "Only you decide" : "Recommended"));
+      if (earlier?.option === at) button.append(element("span", "earlier", EARLIER_MARK));
       if (phoneNeedsSteps(decision, option.choice)) button.append(element("span", "replan", REPLAN_MARK));
       button.setAttribute("aria-pressed", String(state.picks.get(decision.number) === option.choice));
       button.addEventListener("click", () => {

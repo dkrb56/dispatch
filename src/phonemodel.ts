@@ -168,6 +168,8 @@ export interface PhoneDecision {
   hold: boolean;
   /** `steps`: the plan holds the steps of this option. An older host does not send it. */
   options: { kind: string; choice: string; reason: string; steps?: boolean }[];
+  /** The answer that the user gave before (`EarlierAnswer` in pipeline.rs); absent without one and from an older host. */
+  answered?: { text: string; own: boolean; option: number | null };
 }
 
 /** A check of the project for a task (`CheckInfo` in checks.ts). */
@@ -1182,15 +1184,34 @@ export function phonePlan(task: PhoneTask, tools: Pick<PhoneTools, "defaultChoic
 }
 
 /**
+ * The first choices of a plan block (ticket the-decisions-window-and-the-card-mark): the earlier answer
+ * of a decision, else its first option. Own words that no option has stand in the box again.
+ */
+export function phoneFirstPicks(decisions: readonly PhoneDecision[]): { picks: Map<number, string>; own: Map<number, string> } {
+  const picks = new Map<number, string>();
+  const own = new Map<number, string>();
+  for (const { number, options, answered } of decisions) {
+    const first = options[answered?.option ?? 0];
+    if (first) picks.set(number, first.choice);
+    if (answered?.own && answered.option === null) own.set(number, answered.text);
+  }
+  return { picks, own };
+}
+
+/**
  * What Approve sends: per decision the user's own words when its box has words, else the tapped
- * option; the checked checks in the order of the list. Null when a decision has neither.
+ * option; the checked checks in the order of the list. Null when a decision has neither. Earlier own
+ * words that are an option now go out with their text and mark; the host takes any other choice only in
+ * the exact words of its option.
  */
 export function phoneApproval(plan: PhonePlan, picks: ReadonlyMap<number, string>, own: ReadonlyMap<number, string>, checked: ReadonlySet<string>): PhoneApproval | null {
   const decisions: PhoneApproval["decisions"] = [];
   for (const decision of plan.decisions) {
     const words = (own.get(decision.number) ?? "").replace(/\s*[\r\n]+\s*/g, " ").trim();
     const pick = picks.get(decision.number);
+    const before = decision.answered;
     if (words !== "") decisions.push({ number: decision.number, answer: words, own: true });
+    else if (before?.own && before.option !== null && pick !== undefined && decision.options[before.option]?.choice === pick) decisions.push({ number: decision.number, answer: before.text, own: true });
     else if (pick !== undefined && decision.options.some((option) => option.choice === pick)) decisions.push({ number: decision.number, answer: pick, own: false });
     else return null;
   }

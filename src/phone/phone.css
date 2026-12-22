@@ -659,6 +659,36 @@ input {
   color: var(--wait);
 }
 
+/* The answers that the user gave before (ticket the-decisions-window-and-the-card-mark). */
+.mark {
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mark.answered {
+  background: var(--work-bg);
+  color: var(--work);
+}
+
+.mark.open {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.option .earlier {
+  flex: none;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.earlier-line {
+  color: var(--text-2);
+  font-size: 13px;
+}
+
 /* An answer that sends the plan back to planning (ticket the-decisions-window-shows-which-options). */
 .replan,
 .replan-note {

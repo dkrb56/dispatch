@@ -8461,6 +8461,22 @@ pub struct Decision {
     /// The recommended option is `HOLD:`: the decision waits for the user.
     pub(crate) hold: bool,
     pub(crate) options: Vec<DecisionOption>,
+    /// The answer that the user gave before (ticket the-decisions-window-and-the-card-mark), from the
+    /// section User decisions of the plan. Only `answered_decisions` fills it; the JSON leaves out an empty one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) answered: Option<EarlierAnswer>,
+}
+
+/// An answer of the section User decisions, as it stands there.
+#[derive(Clone, Serialize, PartialEq, Debug)]
+pub struct EarlierAnswer {
+    /// The answer without the mark of own words.
+    pub(crate) text: String,
+    /// The line ends with `OWN_WORDS_MARK`.
+    pub(crate) own: bool,
+    /// The index of the option with the same words. Without one, own words still are an answer; an
+    /// option that the plan does not have any more is none.
+    pub(crate) option: Option<usize>,
 }
 
 #[derive(Clone, Serialize, PartialEq, Debug)]
@@ -8502,7 +8518,7 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
         let indented = line.starts_with([' ', '\t']);
         if let Some((number, rest)) = trimmed.split_once(". ") {
             if let Ok(number) = number.parse::<u32>() {
-                decisions.push(Decision { number, title: rest.trim().to_string(), hold: false, options: Vec::new() });
+                decisions.push(Decision { number, title: rest.trim().to_string(), hold: false, options: Vec::new(), answered: None });
                 open = true;
                 continue;
             }
@@ -8688,11 +8704,9 @@ struct ChoiceSteps {
     open: bool,
 }
 
-/// Compares the section User decisions of a plan with its options. A choice has steps when it is the
-/// first option of its decision or an option with the mark `Steps: ready`; any other text has none. An
-/// own answer can hold line breaks: a line without a number continues the answer above it.
-fn choice_steps(plan: &str) -> ChoiceSteps {
-    let decisions = parse_decisions(plan);
+/// The lines of the section User decisions of a plan: the number of the decision and the text after
+/// it. An own answer can hold line breaks: a line without a number continues the answer above it.
+fn user_answers(plan: &str) -> Vec<(u32, String)> {
     let mut answers: Vec<(u32, String)> = Vec::new();
     let mut in_section = false;
     for line in plan.lines().map(str::trim) {
@@ -8710,7 +8724,40 @@ fn choice_steps(plan: &str) -> ChoiceSteps {
             }
         }
     }
-    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').trim_end().to_string();
+    answers
+}
+
+/// A choice as `choice_steps` and `answered_decisions` compare it: single spaces, no dot at the end.
+fn plain_choice(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').trim_end().to_string()
+}
+
+/// The decisions of a plan, each with the earlier answer of the user (ticket
+/// the-decisions-window-and-the-card-mark). A line of the section User decisions is the answer of a
+/// decision only with its number and its name: after a Revise, a number can stand for another question.
+fn answered_decisions(plan: &str) -> Vec<Decision> {
+    let answers = user_answers(plan);
+    let mut decisions = parse_decisions(plan);
+    for decision in &mut decisions {
+        let name = decision_name(&decision.title);
+        let found = answers.iter().filter(|(number, _)| *number == decision.number).find_map(|(_, line)| line.strip_prefix(name)?.strip_prefix(':'));
+        let Some(answer) = found.map(str::trim) else { continue };
+        let words = answer.strip_suffix(OWN_WORDS_MARK);
+        let text = words.unwrap_or(answer).trim();
+        if text.is_empty() {
+            continue;
+        }
+        let option = decision.options.iter().position(|option| plain_choice(&option.choice) == plain_choice(text));
+        decision.answered = Some(EarlierAnswer { text: text.to_string(), own: words.is_some(), option });
+    }
+    decisions
+}
+
+/// Compares the section User decisions of a plan with its options. A choice has steps when it is the
+/// first option of its decision or an option with the mark `Steps: ready`; any other text has none.
+fn choice_steps(plan: &str) -> ChoiceSteps {
+    let decisions = parse_decisions(plan);
+    let answers = user_answers(plan);
     let mut found = ChoiceSteps { open: decisions.iter().any(|decision| !answers.iter().any(|(number, _)| *number == decision.number)), ..ChoiceSteps::default() };
     for (number, line) in &answers {
         let Some(decision) = decisions.iter().find(|decision| decision.number == *number) else {
@@ -8719,9 +8766,9 @@ fn choice_steps(plan: &str) -> ChoiceSteps {
         };
         let name = decision_name(&decision.title);
         let answer = line.strip_prefix(name).and_then(|rest| rest.strip_prefix(':')).unwrap_or(line).trim();
-        let choice = plain(answer.strip_suffix(OWN_WORDS_MARK).unwrap_or(answer));
+        let choice = plain_choice(answer.strip_suffix(OWN_WORDS_MARK).unwrap_or(answer));
         // A decision without options gives no choice in the window, so it has nothing to add steps for.
-        let ready = (choice.is_empty() && decision.options.is_empty()) || decision.options.iter().enumerate().any(|(at, option)| (at == 0 || option.steps) && plain(&option.choice) == choice);
+        let ready = (choice.is_empty() && decision.options.is_empty()) || decision.options.iter().enumerate().any(|(at, option)| (at == 0 || option.steps) && plain_choice(&option.choice) == choice);
         if !ready {
             found.missing.push(format!("{number}. {name}: {choice}"));
         }
@@ -12022,7 +12069,7 @@ impl PlanRead {
             about: title_after_colon(text),
             summary,
             hold,
-            decisions: parse_decisions(text),
+            decisions: answered_decisions(text),
             plain: plan_is_plain(text, false),
             goal: section_lines(text, "Goal"),
             tldr: section_lines(text, "TL;DR"),
@@ -16576,6 +16623,55 @@ pub(crate) mod tests {
         assert_eq!(choice_steps("# Plan\n\n## Steps\n1. Work.\n"), ChoiceSteps::default());
         // A decision without options: the window writes an empty answer.
         assert_eq!(choice_steps("## Decisions\n1. Colour?\n\n## User decisions\n\n1. Colour?: \n"), ChoiceSteps::default());
+    }
+
+    /// The decisions of a plan with the answers of the user, as the task list gives them.
+    fn answered_plan(options: &str, answers: &str) -> Vec<Decision> {
+        PlanRead::of(&with_user_decisions(&format!("# t-1: a plan\n\n## Decisions\n{options}"), &format!("The user took these decisions in Dispatch on 2026-12-22 20:07. Each replaces the Default.\n\n{answers}"))).decisions
+    }
+
+    /// Ticket the-decisions-window-and-the-card-mark: a plan came back from its plan run with six new
+    /// decisions; the eight answers of the user before stand in its section User decisions.
+    #[test]
+    fn earlier_answers_mark_eight_of_fourteen_decisions() {
+        let options: String = (1..=14).map(|number| format!("{number}. Question {number}? More words.\n   - Default: First {number}. Recommended: small. Source: guess\n   - Other: Second {number}. Not recommended: large. Steps: ready\n")).collect();
+        let answers: Vec<String> = (1..=8).map(|number| format!("{number}. Question {number}? More words: First {number}")).collect();
+        // The name of a decision ends at the first dot with a space, not at the question mark.
+        let decisions = answered_plan(&options, &answers.join("\n"));
+        assert_eq!(decisions.iter().filter(|decision| decision.answered.is_some()).map(|decision| decision.number).collect::<Vec<_>>(), (1..=8).collect::<Vec<_>>());
+        assert_eq!(decisions.iter().filter(|decision| decision.answered.is_none()).count(), 6);
+        assert_eq!(serde_json::to_value(&decisions[0]).unwrap()["answered"], serde_json::json!({ "text": "First 1", "own": false, "option": 0 }));
+    }
+
+    #[test]
+    fn earlier_answers_name_the_option_that_the_user_chose() {
+        let answered = |options: &str, answers: &str| answered_plan(options, answers).remove(0).answered;
+        let answer = |text: &str, own: bool, option: Option<usize>| Some(EarlierAnswer { text: text.to_string(), own, option });
+        // The plan run moved the choice to the first place, or the choice stays an `Other:` with steps.
+        assert_eq!(answered(COPY_READY, "1. Copy the add-ons?: Copy them"), answer("Copy them", false, Some(0)));
+        assert_eq!(answered(COPY_OPTIONS, "1. Copy the add-ons?: Copy  them."), answer("Copy  them.", false, Some(1)));
+        // Own words that became an option keep their mark; other own words name no option.
+        assert_eq!(answered(COPY_READY, "1. Copy the add-ons?: Copy them (the user's own words)"), answer("Copy them", true, Some(0)));
+        assert_eq!(answered(COPY_READY, "1. Copy the add-ons?: Copy two,\nlink one (the user's own words)"), answer("Copy two, link one", true, None));
+        // An option that the plan does not have any more: the old answer still shows.
+        assert_eq!(answered(COPY_READY, "1. Copy the add-ons?: Buy them"), answer("Buy them", false, None));
+    }
+
+    #[test]
+    fn earlier_answers_need_the_number_and_the_name_of_the_decision() {
+        for answers in ["1. Colour?: Copy them", "2. Copy the add-ons?: Copy them", "1. Copy them", "1. Copy the add-ons?:", "1. Copy the add-ons? Now: Copy them"] {
+            assert_eq!(answered_plan(COPY_READY, answers)[0].answered, None, "{answers}");
+        }
+    }
+
+    #[test]
+    fn earlier_answers_are_absent_without_the_section() {
+        let plan = format!("# t-1: a plan\n\n## Decisions\n{COPY_READY}");
+        let json = serde_json::to_string(&PlanRead::of(&plan).decisions).unwrap();
+        assert_eq!(json, serde_json::to_string(&parse_decisions(&plan)).unwrap());
+        assert!(!json.contains("answered"), "{json}");
+        // The other callers of `parse_decisions` never get the field.
+        assert_eq!(parse_decisions(&with_user_decisions(&plan, "1. Copy the add-ons?: Copy them"))[0].answered, None);
     }
 
     const QUEUE_PLAN: &str = "# t-1: a plan\n\n## Decisions\n1. Colour. It shows on the card.\n   - Default: Blue.\n     Recommended: calm.\n   - Other: Red.\n     Not recommended: loud. Steps: ready\n\n## Checks\n- [x] unit — tests\n- [ ] lint — types\n\n## Work run\nmodel: opus\neffort: high\nThe reason.\n";

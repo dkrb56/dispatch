@@ -191,7 +191,7 @@ import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoCon
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
-import { ASK_FIRST, type AskDecision, askAbout, askBlocked, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
+import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, askBlocked, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
@@ -1892,6 +1892,8 @@ interface Decision {
    * `steps`: the plan holds the steps of an option that is not the first (ticket a-worker-asks-all-its-open-questions-at); absent from an older host.
    */
   options: { kind: "default" | "hold" | "other"; choice: string; reason: string; source?: string; sourceNote?: string; steps?: boolean }[];
+  /** The answer that the user gave before (ticket the-decisions-window-and-the-card-mark); absent without one and from an older host. */
+  answered?: EarlierAnswer;
 }
 
 /** The reply of the `task_list` command. */
@@ -3117,11 +3119,12 @@ function approvePlans(): void {
         renderChats();
       });
     } else if (step.start === "night") {
-      // Night mode: every decision takes its recommended option, and the plan records it.
+      // Night mode: every decision keeps the earlier answer of the user, else it takes its recommended option, and the plan records it.
       const decisions = task.info.decisions ?? [];
-      const choices = decisions.map((decision) => ({ decision, answer: decision.options[0]?.choice ?? "" }));
+      const choices = approvalChoices(decisions);
+      const taken = answerCount(decisions) ? "the earlier answers of the user stay, and the recommended option of each open decision is taken" : "the recommended option of each is taken";
       let written = null as number | null;
-      void approveWithDecisions(task, choices, "by night mode (DEFAULT DECISION: all its decisions have a default; the recommended option of each is taken)", (time) => (written = time)).then((started) => queueRefused(task, started, written));
+      void approveWithDecisions(task, choices, `by night mode (DEFAULT DECISION: all its decisions have a default; ${taken})`, (time) => (written = time)).then((started) => queueRefused(task, started, written));
     } else if (step.start === "plain") {
       // A plan without decisions with "Start plans without decisions" on (ticket simpler-process):
       // the recommended checks go into the plan, as with "Approve plans automatically".
@@ -6137,6 +6140,8 @@ function planCard(task: Task): HTMLElement {
   const actions = document.createElement("div");
   actions.className = "actions";
   const decisions = task.info?.decisions ?? [];
+  // "8 answered, 6 open" for a plan that came back with new questions, else "".
+  const count = answerCount(decisions);
   // Approved while the project was not free: the card waits with a way back.
   if (queued) {
     title.textContent = "Approved · waits for the project";
@@ -6150,7 +6155,7 @@ function planCard(task: Task): HTMLElement {
   approve.textContent = queued ? "Cancel approval" : decisions.length > 0 ? "Approve all" : "Approve";
   approve.title = queued
     ? "Take the approval back. The decisions stay written in the plan"
-    : (decisions.length > 0 ? "Approve the plan with the recommended option of every decision, the HOLD ones too" : "Approve the plan") +
+    : (count ? "Approve the plan with your earlier answers and the recommended option of every open decision, the HOLD ones too" : decisions.length > 0 ? "Approve the plan with the recommended option of every decision, the HOLD ones too" : "Approve the plan") +
       (wait ? ". The work run starts when the project is free" : "");
   approve.disabled = busy;
   const reject = document.createElement("button");
@@ -6159,9 +6164,9 @@ function planCard(task: Task): HTMLElement {
   reject.disabled = locked;
   actions.append(approve);
   if (decisions.length > 0) {
-    const waiting = decisions.filter((decision) => decision.hold).length;
+    const waiting = decisions.filter((decision) => decision.hold && !earlierAnswer(decision)).length;
     const decide = document.createElement("button");
-    decide.textContent = waiting > 0 ? `Decisions · ${waiting} wait` : `Decisions (${decisions.length})`;
+    decide.textContent = count ? `Decisions · ${count}${waiting > 0 ? ` · ${waiting} wait` : ""}` : waiting > 0 ? `Decisions · ${waiting} wait` : `Decisions (${decisions.length})`;
     decide.title = "Show every decision of the plan with its options, and take them";
     decide.disabled = locked;
     decide.addEventListener("click", () => openDecisions(task));
@@ -6260,9 +6265,9 @@ function planCard(task: Task): HTMLElement {
   }
   approve.addEventListener("click", () => {
     if (queued) return cancelQueued(task);
-    // Every decision takes its recommended option. The plan records that, so a HOLD is not left open.
-    const choices = decisions.map((decision) => ({ decision, answer: decision.options[0]?.choice ?? "" }));
-    void approveOrQueue(task, choices, decisions.length > 0 ? "with the recommended decisions" : "");
+    // Every decision keeps the earlier answer of the user, else it takes its recommended option. The plan
+    // records that, so a HOLD is not left open.
+    void approveOrQueue(task, approvalChoices(decisions), count ? "with the earlier answers of the user and the recommended option of each open decision" : decisions.length > 0 ? "with the recommended decisions" : "");
   });
   reject.addEventListener("click", () => {
     if (!rejectDrafts.has(task.name)) rejectDrafts.set(task.name, "");
@@ -6304,7 +6309,7 @@ interface DecisionAnswer {
   decision: Decision;
   answer: string;
   own?: boolean;
-  /** The user clicked the option or typed the words; without it the window only selected the recommended one. */
+  /** The user clicked the option or typed the words; without it the window only selected the recommended one or the earlier answer. */
   given?: boolean;
 }
 
@@ -6724,10 +6729,14 @@ function openDecisions(task: Task, ask = false): void {
   showAskImages();
   askTask = task.name;
   askDecision = undefined;
-  const decisions = [...(task.info?.decisions ?? [])].sort((a, b) => Number(b.hold) - Number(a.hold) || a.number - b.number);
-  const waiting = decisions.filter((decision) => decision.hold).length;
+  // An answered HOLD waits no more; the open decisions stand first, the answered ones below (user decision 3).
+  const answered = (decision: Decision) => earlierAnswer(decision) !== null;
+  const waits = (decision: Decision) => decision.hold && !answered(decision);
+  const decisions = [...(task.info?.decisions ?? [])].sort((a, b) => Number(answered(a)) - Number(answered(b)) || Number(waits(b)) - Number(waits(a)) || a.number - b.number);
+  const waiting = decisions.filter(waits).length;
+  const count = answerCount(decisions);
   document.querySelector("#decisions-title")!.textContent =
-    `${taskProjectName(task)} · Decisions of ${labelOf(task)}` + (waiting > 0 ? ` · ${waiting} wait for you` : "");
+    `${taskProjectName(task)} · Decisions of ${labelOf(task)}` + (count ? ` · ${count}` : "") + (waiting > 0 ? ` · ${waiting} wait for you` : "");
   const body = document.querySelector<HTMLElement>("#decisions-body")!;
   // The text the decisions come from: the user's words of the brief and the Goal of the plan. It
   // has no class `decision`, so `decisionAnswers` does not see it; a long text scrolls in its box.
@@ -6779,16 +6788,21 @@ function openDecisions(task: Task, ask = false): void {
     ...(tldrSection ? [tldrSection] : []),
     ...decisions.map((decision) => {
       const block = document.createElement("section");
-      block.className = `decision${decision.hold ? " hold" : ""}`;
+      block.className = `decision${waits(decision) ? " hold" : ""}`;
       block.dataset.number = String(decision.number);
       const title = document.createElement("div");
       title.className = "decision-title";
-      if (decision.hold) {
+      const earlier = earlierAnswer(decision);
+      const addBadge = (text: string, kind: string) => {
         const badge = document.createElement("span");
-        badge.className = "badge";
-        badge.textContent = "Waits for you";
+        badge.className = `badge${kind}`;
+        badge.textContent = text;
         title.append(badge);
-      }
+      };
+      // The marks of the ticket the-decisions-window-and-the-card-mark; a plan without an earlier answer has none.
+      if (earlier) addBadge(ANSWERED_MARK, " answered");
+      else if (count) addBadge(OPEN_MARK, " open");
+      if (waits(decision)) addBadge("Waits for you", "");
       title.append(`${decision.number}. ${decision.title}`);
       // The question names this decision (user decision 3).
       const askThis = document.createElement("button");
@@ -6812,6 +6826,8 @@ function openDecisions(task: Task, ask = false): void {
         // A HOLD choice may name a step: Dispatch does not do it (ticket hold-step-action).
         reason.textContent = decision.hold ? `${text} ${HOLD_NOTE}` : text;
       };
+      // The option that the window selects by itself: the earlier answer, else the recommended one.
+      const home = earlier?.option ?? 0;
       // Only a click of the user marks an option as the answer; `select` also runs while the window is built.
       const give = (index: number) => [...options.children].forEach((button, at) => button.classList.toggle("given", at === index));
       decision.options.forEach((option, index) => {
@@ -6832,6 +6848,12 @@ function openDecisions(task: Task, ask = false): void {
           mark.title = REPLAN_MARK_TITLE;
           button.append(mark);
         }
+        if (earlier?.option === index) {
+          const mark = document.createElement("span");
+          mark.className = "earlier";
+          mark.textContent = EARLIER_MARK;
+          button.append(mark);
+        }
         const yours = document.createElement("span");
         yours.className = "yours";
         yours.textContent = "your answer";
@@ -6845,7 +6867,7 @@ function openDecisions(task: Task, ask = false): void {
         options.append(button);
       });
       other.addEventListener("input", () => {
-        select(other.value.trim() ? -1 : 0);
+        select(other.value.trim() ? -1 : home);
         give(-1);
         updateDecisionsFooter();
       });
@@ -6855,7 +6877,9 @@ function openDecisions(task: Task, ask = false): void {
         select(-1);
       } else {
         const kept = pick && pick.index < decision.options.length ? pick : undefined;
-        select(kept?.index ?? 0);
+        // Own words of before that name no option stand in the Other box again.
+        if (!kept && earlier && earlier.option === null) other.value = earlier.text;
+        select(kept?.index ?? (other.value ? -1 : home));
         if (kept?.given) give(kept.index);
       }
       // Where the recommended option comes from, always visible (ticket a-recommended-option-shows-where-it, user decision 3).
@@ -6866,6 +6890,13 @@ function openDecisions(task: Task, ask = false): void {
         line.textContent = source.text;
         block.append(title, options, reason, line, other);
       } else block.append(title, options, reason, other);
+      const before = earlierLine(decision);
+      if (before) {
+        const line = document.createElement("div");
+        line.className = "decision-earlier";
+        line.textContent = before;
+        other.before(line);
+      }
       return block;
     }),
   );
@@ -7009,7 +7040,10 @@ async function discussTicket(key: string, ticket: Ticket): Promise<void> {
   console.error(`Discuss ${ticket.id}: the terminal was not ready in time; nothing was sent.`);
 }
 
-/** The answers of the window: the selected option of each decision, or the text under Other. `given` marks those of the user. */
+/**
+ * The answers of the window: the selected option of each decision, or the text under Other. `given` marks
+ * those that the user clicked or typed now; an earlier answer goes out as it stands in the plan (`windowAnswer`).
+ */
 function decisionAnswers(task: Task): DecisionAnswer[] {
   const answers: DecisionAnswer[] = [];
   for (const decision of task.info?.decisions ?? []) {
@@ -7017,8 +7051,7 @@ function decisionAnswers(task: Task): DecisionAnswer[] {
     const own = block?.querySelector<HTMLInputElement>(".decision-other")?.value.trim() ?? "";
     const buttons = [...(block?.querySelectorAll(".decision-options button") ?? [])];
     const index = buttons.findIndex((button) => button.classList.contains("selected"));
-    if (own) answers.push({ decision, answer: own, own: true, given: true });
-    else answers.push({ decision, answer: decision.options[Math.max(index, 0)]?.choice ?? "", given: buttons[index]?.classList.contains("given") ?? false });
+    answers.push({ decision, ...windowAnswer(decision, own, index, buttons[index]?.classList.contains("given") ?? false) });
   }
   return answers;
 }
@@ -7574,11 +7607,19 @@ function initDecisions(): void {
   reviseButton.addEventListener("click", () => {
     const task = decisionsTask;
     if (!task || decisionsSending) return;
+    const changed = changedAnswers(decisionAnswers(task));
     const given = givenAnswers(decisionAnswers(task));
     const reason = reviseReason(decisionLines(given), askBoxText(), askDecision);
     const sent = [given.length > 0 ? "the answers" : "", questionPending(askBoxText()) ? "the words" : ""].filter(Boolean).join(" and ");
     const line = `Plan ${task.name} sent back in Dispatch with ${sent} of the user.`;
     send(reviseButton, "Sending…", async () => {
+      // A changed earlier answer goes into the plan first, else the old one comes back with the new plan.
+      if (changed.length > 0) {
+        busyTasks.add(task.name);
+        const written = await writeDecisionLines(task, changed);
+        busyTasks.delete(task.name);
+        if (written === null) return false;
+      }
       const done = await taskAction(task, "task_reject", { id: task.name, reason }, line);
       if (done) {
         clearAskBox();
