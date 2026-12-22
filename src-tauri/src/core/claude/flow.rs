@@ -529,7 +529,9 @@ pub(crate) const STEP_TEXT_CHARS: usize = 100;
 
 /// The number and the words of a step line: `Step <number>: <words>`, or `Step <number> of <all>:
 /// <words>`, on its own line. Spaces and `*` around the line and around the words do not count, so
-/// a line in bold is a step line too. Any other line gives none.
+/// a line in bold is a step line too. One note in brackets may stand before the colon, as in
+/// `Step 11 (end): <words>` (ticket the-step-list-of-a-work-run-shows-the); the colon follows the
+/// `)` directly, and the note is no part of the words. Any other line gives none.
 fn step_line(line: &str) -> Option<(u32, String)> {
     let around = |c: char| c.is_whitespace() || c == '*';
     let rest = line.trim_matches(around).strip_prefix("Step ")?;
@@ -542,6 +544,9 @@ fn step_line(line: &str) -> Option<(u32, String)> {
             return None;
         }
         rest = &after[all..];
+    }
+    if let Some(note) = rest.strip_prefix(" (") {
+        rest = &note[note.find(')')? + 1..];
     }
     Some((number, cut_line(rest.strip_prefix(':')?.trim_matches(around), STEP_TEXT_CHARS)))
 }
@@ -1930,6 +1935,15 @@ mod tests {
         for other in ["Step one: x", "Step 1 x", "Step 1 of: x", "Step 1 of 2 x", "Next is Step 1: x", "step 1: x", "- Step 1: x", ""] {
             assert_eq!(step_line(other), None, "{other}");
         }
+        assert_eq!(
+            step_line("Step 11 (end): the gate net test, in one background call."),
+            Some((11, "the gate net test, in one background call.".to_string()))
+        );
+        assert_eq!(step_line("Step 11 of 12 (end): x"), Some((11, "x".to_string())));
+        assert_eq!(step_line("**Step 11 (end):** x"), Some((11, "x".to_string())));
+        for other in ["Step 3 runs a 4.27 editor dump; I start it early", "Step 3 (the dump) runs now: x", "Step 3 (end: x", "Step 3 (end) x"] {
+            assert_eq!(step_line(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -1965,6 +1979,25 @@ mod tests {
         // A plan run alone, and an id that is no session id, give no mark.
         assert!(marks_of(&projects, &runs[..1]).is_empty());
         assert!(marks_of(&projects, &[work("../x")]).is_empty());
+        fs::remove_dir_all(&projects).unwrap();
+    }
+
+    #[test]
+    fn work_step_marks_take_a_line_with_a_note_in_brackets() {
+        let projects = scratch_projects("steps-note");
+        let session = "55555555-0000-0000-0000-000000000003";
+        let lines = [
+            text_line("Step 9: Visual check of Earth orbit start station.", "2026-11-18T10:00:01.000Z"),
+            text_line("Step 11 (end): the gate net test, in one background call.", "2026-11-18T12:00:00.000Z"),
+        ];
+        fs::write(projects.join("D--project").join(format!("{session}.jsonl")), lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            marks_of(&projects, &[work(session)]),
+            vec![
+                (9, "Visual check of Earth orbit start station.".to_string(), "2026-11-18T10:00:01.000Z".to_string()),
+                (11, "the gate net test, in one background call.".to_string(), "2026-11-18T12:00:00.000Z".to_string()),
+            ]
+        );
         fs::remove_dir_all(&projects).unwrap();
     }
 
