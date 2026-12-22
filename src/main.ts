@@ -247,7 +247,7 @@ import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask,
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
-import { ANSWERED_KEY, type AnsweredQuestion, type AnsweredReport, answeredRecord, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, QUEUED_REPLIES_KEY, type QueuedReply, type RepeatAction, repeatCardText, repeatedQuestions, repeatLine, serializeAnswered, serializeQueuedReplies } from "./repeat";
+import { ANSWERED_KEY, type AnsweredQuestion, type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, QUEUED_REPLIES_KEY, type QueuedReply, type RepeatAction, repeatCardText, repeatedQuestions, repeatLine, sentRecord, serializeAnswered, serializeQueuedReplies } from "./repeat";
 
 type Shell = "powershell" | "cmd";
 
@@ -4390,7 +4390,7 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
   const workers = task.workers.map((worker) => worker.id);
   if (await taskAction(task, "task_reply", { id: task.name, text: reply.text }, line)) {
     changeCard(reply.key, {
-      answered: { ...reply.record, workers },
+      answered: { ...sentRecord(answeredReports.get(reply.key), reply.record, reply.text, workers) },
       sent: { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined },
     });
     questionChoices.delete(task.name);
@@ -8807,7 +8807,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
   if (await taskAction(task, "task_reply", { id: task.name, text }, line)) {
-    markAnswered(task, { ...record, workers });
+    markAnswered(task, sentRecord(answeredReports.get(sendKey), record, text, workers));
     sendingReplies.set(sendKey, { modified: record.modified, sentAt: Date.now() });
     return "sent";
   }
@@ -11203,6 +11203,16 @@ function errorStopOf(task: Task): ErrorStop | null {
   return errorStop({ endedAt: worker.endedAt, finished: worker.finished, count: stops.count, handled: sent || nightDone.has(tried) }, Date.now());
 }
 
+/**
+ * What happens with the answer of the user when a connection error stopped the work run (ticket
+ * an-answer-stays-given-when-its-run-loses): the rule `answerKept` of src/repeat.ts, or null without such a stop.
+ */
+function answerKeptOf(task: Task): "kept" | "again" | null {
+  if (!errorStopOf(task)) return null;
+  const worker = newestWorker(task.workers);
+  return worker && answerKept(answeredReports.get(queueKey(task)), task.info?.report?.modified ?? 0, worker.id);
+}
+
 /** The waiting reply of a task is the Continue that Dispatch sends by itself after a connection error. */
 function errorContinueWaits(task: Task): boolean {
   const reply = queuedReplyOf(task);
@@ -11344,8 +11354,12 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
     }
     continueChoices.delete(choiceKey);
     const how = idle ? "went idle with no turn" : failed ? "failed" : worker?.error ? "stopped at an error" : "ended without a report";
-    const line = `Task ${task.name}: the user sent Continue in Dispatch after its ${run} run ${how}.`;
-    void replyOrQueue(task, answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue"), "Continue", line).then((result) => {
+    // The session of this run does not have the answer: the click sends the answer in place of Continue
+    // (ticket an-answer-stays-given-when-its-run-loses, user decision 2).
+    const stored = run === "work" && answerKeptOf(task) === "again" ? answeredReports.get(queueKey(task)) : undefined;
+    const line = `Task ${task.name}: the user sent ${stored ? "the same answer again" : "Continue"} in Dispatch after its ${run} run ${how}.`;
+    const record = stored ?? answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue");
+    void replyOrQueue(task, record, record.reply, line).then((result) => {
       if (result) renderChats();
     });
   });
@@ -11603,7 +11617,7 @@ function taskNow(task: Task, state: NowState): NowFacts {
     }
     case "reply-waits": {
       const reply = regateWaits(task) ? "regate" : errorStopOf(task) ? "error" : autoContinueOf(task) ? "merged" : "answer";
-      return { state, at: clock(queuedReplyOf(task)?.at), reply, waits: waitsFor(shownFacts(task), true) };
+      return { state, at: clock(queuedReplyOf(task)?.at), reply, waits: waitsFor(shownFacts(task), true), kept: answerKeptOf(task) !== null };
     }
     case "plan-ready":
       // The start prepares the work folder: the buttons of the card are off.
@@ -11636,7 +11650,7 @@ function taskNow(task: Task, state: NowState): NowFacts {
     }
     case "connection": {
       const stop = errorStopOf(task);
-      return { state, at: ended, next: !stop || stop.step === "ask" ? null : stop.step === "wait" ? clockTime(stop.at) : "" };
+      return { state, at: ended, next: !stop || stop.step === "ask" ? null : stop.step === "wait" ? clockTime(stop.at) : "", kept: answerKeptOf(task) !== null };
     }
     case "stuck": {
       const wait = stuckWorker(task.workers)?.stuck;
@@ -15792,7 +15806,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     // A run that started after the report and works now also hides the old waiting state (ticket the-report-row-shows-an-old-needs).
     if (info?.plan) body.append(fileRow("Plan", info.plan, null, info.state || null));
     if (info?.report) {
-      const answered = answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers);
+      const answered = answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers) || answerKeptOf(task) !== null;
       const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
       const reportAt = info.report.modified;
       const newerRun = task.workers.some((worker) => (worker.state === "working" || worker.state === "blocked") && worker.startedAt !== null && worker.startedAt > reportAt);

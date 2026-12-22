@@ -159,7 +159,7 @@ function fields(value: unknown): Record<string, unknown> {
 
 /** The record of an answered report, or null when it is broken: the rule of `parseAnswered` of src/repeat.ts. */
 function readRecord(value: unknown): AnsweredReport | null {
-  const { modified, questions, reply, workers } = fields(value);
+  const { modified, questions, reply, workers, given } = fields(value);
   if (typeof modified !== "number" || !Array.isArray(questions)) return null;
   const good = questions.filter((question): question is AnsweredQuestion => {
     const { number, text, answer, options } = fields(question);
@@ -167,6 +167,7 @@ function readRecord(value: unknown): AnsweredReport | null {
   });
   const record: AnsweredReport = { modified, questions: good, reply: typeof reply === "string" ? reply : "" };
   if (Array.isArray(workers) && workers.every((id) => typeof id === "string")) record.workers = [...workers];
+  if (Array.isArray(given) && given.every((id) => typeof id === "string")) record.given = [...given];
   return record;
 }
 

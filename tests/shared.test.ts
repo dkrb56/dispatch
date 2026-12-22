@@ -50,6 +50,10 @@ test("the board: an answered report keeps its questions, reply and workers", () 
   assert.deepEqual(boardOf("answered", entries)?.answered, { full, "no-workers": { ...RECORD, at: 9 } });
   const broken = { bad: { modified: 7, questions: [{ number: "1" }, RECORD.questions[0]], workers: [1], at: 9 } };
   assert.deepEqual(boardOf("answered", broken)?.answered, { bad: { modified: 7, questions: RECORD.questions, reply: "", at: 9 } }, "a broken question and a broken worker list go, the record stays");
+  // Ticket an-answer-stays-given-when-its-run-loses: the workers from before the answer stay on the board too.
+  const kept = { ...full, given: ["w-0"] };
+  assert.deepEqual(boardOf("answered", { kept })?.answered, { kept });
+  assert.deepEqual(boardOf("answered", { kept: { ...kept, given: [1] } })?.answered, { kept: full }, "a broken list goes");
 });
 
 test("the board: a waiting reply needs its record, its texts and its time", () => {

@@ -6,7 +6,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { answeredLine, replyText } from "../src/answers.ts";
-import { type AnsweredReport, answeredRecord, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, type QueuedReply, repeatCardText, repeatedQuestions, repeatLine, serializeAnswered, serializeQueuedReplies } from "../src/repeat.ts";
+import { type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, type QueuedReply, repeatCardText, repeatedQuestions, repeatLine, sentRecord, serializeAnswered, serializeQueuedReplies } from "../src/repeat.ts";
+import { errorStop, isConnectionError } from "../src/errorstop.ts";
+import { nowLine } from "../src/nowline.ts";
+import { workLost } from "../src/overview.ts";
 
 const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -282,7 +285,88 @@ test("the stored record keeps its workers and drops a broken list", () => {
 
 test("reportWaits and the Report row use the answered rule with the workers of the task", () => {
   assert.ok(mainFunction("reportWaits").includes("answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers)"));
-  assert.ok(MAIN.includes("const answered = answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers);"));
-  assert.ok(mainFunction("replyOrQueue").includes("markAnswered(task, { ...record, workers });"));
-  assert.ok(mainFunction("sendQueuedReply").includes("answered: { ...reply.record, workers },"));
+  assert.ok(MAIN.includes("const answered = answerStands(answeredReports.get(queueKey(task)), info.report.modified, task.workers) || answerKeptOf(task) !== null;"));
+  assert.ok(mainFunction("replyOrQueue").includes("markAnswered(task, sentRecord(answeredReports.get(sendKey), record, text, workers));"));
+  assert.ok(mainFunction("sendQueuedReply").includes("answered: { ...sentRecord(answeredReports.get(reply.key), reply.record, reply.text, workers) },"));
+});
+
+// Ticket an-answer-stays-given-when-its-run-loses: the answer went out while the worker w1 was there; its
+// run a1 stopped at a connection error, and Continue started the run a2.
+/** The record of the answer as the send keeps it. */
+const given = (): AnsweredReport => ({ ...answered(), workers: ["w1"] });
+const CONTINUE_RECORD = answeredRecord(FIRST_REPORT, [], new Map(), "Continue");
+
+test("the answer survives the Continue", () => {
+  const record = sentRecord(given(), CONTINUE_RECORD, "Continue", ["w1", "a1"]);
+  assert.deepEqual(repeatedQuestions(record, REWRITTEN_REPORT, GATE), [{ ...GATE[0], answer: "Stop here; I run the gate myself later" }], "the same question in the next report is a repeat, not a new question");
+});
+
+test("the case of the ticket: a connection error ends the run of the answer, and the report did not change", () => {
+  const error = "API Error: Connection refused (ECONNREFUSED)";
+  const run = (id: string, startedAt: number, failed: boolean) => ({ id, startedAt, state: "done", run: "work" as const, result: !failed, finished: true, error: failed ? error : null });
+  const workers = [run("w1", 500, false), run("a1", 1_500, true)];
+  assert.ok(isConnectionError(error, null));
+  assert.equal(answerStands(given(), FIRST_REPORT, workers), false, "without the rule of the stop the question comes back");
+  assert.equal(workLost({ state: "working", hasReport: true, reportModified: FIRST_REPORT, workers }), true, "reportWaits asks this first, so the card shows no question");
+  // The session of a1 has the answer: Continue is enough.
+  assert.equal(answerKept(given(), FIRST_REPORT, "a1"), "kept");
+  assert.equal(nowLine({ state: "connection", at: "", next: "10:03", kept: true }).before, "Your answer is kept; the work goes on after the connection error, at 10:03.");
+  // The run w1 was there before the answer: its session does not have it, and the answer goes out again.
+  assert.equal(answerKept(given(), FIRST_REPORT, "w1"), "again");
+  const again = sentRecord(given(), given(), given().reply, ["w1"]);
+  assert.deepEqual(again, given(), "the answer sent again starts a new count of the workers");
+  const stop = errorStop({ endedAt: "2026-12-21T14:04:00Z", finished: true, count: 1, handled: true }, Date.parse("2026-12-21T14:08:00Z"));
+  assert.equal(stop.step, "ask", "a run in the list of the send is handled: only the click sends the answer");
+});
+
+test("two stops in a row: the second Continue keeps the answer and never sends it again", () => {
+  const first = sentRecord(given(), CONTINUE_RECORD, "Continue", ["w1", "a1"]);
+  assert.deepEqual(first, { ...given(), given: ["w1"], workers: ["w1", "a1"] });
+  assert.equal(answerKept(first, FIRST_REPORT, "a2"), "kept");
+  assert.equal(answerKept(first, FIRST_REPORT, "a1"), "kept", "the Continue started no run: a1 still has the answer");
+  const second = sentRecord(first, CONTINUE_RECORD, "Continue", ["w1", "a1", "a2"]);
+  assert.deepEqual(second, { ...first, workers: ["w1", "a1", "a2"] });
+  assert.equal(answerKept(second, FIRST_REPORT, "a3"), "kept");
+});
+
+test("a record of an older version without workers counts as received", () => {
+  assert.equal(answerKept(answered(), FIRST_REPORT, "a1"), "kept");
+  const record = sentRecord(answered(), CONTINUE_RECORD, "Continue", ["w1", "a1"]);
+  assert.deepEqual(record.given, []);
+  assert.equal(answerKept(record, FIRST_REPORT, "w1"), "kept");
+});
+
+test("the kept answer hides no changed question and no question after a normal end", () => {
+  const record = sentRecord(given(), CONTINUE_RECORD, "Continue", ["w1", "a1"]);
+  assert.equal(repeatedQuestions(record, REWRITTEN_REPORT, [{ ...GATE[0], text: "Run the gate on CI too?" }]), null);
+  assert.equal(answerKept(record, REWRITTEN_REPORT, "a2"), null, "the answer is for the old report only");
+  assert.equal(answerStands(record, FIRST_REPORT, [{ id: "w1", state: "done" }, { id: "a1", state: "done" }, { id: "a2", state: "done" }]), false);
+});
+
+test("the repeat card: Continue keeps the start of the answer, and the answer sent again sets a new one", () => {
+  const next = { ...given(), modified: REWRITTEN_REPORT };
+  assert.deepEqual(sentRecord(given(), next, "Continue", ["w1", "a1"]), { ...next, given: ["w1"], workers: ["w1", "a1"] });
+  assert.deepEqual(sentRecord(given(), { ...next, given: ["w1"] }, next.reply, ["w1", "a1"]), { ...next, workers: ["w1", "a1"] });
+});
+
+test("a Continue without an answer, and a new answer, replace the record as before", () => {
+  assert.deepEqual(sentRecord(undefined, CONTINUE_RECORD, "Continue", ["w1"]), { ...CONTINUE_RECORD, workers: ["w1"] });
+  assert.equal(answerKept({ ...CONTINUE_RECORD, workers: ["w1"] }, FIRST_REPORT, "a1"), null);
+  const other = answered(GATE, "Run the gate now");
+  assert.deepEqual(sentRecord({ ...given(), given: ["w0"] }, other, other.reply, ["w1", "a1"]), { ...other, workers: ["w1", "a1"] });
+});
+
+test("the stored record keeps the workers from before the answer and drops a broken list", () => {
+  const record = sentRecord(given(), CONTINUE_RECORD, "Continue", ["w1", "a1"]);
+  assert.deepEqual(parseAnswered(serializeAnswered(new Map([["t", record]]))).get("t"), record);
+  const broken = JSON.stringify({ t: { ...record, given: ["a", 2] } });
+  assert.equal("given" in (parseAnswered(broken).get("t") ?? {}), false);
+});
+
+test("the page asks the stop before the answered rule, and Continue sends the answer that the session does not have", () => {
+  const waits = mainFunction("reportWaits");
+  assert.ok(waits.indexOf("if (workLostOf(task)) return false;") >= 0);
+  assert.ok(waits.indexOf("workLostOf(task)") < waits.indexOf("answerStands("));
+  assert.ok(mainFunction("continueParts").includes('run === "work" && answerKeptOf(task) === "again" ? answeredReports.get(queueKey(task)) : undefined'));
+  assert.ok(mainFunction("continueParts").includes("replyOrQueue(task, record, record.reply, line)"));
 });

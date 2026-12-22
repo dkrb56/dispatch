@@ -29,6 +29,12 @@ export interface AnsweredReport {
    * reply. A record of an older version has no list.
    */
   workers?: string[];
+  /**
+   * The ids of the workers from before the answer itself went out (ticket
+   * an-answer-stays-given-when-its-run-loses). `workers` changes at each Continue, this list does not:
+   * the session of a run in it does not have the answer. Absent until the first Continue.
+   */
+  given?: string[];
 }
 
 /** The key of the store in localStorage (decision 1 of the plan). */
@@ -108,6 +114,32 @@ export function answerStands(
   return !started || live;
 }
 
+/**
+ * The record that a send keeps (ticket an-answer-stays-given-when-its-run-loses). `before` is the record
+ * until now, `next` the one of this send, `workers` the worker ids at the send. A `Continue` for the
+ * same report keeps the questions, the answers and the reply of `before`; each other text replaces them.
+ */
+export function sentRecord(before: AnsweredReport | undefined, next: AnsweredReport, text: string, workers: readonly string[]): AnsweredReport {
+  const { given: _, ...fresh } = next;
+  if (text !== "Continue") return { ...fresh, workers: [...workers] };
+  // The Continue of the repeat card has the old record in `next`, with the time of the new report.
+  const from = before && before.modified === next.modified && before.questions.length > 0 ? before : next;
+  if (from.questions.length === 0) return { ...fresh, workers: [...workers] };
+  // A record of an older version has no list: its answer counts as received, so it never goes out twice.
+  return { ...from, given: [...(from.given ?? from.workers ?? [])], workers: [...workers] };
+}
+
+/**
+ * What happens with the answer to a report when the connection stopped the run `stopped` (ticket
+ * an-answer-stays-given-when-its-run-loses): `kept` when the session of that run has the answer, so
+ * `Continue` is enough; `again` when the run was there before the answer, so the answer must go out
+ * again; null without an answer to this report.
+ */
+export function answerKept(record: AnsweredReport | undefined, modified: number, stopped: string): "kept" | "again" | null {
+  if (!record || record.modified !== modified || record.questions.length === 0 || !record.reply) return null;
+  return (record.given ?? record.workers ?? []).includes(stopped) ? "again" : "kept";
+}
+
 /** The texts of the repeat card. */
 export interface RepeatCard {
   title: string;
@@ -170,6 +202,7 @@ export function parseAnswered(stored: string | null | undefined): Map<string, An
     );
     const kept: AnsweredReport = { modified: record.modified, questions, reply: typeof record.reply === "string" ? record.reply : "" };
     if (Array.isArray(record.workers) && record.workers.every((id: unknown) => typeof id === "string")) kept.workers = [...record.workers];
+    if (Array.isArray(record.given) && record.given.every((id: unknown) => typeof id === "string")) kept.given = [...record.given];
     records.set(task, kept);
   }
   return records;

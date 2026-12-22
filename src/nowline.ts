@@ -26,11 +26,12 @@ export type NowFacts =
   | { state: "question"; at: string; count: number }
   | { state: "check-result" | "permission" | "no-question" | "repeated" | "done"; at: string }
   /** `reply`: an answer of the user, or a message of Dispatch after merges, after a connection error or for a new check. */
-  | { state: "reply-waits"; at: string; reply: "answer" | "merged" | "error" | "regate"; waits: string | null }
+  /** `kept`: the user answered the report before the connection error (ticket an-answer-stays-given-when-its-run-loses). */
+  | { state: "reply-waits"; at: string; reply: "answer" | "merged" | "error" | "regate"; waits: string | null; kept?: boolean }
   | { state: "merge-wait"; at: string; titles: readonly string[]; wait: "waits" | "ready" | "problem" }
   | { state: "ended"; run: NowRun; button: "Continue" | "Plan again" }
-  /** `next`: the time of the Continue of Dispatch, empty for the next check, null when the user must click. */
-  | { state: "connection"; at: string; next: string | null }
+  /** `next`: the time of the Continue of Dispatch, empty for the next check, null when the user must click. `kept` as above. */
+  | { state: "connection"; at: string; next: string | null; kept?: boolean }
   /** `blocked`: the Merge button is off, and the card says why. */
   | { state: "merge"; at: string; base: string; step: "click" | "auto" | "failed" | "blocked" }
   /** `check`: the check-again command that the merge runs now (ticket after-main-changed-a-script-checks-a). */
@@ -61,6 +62,9 @@ export interface NowLine {
 
 /** The second sentence when the user must do nothing. */
 export const NOTHING = "You need to do nothing.";
+
+/** The user answered, and then the connection stopped the run (ticket an-answer-stays-given-when-its-run-loses). */
+const KEPT = "Your answer is kept; the work goes on after the connection error.";
 
 const line = (before: string, action = NOTHING): NowLine => ({ before, since: null, after: "", action });
 /** "<text>, <time> so far." */
@@ -158,6 +162,7 @@ export function nowLine(facts: NowFacts): NowLine {
       const wait = waits ? `waits for ${waits}${commaFrom(facts.at)}.` : "";
       if (reply === "answer") return line(`Your answer ${wait || "goes to the worker soon."}`);
       if (reply === "regate") return line(`The new check after a merge ${wait || "starts soon."}`);
+      if (reply === "error" && facts.kept) return line(wait ? `Your answer is kept; after the connection error this task ${wait}` : KEPT);
       return line(`${reply === "error" ? "The connection to Claude failed" : "The other tasks are merged"}, and this task ${wait || "goes on soon."}`);
     }
     case "reply-sending":
@@ -176,6 +181,8 @@ export function nowLine(facts: NowFacts): NowLine {
     case "ended":
       return line(`The ${runName(facts.run)} stopped before it was done.`, `Click ${facts.button}.`);
     case "connection":
+      if (facts.kept && facts.next === null) return line(`Your answer is kept, but the connection to Claude stopped the work run${commaAt(facts.at)}.`, "Click Continue.");
+      if (facts.kept) return line(facts.next ? `${KEPT.slice(0, -1)}, at ${facts.next}.` : KEPT);
       if (facts.next === null) return line(`The connection to Claude stopped the work run${commaAt(facts.at)}.`, "Click Continue.");
       return line(`The connection to Claude failed, and Dispatch sends Continue ${facts.next ? `at ${facts.next}` : "soon"}.`);
     case "merge": {

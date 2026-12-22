@@ -83,6 +83,13 @@ const CASES: [NowFacts, string][] = [
   [{ state: "ended", run: "plan", button: "Plan again" }, "The plan run stopped before it was done. Click Plan again."],
   [{ state: "connection", at, next: "10:03" }, "The connection to Claude failed, and Dispatch sends Continue at 10:03. You need to do nothing."],
   [{ state: "connection", at, next: "" }, "The connection to Claude failed, and Dispatch sends Continue soon. You need to do nothing."],
+  // Ticket an-answer-stays-given-when-its-run-loses: the user answered before the connection error.
+  [{ state: "connection", at, next: "10:03", kept: true }, "Your answer is kept; the work goes on after the connection error, at 10:03. You need to do nothing."],
+  [{ state: "connection", at, next: "", kept: true }, "Your answer is kept; the work goes on after the connection error. You need to do nothing."],
+  [{ state: "connection", at, next: null, kept: true }, "Your answer is kept, but the connection to Claude stopped the work run, 22 Dec, 09:25. Click Continue."],
+  [{ state: "connection", at, next: "10:03", kept: false }, "The connection to Claude failed, and Dispatch sends Continue at 10:03. You need to do nothing."],
+  [{ state: "reply-waits", at, reply: "error", waits: "the merge of Blue buttons", kept: true }, "Your answer is kept; after the connection error this task waits for the merge of Blue buttons, since 22 Dec, 09:25. You need to do nothing."],
+  [{ state: "reply-waits", at, reply: "error", waits: null, kept: true }, "Your answer is kept; the work goes on after the connection error. You need to do nothing."],
   [{ state: "connection", at, next: null }, "The connection to Claude stopped the work run, 22 Dec, 09:25. Click Continue."],
   [{ state: "merge", at, base: "main", step: "click" }, "The work is done since 22 Dec, 09:25. Click Merge into main."],
   [{ state: "merge", at, base: "main", step: "auto" }, "The work is done since 22 Dec, 09:25, and Dispatch merges it by itself. You need to do nothing."],
