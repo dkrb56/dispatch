@@ -840,7 +840,7 @@ function answerElement(answer: PhoneAnswer, link: Link, root: string, bar: HTMLE
   box.rows = 2;
   box.value = state.words;
   box.placeholder = confirm ? CONFIRM_PLACEHOLDER : "Or write your own reply: it goes to the worker as you write it";
-  box.setAttribute("aria-label", confirm ? "Changes to the check result" : `Your reply to ${answer.task}`);
+  box.setAttribute("aria-label", confirm ? "Changes to the check result" : "Your reply to this task");
   box.addEventListener("input", () => (state.words = box.value));
   box.addEventListener("blur", () => {
     if (!drawLater) return;
@@ -1055,7 +1055,7 @@ function planElement(plan: PhonePlan, link: Link, root: string, bar: HTMLElement
   if (state.rejecting) {
     const back = element("div", "plan-reject");
     back.append(element("p", "answer-question", "Why you reject the plan"));
-    back.append(typingBox(state.reason, "Why, and what the plan must change", `Why you reject the plan of ${plan.task}`, (text) => (state.reason = text)));
+    back.append(typingBox(state.reason, "Why, and what the plan must change", "Why you reject this plan", (text) => (state.reason = text)));
     block.append(back);
     const sendBack = element("button", "primary", "Send back");
     sendBack.type = "button";
@@ -1164,7 +1164,7 @@ function continueElements(lost: PhoneLost, task: string, link: Link, root: strin
 function rowElement(row: PhoneRow, link: Link, root: string): HTMLElement {
   const made = element("article", "task");
   made.append(element("span", `status ${row.kind}`, row.status));
-  made.append(element("p", "about", row.about || row.name));
+  made.append(element("p", "about", row.title || row.about || row.name));
   if (row.now) made.append(element("p", "", row.now));
   const action = rowAction(row);
   if (row.lost) made.append(...continueElements(row.lost, row.name, link, root, action?.kind === "continue"));
@@ -1199,7 +1199,7 @@ function tileElement(row: PhoneRow, link: Link, root: string): HTMLElement {
   const dot = element("span", "tile-dot");
   dot.setAttribute("aria-hidden", "true");
   head.append(dot, element("span", "tile-line", tile.line));
-  made.append(head, element("span", "tile-title", row.about || row.name));
+  made.append(head, element("span", "tile-title", row.title || row.about || row.name));
   if (opens) {
     (made as HTMLButtonElement).type = "button";
     made.addEventListener("click", () => openScreen({ kind: opens.kind, host: link.id, key: rootKey(link, root), root, mark: opens.mark }));
@@ -1458,7 +1458,7 @@ function drawScreen(shown: readonly (PhoneCard | PhoneBoard)[], projects: readon
   const link = linkOf(host);
   const row = link ? screenRow(allRows(shown.filter((one) => one.key === key)), mark) : null;
   screenSub.textContent = link ? phoneLabel(root, hostName(link), manyHosts()) : "";
-  screenTitle.textContent = row ? row.about || row.name : "Task";
+  screenTitle.textContent = row ? row.title || row.about || row.name : "Task";
   const bar = element("div", "screen-bar");
   const block =
     link && row && kind === "plan" && row.plan?.state === "ready"

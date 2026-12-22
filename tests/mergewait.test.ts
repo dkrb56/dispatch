@@ -31,8 +31,10 @@ test("a wait with one task that is not merged waits and names it", () => {
   const wait = mergeWait("t-wait", ["t-a"], [task("t-wait"), task("t-a", { done: true })]);
   assert.equal(wait.kind, "waits");
   assert.deepEqual(wait.kind === "waits" && wait.pending.map((one) => one.name), ["t-a"]);
-  assert.equal(mergeWaitShort(wait), "waits for the merge of t-a");
-  assert.deepEqual(mergeWaitLines(wait), ["Title of t-a (t-a): waits for Merge"]);
+  assert.equal(mergeWaitShort(wait), "waits for the merge of Title of t-a");
+  assert.deepEqual(mergeWaitLines(wait), ["Title of t-a: waits for Merge"]);
+  // Without a title the wait has the id as the title.
+  assert.equal(mergeWaitShort(mergeWait("t-wait", ["t-b"], [task("t-b", { title: "t-b" })])), "waits for the merge of t-b");
 });
 
 test("a wait whose tasks are all merged is ready", () => {
@@ -106,7 +108,7 @@ test("the card names the title of each task, and the short line has 12 words at 
   const wait = mergeWait("t-wait", ["t-a", "t-b", "t-c"], others);
   assert.equal(wait.kind, "waits");
   assert.equal(mergeWaitTitle(wait), "Waits for the merge of 3 tasks");
-  assert.deepEqual(mergeWaitLines(wait), ["Parser for the save files (t-a): its run works", "Title of t-b (t-b): merged", "t-c: its plan is not approved yet"]);
+  assert.deepEqual(mergeWaitLines(wait), ["Parser for the save files: its run works", "Title of t-b: merged", "t-c: its plan is not approved yet"]);
   assert.equal(mergeWaitShort(wait), "waits for the merge of 2 tasks");
   assert.match(mergeWaitText(wait), /You need not click\./);
   for (const one of [wait, mergeWait("t-wait", ["a-very-long-ticket-id-with-many-words"], [task("a-very-long-ticket-id-with-many-words")]), mergeWait("t-wait", ["t-wait"], [])]) {

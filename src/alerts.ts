@@ -200,14 +200,15 @@ export function actionEndNotices(
   return notices;
 }
 
-/** The title and the text of the system notification for the new waits. */
+/** The title and the text of the system notification for the new waits: each task by its ticket title, else its name. */
 export function notificationText(waits: Notice[]): { title: string; body: string } {
   const title = "Dispatch";
+  const label = (wait: Notice) => wait.title.trim() || wait.name;
   if (waits.length === 1) {
     const [wait] = waits;
-    return { title, body: `${wait.name} (${wait.project}): ${wait.text}` };
+    return { title, body: `${label(wait)} (${wait.project}): ${wait.text}` };
   }
-  return { title, body: `${waits.length} tasks wait for you: ${waits.map((wait) => wait.name).join(", ")}` };
+  return { title, body: `${waits.length} tasks wait for you: ${waits.map(label).join(", ")}` };
 }
 
 /** The spoken phrase of each kind of wait and each worker end. */
@@ -237,6 +238,22 @@ export function ticketTitle(tickets: readonly { id: string; title: string; task?
   const name = withoutRunEnd(task);
   const ticket = tickets.find((item) => item.id === name || item.task === name);
   return ticket ? ticket.title.trim() : "";
+}
+
+/** The name of a task in a text for the user: its ticket title, else the name itself (ticket no-task-ids-in-the-texts-that-the-user). */
+export function taskLabel(tickets: readonly { id: string; title: string; task?: string }[], name: string): string {
+  return ticketTitle(tickets, name) || name;
+}
+
+/**
+ * An error text of the worker script with the titles of its tasks: a known id directly after the word
+ * `task `, or in a list `(tasks <a>, <b>)`, becomes the ticket title. An id can be as short as `1`, so
+ * a number, a path or a branch name anywhere else stays.
+ */
+export function labelledText(text: string, tickets: readonly { id: string; title: string; task?: string }[]): string {
+  return text
+    .replace(/\(tasks ([^()]+)\)/g, (_, names: string) => `(tasks ${names.split(", ").map((name) => taskLabel(tickets, name)).join(", ")})`)
+    .replace(/\btask ([\w-]+(?:\.[\w-]+)*)(?![\w/\\])/g, (_, name: string) => `task ${taskLabel(tickets, name)}`);
 }
 
 /** The notice of a wait. */

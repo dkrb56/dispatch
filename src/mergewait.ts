@@ -124,9 +124,9 @@ export function mergeWaitTitle(wait: MergeWait): string {
   return wait.tasks.length === 1 ? "Waits for the merge of another task" : `Waits for the merge of ${wait.tasks.length} tasks`;
 }
 
-/** One line per named task: its title, its id when it differs, and its state. */
+/** One line per named task: its title (the id without one) and its state. */
 export function mergeWaitLines(wait: MergeWait): string[] {
-  return wait.tasks.map((task) => `${task.title === task.name ? task.name : `${task.title} (${task.name})`}: ${waitTaskState(task)}`);
+  return wait.tasks.map((task) => `${task.title}: ${waitTaskState(task)}`);
 }
 
 /** The text under the lines of the card: what Dispatch does, or the plain question to the user. */
@@ -138,11 +138,11 @@ export function mergeWaitText(wait: MergeWait): string {
   return "Dispatch tells the worker to go on when every task above is merged. You need not click.";
 }
 
-/** The status line of the task row, 12 words at most. */
+/** The status line of the task row, 12 words at most besides the title of the task. */
 export function mergeWaitShort(wait: MergeWait): string {
   if (wait.kind === "problem") return "waits for a task that cannot finish";
   if (wait.kind === "ready") return "tasks merged · goes on by itself";
-  return wait.pending.length === 1 ? `waits for the merge of ${wait.pending[0].name}` : `waits for the merge of ${wait.pending.length} tasks`;
+  return wait.pending.length === 1 ? `waits for the merge of ${wait.pending[0].title}` : `waits for the merge of ${wait.pending.length} tasks`;
 }
 
 /** The start of each line of triage of the automatic Continue: no click of the user made it. */

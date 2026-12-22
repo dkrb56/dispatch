@@ -270,4 +270,7 @@ test("limit stops: none gives an empty part; two give the number and a tooltip w
   assert.match(two.title, /dispatch · first-task: You've hit your weekly limit · resets 7pm \(Europe\/Ljubljana\)/);
   assert.match(two.title, /other · second-task: You've hit your session limit · resets 3pm/);
   assert.match(two.title, /Click to open the first one\./);
+  const titled = limitPart([{ project: "dispatch", task: "t-1", title: "Fix the lamp", message: "limit" }]);
+  assert.match(titled.title, /dispatch · Fix the lamp: limit/);
+  assert.ok(!titled.title.includes("t-1"));
 });

@@ -234,6 +234,16 @@ test("a card lists the tasks in work, 5 finished tasks and the ticket count", ()
   assert.equal(card.tickets, "Tickets · 2 scheduled · 1 in backlog");
 });
 
+// Ticket no-task-ids-in-the-texts-that-the-user.
+test("a row has the title of its ticket, found by the id or by the task name, else none", () => {
+  const tasks = [info("t-1", { state: "working" }), info("other", { state: "working" }), info("t-3", { state: "working" })];
+  const tickets = [{ status: "new" }, { id: "t-1", title: " First ", status: "in-progress" }, { id: "t-2", task: "other", title: "Second", status: "in-progress" }];
+  const [card] = phoneCards([project({ list: { tasks, tickets, merging: null }, error: "" }, [])], tools);
+  assert.deepEqual(Object.fromEntries([...card.inWork, ...card.done].map((one) => [one.name, one.title])), { "t-1": "First", other: "Second", "t-3": "" });
+  const page = read("../src/phone/main.ts");
+  assert.equal(page.split("row.title || row.about || row.name").length - 1, 3, "the row, the tile and the screen");
+});
+
 test("a project without a reply says so, and a paused project shows it", () => {
   const [empty] = phoneCards([project({ list: null, error: "no answer" })], tools);
   assert.deepEqual([empty.loaded, empty.error, empty.tickets, empty.count.text], [false, "no answer", "Tickets", "idle"]);
@@ -546,7 +556,7 @@ test("the approval: a tapped option or own words per decision, and the checked c
 
 // Ticket the-phone-page-follows-the-new-mobile: what a row offers, the row of an open screen, the projects of the New ticket screen.
 function row(fields: Partial<PhoneRow>): PhoneRow {
-  return { name: "t", kind: "waits", status: "", about: "", now: "", answer: null, plan: null, lost: null, ...fields };
+  return { name: "t", title: "", kind: "waits", status: "", about: "", now: "", answer: null, plan: null, lost: null, ...fields };
 }
 
 test("a row offers Review plan, Cancel approval, Answer or Confirm, or a note after a send", () => {

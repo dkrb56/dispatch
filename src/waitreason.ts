@@ -43,6 +43,23 @@ export interface WaitFacts {
   autoContinue?: boolean;
 }
 
+/**
+ * The facts with the label of each task in place of its name, for a text that the user reads (ticket
+ * no-task-ids-in-the-texts-that-the-user). The lines for triage take the facts with the names.
+ */
+export function namedFacts(facts: WaitFacts, label: (name: string) => string): WaitFacts {
+  const named = { ...facts };
+  if (facts.editing) named.editing = label(facts.editing);
+  if (facts.merging) named.merging = label(facts.merging);
+  if (facts.folder) named.folder = label(facts.folder);
+  if (facts.approval) named.approval = label(facts.approval);
+  if (facts.folders) named.folders = facts.folders.map(label);
+  if (facts.pipeline) named.pipeline = { ...facts.pipeline, tasks: facts.pipeline.tasks.map(label) };
+  if (facts.sessionFolder) named.sessionFolder = { ...facts.sessionFolder, task: label(facts.sessionFolder.task) };
+  if (facts.checkout) named.checkout = { ...facts.checkout, task: label(facts.checkout.task) };
+  return named;
+}
+
 /** The names as `a`, `a and b` or `a, b and c`. */
 function joinNames(names: readonly string[]): string {
   if (names.length <= 1) return names.join("");

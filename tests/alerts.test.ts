@@ -14,6 +14,7 @@ import {
   DEFAULT_ALERT_OPTIONS,
   DEFAULT_VOICE,
   endNotices,
+  labelledText,
   newWaits,
   notificationText,
   parseAlertOptions,
@@ -22,6 +23,7 @@ import {
   seenStamp,
   SPOKEN,
   speechLines,
+  taskLabel,
   ticketTitle,
   type AlertEvent,
   VOICE_KEY,
@@ -183,6 +185,35 @@ test("the voice says every alert, one line each, in order, with no count", () =>
   assert.equal(lines.length, 5);
   assert.deepEqual(lines.map((line) => line.split(" ")[0]), ["A.", "B.", "C.", "D.", "E."]);
   assert.ok(lines.every((line) => !/\d/.test(line)));
+});
+
+// Ticket no-task-ids-in-the-texts-that-the-user.
+test("the notification names a task by its ticket title, and by its id only without a title", () => {
+  const titled = { ...wait("t-1", "plan", "1"), title: " Fix the lamp " };
+  const bare = { ...wait("t-2", "question", "2"), title: "" };
+  assert.deepEqual(notificationText([titled]), { title: "Dispatch", body: "Fix the lamp (p): plan ready · waits for you" });
+  assert.equal(notificationText([bare]).body.startsWith("t-2 (p): "), true);
+  assert.deepEqual(notificationText([titled, bare]), { title: "Dispatch", body: "2 tasks wait for you: Fix the lamp, t-2" });
+});
+
+test("taskLabel gives the ticket title, else the name", () => {
+  const tickets = [{ id: "t-1", title: "First" }, { id: "t-2", title: " " }, { id: "t-3", title: "Third", task: "other" }];
+  assert.equal(taskLabel(tickets, "t-1"), "First");
+  assert.equal(taskLabel(tickets, "other"), "Third");
+  assert.equal(taskLabel(tickets, "t-2"), "t-2", "an empty title");
+  assert.equal(taskLabel(tickets, "nope"), "nope");
+  assert.equal(taskLabel([], "t-1"), "t-1");
+});
+
+test("labelledText names a known task by its title and leaves every other text", () => {
+  const tickets = [{ id: "1", title: "Cost $& more" }, { id: "1-2", title: "Second" }, { id: "t-a.b", title: "Dots" }];
+  assert.equal(labelledText("a merge of this project runs (task 1-2); wait", tickets), "a merge of this project runs (task Second); wait");
+  assert.equal(labelledText("it waits for task 1.", tickets), "it waits for task Cost $& more.");
+  assert.equal(labelledText("task t-a.b runs", tickets), "task Dots runs");
+  assert.equal(labelledText("all 2 work folders of this project are in use (tasks 1-2, t-x)", tickets), "all 2 work folders of this project are in use (tasks Second, t-x)");
+  for (const text of ["1 file changed", "branch task/1-2 is behind", ".dispatch/plans/1-2.md", "task t-x runs", "task 12 runs", "task 1/notes.md", ""]) {
+    assert.equal(labelledText(text, tickets), text);
+  }
 });
 
 test("ticketTitle finds the title by id or task and strips the run end", () => {

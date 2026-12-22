@@ -153,7 +153,7 @@ test("the merge card uses the module, and actionError is unchanged", () => {
   const error = MAIN.slice(MAIN.indexOf("function actionError("), MAIN.indexOf("\n}\n", MAIN.indexOf("function actionError(")));
   assert.equal(
     error.replace(/\s+/g, " "),
-    'function actionError(task: Task): HTMLElement | null { const error = actionErrors.get(task.name); if (!error) return null; const reason = document.createElement("div"); reason.className = "card-reason"; reason.textContent = error; return reason;',
+    'function actionError(task: Task): HTMLElement | null { const error = actionErrors.get(task.name); if (!error) return null; const reason = document.createElement("div"); reason.className = "card-reason"; reason.textContent = labelledText(error, task.project?.tickets ?? []); return reason;',
   );
 });
 

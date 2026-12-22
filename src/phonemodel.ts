@@ -246,6 +246,8 @@ export interface PhoneAnswer {
 /** One line of a card. */
 export interface PhoneRow {
   name: string;
+  /** The title of the ticket of the task; empty without one. */
+  title: string;
   kind: StatusKind;
   status: string;
   about: string;
@@ -890,8 +892,13 @@ export function phoneApproval(plan: PhonePlan, picks: ReadonlyMap<number, string
   return { decisions, checks: plan.checks.filter((check) => checked.has(check.name)).map((check) => check.name) };
 }
 
-/** The two short lines and the status of a task. */
-function taskRow(task: PhoneTask, merging: string | null | undefined, tools: PhoneTools, sent: ReadonlySet<string>): PhoneRow {
+/** The title of the ticket of a task, by `task` or by id; empty when unknown (`ticketTitle` of alerts.ts, copied here because this file has no imports). */
+function rowTitle(name: string, tickets: readonly PhoneTicket[]): string {
+  return tickets.find((ticket) => ticket.id === name || ticket.task === name)?.title?.trim() ?? "";
+}
+
+/** The title, the two short lines and the status of a task. `tickets` are those of its project. */
+function taskRow(task: PhoneTask, tickets: readonly PhoneTicket[], merging: string | null | undefined, tools: PhoneTools, sent: ReadonlySet<string>): PhoneRow {
   const status = phoneStatus(task, merging);
   const worker = live(task);
   const { about, now } = tools.taskTldr({
@@ -903,7 +910,7 @@ function taskRow(task: PhoneTask, merging: string | null | undefined, tools: Pho
     run: worker ? (workerRun(task, worker) ?? (task.info?.state === "planning" ? "plan" : "work")) : undefined,
     hasPlan: Boolean(task.info?.plan),
   });
-  return { name: task.name, kind: status.kind, status: status.text, about, now, answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent) };
+  return { name: task.name, title: rowTitle(task.name, tickets), kind: status.kind, status: status.text, about, now, answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent) };
 }
 
 /** The count of the head of a project: what waits for the user, what works, or paused. */
@@ -934,7 +941,7 @@ export function phoneCards(projects: readonly PhoneProject[], tools: PhoneTools,
         workerStates: task.workers.map((worker) => worker.state),
       }),
     });
-    const row = (task: PhoneTask): PhoneRow => taskRow(task, merging, tools, sent);
+    const row = (task: PhoneTask): PhoneRow => taskRow(task, list?.tickets ?? [], merging, tools, sent);
     return {
       root,
       host,
@@ -1050,7 +1057,7 @@ export function phoneBoards(
         open: open.includes(status),
         tickets: shown.map((ticket) => {
           const task = ticket.status === "in-progress" ? ticketTask(ticket, tasks) : null;
-          return { ticket, row: task ? taskRow(task, merging, tools, sent) : null };
+          return { ticket, row: task ? taskRow(task, tickets, merging, tools, sent) : null };
         }),
         hidden,
       };

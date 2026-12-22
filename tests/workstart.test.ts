@@ -713,8 +713,8 @@ test("main.ts: the card with several work folders names all folders and the fold
   const night = body("nightPlanOf");
   assert.match(night, /projectTaskList\(project, false\)/, "the unsorted list: the sorted one calls nightPlanOf");
   assert.match(night, /const editing = several \? null : /, "several: no running task holds the plan by its files");
-  assert.match(night, /folders: several \? folderHolders\(task, runs\) : \[\],/);
-  assert.match(night, /running: editing && editing !== task\.name \? editing : null,/);
+  assert.match(night, /folders: several \? folderHolders\(task, runs\)\.map\(label\) : \[\],/);
+  assert.match(night, /running: editing && editing !== task\.name \? label\(editing\) : null,/);
   assert.match(body("folderHolders"), /projectTaskList\(project, false\)/);
   assert.match(body("replyFolderHolder"), /projectTaskList\(project, false\)/);
 });
@@ -806,7 +806,7 @@ test("answerFolderNote: the folder and the task when every free folder holds a w
 test("main.ts: the plan card shows the folder note", () => {
   const card = MAIN.slice(MAIN.indexOf("function planCard("), MAIN.indexOf("function planCard(") + 8000);
   assert.match(card, /const answerFolder = answerFolderOf\(task\);/);
-  assert.match(card, /`Its work run will start in work folder \$\{answerFolder\.number\}, where \$\{answerFolder\.task\} waits for your answer; that answer then waits until this run ends\.`/);
+  assert.match(card, /`Its work run will start in work folder \$\{answerFolder\.number\}, where \$\{labelIn\(task\.project, answerFolder\.task\)\} waits for your answer; that answer then waits until this run ends\.`/);
   const of = MAIN.slice(MAIN.indexOf("function answerFolderOf("), MAIN.indexOf("function folderLabel("));
   assert.match(of, /if \(!project\?\.workFolders\) return null;/);
   assert.match(of, /reportWaits\(other\) \|\| !!queuedReplyOf\(other\) \|\| !!mergeWaitOf\(other\)/);
@@ -953,7 +953,7 @@ test("main.ts: the start, the queue, the card and night mode follow the limit of
   const several = facts.slice(facts.indexOf("const { runs } = runFacts(task.project, tasks);"));
   assert.match(several, /pipeline: pipeline\.length > 0 \? \{ tasks: pipeline, limit: task\.project\.pipelineFolders \} : null,/);
   assert.doesNotMatch(facts.slice(0, facts.indexOf("const { runs } = runFacts(task.project, tasks);")), /pipeline/, "one work folder: no limit");
-  assert.match(body("nightPlanOf"), /pipeline: \{ tasks: pipelineWait\(task, runs\), limit: project\.pipelineFolders \},/);
+  assert.match(body("nightPlanOf"), /pipeline: \{ tasks: pipelineWait\(task, runs\)\.map\(label\), limit: project\.pipelineFolders \},/);
   const wait = readFileSync(new URL("../src/waitreason.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const answer = wait.slice(wait.indexOf("export function answerWait("), wait.indexOf("\n}\n", wait.indexOf("export function answerWait(")));
   assert.doesNotMatch(answer, /pipeline/, "replies, resumes and Run checks never wait for the limit");

@@ -132,15 +132,17 @@ export function autoEndCandidates<S extends StaleSession>(
 export interface EndedSession {
   name: string;
   task: string;
+  /** The ticket title of the task. Absent or empty: the task and the session name show. */
+  title?: string;
   run: "plan" | "work" | undefined;
   /** When Dispatch ended it, in ms. */
   at: number;
 }
 
-/** The line of an ended session: "Ended by Dispatch at 14:05: Work run of t-1 (t-1 [work])". */
+/** The line of an ended session: "Ended by Dispatch at 14:05: Work run of t-1 (t-1 [work])"; with a title "…: Work run of <title>". */
 export function endedText(ended: EndedSession, time: (at: number) => string): string {
   const run = ended.run === "plan" ? "Plan run" : ended.run === "work" ? "Work run" : "Worker";
-  return `Ended by Dispatch at ${time(ended.at)}: ${run} of ${ended.task} (${ended.name})`;
+  return `Ended by Dispatch at ${time(ended.at)}: ${run} of ${ended.title || `${ended.task} (${ended.name})`}`;
 }
 
 /** An age: under a day as the task cards write a duration, from a day "2 d 5 h". */

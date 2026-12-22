@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answerWait, waitReason } from "../src/waitreason.ts";
+import { answerWait, namedFacts, waitReason, type WaitFacts } from "../src/waitreason.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -349,4 +349,39 @@ test("the Setup box, the Help and the README name Pipeline work folders (ticket 
   const help = HTML.slice(HTML.indexOf("<li><b>Work folder</b>"));
   assert.ok(help.slice(0, help.indexOf("</li>")).includes('"Pipeline work folders"'));
   assert.ok(read("../README.md").includes('"Pipeline work folders"'));
+});
+
+// Ticket no-task-ids-in-the-texts-that-the-user.
+test("namedFacts puts the title of each task into the reasons, and keeps the branch and the files", () => {
+  const label = (name: string) => `Title ${name}`;
+  const none: WaitFacts = { editing: null, dirty: [] };
+  const cases: [Partial<WaitFacts>, string][] = [
+    [{ merging: "a" }, "Waits for the merge of Title a."],
+    [{ editing: "a" }, "Waits for the work run of Title a."],
+    [{ folder: "a" }, "Waits for the work folder, which Title a uses."],
+    [{ folders: ["a", "b"] }, "Waits for a work folder: Title a and Title b use them."],
+    [{ pipeline: { tasks: ["a"], limit: 1 } }, "Waits for a pipeline slot: Title a uses the limit of 1."],
+  ];
+  for (const [facts, short] of cases) assert.equal(waitReason(namedFacts({ ...none, ...facts }, label))?.short, short);
+  assert.equal(answerWait(namedFacts({ ...none, sessionFolder: { number: 2, task: "a" } }, label))?.short, "Your answers wait for work folder 2, which Title a uses.");
+  assert.equal(answerWait(namedFacts({ ...none, approval: "a" }, label))?.short, "Your answers wait: the approved plan of Title a starts first.");
+  const checkout = { task: "a", branch: "task/a", base: "main", note: "a note" };
+  const facts: WaitFacts = { ...none, dirty: [" M a"], checkout };
+  const named = namedFacts(facts, label);
+  assert.deepEqual(named, { ...facts, checkout: { ...checkout, task: "Title a" } });
+  assert.equal(checkout.task, "a", "the facts keep the id for triage");
+  assert.deepEqual(namedFacts(none, label), none, "no fact stays no fact");
+});
+
+test("main.ts: the card names a task by its title, the lines for triage by its id", () => {
+  const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`), MAIN.indexOf("\n}\n", MAIN.indexOf(`function ${name}(`)));
+  const card = body("taskElement");
+  assert.ok(card.includes("title.textContent = labelOf(task);"));
+  assert.ok(card.includes("made.dataset.task = task.name;"));
+  assert.ok(!card.includes("textContent = task.name"));
+  assert.match(body("holdWaitOf"), /holdWait\(shownFacts\(task\),/);
+  assert.match(body("approveWait"), /waitReason\(waitFacts\(task\)\)/, "the id form for triage");
+  assert.match(body("queueReply"), /replyWait\(task, false\)/, "the id form for triage");
+  assert.match(body("waitingReplyCard"), /replyWait\(task\);/, "the title form for the card");
+  for (const name of ["openTokenConsumer", "openFirstLimitStop"]) assert.match(body(name), /dataset\.task === /, `${name} finds the card by its id`);
 });

@@ -183,7 +183,7 @@ import { pasteSkipsPane } from "./chattabs";
 import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText, pauseLine } from "./pause";
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
-import { answerWait, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
+import { answerWait, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
@@ -221,7 +221,7 @@ import { initPipeline, openSetup, setupNeeded, setupTodo, showSetup } from "./pi
 import { setupDue, setupLook, setupStamp, setupTitle } from "./setupmark";
 import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersion } from "./help";
 import { lastRunVersion, newEntries } from "./changelog";
-import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
+import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
 import { quietStatus, quietWorker, type StuckWait, stuckStatus, stuckWorker, waitName } from "./stuck";
 import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
@@ -3817,7 +3817,8 @@ async function leasedStart(task: Task, start: () => Promise<boolean>): Promise<b
   const host = taskHost(task);
   const project = projectKey(host, taskCwd(task));
   if (!startLeases.claim(project, task.name, leaseReads(host, project))) {
-    actionErrors.set(task.name, `Not started: the work run of ${startHolder(host, taskCwd(task))} starts in this project now.`);
+    const holder = startHolder(host, taskCwd(task));
+    actionErrors.set(task.name, `Not started: the work run of ${holder ? labelIn(task.project, holder) : "another task"} starts in this project now.`);
     renderChats();
     return false;
   }
@@ -4423,14 +4424,15 @@ function renderStale(): void {
       const worker = row.session;
       const key = workerKey(worker);
       const texts = rowTexts(row, now);
+      const known = ticketTitle(projectTickets(projectKey(host, cwd)), row.task);
       const made = document.createElement("div");
       made.className = "stale-row";
       const head = document.createElement("div");
       head.className = "stale-head";
       const name = document.createElement("span");
       name.className = "stale-name";
-      name.textContent = worker.name ?? worker.id;
-      name.title = `${texts.run} of ${row.task}\nSession ${worker.id}`;
+      name.textContent = known || (worker.name ?? worker.id);
+      name.title = `${texts.run} of ${known || row.task}\nSession ${worker.id}`;
       const chip = document.createElement("span");
       chip.className = `chip ${worker.state ?? ""}`;
       chip.textContent = worker.state ?? "unknown";
@@ -4439,7 +4441,7 @@ function renderStale(): void {
       end.className = "danger";
       end.textContent = ending ? "Ending…" : "End";
       end.disabled = ending;
-      end.title = `End the session ${worker.name ?? worker.id} with claude stop. Its conversation is kept; the task, its report and its state do not change.`;
+      end.title = `End the session ${known ? `of ${known}` : (worker.name ?? worker.id)} with claude stop. Its conversation is kept; the task, its report and its state do not change.`;
       end.addEventListener("click", () => void endSession(worker));
       head.append(name, chip, end);
       const reason = document.createElement("p");
@@ -4569,7 +4571,7 @@ async function autoEndStale(): Promise<void> {
       autoEndFailures.delete(key);
       staleErrors.delete(key);
       const project = byKey.get(key);
-      autoEnded = [{ name: worker.name ?? worker.id, task: row.task, run: row.run, at: Date.now(), project: project ? staleKey(project) : "" }, ...autoEnded].slice(0, AUTO_ENDED_MAX);
+      autoEnded = [{ name: worker.name ?? worker.id, task: row.task, title: project ? ticketTitle(projectTickets(staleKey(project)), row.task) : "", run: row.run, at: Date.now(), project: project ? staleKey(project) : "" }, ...autoEnded].slice(0, AUTO_ENDED_MAX);
     }
   } finally {
     autoEnding = false;
@@ -6099,7 +6101,7 @@ function workerRow(worker: Worker, run: "plan" | "work" | undefined, chip: RunCh
   const models = usage?.models;
   const row = document.createElement("button");
   row.className = `chat worker ${worker.state ?? ""}`;
-  row.title = `${worker.name ?? worker.id}\n${worker.cwd ?? ""}`;
+  row.title = `${ticketTitle(projectTickets(projectFor(worker.host, worker.cwd)), workerTask(worker)) || (worker.name ?? worker.id)}\n${worker.cwd ?? ""}`;
   const name = document.createElement("span");
   name.textContent = run === "plan" ? "Plan run" : run === "work" ? "Work run" : "Worker";
   name.prepend(eyeIcon());
@@ -6598,7 +6600,7 @@ function actionError(task: Task): HTMLElement | null {
   if (!error) return null;
   const reason = document.createElement("div");
   reason.className = "card-reason";
-  reason.textContent = error;
+  reason.textContent = labelledText(error, task.project?.tickets ?? []);
   return reason;
 }
 
@@ -6806,7 +6808,7 @@ function planCard(task: Task): HTMLElement {
     title.classList.add("approved");
   }
   if (shown) title.textContent = shown.title;
-  const wait = approveWait(task);
+  const wait = waitReason(shownFacts(task))?.full ?? "";
   const approve = document.createElement("button");
   approve.className = queued ? "" : "primary";
   approve.textContent = queued ? "Cancel approval" : decisions.length > 0 ? "Approve all" : "Approve";
@@ -6858,7 +6860,7 @@ function planCard(task: Task): HTMLElement {
   if (answerFolder) {
     const note = document.createElement("div");
     note.className = "card-reason";
-    note.textContent = `Its work run will start in work folder ${answerFolder.number}, where ${answerFolder.task} waits for your answer; that answer then waits until this run ends.`;
+    note.textContent = `Its work run will start in work folder ${answerFolder.number}, where ${labelIn(task.project, answerFolder.task)} waits for your answer; that answer then waits until this run ends.`;
     card.append(note);
   }
   if (cancelArmed) {
@@ -7159,7 +7161,8 @@ let askTask: string | null = null;
 /**
  * Why the work run of a task cannot start now, or an empty text: another work run that edits the
  * project, or uncommitted changes in files of the task. An Approve then waits for it (`approveOrQueue`). The running
- * work run comes first: the changes during it are its own, and it commits them.
+ * work run comes first: the changes during it are its own, and it commits them. The text has the task
+ * names, for triage; the card takes `shownFacts`.
  */
 function approveWait(task: Task): string {
   return waitReason(waitFacts(task))?.full ?? "";
@@ -7193,6 +7196,9 @@ function nightPlanOf(task: Task) {
   const runs = runFacts(project, tasks).runs;
   const several = slotsOf(project) >= 2;
   const editing = several ? null : (runs[0]?.task ?? startHolder(taskHost(task), taskCwd(task)));
+  // The names go only into the text of the card: each task by its ticket title.
+  const label = (name: string) => labelIn(project, name);
+  const checkout = otherCheckout(tasks, task.name)?.task;
   return nightPlan({
     night,
     hold: !!task.info?.hold,
@@ -7200,11 +7206,11 @@ function nightPlanOf(task: Task) {
     guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
     blocked: taskLeftovers(project, task.info).length > 0,
     tried: autoApproved.get(task.name) === plan.modified,
-    merging: project.merging ?? null,
-    folders: several ? folderHolders(task, runs) : [],
-    pipeline: { tasks: pipelineWait(task, runs), limit: project.pipelineFolders },
-    running: editing && editing !== task.name ? editing : null,
-    checkout: otherCheckout(tasks, task.name)?.task ?? null,
+    merging: project.merging ? label(project.merging) : null,
+    folders: several ? folderHolders(task, runs).map(label) : [],
+    pipeline: { tasks: pipelineWait(task, runs).map(label), limit: project.pipelineFolders },
+    running: editing && editing !== task.name ? label(editing) : null,
+    checkout: checkout ? label(checkout) : null,
   });
 }
 
@@ -7216,7 +7222,7 @@ function nightPlanOf(task: Task) {
 function holdWaitOf(task: Task, picks?: ReadonlyMap<number, string>) {
   const stored = holdPicks.get(queueKey(task));
   const known = picks ?? (stored && stored.written === task.info?.plan?.modified ? stored.picks : undefined);
-  return holdWait(waitFacts(task), task.info?.decisions ?? [], known);
+  return holdWait(shownFacts(task), task.info?.decisions ?? [], known);
 }
 
 /**
@@ -7336,7 +7342,7 @@ function openDecisions(task: Task, ask = false): void {
   const decisions = [...(task.info?.decisions ?? [])].sort((a, b) => Number(b.hold) - Number(a.hold) || a.number - b.number);
   const waiting = decisions.filter((decision) => decision.hold).length;
   document.querySelector("#decisions-title")!.textContent =
-    `${taskProjectName(task)} · Decisions of ${task.name}` + (waiting > 0 ? ` · ${waiting} wait for you` : "");
+    `${taskProjectName(task)} · Decisions of ${labelOf(task)}` + (waiting > 0 ? ` · ${waiting} wait for you` : "");
   const body = document.querySelector<HTMLElement>("#decisions-body")!;
   // The text the decisions come from: the user's words of the brief and the Goal of the plan. It
   // has no class `decision`, so `decisionAnswers` does not see it; a long text scrolls in its box.
@@ -7613,7 +7619,7 @@ function updateDecisionsFooter(): void {
   const busy = busyTasks.has(decisionsTask.name) || decisionsSending || starting !== null;
   const picks = new Map(decisionAnswers(decisionsTask).filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer]));
   const wait = (holdWaitOf(decisionsTask, picks)?.full ?? "").replace(/^Its work run starts/, "Approve now: the work run starts");
-  const error = actionErrors.get(decisionsTask.name) ?? "";
+  const error = labelledText(actionErrors.get(decisionsTask.name) ?? "", decisionsTask.project?.tickets ?? []);
   // A start that prepares a work folder says what it waits for (ticket approve-in-the-decisions-window-stays-on).
   const shown = starting ? startingText(starting.folder, starting.line) : null;
   const running = shown ? `${shown.title}. ${shown.line}` : "A click of this task is still running.";
@@ -7694,7 +7700,7 @@ function openCommit(task: Task): void {
   const note = document.querySelector<HTMLElement>("#commit-note")!;
   const error = document.querySelector<HTMLElement>("#commit-error")!;
   const send = document.querySelector<HTMLButtonElement>("#commit-send")!;
-  document.querySelector("#commit-title")!.textContent = `${taskProjectName(task)} · Commit files of ${task.name}`;
+  document.querySelector("#commit-title")!.textContent = `${taskProjectName(task)} · Commit files of ${labelOf(task)}`;
   const intro = document.querySelector<HTMLElement>("#commit-intro")!;
   intro.dataset.base ??= intro.textContent ?? "";
   intro.textContent = intro.dataset.base;
@@ -8371,7 +8377,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
 function queueReply(task: Task, record: AnsweredReport, text: string, line: string): void {
   const key = queueKey(task);
   changeCard(key, { reply: { key, record, text, line, at: Date.now() }, sent: null });
-  const wait = replyWait(task).replace(/:\n[\s\S]*$/, ".");
+  const wait = replyWait(task, false).replace(/:\n[\s\S]*$/, ".");
   const said = isAutoContinue(line)
     ? autoContinueQueued(task.name, wait)
     : isConflictFollowUp(line)
@@ -8387,9 +8393,12 @@ function queuedReplyOf(task: Task): QueuedReply | undefined {
   return reply && reply.record.modified === (task.info?.report?.modified ?? 0) ? reply : undefined;
 }
 
-/** Why the waiting reply of a task does not go out yet, in full. Uncommitted changes hold no reply. */
-function replyWait(task: Task): string {
-  return replyReason(task)?.full ?? (autoContinueOf(task) ? "Dispatch sends Continue to the worker at the next check of the project." : "Your answers go to the worker at the next check of the project.");
+/**
+ * Why the waiting reply of a task does not go out yet, in full. Uncommitted changes hold no reply.
+ * With `shown` false the text has the task names, for triage.
+ */
+function replyWait(task: Task, shown = true): string {
+  return replyReason(task, shown)?.full ?? (autoContinueOf(task) ? "Dispatch sends Continue to the worker at the next check of the project." : "Your answers go to the worker at the next check of the project.");
 }
 
 /** The waiting reply of a task is the Continue that Dispatch sends by itself after the merges. */
@@ -8398,9 +8407,9 @@ function autoContinueOf(task: Task): boolean {
   return !!reply && isAutoContinue(reply.line);
 }
 
-/** Why the waiting reply of a task does not go out yet, in two lengths, or null. */
-function replyReason(task: Task): WaitReason | null {
-  return answerWait({ ...waitFacts(task), dirty: [], autoContinue: autoContinueOf(task) });
+/** Why the waiting reply of a task does not go out yet, in two lengths, or null. `shown` as in `replyWait`. */
+function replyReason(task: Task, shown = true): WaitReason | null {
+  return answerWait({ ...(shown ? shownFacts(task) : waitFacts(task)), dirty: [], autoContinue: autoContinueOf(task) });
 }
 
 /** Take back: the reply leaves the queue, and the questions show again with the choices of the user. */
@@ -8555,7 +8564,7 @@ function openQuestionWindow(task: Task): void {
   const choices = windowChoices(questions, kept);
   questionsDraft = answerDraft(task);
   questionsWordsEl.value = questionsDraft.text;
-  document.querySelector("#questions-title")!.textContent = windowTitle(task.name, questions, taskProjectName(task));
+  document.querySelector("#questions-title")!.textContent = windowTitle(labelOf(task), questions, taskProjectName(task));
   const body = document.querySelector<HTMLElement>("#questions-body")!;
   // What the questions come from: the user's words of the brief and the first line of the report.
   const context = document.createElement("section");
@@ -8670,7 +8679,7 @@ function updateQuestionsWindow(): void {
     return;
   }
   const busy = busyTasks.has(task.name) || questionsSending;
-  const error = actionErrors.get(task.name) ?? "";
+  const error = labelledText(actionErrors.get(task.name) ?? "", task.project?.tickets ?? []);
   document.querySelector("#questions-reason")!.textContent = [busy ? "A click of this task is still running." : "", error].filter(Boolean).join("\n");
   document.querySelector<HTMLButtonElement>("#questions-send")!.disabled = busy;
   questionsWordsEl.disabled = busy;
@@ -8682,6 +8691,21 @@ function taskProjectName(task: Task): string {
   return projectName({ host: taskHost(task), root: taskCwd(task) });
 }
 
+/** The name of a task of a project in a text for the user: its ticket title, else the task name (ticket no-task-ids-in-the-texts-that-the-user). */
+function labelIn(project: ProjectTasks | undefined, name: string): string {
+  return taskLabel(project?.tickets ?? [], name);
+}
+
+/** The name of a task in a text for the user, as `labelIn`. Keys, commands and the lines to triage and workers take `task.name`. */
+function labelOf(task: Task): string {
+  return labelIn(task.project, task.name);
+}
+
+/** The facts of `waitFacts` with the ticket titles, for the reasons on a card. */
+function shownFacts(task: Task): WaitFacts {
+  return namedFacts(waitFacts(task), (name) => labelIn(task.project, name));
+}
+
 /** The row under the report row that opens the result of a check step in its window. */
 function checkResultRow(task: Task, lines: string[]): HTMLElement {
   const row = document.createElement("button");
@@ -8691,7 +8715,7 @@ function checkResultRow(task: Task, lines: string[]): HTMLElement {
   name.textContent = RESULT_LABEL;
   name.prepend(eyeIcon());
   row.append(name);
-  row.addEventListener("click", () => openCheckResult(task.name, lines, taskProjectName(task)));
+  row.addEventListener("click", () => openCheckResult(labelOf(task), lines, taskProjectName(task)));
   return row;
 }
 
@@ -8744,7 +8768,7 @@ async function openPictures(task: Task): Promise<void> {
   const host = taskHost(task);
   const open = ++picturesOpens;
   clearPictures();
-  document.querySelector("#pictures-title")!.textContent = `${taskProjectName(task)} · ${PICTURES_LABEL} · ${task.name}`;
+  document.querySelector("#pictures-title")!.textContent = `${taskProjectName(task)} · ${PICTURES_LABEL} · ${labelOf(task)}`;
   const body = document.querySelector<HTMLElement>("#pictures-body")!;
   const note = document.createElement("p");
   note.className = "pictures-line";
@@ -9388,7 +9412,7 @@ function mergeHeld(task: Task): boolean {
 
 /** What the card and the alert know about "Auto-merge finished tasks" for this task. */
 function autoMergeFacts(task: Task): AutoMergeFacts {
-  const holders = folderHolders(task);
+  const holders = folderHolders(task).map((name) => labelIn(task.project, name));
   return {
     on: task.project ? task.project.autoMerge : autoMerge,
     gate: (task.project ? task.project.gate : gateCommand).trim() !== "",
@@ -9661,7 +9685,7 @@ function mergeCard(task: Task): HTMLElement {
   const text = document.createElement("div");
   text.className = "card-question";
   text.textContent =
-    `The work of ${task.name} is on ${branch.name}. Merge brings it into ${branch.base} with a merge commit` +
+    `The work of ${labelOf(task)} is on ${branch.name}. Merge brings it into ${branch.base} with a merge commit` +
     (gate ? `, after the gate command passed on the merged code: ${gate}` : "; the project has no gate command") +
     (push ? `, then pushes ${branch.base} to its upstream branch, never with force.` : ". Dispatch makes no push.");
   const actions = document.createElement("div");
@@ -10229,7 +10253,7 @@ function stopRow(task: Task): HTMLElement | null {
   const error = actionError(task);
   if (!stopArmed.has(task.name)) {
     row.append(
-      button("Stop", `Stop the ${run} of ${task.name}. A second click confirms`, () => {
+      button("Stop", `Stop the ${run} of ${labelOf(task)}. A second click confirms`, () => {
         stopArmed.add(task.name);
         renderChats();
       }),
@@ -10239,7 +10263,7 @@ function stopRow(task: Task): HTMLElement | null {
   }
   const text = document.createElement("span");
   text.className = "task-stop-text";
-  text.textContent = `Stop the ${run} of ${task.name}? The task ends. Resume in its card starts it again.`;
+  text.textContent = `Stop the ${run} of ${labelOf(task)}? The task ends. Resume in its card starts it again.`;
   const stop = button("Stop now", `End the ${run} now`, () => {
     stopArmed.delete(task.name);
     const line = `Task ${task.name} stopped in Dispatch: the user stopped its ${run}. The task is ended until the user clicks Resume.`;
@@ -10269,7 +10293,7 @@ function resumeRow(task: Task): HTMLElement | null {
   row.className = "task-stop";
   const button = document.createElement("button");
   button.textContent = "Resume";
-  button.title = `Start the stopped ${run} of ${task.name} again where it stopped`;
+  button.title = `Start the stopped ${run} of ${labelOf(task)} again where it stopped`;
   button.disabled = busyTasks.has(task.name);
   button.addEventListener("click", () => {
     const line = `Task ${task.name} resumed in Dispatch: the user resumed its ${run}.`;
@@ -10338,7 +10362,7 @@ function replanRow(task: Task): HTMLElement | null {
   if ((lostError(task) || failed) && !replySendingOf(task) && !queuedReplyOf(task)) row.append(...continueParts(task, "plan"));
   const button = document.createElement("button");
   button.textContent = "Plan again";
-  button.title = `Start a new plan run of ${task.name} from its brief`;
+  button.title = `Start a new plan run of ${labelOf(task)} from its brief`;
   button.disabled = busyTasks.has(task.name);
   button.addEventListener("click", () => {
     const line = `Task ${task.name}: the user started its plan run again in Dispatch.`;
@@ -10424,8 +10448,8 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
   const button = document.createElement("button");
   button.textContent = "Continue";
   button.title = idle
-    ? `Tell the ${run} run of ${task.name} to go on; its turn ended without a ${run === "plan" ? "plan" : "report"}`
-    : `Tell the ${run} run of ${task.name} to go on where it ${failed ? "failed" : worker?.error ? "stopped" : "ended"}`;
+    ? `Tell the ${run} run of ${labelOf(task)} to go on; its turn ended without a ${run === "plan" ? "plan" : "report"}`
+    : `Tell the ${run} run of ${labelOf(task)} to go on where it ${failed ? "failed" : worker?.error ? "stopped" : "ended"}`;
   button.disabled = busyTasks.has(task.name);
   button.addEventListener("click", async () => {
     if (replySendingOf(task) || queuedReplyOf(task) || busyTasks.has(task.name)) return;
@@ -10544,7 +10568,7 @@ Background task: ${wait.task}`;
     const note = `Task ${task.name}: the user ended the hung background command ${stuck.task} of its run in Dispatch; the run goes on.`;
     void taskAction(task, "worker_stop_command", { job: worker.id, task: stuck.task }, note);
   });
-  const stopRun = button("Stop the run", `Stop the run of ${task.name}. The Stop row asks to confirm`, () => {
+  const stopRun = button("Stop the run", `Stop the run of ${labelOf(task)}. The Stop row asks to confirm`, () => {
     stopArmed.add(task.name);
     renderChats();
   });
@@ -12764,9 +12788,9 @@ function tokenProjectName(key: string): string {
   return ref ? projectName(ref) : "";
 }
 
-/** The name of a consumer: the ticket id of a task; "Triage of <project>" for the triage chat of its project, else the title of the chat. */
+/** The name of a consumer: the ticket title of a task, else its id; "Triage of <project>" for the triage chat of its project, else the title of the chat. */
 function tokenConsumerName(consumer: TokenConsumer): string {
-  if (consumer.kind === "task") return consumer.id;
+  if (consumer.kind === "task") return taskLabel(projectTickets(consumer.project ?? ""), consumer.id);
   const ref = tokensRefs.find((one) => refKey(one) === consumer.project);
   if (ref && rememberedTriage(ref.host, ref.root) === consumer.id) return `Triage of ${projectName(ref)}`;
   const chat = chatList.find((one) => one.id === consumer.id);
@@ -12791,7 +12815,7 @@ function openTokenConsumer(row: Ranked): void {
     renderChats();
     taskCardOpened(row.project, row.id);
     requestAnimationFrame(() => {
-      const card = [...document.querySelectorAll<HTMLElement>(".task")].find((el) => el.querySelector(".task-title")?.textContent === row.id);
+      const card = [...document.querySelectorAll<HTMLElement>(".task")].find((el) => el.dataset.task === row.id);
       card?.scrollIntoView({ block: "center" });
     });
     return;
@@ -14017,7 +14041,7 @@ function ticketCard(
     title.type = "button";
     // A closed ticket opens its details; every other ticket renames (user decisions 2 and 3).
     const closed = ticket.status === "done" || ticket.status === "canceled";
-    title.title = `${ticket.title}\n${ticket.id}\nPlan level: ${levelLabel(levelOf(ticket), setupLevels.get(project))}\n\n${ticket.summary}\n\n${closed ? "Click for the details." : "Click to rename."}`;
+    title.title = `${ticket.title}\nPlan level: ${levelLabel(levelOf(ticket), setupLevels.get(project))}\n\n${ticket.summary}\n\n${closed ? "Click for the details." : "Click to rename."}`;
     title.addEventListener("click", closed ? () => openTicketDetails(project, ticket) : rename);
     top.append(title);
   }
@@ -14217,7 +14241,7 @@ ${ticket.id}`;
   if (movedBack.has(`${project}
 ${ticket.id}`) && (ticket.status === "new" || ticket.status === "backlog")) {
     const running = runningAfter(projectTickets(project), ticket.id);
-    if (running.length > 0) card.append(mapElement("div", "ticket-warning", earlyText(ticket.id, running)));
+    if (running.length > 0) card.append(mapElement("div", "ticket-warning", earlyText(taskLabel(tickets, ticket.id), running.map((id) => taskLabel(tickets, id)))));
   }
   card.append(tools);
   return card;
@@ -14472,6 +14496,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   const open = alwaysOpen || (taskOpenChoice.get(key) ?? status.kind !== "done");
   const made = document.createElement("div");
   made.className = `task ${status.kind}${open ? " open" : ""}${attentionClasses(taskSignal(task))}`;
+  made.dataset.task = task.name;
   // A press anywhere in the card stops its signal (user decision 4); the classes go at once, so the
   // click that follows still lands on its button.
   made.addEventListener("pointerdown", () => {
@@ -14492,7 +14517,7 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     chevron.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2 6.5 5 3.5 8"/></svg>';
     top.append(chevron);
     head.setAttribute("aria-expanded", String(open));
-    head.title = `${open ? "Hide" : "Show"} the runs, the plan and the report of ${task.name}`;
+    head.title = `${open ? "Hide" : "Show"} the runs, the plan and the report of ${labelOf(task)}`;
     head.addEventListener("click", () => {
       taskOpenChoice.set(key, !open);
       renderChats();
@@ -14504,7 +14529,8 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   dot.setAttribute("aria-hidden", "true");
   const title = document.createElement("span");
   title.className = "task-title";
-  title.textContent = task.name;
+  title.textContent = labelOf(task);
+  title.title = title.textContent;
   const time = document.createElement("span");
   time.className = "task-time";
   const changed = taskTime(task);
@@ -15399,14 +15425,14 @@ function renderChats(): void {
 }
 
 /** The tasks of all projects whose run stopped at a usage limit, in the order of the projects (ticket if-claude-hourly-or-weekly-limits-are). */
-function limitStops(): { key: string; project: string; task: string; message: string }[] {
+function limitStops(): { key: string; project: string; task: string; title: string; message: string }[] {
   return [...projectTasks.entries()].flatMap(([key, record]) =>
     projectTaskList(record).flatMap((task) => {
       // A Continue that goes out or waits in the queue ends the stop for the bar.
       if (replySendingOf(task) || queuedReplyOf(task)) return [];
       const stop = limitStopOf(task);
       const project = projectLabel(folderName(record.cwd), backendName(record.host), backends().length > 1);
-      return stop ? [{ key, project, task: task.name, message: stop.message }] : [];
+      return stop ? [{ key, project, task: task.name, title: labelOf(task), message: stop.message }] : [];
     }),
   );
 }
@@ -15437,7 +15463,7 @@ function openFirstLimitStop(): void {
   taskCardOpened(first.key, first.task);
   requestAnimationFrame(() => {
     // A hidden view can hold a card of the same task: the shown one comes first.
-    const cards = [...document.querySelectorAll<HTMLElement>(".task")].filter((el) => el.querySelector(".task-title")?.textContent === first.task);
+    const cards = [...document.querySelectorAll<HTMLElement>(".task")].filter((el) => el.dataset.task === first.task);
     (cards.find((el) => el.offsetParent !== null) ?? cards[0])?.scrollIntoView({ block: "center" });
   });
 }
@@ -18818,20 +18844,20 @@ function planNode(task: Task, select: () => void): MapNode {
     // A background session of the project without files in the reports folder.
     const any = task.workers[0];
     const live = LIVE_STATES.includes(any?.state ?? "");
-    return { kind: live ? "work" : "done", title: task.name, about, line: `session · ${any?.state ?? "unknown"}`, click: any ? () => openMapFlow(task, any, "worker") : null };
+    return { kind: live ? "work" : "done", title: labelOf(task), about, line: `session · ${any?.state ?? "unknown"}`, click: any ? () => openMapFlow(task, any, "worker") : null };
   }
-  if (approvalQueued(task)) return { kind: "done", title: task.name, about, line: "plan approved · waits for the project", click: select };
+  if (approvalQueued(task)) return { kind: "done", title: labelOf(task), about, line: "plan approved · waits for the project", click: select };
   if (planReady(task)) {
     const hold = task.info.hold ? " · HOLD" : "";
-    return { kind: "wait", title: task.name, about, line: decisions > 0 ? `plan ready · ${decisions} decision${decisions === 1 ? "" : "s"}${hold}` : "plan ready", click: select };
+    return { kind: "wait", title: labelOf(task), about, line: decisions > 0 ? `plan ready · ${decisions} decision${decisions === 1 ? "" : "s"}${hold}` : "plan ready", click: select };
   }
   if (worker && LIVE_STATES.includes(worker.state ?? "") && task.info.state === "planning") {
-    return { kind: worker.state === "blocked" ? "wait" : "work", title: task.name, about, line: "writing the plan", ...nodeTime(worker), click: watch };
+    return { kind: worker.state === "blocked" ? "wait" : "work", title: labelOf(task), about, line: "writing the plan", ...nodeTime(worker), click: watch };
   }
-  if (worker?.state === "failed" && task.info.state === "planning") return { kind: "failed", title: task.name, about, line: "plan run failed", ...nodeTime(worker), click: watch };
-  if (planLost(task) && lostError(task)) return { kind: "failed", title: task.name, about, line: "plan run stopped at an error", ...nodeTime(worker), click: watch };
-  if (task.info.plan) return { kind: "done", title: task.name, about, line: "plan · done", ...nodeTime(worker), click: worker ? watch : select };
-  return { kind: "idle", title: task.name, about, line: task.info.state || "no plan yet", click: select };
+  if (worker?.state === "failed" && task.info.state === "planning") return { kind: "failed", title: labelOf(task), about, line: "plan run failed", ...nodeTime(worker), click: watch };
+  if (planLost(task) && lostError(task)) return { kind: "failed", title: labelOf(task), about, line: "plan run stopped at an error", ...nodeTime(worker), click: watch };
+  if (task.info.plan) return { kind: "done", title: labelOf(task), about, line: "plan · done", ...nodeTime(worker), click: worker ? watch : select };
+  return { kind: "idle", title: labelOf(task), about, line: task.info.state || "no plan yet", click: select };
 }
 
 function workNode(task: Task, select: () => void): MapNode | null {
@@ -19084,7 +19110,7 @@ function openMapFlow(task: Task, worker: Worker, run: "plan" | "work" | "worker"
       host: worker.host,
       session: worker.sessionId,
       project: projectName({ host: worker.host, root: task.project?.cwd ?? worker.cwd ?? "" }),
-      task: task.name,
+      task: labelOf(task),
       run,
       state: () => workerList.find((known) => workerKey(known) === workerKey(worker))?.state ?? worker.state,
       startedAt: worker.startedAt,

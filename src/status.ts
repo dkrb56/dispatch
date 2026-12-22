@@ -138,6 +138,8 @@ export function statusParts(
 export interface LimitStop {
   project: string;
   task: string;
+  /** The ticket title of the task, for the tooltip. Absent or empty: the task name shows. */
+  title?: string;
   message: string;
 }
 
@@ -150,7 +152,7 @@ const LIMIT_TITLE = "Runs that stopped at a usage limit of Claude (5-hour or wee
  */
 export function limitPart(stops: readonly LimitStop[]): StatusPart {
   if (stops.length === 0) return part("", LIMIT_TITLE);
-  const lines = stops.map((stop) => `${stop.project} · ${stop.task}: ${stop.message || "no message"}`);
+  const lines = stops.map((stop) => `${stop.project} · ${stop.title || stop.task}: ${stop.message || "no message"}`);
   return part(`Limit stop: ${stops.length}`, [LIMIT_TITLE, ...lines, "Click to open the first one."].join("\n"), true);
 }
 

@@ -193,6 +193,7 @@ test("a failed end waits before the next try and stops after the last one", () =
 test("the line of a session that Dispatch ended", () => {
   assert.equal(endedText({ name: "t-1 [work]", task: "t-1", run: "work", at: NOW }, () => "14:05"), "Ended by Dispatch at 14:05: Work run of t-1 (t-1 [work])");
   assert.equal(endedText({ name: "t-2", task: "t-2", run: undefined, at: NOW }, () => "9:00"), "Ended by Dispatch at 9:00: Worker of t-2 (t-2)");
+  assert.equal(endedText({ name: "t-1 [work]", task: "t-1", title: "Fix the lamp", run: "work", at: NOW }, () => "14:05"), "Ended by Dispatch at 14:05: Work run of Fix the lamp");
 });
 
 test("the list meets the page: main.ts uses the module and the command, the Help names the button", () => {
