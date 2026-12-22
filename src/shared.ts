@@ -55,6 +55,15 @@ export interface SharedPlace {
 }
 
 /**
+ * The mark "First" of a task (ticket a-button-do-this-first-moves-a-task-to): it goes before every other task of
+ * its project, until the task is done or until a second click. It is no place, so the old place stays.
+ * `at`: the time of the click; the newest mark of a project counts (`firstTask`).
+ */
+export interface SharedFirst {
+  at: number;
+}
+
+/**
  * A new check run of a finished task after a merge (ticket a-task-that-checks-again-after-a-merge).
  * `report`: the time of the report whose check was too old. `count`: the number of the check run, so the
  * first new one has 2. `after`: the names of the tasks merged since the last check. `at`: the time of the write.
@@ -73,6 +82,7 @@ export interface ProjectBoard {
   sent: Record<string, SharedSent>;
   approvals: Record<string, SharedApproval>;
   places: Record<string, SharedPlace>;
+  first: Record<string, SharedFirst>;
   rechecks: Record<string, SharedRecheck>;
 }
 
@@ -150,6 +160,12 @@ export function readPlace(value: unknown): SharedPlace | null {
   return typeof place === "number" && typeof at === "number" ? { place, at } : null;
 }
 
+/** An entry of the kind `first`, or null when it has no time `at`. */
+export function readFirst(value: unknown): SharedFirst | null {
+  const { at } = fields(value);
+  return typeof at === "number" ? { at } : null;
+}
+
 /** An entry of the kind `rechecks`, or null when one of its three numbers is missing; a broken task name goes. */
 export function readRecheck(value: unknown): SharedRecheck | null {
   const { report, at, count, after } = fields(value);
@@ -162,6 +178,25 @@ export function approvalOrder<Entry extends SharedPlace>(approvals: Iterable<rea
   return [...approvals]
     .map(([key, approval]): [string, Entry] => [key, approval])
     .sort(([a, one], [b, two]) => one.place - two.place || one.at - two.at || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * The first task of a project from its marks by task name, or null. Two windows can click at the same time:
+ * the newest mark counts, then the name, so every window has the same first task.
+ */
+export function firstTask(marks: Iterable<readonly [string, SharedFirst]>): string | null {
+  return [...marks].sort(([a, one], [b, two]) => two.at - one.at || (a < b ? -1 : a > b ? 1 : 0))[0]?.[0] ?? null;
+}
+
+/**
+ * The marks of a project that change when the user clicks "Do this first" on a task at the time `now`: the task
+ * gets the mark and every other mark goes; a click on the first task takes every mark away. The new mark
+ * stands first in the result, so the board never has a moment without one.
+ */
+export function firstPatch(marks: Iterable<readonly [string, SharedFirst]>, name: string, now: number): Record<string, SharedFirst | null> {
+  const all = [...marks];
+  if (firstTask(all) === name) return Object.fromEntries(all.map(([one]) => [one, null]));
+  return { [name]: { at: now }, ...Object.fromEntries(all.filter(([one]) => one !== name).map(([one]) => [one, null])) };
 }
 
 /** The place of a new approval: after every one of `approvals`, the approvals of its project. */
@@ -226,8 +261,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent, approvals, places, rechecks } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), rechecks: readKind(rechecks, readRecheck) };
+    const { answered, replies, sent, approvals, places, first, rechecks } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck) };
   }
   return board;
 }
@@ -255,7 +290,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent", "approvals", "places", "rechecks"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

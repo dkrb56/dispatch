@@ -2,7 +2,7 @@
 // a `shared_load` reply, the board of every window (ticket every-window-shows-the-same-cards) and the times of the driver lease. Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, queuePlaces, SHARED_POLL_MS, type SharedApproval, unsavedPatch } from "../src/shared.ts";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, queuePlaces, SHARED_POLL_MS, type SharedApproval, unsavedPatch } from "../src/shared.ts";
 
 test("a full reply keeps the night mode of each project and each triage chat", () => {
   const reply = { nights: { "d:\\p": true as const }, triage: { "d:\\p": { chat: "X", role: "r1" }, "d:\\q": { chat: "Y", role: null } }, board: {} };
@@ -40,7 +40,7 @@ test("the board of an older host is null, and a broken board has no entries", ()
   assert.equal(parseShared({ nights: {}, triage: {} }).board, null, "the window keeps these facts itself");
   assert.equal(parseShared({ board: null }).board, null);
   for (const board of [{}, [], "text", 3]) assert.deepEqual(parseShared({ board }).board, {}, JSON.stringify(board));
-  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, rechecks: {} };
+  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, first: {}, rechecks: {} };
   assert.deepEqual(parseShared({ board: { a: null, b: { sent: [1], replies: "x" } } }).board, { a: none, b: none });
 });
 
@@ -116,6 +116,39 @@ test("the places of the user survive a write and a new read, and every window ge
   assert.deepEqual(Object.keys(gone["d:\\p"].places).sort(), ["a", "c"], "the place of a finished task goes away");
 });
 
+// Ticket a-button-do-this-first-moves-a-task-to: one task of a project goes before every other one.
+test("the first task: the newest mark counts, and the mark survives a write and a new read of the board", () => {
+  const places = { a: { place: 1, at: 5 }, b: { place: 2, at: 5 } };
+  const written = patchedBoard({}, { "d:\\p": { places, first: { b: { at: 9 } } } });
+  // The host stores the board as JSON; after a restart a window reads it from there.
+  const board = parseShared({ board: JSON.parse(JSON.stringify(written)) }).board!["d:\\p"];
+  assert.deepEqual(board.first, { b: { at: 9 } });
+  assert.deepEqual(board.places, places, "the mark leaves the places alone");
+  assert.equal(firstTask(Object.entries(board.first)), "b");
+  assert.deepEqual(boardOf("first", { a: { at: "9" }, b: {}, c: null, d: 4, e: { at: 3, more: 1 } })?.first, { e: { at: 3 } }, "a broken mark is none");
+  assert.equal(firstTask([]), null);
+  const two: [string, { at: number }][] = [["old", { at: 1 }], ["z", { at: 7 }], ["m", { at: 7 }]];
+  assert.equal(firstTask(two), "m", "two windows at the same time: the name decides");
+  assert.equal(firstTask([...two].reverse()), "m", "every window has the same first task");
+});
+
+test("the first task: a new mark replaces the old one, and a second click takes the mark away", () => {
+  const project = "d:\\p";
+  const places = { a: { place: 1, at: 5 }, b: { place: 2, at: 5 } };
+  const click = (board: ReturnType<typeof patchedBoard>, name: string, now: number) => patchedBoard(board, { [project]: { first: firstPatch(Object.entries(board[project].first), name, now) } });
+  const old = patchedBoard({}, { [project]: { places } });
+  const one = click(old, "b", 10);
+  assert.deepEqual(one[project].first, { b: { at: 10 } });
+  const other = click(one, "a", 11);
+  assert.deepEqual(other[project].first, { a: { at: 11 } }, "only one task has the mark");
+  assert.deepEqual(click(other, "a", 12), old, "the board is as before the first click, with the old places");
+  assert.deepEqual(Object.keys(firstPatch([["b", { at: 10 }]], "a", 11)), ["a", "b"], "the new mark is written first, so no window sees a moment without one");
+  // Two windows clicked at the same time: two marks stand until the next click.
+  const race: [string, { at: number }][] = [["a", { at: 20 }], ["b", { at: 21 }]];
+  assert.deepEqual(firstPatch(race, "b", 22), { a: null, b: null }, "off: the older mark does not come up");
+  assert.deepEqual(firstPatch(race, "a", 22), { a: { at: 22 }, b: null }, "the task with the hidden mark gets the first place");
+});
+
 test("a drop keeps the places of the hidden tasks", () => {
   const places = new Map([["a", 1], ["works", 2], ["asks", 2.5], ["b", 3], ["last", 9]]);
   assert.deepEqual(fullOrder(["a", "b"], places), ["a", "works", "asks", "b", "last"]);
@@ -143,7 +176,7 @@ test("a change that waits for the host stands over a read of the board", () => {
   const sent = (at: number) => ({ modified: 7, at, auto: false });
   const board = parseShared({ board: { a: { sent: { x: sent(1), y: sent(2) } }, b: { sent: { z: sent(3) } } } }).board!;
   const patch: BoardPatch = { a: { sent: { x: null, w: sent(4) } } };
-  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, rechecks: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, rechecks: {} } });
+  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, first: {}, rechecks: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, first: {}, rechecks: {} } });
   assert.deepEqual(board.a.sent, { x: sent(1), y: sent(2) }, "the read board stays as it is");
 });
 

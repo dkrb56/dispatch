@@ -3085,6 +3085,22 @@ button.ticket-level {
   color: var(--wait);
 }
 
+/* The task that goes before every other one (ticket a-button-do-this-first-moves-a-task-to). */
+.ticket-first {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ticket-tools .first-button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* The line Outcome of a ticket card without a task, and of the week list of an Overview card. */
 .ticket-outcome,
 .overview-outcome {
@@ -9216,6 +9232,54 @@ button.queue-line:focus-visible {
   flex: 1 1 260px;
   min-width: 0;
   color: var(--text-2);
+}
+
+/* A task line with its button "Do this first" beside it (ticket a-button-do-this-first-moves-a-task-to). */
+.queue-row {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+}
+
+.queue-row > .queue-line {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.queue-row.first > .queue-line {
+  border-color: var(--accent);
+}
+
+.queue-row > .first-button {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.queue-row > .first-button:hover {
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.queue-row > .first-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* The mark "First" of a line, in the look of the tag on the card. */
+.queue-first {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  color: var(--accent);
+  font-weight: 700;
 }
 
 /* The search box of the board in Focus (ticket add-search-to-ticket-board), at the right end of the head. */

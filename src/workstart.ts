@@ -681,6 +681,11 @@ export interface StepFacts extends BusyFacts {
    * nothing now can have a place too.
    */
   order?: readonly string[];
+  /**
+   * The task with the mark "First" (ticket a-button-do-this-first-moves-a-task-to), which then stands on top
+   * of `order`; null or absent: no task has it.
+   */
+  first?: string | null;
   /** The waiting approvals in the order of the queue, for the tasks without a place. */
   approvals: readonly StepApproval[];
   /** The waiting replies in the order of the clicks. */
@@ -718,27 +723,38 @@ export function goesBefore(one: string, other: string, order: readonly string[])
  * tasks without a place come last, by `ruleStep`. A start of the order that waits only for a work folder holds
  * the replies below it while other tasks use all folders: the lists can show the folder of a session as free
  * before they show that its run ended, and the reply would take the folder first.
+ * The task with the mark "First" (ticket a-button-do-this-first-moves-a-task-to) is the first of the order, with
+ * two more rules: its start and its reply also go before the merge of a task without a place, and its reply or
+ * its merge that waits only for a work folder holds the replies below it, as a start does.
  */
 export function nextStep(facts: StepFacts): Step | null {
   const { merging, runs, slots, leased, mergeFolder, night, checkout, pipeline } = facts;
   const order = facts.order ?? [];
+  const first = facts.first ?? null;
   if (order.length === 0) return ruleStep(facts);
   const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder };
   // The merges that may not go stay in the list: a click that runs on one of them stops every merge.
-  const merge = (may: (name: string) => boolean): Step | null => {
-    const task = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: facts.merges.map((one) => (may(one.name) ? one : { ...one, waits: false })) });
+  const merge = (may: (name: string) => boolean, now: BusyFacts = busy, merges = facts.merges): Step | null => {
+    const task = chooseNightMerge({ ...now, night, auto: facts.autoMerge, gate: facts.gate, tasks: merges.map((one) => (may(one.name) ? one : { ...one, waits: false })) });
     return task === null ? null : { kind: "merge", task };
   };
   let startWaits = false;
   const passes = (name: string) => !startWaits || !foldersFull(busy, name);
-  const reply = (may: (name: string) => boolean): Step | null => {
-    const task = chooseQueued({ ...busy, checkout, approval: null, replies: facts.replies.filter((one) => !one.waits && may(one.task) && passes(one.task)) });
+  const reply = (may: (name: string) => boolean, now: BusyFacts = busy, replies = facts.replies): Step | null => {
+    const task = chooseQueued({ ...now, checkout, approval: null, replies: replies.filter((one) => !one.waits && may(one.task) && passes(one.task)) });
     return task === null ? null : { kind: "reply", task };
   };
   const start = (name: string, busy: BusyFacts): Step | null => {
     const approved = facts.approvals.some((one) => one.task === name && !one.blocked && !one.waits);
     const one = chooseStart({ ...busy, checkout, queued: approved ? name : null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => task.name === name) });
     return one ? { kind: "start", task: one.task, start: one.kind } : null;
+  };
+  // The reply or the merge of the first task that could go if no work run used a folder.
+  const waitsForFolder = (own: (name: string) => boolean): boolean => {
+    const free = { ...busy, runs: [] };
+    if (reply(own, free, facts.replies.map((one) => ({ ...one, folder: null })))) return true;
+    // With a merge folder a merge waits for no work folder.
+    return !mergeFolder && merge(own, free, facts.merges.map((one) => ({ ...one, held: !!one.stuck }))) !== null;
   };
   const stopped = reply((name) => runs.some((run) => run.held && run.task === name));
   if (stopped) return stopped;
@@ -749,8 +765,9 @@ export function nextStep(facts: StepFacts): Step | null {
     const merged = merge(own);
     if (merged) return merged;
     const step = reply(own) ?? start(name, busy);
-    if (step) return free ?? step;
+    if (step) return name === first ? step : (free ?? step);
     startWaits ||= pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, { ...busy, runs: [] }) !== null;
+    startWaits ||= name === first && waitsForFolder(own);
   }
   return ruleStep({
     ...facts,

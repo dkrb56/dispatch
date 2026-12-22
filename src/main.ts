@@ -240,7 +240,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedPlace, type SharedRecheck, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedFirst, type SharedPlace, type SharedRecheck, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2930,6 +2930,11 @@ const queuedApprovals = new Map<string, SharedApproval>();
  */
 const queuePlacesOf = new Map<string, SharedPlace>();
 /**
+ * The marks "First" (ticket a-button-do-this-first-moves-a-task-to), by `queueKey`: `toggleFirst` keeps one per
+ * project. The first task stands on top of the order (`placedNames`), and its old place stays.
+ */
+const firstOf = new Map<string, SharedFirst>();
+/**
  * The approvals that this window kept in localStorage before the board, by `queueKey`: each waits for a
  * task read of its project (`handOverApprovals`).
  */
@@ -2942,6 +2947,7 @@ const oldApprovals = new Map<string, SharedApproval>();
 const holdPicks = new Map<string, { written: number; picks: Map<number, string> }>();
 const QUEUED_KEY = "queued-approvals";
 const PLACES_KEY = "queue-places";
+const FIRST_KEY = "queue-first";
 /**
  * The replies of the user that wait for the checkout (ticket an-answer-waits-in-the-queue-while):
  * answers, a Confirm or a Continue that came while the checkout was on the branch of another task, by
@@ -2973,10 +2979,25 @@ function queueKey(task: Task): string {
   return `${projectKey(taskHost(task), taskCwd(task))}\n${task.name}`;
 }
 
-/** The tasks of a project (its `projectKey`) with a place in the order of the user, in that order. */
-function placedNames(project: string): string[] {
+/** The marks "First" of a project (its `projectKey`) by task name: one, or two after clicks in two windows at the same time. */
+function firstMarks(project: string): [string, SharedFirst][] {
+  return [...firstOf].filter(([key]) => key.startsWith(`${project}\n`)).map(([key, first]) => [key.slice(project.length + 1), first]);
+}
+
+/** The task of a project (its `projectKey`) that goes before every other one, or null. */
+function firstNameOf(project: string): string | null {
+  return firstTask(firstMarks(project));
+}
+
+/**
+ * The tasks of a project (its `projectKey`) with a place in the order of the user, in that order. The first task
+ * stands on top, also without a place; `marked` false gives the order without the mark.
+ */
+function placedNames(project: string, marked = true): string[] {
   const own = [...queuePlacesOf].filter(([key]) => key.startsWith(`${project}\n`));
-  return approvalOrder(own).map(([key]) => key.slice(project.length + 1));
+  const names = approvalOrder(own).map(([key]) => key.slice(project.length + 1));
+  const first = marked ? firstNameOf(project) : null;
+  return first === null ? names : [first, ...names.filter((name) => name !== first)];
 }
 
 /** The tasks of a project (its `projectKey`) whose approval waits, in their start order: by the order of the user, then by the clicks. */
@@ -2997,6 +3018,16 @@ function taskCwd(task: Task): string {
 
 /** The approvals of this window in localStorage, in their start order; the board of a backend replaces its own (`takeBoard`). */
 function loadQueued(): void {
+  // Before the blocks below: a broken list there ends the function.
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(FIRST_KEY) ?? "[]");
+    for (const entry of Array.isArray(saved) ? saved : []) {
+      const first = Array.isArray(entry) && typeof entry[0] === "string" ? readFirst(entry[1]) : null;
+      if (first) firstOf.set(entry[0], first);
+    }
+  } catch {
+    // A broken entry holds no mark.
+  }
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(QUEUED_KEY) ?? "[]");
     if (!Array.isArray(saved)) return;
@@ -3081,7 +3112,7 @@ const boardWrites = new Map<HostId, number>();
 const repliesSeen = new Map<string, number>();
 
 /** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
-function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; recheck?: SharedRecheck | null }): void {
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; first?: SharedFirst | null; recheck?: SharedRecheck | null }): void {
   const cut = key.lastIndexOf("\n");
   const task = key.slice(cut + 1);
   const host = keyHost(key, LOCAL);
@@ -3114,6 +3145,11 @@ function changeCard(key: string, change: { answered?: AnsweredReport; reply?: Qu
     if (change.place) queuePlacesOf.set(key, change.place);
     else queuePlacesOf.delete(key);
     facts.places = { [task]: change.place };
+  }
+  if (change.first !== undefined) {
+    if (change.first) firstOf.set(key, change.first);
+    else firstOf.delete(key);
+    facts.first = { [task]: change.first };
   }
   if (change.recheck !== undefined) {
     if (change.recheck) recheckMarks.set(key, change.recheck);
@@ -3175,6 +3211,7 @@ function saveOwnFacts(): void {
     localStorage.setItem(ANSWERED_KEY, serializeAnswered(new Map([...oldAnswered, ...[...answeredReports].filter(own)])));
     localStorage.setItem(QUEUED_KEY, JSON.stringify([...oldApprovals, ...[...queuedApprovals].filter(own)].map(([key, { planTime, at }]) => [key, planTime, at])));
     localStorage.setItem(PLACES_KEY, JSON.stringify([...queuePlacesOf].filter(own)));
+    localStorage.setItem(FIRST_KEY, JSON.stringify([...firstOf].filter(own)));
   } catch {
     // The facts stay for this run of the app.
   }
@@ -3214,6 +3251,8 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [key, reply] of [...queuedReplies].filter(mine)) if (!has("replies", key)) changeCard(key, { reply });
     for (const [key, sent] of [...sentReplies].filter(mine)) if (!has("sent", key)) changeCard(key, { sent });
     for (const [key, place] of [...queuePlacesOf].filter(mine)) if (!has("places", key)) changeCard(key, { place });
+    // One first task per project: a mark on the board goes before the mark of this window.
+    for (const [key, first] of [...firstOf].filter(mine)) if (Object.keys(board[keyPath(key.slice(0, key.lastIndexOf("\n")))]?.first ?? {}).length === 0) changeCard(key, { first });
     for (const [key, recheck] of [...recheckMarks].filter(mine)) if (!has("rechecks", key)) changeCard(key, { recheck });
     // Out of the queue before the guards below, which would take them for approvals that another window took back.
     for (const [key, approval] of [...queuedApprovals].filter(mine)) {
@@ -3230,6 +3269,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const sent: [string, SharedSent][] = [];
   const queued: [string, SharedApproval][] = [];
   const placed: [string, SharedPlace][] = [];
+  const firsts: [string, SharedFirst][] = [];
   const rechecks: [string, SharedRecheck][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
@@ -3238,6 +3278,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [task, one] of Object.entries(kinds.sent)) sent.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.approvals)) queued.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.places)) placed.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.first)) firsts.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.rechecks)) rechecks.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
@@ -3260,7 +3301,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   }
   // A new approval, or one that came back after a refused start, ends the guard.
   for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
-  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(recheckMarks, host, rechecks)];
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(firstOf, host, firsts), takeFacts(recheckMarks, host, rechecks)];
   return changes.includes(true);
 }
 
@@ -3668,6 +3709,12 @@ function approvePlans(): void {
     if (!driverOf(project.host)) continue;
     // A finished task needs no place in the order of the user, and a reopened ticket starts without one.
     const folderKey = projectKey(project.host, project.cwd);
+    // Nor the mark "First": it goes before the loop, which gives each name of the order no place.
+    for (const [name] of firstMarks(folderKey)) {
+      const ticket = project.tickets.find((ticket) => (ticket.task || ticket.id) === name);
+      const key = `${folderKey}\n${name}`;
+      if (ticket?.status === "done" || ticket?.status === "canceled") changeCard(key, { first: null });
+    }
     for (const name of placedNames(folderKey)) {
       const ticket = project.tickets.find((ticket) => (ticket.task || ticket.id) === name);
       if (ticket?.status === "done" || ticket?.status === "canceled") changeCard(`${folderKey}\n${name}`, { place: null });
@@ -3713,6 +3760,7 @@ function approvePlans(): void {
     // work folders it waits only while other tasks use all of them (ticket a-waiting-answer-goes-out-in-any-free).
     // Then a plan that the user approved while the project was not free starts, before every other plan.
     // A place that the user set by a drag goes before these rules (ticket the-user-sets-the-order-of-the-queue-by).
+    // The task with the mark "First" goes before every place (ticket a-button-do-this-first-moves-a-task-to).
     // `nextStep` is the one rule for this order; the Queue view asks it too (ticket a-queue-view-shows-the-order-of-all).
     const step = nextStep(stepFacts(project, tasks, busy));
     const task = step ? tasks.find((task) => task.name === step.task) : undefined;
@@ -3783,9 +3831,10 @@ function approvePlans(): void {
 /**
  * The facts of a project for `nextStep` (ticket a-queue-view-shows-the-order-of-all). It changes nothing:
  * the poll asks it for the next step, and each draw of the Queue view for the order of all steps. `tasks`
- * is the sorted task list, because the automatic starts take the first task of that list.
+ * is the sorted task list, because the automatic starts take the first task of that list. `other`: facts in place
+ * of the ones of now, for the view without the mark "First".
  */
-function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts): StepFacts {
+function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other: Partial<StepFacts> = {}): StepFacts {
   const night = nightOf(project.host, project.cwd);
   const folder = projectKey(project.host, project.cwd);
   const named = (key: string) => (key.slice(0, key.lastIndexOf("\n")) === folder ? tasks.find((task) => task.name === key.slice(key.lastIndexOf("\n") + 1)) : undefined);
@@ -3800,6 +3849,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts): StepF
     checkout: otherCheckout(tasks)?.task ?? null,
     pipeline: pipelineCap(project),
     order: placedNames(folder),
+    first: firstNameOf(folder),
     approvals: [...queuedApprovals].flatMap(([key, approval]) => {
       const task = named(key);
       return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, at: approval.at, ...approvalHolds(project, task, approval.planTime) }] : [];
@@ -3836,6 +3886,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts): StepF
             reportTime: task.info?.report?.modified ?? null,
           }))
         : [],
+    ...other,
   };
 }
 
@@ -14034,7 +14085,9 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     if (form) list.append(newTicketForm(key, form));
     // A waiting approved card of Working (rank 2: queued, not running, starting or merging) drags inside
     // Working to change the start order (ticket change-the-start-order-of-the-waiting).
-    const queued = new Set(status === "in-progress" ? cards.filter((ticket) => workTicketPlace(ticket).rank === 2).map((ticket) => ticket.id) : []);
+    // The first task of the project stays on top, so its card does not drag (ticket a-button-do-this-first-moves-a-task-to).
+    const first = firstNameOf(key);
+    const queued = new Set(status === "in-progress" ? cards.filter((ticket) => workTicketPlace(ticket).rank === 2 && (ticket.task || ticket.id) !== first).map((ticket) => ticket.id) : []);
     const ticketEls: HTMLElement[] = cards.map((ticket) =>
       ticketCard(key, ticket, queueIds, record, false, { status, folded: isCardFoldedIn(folds, status, ticket.id) }, ticket.status === "in-progress" && queued.has(ticket.id)),
     );
@@ -14597,6 +14650,13 @@ function ticketCard(
       meta.append(choiceTag);
     }
   }
+  // The tag "First" (ticket a-button-do-this-first-moves-a-task-to): a folded card shows it too.
+  const firstTag = ticketTask !== undefined && firstNameOf(project) === ticketTask.name;
+  if (firstTag) {
+    const mark = mapElement("span", "ticket-first", "First");
+    mark.title = "This task goes before every other task of the project, until it is done.";
+    meta.append(mark);
+  }
   // The Pipeline tag (ticket pipeline-tickets-a-mark-a-cap-and-the): in the colour of a wait when the cost line measures nothing.
   const pipelineTag = pipelineMark(ticket);
   if (pipelineTag) {
@@ -14639,6 +14699,7 @@ function ticketCard(
       ? mapElement("div", `ticket-progress${partProgress(ticket, tickets).stopped > 0 ? " failed" : ""}`, partText(ticket, tickets))
       : null;
   const tools = mapElement("div", "ticket-tools");
+  if (ticketTask) tools.append(firstButton(queueKey(ticketTask), firstTag));
   const at = queueIds.indexOf(ticket.id);
   // New is the queue (ticket auto-todo): Dispatch sends its tickets in their order, unless the project is paused.
   // "No triage": Dispatch starts each ticket itself, and a failed start shows its error and Retry (point 4).
@@ -14901,7 +14962,8 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
  * facts of this moment: a poll can start a task during the drag. A drop on its own place writes nothing.
  */
 function dropInQueue(project: string, shownNames: readonly string[], name: string, index: number): void {
-  const lines = projectQueue(projectTasks.get(project))?.groups.find((group) => group.id === "order")?.lines.flatMap((line) => line.task ?? []) ?? [];
+  // Without the mark "First": the drop gives the first task no top place, only the place that it goes back to.
+  const lines = projectQueue(projectTasks.get(project), false)?.groups.find((group) => group.id === "order")?.lines.flatMap((line) => line.task ?? []) ?? [];
   if (!lines.includes(name)) return;
   const prefix = `${project}\n`;
   const places = new Map([...queuePlacesOf].filter(([key]) => key.startsWith(prefix)).map(([key, { place }]) => [key.slice(prefix.length), place]));
@@ -14909,6 +14971,25 @@ function dropInQueue(project: string, shownNames: readonly string[], name: strin
   const keys = queuedDropKeys(old, project, shownNames, name, index);
   if (keys.every((key, at) => key === old[at])) return;
   for (const [one, place] of queuePlaces(places, keys.map((key) => key.slice(prefix.length)), name)) changeCard(`${prefix}${one}`, { place: { place, at: Date.now() } });
+}
+
+/** The click on "Do this first" of a task (its `queueKey`): it gets the one mark of its project, or a second click takes the mark away. */
+function toggleFirst(key: string): void {
+  const project = key.slice(0, key.lastIndexOf("\n"));
+  for (const [one, first] of Object.entries(firstPatch(firstMarks(project), key.slice(project.length + 1), Date.now()))) changeCard(`${project}\n${one}`, { first });
+  renderChats();
+}
+
+/** The button "Do this first" of a ticket card and of a line of the Queue view; `on`: the task has the mark now. */
+function firstButton(key: string, on: boolean): HTMLButtonElement {
+  const title = on
+    ? "This task goes before every other task of the project, until it is done. Click to put it back at its old place."
+    : "Put this task before every other task of the project: it gets the next free work folder, its answers go out first, and it merges first. A second click puts it back at its old place.";
+  const button = ticketButton("Do this first", title, () => toggleFirst(key));
+  button.classList.add("first-button");
+  button.setAttribute("aria-label", "Do this first");
+  button.setAttribute("aria-pressed", String(on));
+  return button;
 }
 
 /**
@@ -14922,7 +15003,8 @@ function startQueueDrag(event: PointerEvent, line: HTMLElement, part: HTMLElemen
   // Set now, not after the 5 px: a render in between would replace the line under the pointer.
   ticketDragging = true;
   const from = { x: event.clientX, y: event.clientY };
-  const lines = [...part.querySelectorAll<HTMLElement>(".queue-line")];
+  // No other line goes above the first task, so its line is no drop place.
+  const lines = [...part.querySelectorAll<HTMLElement>(".queue-row:not(.first) > .queue-line")];
   let copy: HTMLElement | null = null;
   let offset = { x: 0, y: 0 };
   let index: number | null = null;
@@ -18335,9 +18417,9 @@ function folderUseOf(task: Task, runs: readonly WorkRun[]): QueueTask["use"] {
 /**
  * The steps that Dispatch takes in a project (`takeOrder`), with the facts behind them: the running work runs
  * and the tasks that wait for merges. The task list has the order that the poll reads: an automatic start
- * takes the first task of it.
+ * takes the first task of it. `marked` false: the steps as if no task had the mark "First".
  */
-function projectSteps(project: ProjectTasks) {
+function projectSteps(project: ProjectTasks, marked = true) {
   const tasks = projectTaskList(project);
   const { runs, slots } = runFacts(project, tasks);
   const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task) || claimedReplies.has(queueKey(task)))?.name ?? null;
@@ -18346,7 +18428,8 @@ function projectSteps(project: ProjectTasks) {
     return wait && wait.kind !== "problem" ? [[task.name, wait.kind === "waits" ? wait.pending : []] as const] : [];
   }));
   const waiters = [...waits].map(([task, pending]) => ({ task, pending: pending.map((one) => one.name) }));
-  return { tasks, runs, waits, order: takeOrder(stepFacts(project, tasks, { merging: project.merging, runs, slots, leased }), waiters) };
+  const unmarked = marked ? {} : { order: placedNames(projectKey(project.host, project.cwd), false), first: null };
+  return { tasks, runs, waits, order: takeOrder(stepFacts(project, tasks, { merging: project.merging, runs, slots, leased }, unmarked), waiters) };
 }
 
 /**
@@ -18393,18 +18476,20 @@ function mergePlacesOf(project: ProjectTasks, steps?: ReturnType<typeof projectS
 
 /**
  * The Queue view of a project (ticket a-queue-view-shows-the-order-of-all), or null until the project is
- * read. The order comes from `stepFacts` and the rule of the poll (`projectSteps`).
+ * read. The order comes from `stepFacts` and the rule of the poll (`projectSteps`). `marked` false: the view as
+ * if no task had the mark "First", for a drop.
  */
-function projectQueue(project: ProjectTasks | undefined): QueueView | null {
+function projectQueue(project: ProjectTasks | undefined, marked = true): QueueView | null {
   if (!project) return null;
-  const steps = projectSteps(project);
+  const steps = projectSteps(project, marked);
   const { tasks, runs, waits, order } = steps;
   const taken = new Set(order.map((step) => step.task));
   return queueView({
     folders: project.workFolders ? slotsOf(project) : 0,
     fullRun: fullRuns.has(projectKey(project.host, project.cwd)),
     order,
-    userOrder: placedNames(projectKey(project.host, project.cwd)),
+    userOrder: placedNames(projectKey(project.host, project.cwd), marked),
+    first: marked ? firstNameOf(projectKey(project.host, project.cwd)) : null,
     numbers: mergePlacesOf(project, steps),
     tasks: tasks.map((task): QueueTask => {
       const reply = queuedReplyOf(task) !== undefined;
@@ -18448,9 +18533,10 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
     part.append(mapElement("h2", "queue-group-title", group.title));
     if (group.note) part.append(mapElement("p", "queue-note", group.note));
     if (group.lines.length === 0) part.append(mapElement("p", "queue-note", "No task waits for its turn."));
-    for (const { place, number, task: name, title, wait, full, drag } of group.lines) {
+    for (const { place, number, task: name, title, wait, full, first, drag } of group.lines) {
       const line: HTMLElement = mapElement(name === null ? "div" : "button", "queue-line");
       if (number !== null) line.append(mapElement("span", "queue-number", String(number)));
+      if (first) line.append(mapElement("span", "queue-first", "First"));
       if (place) line.append(mapElement("span", "queue-place", place));
       line.append(mapElement("span", "queue-title", title), mapElement("span", "queue-wait", wait));
       if (name === null) line.classList.add("free");
@@ -18461,7 +18547,14 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
         line.classList.toggle("draggable", drag);
         if (drag) line.addEventListener("pointerdown", (event) => startQueueDrag(event, line, part, key, name));
       }
-      part.append(line);
+      if (name === null) {
+        part.append(line);
+        continue;
+      }
+      // The line is a button, so "Do this first" stands beside it.
+      const row = mapElement("div", first ? "queue-row first" : "queue-row");
+      row.append(line, firstButton(`${key}\n${name}`, first));
+      part.append(row);
     }
     return part;
   });

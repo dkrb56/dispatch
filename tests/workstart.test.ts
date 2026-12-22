@@ -1340,6 +1340,80 @@ test("userOrdered and goesBefore: the cards and the wait texts have the same rul
   assert.equal(goesBefore("a", "b", ["c"]), null, "the click times decide");
 });
 
+// Ticket a-button-do-this-first-moves-a-task-to: one task of a project goes before every other one. `placedNames`
+// of main.ts puts its name on top of the order, and `first` names it.
+test("the first task: the case of the ticket, its answer goes out before an answer that came earlier", () => {
+  // Both sessions ran in work folder 2, which the running task y uses; x uses folder 1.
+  const facts = stepFacts({ runs: [runOf("x"), runOf("y")], replies: [{ task: "early", at: 1, folder: "y" }, { task: "build-fix", at: 9, folder: "y" }], approvals: [approved("a", 2)] });
+  const marked = { ...facts, order: ["build-fix"], first: "build-fix" };
+  assert.equal(nextStep(marked), null, "the mark stops no running task");
+  assert.deepEqual(nextStep({ ...facts, runs: [runOf("x")] }), { kind: "reply", task: "early" }, "without the mark: the earlier click");
+  assert.deepEqual(nextStep({ ...marked, runs: [runOf("x")] }), { kind: "reply", task: "build-fix" }, "the next free folder is for the first task");
+  assert.deepEqual(names(takeOrder(facts)), ["early", "a", "build-fix"]);
+  assert.deepEqual(names(takeOrder(marked)), ["build-fix", "early", "a"]);
+});
+
+test("the first task: its approval gets the next start before older approvals, answers and places", () => {
+  const facts = stepFacts({ slots: 1, approvals: [approved("old", 1), approved("late", 9)], replies: [{ task: "r", at: 2 }] });
+  assert.deepEqual(nextStep({ ...facts, order: ["late"], first: "late" }), { kind: "start", task: "late", start: "queued" });
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["late", "r", "old"], first: "late" })), ["late", "r", "old"], "the others keep the order of the user");
+  const auto = stepFacts({ auto: true, starts: [candidate("s-1"), candidate("s-2")], approvals: [approved("old", 1)] });
+  assert.deepEqual(nextStep({ ...auto, order: ["s-2"], first: "s-2" }), { kind: "start", task: "s-2", start: "auto" }, "an automatic start too");
+});
+
+test("the first task: it merges before finished tasks that wait for Merge, with an older report or a place", () => {
+  const facts = stepFacts({ autoMerge: true, merges: [waiting("oldest", { reportTime: 100 }), waiting("placed", { reportTime: 200 }), waiting("fix", { reportTime: 300 })] });
+  assert.equal(nextStep(facts)?.task, "oldest", "without the mark: the oldest report");
+  assert.deepEqual(nextStep({ ...facts, order: ["fix"], first: "fix" }), { kind: "merge", task: "fix" });
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["fix", "placed"], first: "fix" })), ["fix", "placed", "oldest"]);
+});
+
+test("the first task: its start and its answer go before the merge of a task without a place", () => {
+  const facts = stepFacts({ slots: 1, autoMerge: true, approvals: [approved("a", 1)], replies: [{ task: "r", at: 2 }], merges: [waiting("m")] });
+  assert.equal(nextStep({ ...facts, order: ["a"] })?.task, "m", "a place alone does not do that");
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["a"], first: "a" })), ["a", "m", "r"]);
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["r", "a"], first: "r" })), ["r", "m", "a"], "the second task of the order follows the old rule");
+});
+
+test("the first task: while its answer or its merge waits only for a work folder, no other answer takes the folder", () => {
+  // The task list shows the folder of a session as free (folder: null) before the worker list shows that its run ended.
+  const facts = stepFacts({ runs: [runOf("x"), runOf("y")], replies: [{ task: "r", at: 1, folder: null }, { task: "fix", at: 9, folder: "y" }], order: ["fix"] });
+  assert.equal(nextStep(facts)?.task, "r", "a place alone does not hold it");
+  assert.equal(nextStep({ ...facts, first: "fix" }), null);
+  assert.equal(nextStep({ ...facts, order: ["fix", "r"], first: "fix" }), null, "nor an answer with a place");
+  assert.equal(nextStep({ ...facts, first: "fix", replies: [facts.replies[0], { task: "fix", at: 9, folder: "y", waits: true }] })?.task, "r", "an answer that waits for more lets it pass");
+  const merge = { ...facts, replies: [facts.replies[0]], autoMerge: true, merges: [waiting("fix", { held: true })], first: "fix" };
+  assert.equal(nextStep(merge), null, "its merge");
+  assert.equal(nextStep({ ...merge, merges: [waiting("fix", { held: true, stuck: true })] })?.task, "r", "a merge that changed files hold lets it pass");
+  assert.equal(nextStep({ ...merge, mergeFolder: true })?.task, "r", "with a merge folder no merge waits for a work folder");
+});
+
+test("the first task: it goes round no hold, no limit and no other rule", () => {
+  const first = { order: ["fix"], first: "fix" };
+  assert.equal(nextStep(stepFacts({ approvals: [approved("fix", 1, { blocked: true }), approved("b", 2)], ...first }))?.task, "b", "changed files");
+  assert.equal(nextStep(stepFacts({ autoMerge: true, merges: [waiting("fix", { state: "needs-decision" }), waiting("m")], ...first }))?.task, "m", "an open question");
+  assert.equal(nextStep(stepFacts({ autoMerge: true, merges: [waiting("fix", { tried: true }), waiting("m")], ...first }))?.task, "m", "a check that failed");
+  assert.equal(nextStep(stepFacts({ merges: [waiting("fix")], ...first })), null, "Auto-merge off: the merge stays a click of the user");
+  assert.equal(nextStep(stepFacts({ auto: true, starts: [{ ...candidate("fix"), hold: true }, candidate("s")], ...first }))?.task, "s", "a choice of the user");
+  assert.equal(nextStep(stepFacts({ slots: 3, runs: [runOf("p")], pipeline: { limit: 1, tasks: ["p", "fix"] }, approvals: [approved("fix", 1), approved("b", 2)], ...first }))?.task, "b", "user decision 3: the limit of pipeline work runs");
+  // User decision 2: the first task waits for the user, so the free folder goes to the next task.
+  assert.equal(nextStep(stepFacts({ runs: [runOf("x")], approvals: [approved("b", 2)], ...first }))?.task, "b");
+  const lost = stepFacts({ slots: 1, runs: [runOf("lost", true)], approvals: [approved("fix", 1)], replies: [{ task: "lost", at: 9 }], ...first });
+  assert.deepEqual(names(takeOrder(lost)), ["lost", "fix"], "a stopped run that keeps its folder goes on in it");
+});
+
+test("the first task: a mark on a task that waits for nothing changes nothing, and a second click gives the old order back", () => {
+  const facts = stepFacts({ slots: 1, auto: true, autoMerge: true, starts: [candidate("s")], approvals: [approved("a", 5), approved("b", 6)], replies: [{ task: "r", at: 1 }], merges: [waiting("m")] });
+  assert.deepEqual(takeOrder({ ...facts, order: ["asks"], first: "asks" }), takeOrder(facts));
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["b", "r", "a"], first: "b" })), ["b", "m", "r", "a", "s"]);
+  assert.deepEqual(takeOrder({ ...facts, order: ["r", "a", "b"], first: null }), takeOrder({ ...facts, order: ["r", "a", "b"] }), "the places of the user stand as before");
+});
+
+test("the first task: a task that waits for merges goes on before the others when it can", () => {
+  const facts = stepFacts({ autoMerge: true, slots: 1, merges: [waiting("m")], approvals: [approved("a", 1)], order: ["w"], first: "w" });
+  assert.deepEqual(names(takeOrder(facts, [{ task: "w", pending: ["m"] }])), ["m", "w", "a"]);
+});
+
 test("main.ts: the poll, the Queue view, the cards and the wait texts read one order from the board", () => {
   const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
   assert.match(body("stepFacts"), /order: placedNames\(folder\),/);
@@ -1349,4 +1423,18 @@ test("main.ts: the poll, the Queue view, the cards and the wait texts read one o
   assert.match(body("earlierApproval"), /goesBefore\(queued\.name, task\.name, placedNames\(/);
   assert.match(body("takeBoard"), /if \(!has\("places", key\)\) changeCard\(key, \{ place \}\);[^]*takeFacts\(queuePlacesOf, host, placed\)/);
   assert.match(body("approvePlans"), /status === "done" \|\| ticket\?\.status === "canceled"\) changeCard\(`\$\{folderKey\}\\n\$\{name\}`, \{ place: null \}\);/, "user decision 1: until the task is done");
+});
+
+test("main.ts: the first task has one mark on the board, and both buttons change it with one function", () => {
+  const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(body("placedNames"), /marked \? firstNameOf\(project\) : null/);
+  assert.match(body("stepFacts"), /first: firstNameOf\(folder\),/);
+  assert.match(body("projectSteps"), /marked \? \{\} : \{ order: placedNames\([^)]*\), false\), first: null \}/, "the view without the mark");
+  assert.match(body("dropInQueue"), /projectQueue\(projectTasks\.get\(project\), false\)/, "a drop writes no top place for the first task");
+  assert.match(body("takeBoard"), /takeFacts\(firstOf, host, firsts\)/);
+  assert.match(body("approvePlans"), /changeCard\(key, \{ first: null \}\);/, "user decision 1: until the task is done");
+  assert.match(body("toggleFirst"), /firstPatch\([^]*changeCard\(`\$\{project\}\\n\$\{one\}`, \{ first \}\);/);
+  for (const name of ["ticketCard", "renderFocusQueue"]) assert.match(body(name), /firstButton\(/, name);
+  assert.match(body("firstButton"), /toggleFirst\(key\)[^]*aria-pressed/);
+  assert.match(body("ticketCard"), /queueKey\(ticketTask\)/);
 });

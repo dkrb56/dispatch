@@ -46,6 +46,8 @@ export interface QueueFacts {
   order: readonly Step[];
   /** The names of the tasks with a place in the order of the user, in that order (ticket the-user-sets-the-order-of-the-queue-by). */
   userOrder: readonly string[];
+  /** The task with the mark "First", which then stands on top of `userOrder`; null: none (ticket a-button-do-this-first-moves-a-task-to). */
+  first: string | null;
   /** The merge number of each started task by its name, from `mergePlaces` (ticket a-big-number-on-each-ticket-card-shows). */
   numbers: ReadonlyMap<string, MergePlace>;
   /** The tasks of the project in the order of the task list. */
@@ -64,7 +66,9 @@ export interface QueueLine {
   wait: string;
   /** The full text for the tooltip. */
   full: string;
-  /** The user can drag the line to another place in the order. */
+  /** The task has the mark "First". */
+  first: boolean;
+  /** The user can drag the line to another place in the order; not the line of the first task, which stays on top. */
   drag: boolean;
 }
 
@@ -104,7 +108,8 @@ function sentence(text: string): string {
 }
 
 function line(facts: QueueFacts, place: string, task: QueueTask, reason: WaitReason, drag = false): QueueLine {
-  return { place, number: facts.numbers.get(task.name)?.number ?? null, task: task.name, title: task.title, wait: reason.short, full: reason.full, drag };
+  const first = task.name === facts.first;
+  return { place, number: facts.numbers.get(task.name)?.number ?? null, task: task.name, title: task.title, wait: reason.short, full: reason.full, first, drag: drag && !first };
 }
 
 const plain = (text: string): WaitReason => ({ short: text, full: text });
@@ -114,7 +119,7 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   const users = facts.tasks.filter((task) => task.use !== null);
   const text = (task: QueueTask) => plain(task.use!.work === "regate" && task.recheck ? task.recheck : folderWorkText(task.use!.work));
   if (facts.folders < 1) {
-    if (users.length === 0) return [{ place: "Project folder", number: null, task: null, title: "Free", wait: "", full: "", drag: false }];
+    if (users.length === 0) return [{ place: "Project folder", number: null, task: null, title: "Free", wait: "", full: "", first: false, drag: false }];
     return users.map((task) => line(facts, "Project folder", task, text(task)));
   }
   const slots: (QueueTask | null)[] = Array.from({ length: facts.folders }, () => null);
@@ -127,7 +132,7 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   // A task without a known folder does not take the name of a folder that it may not use.
   const lines = Array.from(slots, (task, at): QueueLine | null => {
     if (task) return line(facts, `Folder ${at + 1}`, task, text(task));
-    return at < facts.folders ? { place: `Folder ${at + 1}`, number: null, task: null, title: "Free", wait: "", full: "", drag: false } : null;
+    return at < facts.folders ? { place: `Folder ${at + 1}`, number: null, task: null, title: "Free", wait: "", full: "", first: false, drag: false } : null;
   }).filter((one) => one !== null);
   // Its record is not read yet: it takes one free folder, but nobody knows which one.
   for (const task of rest) {
@@ -181,11 +186,11 @@ export function queueView(facts: QueueFacts): QueueView {
     else if (task.status.kind === "working") later.push(line(facts, "", task, plain(sentence(task.status.text))));
   }
   // A line outside the steps whose task has a place stands where the user put it: before the first line with a
-  // larger place, else after the steps.
+  // larger place, else after the steps. The first task of the project stands before every line.
   const placeOf = (one: QueueLine): number => facts.userOrder.indexOf(one.task ?? "");
   const lines = [...order];
   for (const one of later.filter((one) => placeOf(one) >= 0).sort((a, b) => placeOf(a) - placeOf(b))) {
-    const next = lines.findIndex((other) => placeOf(other) > placeOf(one));
+    const next = one.first ? 0 : lines.findIndex((other) => placeOf(other) > placeOf(one));
     lines.splice(next < 0 ? lines.length : next, 0, one);
   }
   lines.push(...later.filter((one) => placeOf(one) < 0));
