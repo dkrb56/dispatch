@@ -8498,8 +8498,12 @@ pub struct DecisionOption {
     pub(crate) steps: bool,
 }
 
+/// The start of a reason in the text of an option, with the full stop of the option before it.
+const REASON_STARTS: [&str; 2] = [". Recommended", ". Not recommended"];
+
 /// Reads the decisions of a plan. A line with more indent than its item continues the item or
-/// option above it; a line without indent that is no numbered item ends the item.
+/// option above it; a line without indent that is no numbered item ends the item. A continued line
+/// that starts with `Recommended:` or `Not recommended:` starts the reason of its option.
 pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::new();
     let mut in_section = false;
@@ -8545,7 +8549,16 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
             continue;
         }
         let last = match decision.options.last_mut() {
-            Some(option) => &mut option.choice,
+            Some(option) => {
+                // The option ends at the line break before its reason, also without a full stop (ticket
+                // an-option-ends-at-the-line-break-before): the cut below looks for the full stop.
+                let starts_reason = ["Recommended:", "Not recommended:"].iter().any(|mark| trimmed.starts_with(mark));
+                let has_reason = REASON_STARTS.iter().any(|mark| option.choice.contains(mark));
+                if starts_reason && !has_reason && !option.choice.is_empty() && !option.choice.ends_with('.') {
+                    option.choice.push('.');
+                }
+                &mut option.choice
+            }
             None => &mut decision.title,
         };
         last.push(' ');
@@ -8581,9 +8594,10 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
     for option in decisions.iter_mut().flat_map(|decision| decision.options.iter_mut()) {
         option.steps = take_steps_mark(&mut option.reason) | take_steps_mark(&mut option.choice);
     }
-    // The reason starts at "Recommended" or "Not recommended" after the end of a sentence.
+    // The reason starts at "Recommended" or "Not recommended" after the end of a sentence; the join
+    // above ends the sentence at a line break before the reason.
     for option in decisions.iter_mut().flat_map(|decision| decision.options.iter_mut()) {
-        let at = [". Recommended", ". Not recommended"].iter().filter_map(|mark| option.choice.find(mark)).min();
+        let at = REASON_STARTS.iter().filter_map(|mark| option.choice.find(mark)).min();
         if let Some(at) = at {
             option.reason = option.choice[at + 2..].trim().to_string();
             option.choice.truncate(at);
@@ -16207,6 +16221,32 @@ pub(crate) mod tests {
         assert_eq!((ticket.source.as_str(), ticket.source_note.as_str()), ("ticket", "night mode waits for the click"));
     }
 
+    /// Ticket an-option-ends-at-the-line-break-before: a reason on the next line is no part of the option,
+    /// with or without a full stop after the option.
+    #[test]
+    fn an_option_ends_at_the_line_break_before_its_reason() {
+        let plan = "## Decisions\n\n1. What lights up on hover?\n   - Default: Only the small node, and the guide's text names it instead\n     Recommended: you chose it; the guide stays short. Steps: ready. Source: ticket\n   - Other: The whole arm\n     Not recommended: it hides the node.\n   - Other: Both of them, one after the other,\n     with a short pause\n     Not recommended: slow.\n     Nobody asked for it.\n   - Other: Nothing. Not recommended: the user finds no node.\n   - Other: Show the label\n     Recommended next to the node\n   - Other: Say \"here?\"\n     Not recommended: unclear.\n   - Other: Red. Steps: ready\n     Not recommended: loud.\n";
+        let decisions = parse_decisions(plan);
+        assert_eq!(decisions.len(), 1);
+        let texts: Vec<_> = decisions[0].options.iter().map(|option| (option.choice.as_str(), option.reason.as_str(), option.steps)).collect();
+        assert_eq!(
+            texts,
+            [
+                ("Only the small node, and the guide's text names it instead", "Recommended: you chose it; the guide stays short.", true),
+                ("The whole arm", "Not recommended: it hides the node.", false),
+                ("Both of them, one after the other, with a short pause", "Not recommended: slow. Nobody asked for it.", false),
+                ("Nothing", "Not recommended: the user finds no node.", false),
+                ("Show the label Recommended next to the node", "", false),
+                ("Say \"here?\"", "Not recommended: unclear.", false),
+                ("Red", "Not recommended: loud.", true),
+            ]
+        );
+        assert_eq!(decisions[0].options[0].source, "ticket");
+        // The full stop makes no difference.
+        let stopped = plan.replace("instead\n", "instead.\n").replace("arm\n", "arm.\n").replace("pause\n", "pause.\n");
+        assert_eq!(parse_decisions(&stopped), decisions);
+    }
+
     #[test]
     fn an_alternative_named_in_a_reason_is_an_option() {
         // Decisions 1 and 4 of a real plan (CAP-003, 2026-11-09, from the user's screenshot).
@@ -16806,6 +16846,24 @@ pub(crate) mod tests {
         assert_eq!(verbs(), ["approve"]);
         assert!(!marker.exists());
         assert_eq!(listed_task(&project, "t-1").approved, None);
+        clean(&project);
+    }
+
+    /// Ticket an-option-ends-at-the-line-break-before: the plan run wrote the words of the user without a
+    /// full stop and the reason on the next line. The plan has the steps and counts as approved.
+    #[test]
+    fn choice_steps_of_an_option_without_a_full_stop() {
+        let project = scratch("choice-steps-line-break");
+        let ok = |_: &Project, args: &[&str]| -> Result<String, String> { Ok(args[0].to_string()) };
+        let answer = "1. What lights up on hover?: Only the small node, and the guide's text names it instead";
+        choice_plan(&project, "1. What lights up on hover?\n   - Default: The whole arm. Recommended: easy to see. Source: guess\n   - Other: Only the small node, and the guide's text names it instead. Not recommended: small.\n", answer);
+        assert_eq!(task_approve_with(&project, "t-1", &ok).unwrap(), "reply");
+        assert!(project.update_file("t-1").exists());
+        let path = choice_plan(&project, "1. What lights up on hover?\n   - Default: Only the small node, and the guide's text names it instead\n     Recommended: you chose it; the guide stays short. Steps: ready. Source: ticket\n   - Other: The whole arm\n     Not recommended: not chosen.\n", answer);
+        let steps = choice_steps(&read(&path));
+        assert!(steps.missing.is_empty() && !steps.open, "{:?}", steps.missing);
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update), (Some(file_entry(&path).unwrap().modified), false));
         clean(&project);
     }
 

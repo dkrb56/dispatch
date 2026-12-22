@@ -48,7 +48,7 @@ fn kind_of(decision: &Decision, answer: &str) -> Option<&'static str> {
     let answer = answer.trim().trim_end_matches('.');
     // The line is `N. <name>: <answer>`; a plan edited later may differ, so the line may end with the choice.
     let option = decision.options.iter().find(|option| {
-        // A reason on the next line of the plan stays in the parsed choice, without a dot before it.
+        // A reason on the same line without a full stop before it stays in the parsed choice.
         let cut = [" Recommended:", " Not recommended:"].iter().filter_map(|mark| option.choice.find(mark)).min().unwrap_or(option.choice.len());
         let choice = option.choice[..cut].trim().trim_end_matches('.');
         !choice.is_empty() && (answer == choice || answer.ends_with(&format!(": {choice}")))
