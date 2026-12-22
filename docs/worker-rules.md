@@ -80,7 +80,7 @@ Ticket shorter-prose-for-the-enforced-worker made the section Background workers
 - Auto-merge finished tasks: one merge runs at a time. A refused merge merges nothing and waits in the task card with the Merge button. Triage and the workers never merge.
 - Measure before the plan: the script runs each command with cmd.exe (sh on macOS) in the project folder, one measuring at a time per project. It prints the last 40 lines of the output and ends with the exit code of the command. Git ignores the measure folder.
 - No triage: Dispatch writes the brief also of a question or of a ticket with only images. Dispatch writes no line into a triage chat: the task card and the alerts tell the user when a plan is ready, when a worker has a question, and when a task is done or failed.
-- The rules of the triage chat: they stand in the section only when No triage is off. Since ticket remove-the-triage-from-options every project has No triage on, so a project now gets none of them. They are: how triage starts and resumes a worker, writes a brief, reads a part block and a ticket message, checks workers, and how many workers it runs. With Tickets start their plan on, Dispatch starts no plan run while 3 workers of the project run, and a ticket whose start fails goes to triage.
+- The rules of the triage chat: the section never holds them. Every project has No triage on since ticket remove-the-triage-from-options, and ticket the-host-holds-no-triage-code removed the text. They said how triage starts and resumes a worker, writes a brief, reads a part block and a ticket message, checks workers, and how many workers it runs.
 
 ## Known gaps
 

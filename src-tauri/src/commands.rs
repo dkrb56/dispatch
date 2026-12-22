@@ -426,12 +426,6 @@ pub fn ticket_night(cwd: String, id: String, on: bool) -> Result<Ticket, String>
     tickets::ticket_night(cwd, id, on)
 }
 
-/// The chain of a part for the message to triage (ticket subtickets).
-#[tauri::command(async)]
-pub fn ticket_chain(cwd: String, id: String) -> Result<Vec<String>, String> {
-    pipeline::ticket_chain(cwd, id)
-}
-
 #[tauri::command(async)]
 pub fn task_approve(cwd: String, id: String) -> Result<String, String> {
     pipeline::task_approve(cwd, id)
@@ -523,12 +517,6 @@ pub fn plan_confirm(cwd: String, arrows: Vec<PlanAfter>, queue: Vec<String>, add
 #[tauri::command(async)]
 pub fn ticket_plan(cwd: String, id: String, hand: Option<bool>) -> Result<String, String> {
     pipeline::ticket_plan(cwd, id, hand.unwrap_or(false))
-}
-
-/// Writes the plan model of the level of a ticket before it goes to triage (ticket ticket-form-optional-fields-on-a-new).
-#[tauri::command(async)]
-pub fn ticket_level_file(cwd: String, id: String) -> Result<(), String> {
-    pipeline::ticket_level_file(cwd, id)
 }
 
 /// Writes the model and the effort of the work run of a task before Approve (ticket ticket-form-optional-fields-on-a-new).
@@ -641,11 +629,6 @@ pub fn action_step(cwd: String, run: String) -> Result<ActionRun, String> {
 #[tauri::command(async)]
 pub fn action_resume(cwd: String, run: String, anyway: bool) -> Result<ActionResume, String> {
     actions::action_resume(cwd, run, anyway)
-}
-
-#[tauri::command(async)]
-pub fn triage_handoff(cwd: String, live: Vec<String>, queued: Vec<String>, tokens: u64) -> Result<String, String> {
-    pipeline::triage_handoff(cwd, live, queued, tokens)
 }
 
 #[tauri::command(async)]

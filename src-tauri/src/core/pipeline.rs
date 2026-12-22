@@ -146,10 +146,6 @@ fn rules_section(chosen: &[usize]) -> String {
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Options {
-    /// Triage gives short messages to the user.
-    short_reports: bool,
-    /// A new triage chat gets the name "Triage".
-    triage_name: bool,
     /// Dispatch approves a plan without a click, unless the plan has a `HOLD` decision. Off at
     /// the start.
     auto_approve: bool,
@@ -199,10 +195,6 @@ pub struct Options {
     /// after the gate command passed (ticket create-project-settings-option-to-auto). Needs task
     /// branches and a gate command. Off at the start; a settings file without the field is off.
     auto_merge: bool,
-    /// Dispatch writes the brief from a New ticket of the tickets board and starts its plan run
-    /// itself, without triage; a question still goes to triage (ticket simpler-process-tickets,
-    /// change 1). Off at the start; a settings file without the field is off.
-    tickets_start_plans: bool,
     /// No triage session runs in the project: Dispatch starts the plan run of every New ticket
     /// itself, writes no line into a triage chat, and the task cards and the alerts tell the user
     /// (ticket no-triage-a-project-switch-no-triage-in). On at the start for a project without a
@@ -254,14 +246,8 @@ pub struct Options {
 // field it does not know, so such a file reads without an error.
 impl Default for Options {
     fn default() -> Self {
-        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, merge_folder: false, merge_group: false, merge_group_size: MERGE_GROUP_MAX, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
+        Options { auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, merge_folder: false, merge_group: false, merge_group_size: MERGE_GROUP_MAX, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// A test that checks the text of a project with "No triage" off sets this: the saved value then stays.
-    static KEEP_SAVED_NO_TRIAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The PowerShell that runs the worker script on this computer: Windows PowerShell on Windows,
@@ -376,14 +362,6 @@ fn plain_rule() -> String {
 ".to_string()
 }
 
-/// The line of the "Background workers" section for a project with "Tickets start their plan" on
-/// (ticket simpler-process-tickets). `reports` is the reports folder with `/`, `script` the command
-/// of the worker script.
-fn tickets_rule() -> String {
-    "- Tickets start their plan is on in this project: Dispatch writes the brief of a New ticket and starts its plan run itself, unless its words end with `?` or it has no words. Triage writes no brief and starts no plan run for such a ticket; it tells the user when the plan is ready, checks the result and reports.
-".to_string()
-}
-
 /// The line of the "Background workers" section for a project with "No triage" on (ticket
 /// no-triage-a-project-switch-no-triage-in). `reports` is the reports folder with `/`, `script` the
 /// command of the worker script.
@@ -450,37 +428,23 @@ fn rule_form(path: &str) -> Result<String, String> {
     }
 }
 
-/// The content of `.claude/triage.md` for the settings of a project.
-fn triage_prompt(options: Options, reports: &str) -> String {
+/// The content of `.claude/triage.md`.
+fn triage_prompt(reports: &str) -> String {
     // A committed file: the same text on Windows and on a Mac.
     let script = shared_script_command(reports);
-    // "Tickets start their plan" (ticket simpler-process-tickets): off, the line is empty and the
-    // role is the text of the version before.
-    let tickets = if options.tickets_start_plans {
-        "- Tickets start their plan is on in this project: Dispatch writes the brief of a task ticket and starts its plan run itself. A line `Ticket <id>: <title> — Dispatch wrote the brief from the ticket and started the plan run itself` means that the brief and the plan run of that ticket exist already: write no brief and start no plan run for it; tell the user when the plan is ready, check the result and report, as for your own tasks. A ticket whose words end with `?` still comes to you as a message.
-"
-    } else {
-        ""
-    };
-    let mut text = format!(
+    format!(
         "# Triage session
 
 You are the triage session of this project. The user types tasks here.
 
 - Follow the section \"Background workers\" in CLAUDE.md. You are \"triage\" in that section.
 - You do no implementation. For each task, you classify it, write a brief, start the plan run with `{script} plan <ticket-id>`, tell the user when the plan is ready, check the result and report to the user. The user approves or rejects a plan in the task card of Dispatch, never here; Dispatch writes one line into this chat when that happened. Never run `{script} approve` yourself. {MAC_COMMAND}
-{tickets}- When you need a decision from the user, ask with the tool `AskUserQuestion`: one question, 2 to 4 options, the option that you recommend first. The chat window shows the options as buttons. Use a text question only when the options are not known.
+- When you need a decision from the user, ask with the tool `AskUserQuestion`: one question, 2 to 4 options, the option that you recommend first. The chat window shows the options as buttons. Use a text question only when the options are not known.
 - A worker has no question tool. When a report says `needs: decision` or `needs: permission`, tell the user that the task card of Dispatch shows the question with its options, or the Continue button; the user answers there, and the answer reaches the worker word for word. Never answer for the user. A permission prompt of a worker is different: tell the user to open that worker in the agent view.
-",
-    );
-    if options.short_reports {
-        text.push_str(
-            "- Keep each message to the user short: 6 lines maximum. Give the result first, then the decisions that the user must make. Do not repeat the brief, the list of files or the list of checks. Give details only when the user asks for them.
+- Keep each message to the user short: 6 lines maximum. Give the result first, then the decisions that the user must make. Do not repeat the brief, the list of files or the list of checks. Give details only when the user asks for them.
 - This limit has priority over other rules for the form of a reply.
 ",
-        );
-    }
-    text
+    )
 }
 
 /// A short mark of a text. A different text gives a different mark.
@@ -610,8 +574,6 @@ pub struct ProjectRoot {
     triage_prompt: bool,
     /// A mark of the text of that file. A session keeps the role with which it started.
     triage_stamp: String,
-    /// A new triage chat gets the name "Triage".
-    triage_name: bool,
     /// The project runs without triage (ticket no-triage-a-project-switch-no-triage-in): the
     /// workspace opens without a triage chat.
     no_triage: bool,
@@ -1253,13 +1215,7 @@ impl Project {
             .unwrap_or_default();
         // The window has no switch for it: every project works without a triage chat, an older
         // one with a saved `noTriage: false` too (ticket remove-the-triage-from-options).
-        #[cfg(test)]
-        let keep = KEEP_SAVED_NO_TRIAGE.with(|keep| keep.get());
-        #[cfg(not(test))]
-        let keep = false;
-        if !keep {
-            options.no_triage = true;
-        }
+        options.no_triage = true;
         options
     }
 
@@ -1461,33 +1417,14 @@ impl Project {
         } else {
             format!("Dispatch commits the files of `{reports}/` itself.")
         };
-        // With "No triage" on (every project since ticket remove-the-triage-from-options) the rules
-        // of the triage chat stay out: no triage session reads them (ticket
-        // shorter-prose-for-the-enforced-worker, user decision 2).
+        // "No triage" is on in every project (ticket remove-the-triage-from-options): the section has
+        // its line and no rule of a triage chat.
         // Where the files of an archived task are (ticket a-worker-finds-the-files-of-an-archived).
         let archive = archive_rule(&reports);
-        let (triage_start, triage_end) = if options.no_triage {
-            (no_triage_rule(), String::new())
-        } else {
-            let tickets = if options.tickets_start_plans { tickets_rule() } else { String::new() };
-            let work_runs = if count > 1 { format!("at most {count} in their work run, one per work folder") } else { "at most one in its work run".to_string() };
-            (
-                format!(
-                    "- Triage starts and resumes a worker only with the script `{reports}/{SCRIPT_NAME}`: `{script} plan <ticket-id>` starts the plan run, and `{script} reply <ticket-id> \"<message>\"` sends a follow-up that quotes the user's words exactly. {MAC_COMMAND}
-- Triage writes each brief to `{reports}/briefs/<ticket-id>.md`: the user's words, the constraints, and the command that proves the work, nothing about the approach. A ticket message with the block `Part N of M of ticket <id>` is a part of that ticket: triage copies the block into the brief as the section `## Parent and earlier parts`, after the user's words. A message from the tickets board starts with the line `Ticket <id>: <title>`; triage uses that id as the ticket id.
-{tickets}"
-                ),
-                format!(
-                    "- Triage does no implementation. It classifies, writes briefs, starts the plan run, tells the user when a plan is ready, checks results and reports. It never answers a worker's question or permission prompt with its own words: the user answers them in Dispatch.
-- A worker session is named `<ticket-id> [plan]` or `<ticket-id> [work]`. Triage checks workers with `claude agents --json --all` or `{script} status`: `done` = finished, `blocked` with `status: waiting` = at a permission prompt, `blocked` with `status: idle` = a question stands in the report, `failed` or `stopped` = ended badly. It reads the plan or the report first, `claude logs <id>` second.
-- Triage runs at most 3 workers, and {work_runs}. It does not poll: Dispatch writes one line into the triage chat for each event.
-"
-                ),
-            )
-        };
+        let no_triage = no_triage_rule();
         format!(
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
-{archive}{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
+{archive}{no_triage}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
 - Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. The reason of `- Default:` ends with its source: `Source: measurement` with the number and how it was measured, `Source: reference` with what the project copies, `Source: ticket` with the user's words, or `Source: guess`; night mode takes no default whose source is a guess or missing. Each option names in its reason the project rules that it meets and that need the user's yes, for example large files. The reason of an `- Other:` option whose steps the plan holds ends with `Steps: ready`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
 - Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Outcome:` (what a user of the product can do when the ticket is done), `Mark: pipeline` (work on the tools, rules and tests of the project, not on its product) and `Cost removed:` (the measured tokens, hours or failed gates that the work removes).
 {checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. After a choice without steps, the plan run first writes the steps and all new questions of that choice into the plan; the work run starts when no decision is open. {tasks_git}
@@ -1499,7 +1436,7 @@ impl Project {
 - `needs: permission` means: a refused tool call stopped the work. The report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it; `Continue` follows when the user changed the rule. An option of a question is never a change of a permission rule.
 - A work run that cannot go on before other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id (a reason may follow a colon), and ends its turn. Dispatch sends the follow-up `Continue` when every named task is merged.
 - A check step whose result the user confirms (a step of the project rules that picks or judges for the user) writes the section `## Check result`: the result as the step gave it, one item per line, with its reason if any. `## Questions` then holds one question that names the step and asks whether the user agrees, with two options: the first keeps the result, the second changes it. Then the turn ends. A change arrives as `Answer to question N: <second option>: <the user's words>`; the run applies the words and goes on. The final report keeps `## Check result` with the confirmed result.
-{confirm}{triage_end}- A chat that the user asks for tickets writes them into a new Markdown file in `{reports}/new-tickets/`, never into `{reports}/tickets.jsonl`: one item per ticket in the form of a part of a plan, with the optional line `After:` (the numbers of other items of the file, or ticket ids, that must be done first).
+{confirm}- A chat that the user asks for tickets writes them into a new Markdown file in `{reports}/new-tickets/`, never into `{reports}/tickets.jsonl`: one item per ticket in the form of a part of a plan, with the optional line `After:` (the numbers of other items of the file, or ticket ids, that must be done first).
 "
         )
     }
@@ -6463,7 +6400,7 @@ fn plan(project: &Project) -> Result<Plan, String> {
     let show = |path: PathBuf| path.to_string_lossy().into_owned();
     let changes = rule_changes(project)?;
     let options = project.options();
-    let role = triage_prompt(options, &project.reports_text());
+    let role = triage_prompt(&project.reports_text());
     let rules_done = has_section(project, RULES_HEADING);
     let rules_detail = if changes.none() {
         let mut lines = project.allow_rules()?;
@@ -6607,7 +6544,7 @@ fn plan(project: &Project) -> Result<Plan, String> {
         Step {
             title: "Triage role",
             target: show(project.triage_prompt()),
-            // The text of the role comes from the settings. A file with a different text is not done.
+            // A file with a different text is not done.
             done: project.triage_prompt_text().as_deref() == Some(role.as_str()),
             detail: role,
             rules: None,
@@ -7412,7 +7349,6 @@ pub fn project_root(cwd: String) -> Result<ProjectRoot, String> {
         git: project.in_git,
         triage_prompt: project.triage_prompt().is_file(),
         triage_stamp: project.triage_prompt_text().map(|text| stamp(&text)).unwrap_or_default(),
-        triage_name: project.options().triage_name,
         no_triage: project.options().no_triage,
     })
 }
@@ -9340,16 +9276,6 @@ fn write_level(project: &Project, ticket: &crate::core::tickets::Ticket) -> Resu
     write_run_choice(project, &ticket.id, "plan", Some(&level_plan_choice(project, &ticket.level)))
 }
 
-/// Writes the model and the effort of the level of a ticket for its plan run, before Dispatch sends
-/// the ticket to triage (ticket ticket-form-optional-fields-on-a-new): triage runs the plan verb with
-/// the ticket id, and the script reads the file.
-pub fn ticket_level_file(cwd: String, id: String) -> Result<(), String> {
-    check_ticket(&id)?;
-    let project = Project::find(&cwd)?;
-    let ticket = crate::core::tickets::find(&crate::core::tickets::list(&project), &id)?;
-    write_level(&project, &ticket)
-}
-
 /// Writes the model and the effort of the work run of a task, before Approve starts it (ticket
 /// ticket-form-optional-fields-on-a-new): the advice of the plan or the change of the user. An empty
 /// model and an empty effort remove the line, and the options of `work-flags.txt` apply.
@@ -10724,9 +10650,6 @@ pub struct TaskList {
     /// The setting of the project, with task branches on: Dispatch merges a task with a done report
     /// by itself (ticket create-project-settings-option-to-auto).
     auto_merge: bool,
-    /// The setting of the project: Dispatch starts the plan run of a New ticket itself (ticket
-    /// simpler-process-tickets).
-    tickets_start_plans: bool,
     /// The setting of the project: no triage runs, Dispatch starts the plan of every New ticket
     /// (ticket no-triage-a-project-switch-no-triage-in).
     no_triage: bool,
@@ -12983,7 +12906,6 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             start_plain_plans: options.start_plain_plans,
             push_after_merge: options.push_after_merge && options.task_branches,
             auto_merge: options.auto_merge && options.task_branches,
-            tickets_start_plans: options.tickets_start_plans,
             no_triage: options.no_triage,
             paused: options.paused,
             confirm_results: options.confirm_results,
@@ -13056,121 +12978,6 @@ fn restore_branch_files(project: &Project, look: &mut TaskLook, names: Option<&s
         }
         look.refresh(&project.branch_file(name));
     }
-}
-
-/// At most this many open tasks get their own part in the hand-off; the rest are counted.
-const HANDOFF_TASKS: usize = 20;
-
-/// The state of an open task in words, for the hand-off, or `None` for a task that is finished
-/// or stopped. `live` says that a worker of the task works or waits at a prompt now, `queued` that
-/// the user approved its plan and the work run waits for the project. The order of the checks is
-/// the order of the task cards of Dispatch: what runs, then what waits for the user.
-fn handoff_state(task: &TaskInfo, live: bool, queued: bool) -> Option<String> {
-    let header = task.header.as_ref();
-    let report_state = header.map_or("", |header| header.state.as_str());
-    let needs = header.map_or("", |header| header.needs.as_str());
-    if task.state == "stopped" {
-        return None;
-    }
-    if live {
-        let run = if task.state == "planning" { "plan" } else { "work" };
-        return Some(format!("its {run} run works"));
-    }
-    if queued {
-        return Some("approved in Dispatch, its work run waits until the project is free".to_string());
-    }
-    // A run of another computer without its result here (ticket second-computer).
-    let open_run = (task.state == "planning" && task.plan.is_none()) || (matches!(task.state.as_str(), "approved" | "working") && task.report.is_none());
-    if task.elsewhere && open_run {
-        return Some("started on another computer; no worker of it runs here".to_string());
-    }
-    if needs == "merge" {
-        let ids = if task.waits_for.is_empty() { "other tasks".to_string() } else { task.waits_for.join(", ") };
-        return Some(format!("its work run waits for the merge of {ids}; Dispatch sends Continue when they are merged"));
-    }
-    if needs == "permission" && task.questions.is_empty() {
-        return Some("its worker stopped at a refused step; it waits for the user to change the rule and click Continue in its task card".to_string());
-    }
-    if needs == "decision" || needs == "permission" || report_state == "needs-decision" {
-        return Some("its worker asks a question; it waits for the user's answer in its task card".to_string());
-    }
-    if task.state == "planning" {
-        return Some(match (&task.plan, task.hold) {
-            (Some(_), true) => "plan ready, it waits for Approve in Dispatch and has a decision that only the user takes".to_string(),
-            (Some(_), false) => "plan ready, it waits for Approve in Dispatch".to_string(),
-            (None, _) => "planning, but no plan run works and no plan file is there".to_string(),
-        });
-    }
-    if report_state == "failed" {
-        return Some("failed, see its report".to_string());
-    }
-    // The picked checks wait for the user or failed (ticket test-picker-an-agent-picks-the-checks).
-    if task.checks_open {
-        return Some("done, its checks are picked and wait for Run checks (or for the merge) in the task card of Dispatch".to_string());
-    }
-    // A done report that the check sent back (ticket report-check): the task list says working.
-    if report_state == "working" && task.report.is_some() {
-        return Some("its report says done, but Dispatch found no command in the transcript for its Verification claims, or no claim for a check that the user chose; it stays open".to_string());
-    }
-    let unmerged = task.branch.as_ref().is_some_and(|branch| branch.exists && branch.merge.is_empty());
-    if report_state == "done" && (needs.is_empty() || needs == "nothing") {
-        return unmerged.then(|| "done, its branch waits for Merge in the task card of Dispatch".to_string());
-    }
-    if task.report.is_none() && (task.state == "approved" || task.state == "working") {
-        return Some("approved, its work run is starting or ended without a report".to_string());
-    }
-    let word = [report_state, task.state.as_str()].into_iter().find(|word| !word.is_empty()).unwrap_or("unknown");
-    Some(format!("state {word}"))
-}
-
-/// The first message of a new triage chat: what the chat before it left open, from the state
-/// files, plans and reports of the project, and where those files are. It holds nothing of the
-/// history of the old chat. One line: every line that Dispatch writes into a triage chat is one.
-/// `live` and `queued` are ticket names (see `handoff_state`), `tokens` is the context of the old
-/// chat, `reports` the reports folder with `/`, `script` the command of the worker script.
-fn handoff_text(tasks: &[TaskInfo], live: &[String], queued: &[String], tokens: u64, reports: &str, script: &str) -> String {
-    let mut sorted: Vec<&TaskInfo> = tasks.iter().collect();
-    // The newest task first, as the task cards of Dispatch show them.
-    let time = |task: &TaskInfo| task.plan.iter().chain(task.report.iter()).map(|entry| entry.modified).max().unwrap_or(0);
-    sorted.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| a.name.cmp(&b.name)));
-    let mut open = Vec::new();
-    let mut closed = 0;
-    for task in sorted {
-        match handoff_state(task, live.contains(&task.name), queued.contains(&task.name)) {
-            Some(state) => open.push(format!("{}: {state}", task.name)),
-            None => closed += 1,
-        }
-    }
-    let more = open.len().saturating_sub(HANDOFF_TASKS);
-    open.truncate(HANDOFF_TASKS);
-    let open_text = if open.is_empty() {
-        "No task is open.".to_string()
-    } else {
-        let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
-        format!("Open tasks, newest first: {}{tail}.", open.join("; "))
-    };
-    let closed_text = match closed {
-        0 => String::new(),
-        1 => " 1 task is finished or stopped.".to_string(),
-        n => format!(" {n} tasks are finished or stopped."),
-    };
-    let flat = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    flat(format!(
-        "Dispatch: this is a new triage chat of this project. The triage chat before it reached {}k tokens of context, so Dispatch closed it and started this one; this chat does not have its history, and the user can open the earlier chat in the chat list of Dispatch (marked \"earlier triage\"). {open_text}{closed_text} \
-The files: briefs in {reports}/briefs/<ticket-id>.md, plans in {reports}/plans/<ticket-id>.md, reports in {reports}/<ticket-id>.md, the state of each task in {reports}/<ticket-id>.state; `{script} status` gives the state of each worker. \
-Read a file only when its task comes up. Start, approve or answer nothing because of this message. Tell the user in one or two lines that this is a new triage chat and which tasks are open.",
-        (tokens + 500) / 1000
-    ))
-}
-
-/// The hand-off text for a new triage chat of the project of a folder. The frontend gives the
-/// ticket names whose worker runs (`live`) and whose approval waits for the project (`queued`):
-/// only it knows them.
-pub fn triage_handoff(cwd: String, live: Vec<String>, queued: Vec<String>, tokens: u64) -> Result<String, String> {
-    let project = Project::find(&cwd)?;
-    let list = task_list(cwd)?;
-    let reports = project.reports_text();
-    Ok(handoff_text(&list.tasks, &live, &queued, tokens, &reports, &script_command(&reports)))
 }
 
 /// A ticket id is a file name and an argument of the script. Nothing else is accepted.
@@ -13319,8 +13126,7 @@ fn task_approve_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&st
 /// A filled optional field of the ticket (ticket ticket-form-optional-fields-on-a-new) adds its
 /// section after the user's words (Why, Context, What I see, What I expect), Do not change goes into
 /// the constraints and Done when into the proof; a ticket with only the Goal gives the brief of before.
-/// `no_triage` names the switch that started it: "No triage" (ticket
-/// no-triage-a-project-switch-no-triage-in) or "Tickets start their plan".
+/// Its first line says "No triage" (ticket no-triage-a-project-switch-no-triage-in).
 /// The section `## Parent and earlier parts` of the brief of a part (ticket subtickets): `chain` are
 /// the lines of `chain_lines`, its first line `Part N of M of ticket <id>: <title>`. Empty for none.
 fn chain_section(chain: &[String]) -> String {
@@ -13383,16 +13189,7 @@ pub(crate) fn chain_lines(project: &Project, tickets: &[crate::core::tickets::Ti
     lines
 }
 
-/// The lines of the chain of a part for the message to triage (ticket subtickets): the page adds them
-/// as the block `Part N of M of ticket <id>`. Empty for a ticket without a parent.
-pub fn ticket_chain(cwd: String, id: String) -> Result<Vec<String>, String> {
-    let project = Project::find(&cwd)?;
-    let tickets = crate::core::tickets::list(&project);
-    let ticket = crate::core::tickets::find(&tickets, &id)?;
-    Ok(chain_lines(&project, &tickets, &ticket))
-}
-
-fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, no_triage: bool, chain: &[String]) -> String {
+fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, chain: &[String]) -> String {
     let (paths, words) = crate::core::tickets::split_images(&ticket.summary);
     let mut said = words.trim().to_string();
     for path in &paths {
@@ -13402,7 +13199,6 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, no_triage: bool,
         said.push_str(path);
     }
     let date = format!("{} UTC", crate::core::tickets::iso(at)[..16].replace('T', " "));
-    let switch = if no_triage { "(No triage)" } else { "(Tickets start their plan); the triage chat did not see the ticket" };
     let fields = &ticket.fields;
     let mut extra = String::new();
     for (heading, text) in [("Why", &fields.why), ("Context", &fields.context), ("What I see", &fields.see), ("What I expect", &fields.expect)] {
@@ -13428,15 +13224,15 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, no_triage: bool,
         format!("Done when: {}\nThe plan run names the commands that show it under Acceptance.", fields.done.trim())
     };
     format!(
-        "# {id}: {title}\n\nDispatch wrote this brief from ticket {id} of the tickets board on {date} {switch}.\n\n## The user's words\n{said}\n\n{chain}{extra}## Constraints\n{constraints}\n\n## The command that proves the work\n{proof}\n",
+        "# {id}: {title}\n\nDispatch wrote this brief from ticket {id} of the tickets board on {date} (No triage).\n\n## The user's words\n{said}\n\n{chain}{extra}## Constraints\n{constraints}\n\n## The command that proves the work\n{proof}\n",
         id = ticket.id,
         title = ticket.title,
         chain = chain_section(chain),
     )
 }
 
-/// Starts the plan run of a New ticket without triage (ticket simpler-process-tickets): the switch
-/// "Tickets start their plan". Writes the brief from the ticket and runs the plan verb of the script.
+/// Starts the plan run of a New ticket without triage (ticket simpler-process-tickets). Writes the
+/// brief from the ticket and runs the plan verb of the script.
 /// The ticket moves to In progress at the next task read, from the state `planning`.
 /// `hand`: the user started it with "Plan now" or a drop on Planning (ticket
 /// start-the-plan-of-a-scheduled-ticket-by): it starts also in a paused project, and a ticket in
@@ -13450,15 +13246,10 @@ fn ticket_plan_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&str
     ticket_plan_by(project, id, false, start)
 }
 
-/// `ticket_plan_with` with the flag `hand`: a hand start skips the switch and the pause.
+/// `ticket_plan_with` with the flag `hand`: a hand start skips the pause.
 fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<String, String> {
     check_ticket(id)?;
-    let options = project.options();
-    // "No triage" starts the plan of a ticket too (ticket no-triage-a-project-switch-no-triage-in).
-    if !hand && !options.tickets_start_plans && !options.no_triage {
-        return Err("Tickets start their plan is off in this project".to_string());
-    }
-    if !hand && options.paused {
+    if !hand && project.options().paused {
         return Err("the project is paused".to_string());
     }
     let tickets = crate::core::tickets::list(project);
@@ -13482,7 +13273,7 @@ fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Proje
         return Err(format!("a task {id} exists already"));
     }
     let chain = chain_lines(project, &tickets, &ticket);
-    write_file(&brief, &ticket_brief(&ticket, now, options.no_triage, &chain))?;
+    write_file(&brief, &ticket_brief(&ticket, now, &chain))?;
     // The level of the ticket gives the model and the effort of the plan run (ticket
     // ticket-form-optional-fields-on-a-new). The file is not in the pre-check: a ticket that went to
     // triage before can have it.
@@ -13811,7 +13602,7 @@ pub(crate) fn apply(project: &Project, rules: &[usize]) -> Result<(), String> {
         write_file(&project.script(), WORKER_SCRIPT)?;
     }
     if !done(6) {
-        write_file(&project.triage_prompt(), &triage_prompt(project.options(), &project.reports_text()))?;
+        write_file(&project.triage_prompt(), &triage_prompt(&project.reports_text()))?;
     }
     // Off, the step is done, so an old project gets no new file.
     if !done(7) && !moving {
@@ -15914,7 +15705,7 @@ pub(crate) mod tests {
         let plain = scratch("half-default");
         let full = scratch("half-full");
         let full = Project { in_git: true, ..full };
-        let options = Options { measure_before_plan: true, task_branches: true, start_plain_plans: true, checks_at_gate: true, pick_checks: true, push_after_merge: true, auto_merge: true, tickets_start_plans: true, no_triage: true, confirm_results: true, work_folders: true, work_folder_count: 2, ..Options::default() };
+        let options = Options { measure_before_plan: true, task_branches: true, start_plain_plans: true, checks_at_gate: true, pick_checks: true, push_after_merge: true, auto_merge: true, no_triage: true, confirm_results: true, work_folders: true, work_folder_count: 2, ..Options::default() };
         write_file(&full.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
         write_file(&full.checks_file(), "cargo | cargo test | always\n").unwrap();
         write_file(&full.merge_gate_file(), "npm test\n").unwrap();
@@ -18307,115 +18098,6 @@ Blockers: none
         clean(&project);
     }
 
-    #[test]
-    fn the_handoff_names_the_open_tasks_and_the_folders() {
-        let project = scratch("handoff");
-        let file = project.root.join("plan.md");
-        write_file(&file, "plan\n").unwrap();
-        let entry = || file_entry(&file);
-        let header = |state: &str, needs: &str| Some(ReportHeader { state: state.into(), needs: needs.into(), ..ReportHeader::default() });
-        let task = |name: &str, state: &str| TaskInfo {
-            name: name.to_string(),
-            state: state.to_string(),
-            plan: None,
-            summary: Vec::new(),
-            hold: false,
-            decisions: Vec::new(),
-            report: None,
-            header: None,
-            questions: Vec::new(),
-            check_result: Vec::new(),
-            waits_for: Vec::new(),
-            brief: None,
-            about: String::new(),
-            did: String::new(),
-            words: Vec::new(),
-            goal: Vec::new(),
-            tldr: Vec::new(),
-            measure_changed: Vec::new(),
-            leftovers: Vec::new(),
-            leftovers_since: None,
-            plan_files: Vec::new(),
-            branch: None,
-            tokens: Vec::new(),
-            run_tokens: Vec::new(),
-            cost: Vec::new(),
-            evidence: None,
-            work_commands: 0,
-            work_steps: Vec::new(),
-            work_waits: Vec::new(),
-            unverified: Vec::new(),
-            taken: None,
-            log: None,
-            checks: Vec::new(),
-            auto: false,
-            plain: false,
-            elsewhere: false,
-            work_choice: None,
-            run_models: RunModels::default(),
-            parts: Vec::new(),
-            night_hold: false,
-            picked: None,
-            checked: None,
-            checks_open: false,
-            approved: None,
-            approved_at: None,
-            approved_desktop: false,
-            plan_update: false,
-            kept: None,
-            pictures: Vec::new(),
-            damaged: Vec::new(),
-            starting: None,
-            setup_error: None,
-        };
-        let planning = task("t-plan", "planning");
-        let ready = TaskInfo { plan: entry(), hold: true, ..task("t-ready", "planning") };
-        let working = TaskInfo { plan: entry(), ..task("t-work", "working") };
-        let asks = TaskInfo {
-            plan: entry(),
-            report: entry(),
-            header: header("needs-decision", "decision"),
-            questions: vec![Question { number: 1, text: "Which?".into(), options: vec!["a".into()] }],
-            ..task("t-ask", "working")
-        };
-        let failed = TaskInfo { report: entry(), header: header("failed", "nothing"), ..task("t-fail", "working") };
-        let done = TaskInfo { report: entry(), header: header("done", "nothing"), ..task("t-done", "working") };
-        let stopped = task("t-stop", "stopped");
-        let tasks = [planning, ready, working, asks, failed, done, stopped];
-
-        let text = handoff_text(&tasks, &["t-plan".into(), "t-work".into()], &[], 212_400, "E:/p-reports", "powershell -File E:/p-reports/worker.ps1");
-        assert!(!text.contains('\n') && !text.contains('\r'), "{text}");
-        assert!(text.starts_with("Dispatch: this is a new triage chat") && text.contains("reached 212k tokens"), "{text}");
-        assert!(text.contains("t-plan: its plan run works"), "{text}");
-        assert!(text.contains("t-work: its work run works"), "{text}");
-        assert!(text.contains("t-ready: plan ready, it waits for Approve in Dispatch and has a decision that only the user takes"), "{text}");
-        assert!(text.contains("t-ask: its worker asks a question"), "{text}");
-        assert!(text.contains("t-fail: failed"), "{text}");
-        assert!(!text.contains("t-done") && !text.contains("t-stop"), "{text}");
-        assert!(text.contains(" 2 tasks are finished or stopped."), "{text}");
-        for folder in ["E:/p-reports/briefs/<ticket-id>.md", "E:/p-reports/plans/<ticket-id>.md", "E:/p-reports/<ticket-id>.md", "E:/p-reports/<ticket-id>.state"] {
-            assert!(text.contains(folder), "{folder} missing: {text}");
-        }
-        assert!(text.contains("`powershell -File E:/p-reports/worker.ps1 status`"), "{text}");
-
-        // An approval that waits for the project; a plan run that ended without a plan.
-        let queued = handoff_text(&tasks[1..2], &[], &["t-ready".into()], 0, "R", "S");
-        assert!(queued.contains("t-ready: approved in Dispatch, its work run waits until the project is free"), "{queued}");
-        let none = handoff_text(&tasks[5..], &[], &[], 0, "R", "S");
-        assert!(none.contains("No task is open.") && none.contains(" 2 tasks are finished"), "{none}");
-        assert!(handoff_text(&tasks[..1], &[], &[], 0, "R", "S").contains("t-plan: planning, but no plan run works"));
-        // A done report that the check sent back (ticket report-check) stays open.
-        let unverified = TaskInfo { report: entry(), header: header("working", "nothing"), ..task("t-check", "working") };
-        let check = handoff_text(&[unverified], &[], &[], 0, "R", "S");
-        assert!(check.contains("t-check: its report says done, but Dispatch found no command in the transcript"), "{check}");
-        // A work run that waits for the merge of other tasks (ticket a-task-that-waits-for-the-merge-of).
-        let waiting = TaskInfo { report: entry(), header: header("waiting", "merge"), waits_for: vec!["t-a".into(), "t-b".into()], ..task("t-wait", "working") };
-        let wait = handoff_text(&[waiting], &[], &[], 0, "R", "S");
-        assert!(wait.contains("t-wait: its work run waits for the merge of t-a, t-b; Dispatch sends Continue when they are merged"), "{wait}");
-        assert!(!wait.contains("asks a question"), "{wait}");
-        clean(&project);
-    }
-
     /// A fake `claude` command for the script: it records its arguments and its folder, answers
     /// `agents` with one worker `t-1` whose state the variable FAKE_STATE gives, and acts as the
     /// planner on a plan prompt: it writes the plan file the prompt names, as the real plan run
@@ -18681,15 +18363,15 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     #[test]
     fn an_old_project_stays_off_after_the_update() {
         let project = scratch("measure-old");
-        apply_with_triage(&project);
+        apply(&project, &[0]).unwrap();
         // The settings file of 0.1.54: the three settings, no field for measuring.
         write_file(&project.options_file(), "{\n  \"shortReports\": true,\n  \"triageName\": false,\n  \"autoApprove\": true\n}\n").unwrap();
-        write_file(&project.triage_prompt(), &triage_prompt(project.options(), &project.reports_text())).unwrap();
+        write_file(&project.triage_prompt(), &triage_prompt(&project.reports_text())).unwrap();
         let files = [project.options_file(), project.plan_flags(), project.work_flags(), project.instructions(), project.triage_prompt(), project.local_settings(), project.settings()];
         let before: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
 
         let options = project.options();
-        assert!(!options.measure_before_plan && options.auto_approve && !options.triage_name, "the other settings stay");
+        assert!(!options.measure_before_plan && options.auto_approve, "the other settings stay");
         // The same file has no field for "Pause tasks" (ticket pause-tasks): it is off.
         assert!(!options.paused);
         assert!(plan_flags_current(&project), "the plan options are current");
@@ -22118,9 +21800,6 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(done.header.as_ref().unwrap().state, "done");
         assert!(done.unverified.is_empty(), "{:?}", done.unverified);
         assert!(task("t-plan").elsewhere && task("t-work").elsewhere);
-        let away = Some("started on another computer; no worker of it runs here".to_string());
-        assert_eq!(handoff_state(task("t-plan"), false, false), away);
-        assert_eq!(handoff_state(task("t-work"), false, false), away);
         assert_eq!(read(&clone.log_file("t-done")), log, "the log of the other computer stays");
         assert_eq!(keep_tasks_committed(&clone), Ok(0));
         assert_eq!(git(&clone.root, &["rev-parse", "HEAD"]), head, "no new commit");
@@ -23099,7 +22778,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     #[test]
     fn an_old_settings_file_has_the_three_new_switches_off() {
         let project = scratch("simpler-old");
-        apply_with_triage(&project);
+        apply(&project, &[0]).unwrap();
         // The settings file of 0.1.67: no field for the three switches of ticket simpler-process.
         write_file(&project.options_file(), "{\n  \"shortReports\": true,\n  \"triageName\": true,\n  \"autoApprove\": false,\n  \"measureBeforePlan\": false,\n  \"taskBranches\": false,\n  \"ignoreTasks\": false,\n  \"notesInGit\": false,\n  \"paused\": false\n}\n").unwrap();
         let files = [project.options_file(), project.plan_flags(), project.work_flags(), project.instructions(), project.triage_prompt(), project.local_settings(), project.settings(), project.script()];
@@ -23169,7 +22848,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     #[test]
     fn an_old_settings_file_has_auto_merge_off() {
         let project = scratch("auto-merge-old");
-        apply_with_triage(&project);
+        apply(&project, &[0]).unwrap();
         // The settings file of the version before: no field for this switch.
         write_file(&project.options_file(), "{\n  \"shortReports\": true,\n  \"triageName\": true,\n  \"autoApprove\": false,\n  \"measureBeforePlan\": false,\n  \"taskBranches\": false,\n  \"ignoreTasks\": false,\n  \"notesInGit\": false,\n  \"paused\": false,\n  \"startPlainPlans\": false,\n  \"checksAtGate\": false,\n  \"pushAfterMerge\": false,\n  \"ticketsStartPlans\": false,\n  \"noTriage\": false\n}\n").unwrap();
         let files = [project.options_file(), project.plan_flags(), project.work_flags(), project.instructions(), project.triage_prompt(), project.local_settings(), project.settings(), project.script()];
@@ -23227,68 +22906,6 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         clean(&project);
     }
 
-    /// Sets "Tickets start their plan" (ticket simpler-process-tickets) in the settings file, as the switch does.
-    fn set_tickets(project: &Project, on: bool) {
-        let options = Options { tickets_start_plans: on, ..project.options() };
-        write_file(&project.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
-    }
-
-    #[test]
-    fn an_old_settings_file_has_tickets_start_plans_off() {
-        let project = scratch("tickets-old");
-        apply_with_triage(&project);
-        // The settings file of 0.1.67 with the three switches of ticket simpler-process: no field for this switch.
-        write_file(&project.options_file(), "{\n  \"shortReports\": true,\n  \"triageName\": true,\n  \"autoApprove\": false,\n  \"measureBeforePlan\": false,\n  \"taskBranches\": false,\n  \"ignoreTasks\": false,\n  \"notesInGit\": false,\n  \"paused\": false,\n  \"startPlainPlans\": false,\n  \"checksAtGate\": false,\n  \"pushAfterMerge\": false\n}\n").unwrap();
-        assert!(!project.options().tickets_start_plans);
-        let shown = serde_json::to_value(&plan(&project).unwrap().options).unwrap();
-        assert_eq!(shown["ticketsStartPlans"], json!(false));
-        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
-        assert!(!list.tickets_start_plans);
-        assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-        clean(&project);
-    }
-
-    #[test]
-    fn tickets_start_plans_changes_only_its_lines() {
-        let project = scratch("tickets-section");
-        apply_with_triage(&project);
-        let reports = project.reports_text();
-        let files = [project.script(), project.plan_flags(), project.work_flags()];
-        let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
-        // Off: the section and the role of the version before.
-        let before = project.section_body();
-        let role_before = triage_prompt(project.options(), &reports);
-        set_tickets(&project, false);
-        assert_eq!(project.section_body(), before);
-        assert_eq!(triage_prompt(project.options(), &reports), role_before);
-        assert!(!before.contains("Tickets start their plan") && !role_before.contains("Tickets start their plan"));
-        assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-
-        // On: one line after the line of the tickets board, one bullet after the bullet of the role.
-        set_tickets(&project, true);
-        let body = project.section_body();
-        let rule = tickets_rule();
-        assert!(body.contains(&format!("triage uses that id as the ticket id.\n{rule}- A plan has these sections")), "{body}");
-        assert_eq!(body.replacen(&rule, "", 1), before);
-        let role = triage_prompt(project.options(), &reports);
-        let at = role.find("Never run `").unwrap();
-        let bullet_start = role[at..].find("\n- ").unwrap() + at + 1;
-        let bullet_end = role[bullet_start..].find("\n- ").unwrap() + bullet_start + 1;
-        let bullet = &role[bullet_start..bullet_end];
-        assert!(bullet.starts_with("- Tickets start their plan is on in this project"), "{bullet}");
-        assert!(bullet.contains("Dispatch wrote the brief from the ticket and started the plan run itself"), "{bullet}");
-        assert_eq!(role.replacen(bullet, "", 1), role_before);
-        assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md", "Triage role"]);
-
-        // The script and the options files are the same text with the switch on.
-        apply(&project, &[]).unwrap();
-        assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-        for (at, file) in files.iter().enumerate() {
-            assert!(fs::read(file).unwrap() == first[at], "{} changed with the switch", file.display());
-        }
-        clean(&project);
-    }
-
     /// The start of the script with the fake worker, as `ticket_plan` gives it to `ticket_plan_with`.
     fn fake_start(fake: &Path) -> impl Fn(&Project, &[&str]) -> Result<String, String> + '_ {
         move |project, args| {
@@ -23307,7 +22924,6 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     fn a_new_ticket_starts_its_plan_with_the_switch_on() {
         let project = scratch("tickets-start");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let fake = fake_claude(project.root.parent().unwrap());
         let cwd = project.root.to_string_lossy().into_owned();
         let ticket = crate::core::tickets::ticket_add(cwd, "\"C:/pics/a shot.png\" Make the board faster.\nIt stalls with 50 tickets.".to_string(), None, None, None).unwrap();
@@ -23329,29 +22945,9 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     }
 
     #[test]
-    fn ticket_plan_refuses_with_the_switch_off() {
-        let project = scratch("tickets-off");
-        apply_with_triage(&project);
-        let cwd = project.root.to_string_lossy().into_owned();
-        let ticket = crate::core::tickets::ticket_add(cwd, "Make the board faster".to_string(), None, None, None).unwrap();
-        let started = std::cell::Cell::new(false);
-        let start = |_: &Project, _: &[&str]| -> Result<String, String> {
-            started.set(true);
-            Ok(String::new())
-        };
-        let error = ticket_plan_with(&project, &ticket.id, &start).unwrap_err();
-        assert!(error.contains("Tickets start their plan is off"), "{error}");
-        assert!(!started.get(), "no call of the script");
-        assert!(!project.briefs().join(format!("{}.md", ticket.id)).exists(), "no brief");
-        assert_eq!(ticket_status(&project, &ticket.id), crate::core::tickets::NEW);
-        clean(&project);
-    }
-
-    #[test]
     fn ticket_plan_refuses_a_ticket_that_is_not_new_or_has_a_task() {
         let project = scratch("tickets-refuse");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let cwd = project.root.to_string_lossy().into_owned();
         let started = std::cell::Cell::new(0);
         let start = |_: &Project, _: &[&str]| -> Result<String, String> {
@@ -23423,7 +23019,6 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     fn ticket_plan_moves_a_stopped_task_into_old_and_starts() {
         let project = scratch("tickets-stopped");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let cwd = project.root.to_string_lossy().into_owned();
         let started = std::cell::Cell::new(0);
         let start = |_: &Project, _: &[&str]| -> Result<String, String> {
@@ -23482,21 +23077,6 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         clean(&project);
     }
 
-    /// Sets "No triage" (ticket no-triage-a-project-switch-no-triage-in) in the settings file, as the switch does.
-    fn set_no_triage(project: &Project, on: bool) {
-        KEEP_SAVED_NO_TRIAGE.with(|keep| keep.set(true));
-        let options = Options { no_triage: on, ..project.options() };
-        write_file(&project.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
-    }
-
-    /// The first Apply of a project that keeps its triage: "No triage" is off in the settings file
-    /// before it, as in a project of a version before ticket disable-triage-by-default.
-    fn apply_with_triage(project: &Project) {
-        fs::create_dir_all(&project.reports).unwrap();
-        set_no_triage(project, false);
-        apply(project, &[0]).unwrap();
-    }
-
     #[test]
     fn a_saved_off_value_or_a_missing_field_reads_as_on() {
         // Ticket remove-the-triage-from-options: the window has no switch, so every project has it on.
@@ -23525,42 +23105,20 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     #[test]
     fn no_triage_changes_only_its_line() {
         let project = scratch("no-triage-section");
-        apply_with_triage(&project);
+        apply(&project, &[0]).unwrap();
         let reports = project.reports_text();
         let script = shared_script_command(&reports);
-        let files = [project.script(), project.plan_flags(), project.work_flags()];
-        let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
-        // Off: the section and the role of the version before.
-        set_no_triage(&project, false);
-        let before = project.section_body();
-        let role_before = triage_prompt(project.options(), &reports);
-        assert_eq!(project.section_body(), before);
-        assert!(!before.contains("No triage"));
-        assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-
-        // On: its line after the first bullet, and the rules of the triage chat go (ticket
-        // shorter-prose-for-the-enforced-worker, user decision 2); the triage role stays the same.
-        assert!(before.contains("- Triage does no implementation.") && before.contains(&format!("`{script} reply <ticket-id>")), "{before}");
-        set_no_triage(&project, true);
+        let new = project.section_body();
+        // A saved "off" of a version before gives the section of a new project.
+        write_file(&project.options_file(), "{\n  \"noTriage\": false\n}\n").unwrap();
         let body = project.section_body();
-        let rule = no_triage_rule();
-        // The archive line stands first after the first bullet (ticket a-worker-finds-the-files-of-an-archived).
-        let archive = archive_rule(&reports);
+        assert_eq!(body, new);
+        // Its line stands after the archive line, which is first after the first bullet (ticket
+        // a-worker-finds-the-files-of-an-archived), and no rule of a triage chat is there.
+        let (archive, rule) = (archive_rule(&reports), no_triage_rule());
         assert!(body.contains(&format!("executes the approved plan.\n{archive}{rule}- A plan has these sections")), "{body}");
         assert!(!body.contains("Triage") && !body.contains(&format!("`{script} reply <ticket-id>")), "{body}");
-        assert_eq!(triage_prompt(project.options(), &reports), role_before);
-        assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md"]);
-        // With "Tickets start their plan" on too: no line of it, as no triage reads it.
-        set_tickets(&project, true);
-        assert_eq!(project.section_body(), body);
-        set_tickets(&project, false);
-
-        // Apply closes the step; the script and the options files are the same text with the switch on.
-        apply(&project, &[]).unwrap();
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
-        for (at, file) in files.iter().enumerate() {
-            assert!(fs::read(file).unwrap() == first[at], "{} changed with the switch", file.display());
-        }
         clean(&project);
     }
 
@@ -25445,9 +25003,6 @@ the line of t-2");
             assert!(body.contains(&rule) && !body.contains(&work_folders_rule(".dispatch")), "{body}");
             assert!(rule.contains("`.dispatch/work/1` to `.dispatch/work/2`") && rule.contains("one task per work folder at a time, so up to 2 tasks"), "{rule}");
             assert!(body.contains("a work run works in one of the work folders `.dispatch/work/1` to `.dispatch/work/2`"), "{body}");
-            set_no_triage(&project, false);
-            let body = project.section_body();
-            assert!(body.contains("- Triage runs at most 3 workers, and at most 2 in their work run, one per work folder."), "{body}");
             let detail = step(&project);
             assert!(detail.contains(".dispatch/work/1 to .dispatch/work/2") && detail.contains("one first build") && detail.contains("A folder above the number stays on the disk"), "{detail}");
             clean(&project);
@@ -26881,8 +26436,6 @@ the line of t-2");
     fn ticket_plan_runs_with_no_triage_alone() {
         let project = scratch("no-triage-start");
         apply(&project, &[0]).unwrap();
-        set_no_triage(&project, true);
-        assert!(!project.options().tickets_start_plans);
         let fake = fake_claude(project.root.parent().unwrap());
         let cwd = project.root.to_string_lossy().into_owned();
         // A question starts its plan too: the route is the choice of the page.
@@ -26905,8 +26458,9 @@ the line of t-2");
         apply(&project, &[0]).unwrap();
         let cwd = project.root.to_string_lossy().into_owned();
         assert_eq!(serde_json::to_value(project_root(cwd.clone()).unwrap()).unwrap()["noTriage"], json!(true));
-        set_no_triage(&project, false);
-        assert_eq!(serde_json::to_value(project_root(cwd).unwrap()).unwrap()["noTriage"], json!(false));
+        // A saved "off" of a version before still gives "on".
+        write_file(&project.options_file(), "{\n  \"noTriage\": false\n}\n").unwrap();
+        assert_eq!(serde_json::to_value(project_root(cwd).unwrap()).unwrap()["noTriage"], json!(true));
         clean(&project);
     }
 
@@ -26939,7 +26493,6 @@ the line of t-2");
     fn a_failed_plan_start_leaves_no_brief() {
         let project = scratch("tickets-fail");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let fake = fake_claude(project.root.parent().unwrap());
         write_file(&fake.join("fail.txt"), "3").unwrap();
         let cwd = project.root.to_string_lossy().into_owned();
@@ -26967,14 +26520,14 @@ the line of t-2");
 
     #[test]
     fn a_ticket_with_only_the_goal_gives_the_brief_of_before() {
-        let brief = ticket_brief(&ticket_of(json!({})), 0, true, &[]);
+        let brief = ticket_brief(&ticket_of(json!({})), 0, &[]);
         assert_eq!(
             brief,
             "# t-a: Make it fast\n\nDispatch wrote this brief from ticket t-a of the tickets board on 1970-01-01 00:00 UTC (No triage).\n\n## The user's words\nMake it fast\n\n## Constraints\nNone given in the ticket; CLAUDE.md and the project rules hold.\n\n## The command that proves the work\nNot given; the plan run names it under Acceptance.\n"
         );
         // Empty fields write nothing either.
         let empty = ticket_of(json!({"fields": {"why": " ", "done": "", "keep": "", "context": "", "see": "", "expect": ""}}));
-        assert_eq!(ticket_brief(&empty, 0, true, &[]), brief);
+        assert_eq!(ticket_brief(&empty, 0, &[]), brief);
     }
 
     #[test]
@@ -26987,7 +26540,7 @@ the line of t-2");
     #[test]
     fn each_filled_field_goes_into_its_place_of_the_brief() {
         let fields = json!({"why": "It stalls.", "done": "50 tickets scroll", "keep": "The tickets file", "context": "Since 0.1.60", "see": "A white board", "expect": "The list"});
-        let brief = ticket_brief(&ticket_of(json!({ "type": "fix", "fields": fields })), 0, false, &[]);
+        let brief = ticket_brief(&ticket_of(json!({ "type": "fix", "fields": fields })), 0, &[]);
         assert!(
             brief.contains("## The user's words\nMake it fast\n\n## Why\nIt stalls.\n\n## Context\nSince 0.1.60\n\n## What I see\nA white board\n\n## What I expect\nThe list\n\n## Constraints\n"),
             "{brief}"
@@ -26997,7 +26550,7 @@ the line of t-2");
         // The task read takes only the Goal as the user's words.
         assert_eq!(section_lines(&brief, "The user's words"), ["Make it fast"]);
         // One field alone: only its own section, the others as before.
-        let why = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), 0, false, &[]);
+        let why = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), 0, &[]);
         assert!(why.contains("Make it fast\n\n## Why\nIt stalls.\n\n## Constraints\nNone given in the ticket;"), "{why}");
         for heading in ["## Context", "## What I see", "## What I expect", "Do not change:", "Done when:"] {
             assert!(!why.contains(heading), "{heading} in {why}");
@@ -27006,16 +26559,16 @@ the line of t-2");
 
     #[test]
     fn pipeline_mark_gives_its_section_in_the_brief() {
-        let marked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "pipeline": true, "cost": "2 h of gate runs a week"}})), 0, true, &[]);
+        let marked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "pipeline": true, "cost": "2 h of gate runs a week"}})), 0, &[]);
         assert!(
             marked.contains("## Why\nIt stalls.\n\n## Pipeline ticket\nThis ticket works on the tools, rules and tests of the project, not on its product.\nCost removed: 2 h of gate runs a week\n\n## Constraints\n"),
             "{marked}"
         );
-        let missing = ticket_brief(&ticket_of(json!({"fields": {"pipeline": true}})), 0, true, &[]);
+        let missing = ticket_brief(&ticket_of(json!({"fields": {"pipeline": true}})), 0, &[]);
         assert!(missing.contains("## Pipeline ticket\n") && missing.contains("Cost removed: not given; the tickets board flags this ticket.\n\n## Constraints\n"), "{missing}");
         // Another ticket: the brief of before, also with a cost line and no mark.
-        let plain = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), 0, true, &[]);
-        let unmarked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "cost": "2 h"}})), 0, true, &[]);
+        let plain = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), 0, &[]);
+        let unmarked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "cost": "2 h"}})), 0, &[]);
         assert!(!plain.contains("Pipeline ticket") && !plain.contains("Cost removed"), "{plain}");
         assert_eq!(unmarked, plain);
     }
@@ -27052,7 +26605,6 @@ the line of t-2");
     fn each_level_gives_its_model_and_effort_to_the_plan_run() {
         let project = scratch("levels");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let fake = fake_claude(project.root.parent().unwrap());
         let cwd = project.root.to_string_lossy().into_owned();
         for (level, model, effort) in [("simple", "opus", "medium"), ("medium", "opus", "high"), ("hard", "fable", "high")] {
@@ -27063,14 +26615,6 @@ the line of t-2");
             let at = call.iter().position(|arg| arg == "--model").unwrap();
             assert_eq!(&call[at..at + 4], ["--model", model, "--effort", effort], "{level}: {call:?}");
         }
-        // Through triage: the file of the level before the ticket goes; another level replaces the line.
-        let ticket = crate::core::tickets::ticket_add(cwd.clone(), "One for triage".to_string(), None, Some("hard".to_string()), None).unwrap();
-        ticket_level_file(cwd.clone(), ticket.id.clone()).unwrap();
-        assert_eq!(read(&project.models_file(&ticket.id)), "plan fable high\n");
-        crate::core::tickets::ticket_update(cwd.clone(), ticket.id.clone(), None, None, None, None, Some("simple".to_string())).unwrap();
-        ticket_level_file(cwd.clone(), ticket.id.clone()).unwrap();
-        assert_eq!(read(&project.models_file(&ticket.id)), "plan opus medium\n");
-        assert!(ticket_level_file(cwd, "no-such-ticket".to_string()).is_err());
         // A failed start removes the file with the brief.
         write_file(&fake.join("fail.txt"), "3").unwrap();
         let failed = crate::core::tickets::ticket_add(project.root.to_string_lossy().into_owned(), "A failing one".to_string(), None, Some("hard".to_string()), None).unwrap();
@@ -27091,7 +26635,6 @@ the line of t-2");
     fn plan_level_saved_choice_goes_into_the_plan_start() {
         let project = scratch("plan-level-saved");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let fake = fake_claude(project.root.parent().unwrap());
         let cwd = project.root.to_string_lossy().into_owned();
         let saved = set_plan_levels(cwd.clone(), vec![plan_level("Hard", "opus", "xhigh"), plan_level("simple", "", "")]).unwrap();
@@ -27110,10 +26653,6 @@ the line of t-2");
         let simple = crate::core::tickets::ticket_add(cwd.clone(), "Task at simple".to_string(), None, Some("simple".to_string()), None).unwrap();
         ticket_plan_with(&project, &simple.id, &fake_start(&fake)).unwrap();
         assert!(!project.models_file(&simple.id).exists());
-        // A ticket sent to triage gets the saved choice too.
-        let triage = crate::core::tickets::ticket_add(cwd.clone(), "One for triage".to_string(), None, Some("hard".to_string()), None).unwrap();
-        ticket_level_file(cwd, triage.id.clone()).unwrap();
-        assert_eq!(read(&project.models_file(&triage.id)), "plan opus xhigh\n");
         clean(&project);
     }
 
@@ -27150,7 +26689,6 @@ the line of t-2");
     fn an_old_ticket_plans_at_medium() {
         let project = scratch("old-level");
         apply(&project, &[0]).unwrap();
-        set_tickets(&project, true);
         let fake = fake_claude(project.root.parent().unwrap());
         write_file(&project.tickets_file(), "{\"op\":\"open\",\"id\":\"t-old\",\"ts\":1,\"title\":\"Old one\",\"type\":\"feature\",\"summary\":\"Old one\",\"tags\":[],\"status\":\"triage\",\"order\":1}\n").unwrap();
         ticket_plan_with(&project, "t-old", &fake_start(&fake)).unwrap();
@@ -27294,7 +26832,6 @@ the line of t-2");
         assert!(task.picked.is_none() && task.checks_open, "no pick yet: the task waits");
         assert_eq!(task.header.as_ref().unwrap().state, "done", "a waiting pick does not send the report back");
         assert_eq!(checks_to_look_for(&project, &task.checks), Vec::new());
-        assert!(handoff_state(task, false, false).unwrap().contains("its checks are picked and wait for Run checks"));
         // The pick of this report shows; a pick of another report time counts as none.
         let report = file_entry(&project.reports.join("t-1.md")).unwrap().modified;
         write_file(&project.picked_file("t-1"), &format!("picked\t{}\t2026-11-19T12:00:00Z\tmodel\nunit\tyes\talways\nnet\tyes\tthe sync changed\n", report + 1)).unwrap();
@@ -27339,7 +26876,6 @@ the line of t-2");
         assert!(!task.checks_open, "every check passed: the task is done");
         assert_eq!(task.header.as_ref().unwrap().state, "done");
         assert!(task.unverified.is_empty() && task.taken.is_none());
-        assert!(handoff_state(&task, false, false).is_none());
         // With task branches on, the checks run at the merge.
         set_branches(&project, true);
         assert!(task_list(cwd).unwrap().checks_at_merge);
@@ -27520,7 +27056,7 @@ the line of t-2");
 
         assert!(set_paused(root.clone(), true).unwrap());
         let options = project.options();
-        assert!(options.paused && options.auto_approve && !options.short_reports && options.triage_name, "the other settings stay");
+        assert!(options.paused && options.auto_approve, "the other settings stay");
         assert!(task_list(root.clone()).unwrap().paused, "the task list gives the state");
         assert_eq!(open_steps(&project), steps, "a pause changes no step of the setup");
         assert_eq!(serde_json::to_value(&plan(&project).unwrap().options).unwrap()["paused"], json!(true));
@@ -27534,7 +27070,7 @@ the line of t-2");
     #[test]
     fn an_old_project_stays_off_after_the_branch_update() {
         let project = scratch("branch-old");
-        apply_with_triage(&project);
+        apply(&project, &[0]).unwrap();
         // The settings file of 0.1.55: four settings, no field for task branches.
         write_file(&project.options_file(), "{\n  \"shortReports\": true,\n  \"triageName\": true,\n  \"autoApprove\": false,\n  \"measureBeforePlan\": false\n}\n").unwrap();
         let files = [project.options_file(), project.plan_flags(), project.work_flags(), project.instructions(), project.triage_prompt(), project.local_settings(), project.settings(), project.script()];
@@ -27591,9 +27127,6 @@ the line of t-2");
             assert!(tree.lines().any(|line| line == file), "{file} is not on the base: {tree}");
         }
         assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-1.txt")]).is_none(), "the work is on the base before the merge");
-        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
-        let task = list.tasks.iter().find(|task| task.name == "t-1").unwrap();
-        assert_eq!(handoff_state(task, false, false).as_deref(), Some("done, its branch waits for Merge in the task card of Dispatch"));
 
         let merged = task_merge(project.root.to_string_lossy().into_owned(), "t-1".to_string()).unwrap();
         assert!(merged.starts_with(&format!("merged task/t-1 into {base}: ")), "{merged}");
@@ -29359,13 +28892,6 @@ the line of t-2");
         clean(&project);
     }
 
-    /// The hand-off line of a task in a fresh task list of the project.
-    fn listed_handoff(project: &Project, ticket: &str) -> Option<String> {
-        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
-        let task = list.tasks.iter().find(|task| task.name == ticket).unwrap();
-        handoff_state(task, false, false)
-    }
-
     #[test]
     fn a_branch_merged_outside_dispatch_counts_as_merged() {
         let (project, fake, base) = branch_project("branch-outside");
@@ -29375,7 +28901,6 @@ the line of t-2");
         // Today's state: the branch waits for Merge.
         let branch = listed_branch(&project, "t-1");
         assert!(branch.exists && !branch.checked_out && branch.merge.is_empty(), "{branch:?}");
-        assert_eq!(listed_handoff(&project, "t-1").as_deref(), Some("done, its branch waits for Merge in the task card of Dispatch"));
 
         // The user merges the branch with git, outside Dispatch.
         git_out(&project, &["merge", "--no-ff", "-q", "-m", "merge by the user", "task/t-1"]);
@@ -29384,7 +28909,6 @@ the line of t-2");
         assert!(branch.merge.starts_with(&format!("outside {head} ")), "{branch:?}");
         assert!(!branch.exists, "{branch:?}");
         assert!(git(&project.root, &["rev-parse", "--verify", "--quiet", "refs/heads/task/t-1"]).is_some(), "Dispatch deleted the branch");
-        assert_eq!(listed_handoff(&project, "t-1"), None);
         // The merge of Dispatch refuses a merged branch.
         let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
         assert!(refused.contains("is merged already: outside"), "{refused}");
@@ -29398,12 +28922,10 @@ the line of t-2");
         write_report(&project, "t-2");
         let branch = listed_branch(&project, "t-2");
         assert!(branch.exists && branch.merge.is_empty(), "{branch:?}");
-        assert_eq!(listed_handoff(&project, "t-2").as_deref(), Some("done, its branch waits for Merge in the task card of Dispatch"));
         git_out(&project, &["merge", "--squash", "task/t-2"]);
         git_out(&project, &["commit", "-q", "-m", "squash by the user"]);
         let branch = listed_branch(&project, "t-2");
         assert!(branch.merge.starts_with("outside same-changes "), "{branch:?}");
-        assert_eq!(listed_handoff(&project, "t-2"), None);
         clean(&project);
     }
 
@@ -29491,7 +29013,6 @@ the line of t-2");
         assert_eq!(current_branch(&project).as_deref(), Some(base.as_str()));
         let branch = task.branch.as_ref().expect("the task has a branch");
         assert!(branch.merge.starts_with("outside "), "{branch:?}");
-        assert!(handoff_state(&task, false, false).is_none_or(|state| !state.contains("asks a question")));
         // A second read finds nothing to copy.
         let head = git_out(&project, &["rev-parse", &base]);
         assert_eq!(listed_task(&project, GATERECORDS).header.map(|header| header.state).as_deref(), Some("done"));
@@ -31336,19 +30857,17 @@ process.exit(result.status === null ? 1 : result.status);
                 format!("- part t-1-a: First part (done); commits: {} Fix for t-1-a after it; {} t-1-a: the first part", hash("Fix for"), hash("t-1-a: the first part")),
             ]
         );
-        let brief = ticket_brief(&second, 0, true, &chain);
+        let brief = ticket_brief(&second, 0, &chain);
         assert!(
             brief.contains(&format!("## The user's words\nSecond\n\n## Parent and earlier parts\nThis ticket is part 2 of 2 of ticket t-1: Parent. Its plan lists no parts.\n{}\n\n## Constraints\n", chain[1..].join("\n"))),
             "{brief}"
         );
-        // The page gets the same lines for the message to triage.
-        assert_eq!(ticket_chain(root.to_string_lossy().into_owned(), "t-1-b".into()).unwrap(), chain);
         // The first part names only the parent; a ticket without a parent gives the brief of before.
         let first = crate::core::tickets::find(&tickets, "t-1-a").unwrap();
         assert_eq!(chain_lines(&project, &tickets, &first).len(), 3);
         let parent = crate::core::tickets::find(&tickets, "t-1").unwrap();
         assert!(chain_lines(&project, &tickets, &parent).is_empty());
-        assert!(!ticket_brief(&parent, 0, true, &[]).contains("Parent and earlier parts"));
+        assert!(!ticket_brief(&parent, 0, &[]).contains("Parent and earlier parts"));
         clean(&project);
     }
 
@@ -31381,10 +30900,6 @@ process.exit(result.status === null ? 1 : result.status);
         assert!(body.contains("; Parts when needed."), "{body}");
         assert!(body.contains("- Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part."), "{body}");
         assert!(body.contains("Each part is a numbered item `N. <title>` with the list lines `Level:`"), "{body}");
-        // The block of a part is a rule of the triage chat (ticket shorter-prose-for-the-enforced-worker).
-        set_no_triage(&project, false);
-        let body = project.section_body();
-        assert!(body.contains("A ticket message with the block `Part N of M of ticket <id>` is a part of that ticket: triage copies the block into the brief as the section `## Parent and earlier parts`"), "{body}");
         clean(&project);
     }
 

@@ -286,7 +286,6 @@ pub fn run(
         )?),
         "ticket_parts" => json(tickets::ticket_parts(a.req("cwd")?, a.req("parent")?, a.req("ids")?)?),
         "ticket_night" => json(tickets::ticket_night(a.req("cwd")?, a.req("id")?, a.req("on")?)?),
-        "ticket_chain" => json(pipeline::ticket_chain(a.req("cwd")?, a.req("id")?)?),
         "task_approve" => json(pipeline::task_approve(a.req("cwd")?, a.req("id")?)?),
         "task_approve_queue" => json(pipeline::task_approve_queue(a.req("cwd")?, a.req("id")?, a.req("decisions")?, a.req("checks")?, a.opt("model")?, a.opt("effort")?)?),
         "task_approve_cancel" => json(pipeline::task_approve_cancel(a.req("cwd")?, a.req("id")?)?),
@@ -296,7 +295,6 @@ pub fn run(
         "task_pictures" => json(pictures::task_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
         "find_picture" => json(pictures::find_picture_call(core, a.req("cwd")?, a.req("id")?, a.req("name")?)?),
         "ticket_plan" => json(pipeline::ticket_plan(a.req("cwd")?, a.req("id")?, a.opt::<bool>("hand")?.unwrap_or(false))?),
-        "ticket_level_file" => json(pipeline::ticket_level_file(a.req("cwd")?, a.req("id")?)?),
         "task_work" => json(pipeline::task_work(a.req("cwd")?, a.req("id")?, a.req("model")?, a.req("effort")?)?),
         "task_run_choice" => json(pipeline::task_run_choice(a.req("cwd")?, a.req("id")?, a.req("run")?, a.req("model")?, a.req("effort")?)?),
         "ticket_adopt" => json(tickets::ticket_adopt(a.req("cwd")?, a.req("id")?)?),
@@ -326,9 +324,6 @@ pub fn run(
         "action_run" => json(actions::action_run(a.req("cwd")?, a.req("id")?)?),
         "action_step" => json(actions::action_step(a.req("cwd")?, a.req("run")?)?),
         "action_resume" => json(actions::action_resume(a.req("cwd")?, a.req("run")?, a.req("anyway")?)?),
-        "triage_handoff" => {
-            json(pipeline::triage_handoff(a.req("cwd")?, a.req("live")?, a.req("queued")?, a.req("tokens")?)?)
-        }
         "project_root" => json(pipeline::project_root(a.req("cwd")?)?),
         "worker_flags" => json(pipeline::worker_flags(a.req("cwd")?)?),
         "set_worker_flags" => {
