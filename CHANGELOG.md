@@ -2,6 +2,9 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.26 (2026-12-22)
+- Revise sends only the answers that the user clicked or typed, and each send-back message tells the planner to keep every other decision open; a clicked option shows "your answer"; Revise is off without an answer and without text; a plan line "Decided:" without the source ticket shows a warning.
+
 ## 0.2.25 (2026-12-22)
 - The answers, the waiting replies and the sent lines stand on a board in shared.json of the backend, so every window shows the same cards; shared_set takes a patch per entry; the driving window takes a waiting reply off the board before it sends it; each window hands its old localStorage records over once; an older host keeps the localStorage stores.
 - A quiet background command that still uses processor time shows "Quiet for <time>, still working" and counts as working, only a command without work for 30 minutes shows "Stuck"; the worker list samples the processor time of each open command with its child processes, also behind an inner Git Bash script (console host); new worker field quiet; the card names the command by its description, the whole command stands in the tooltip; the Help names both states.
