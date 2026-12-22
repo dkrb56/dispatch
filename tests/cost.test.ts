@@ -115,8 +115,8 @@ test("the week line shows this week, the tooltip the earlier weeks", () => {
 
 test("the task card shows the cost under the report, the Overview card the week line", () => {
   assert.match(MAIN, /cost\?: RunCost\[\];/);
-  // The cost row comes under the report row and its commands row, which stays right after the report.
-  assert.match(MAIN, /body\.append\(report\);\n\s+const commands = commandsRow\(key, task, info\);\n\s+if \(commands\) body\.append\(commands\);\n\s+\/\/ The cost of the task \(ticket cost-of-a-task-in-its-report-and-per\)[^\n]*\n[^\n]*\n\s+const cost = taskCost\(info\.cost\);\n\s+if \(cost\) body\.append\(costRow\(info\.cost \?\? \[\], cost\)\);/);
+  // The cost row comes under the commands row, both under the line "Details" (ticket the-open-task-card-shows-less-with-the).
+  assert.match(MAIN, /body\.append\(report\);\n\s+const commands = commandsRow\(key, task, info\);\n\s+if \(commands\) details\.push\(commands\);\n\s+\/\/ The cost of the task \(ticket cost-of-a-task-in-its-report-and-per\)[^\n]*\n[^\n]*\n\s+const cost = taskCost\(info\.cost\);\n\s+if \(cost\) details\.push\(costRow\(info\.cost \?\? \[\], cost\)\);/);
   assert.match(MAIN, /row\.textContent = costText\(cost\);\n\s+row\.title = costTitle\(runs\);/);
   // The week line follows the tickets line, and only when a task has a cost.
   assert.match(MAIN, /\.\.\.part\("Tickets", \[ticketsLine\(card\.host, card\.root, record\.tickets\)\], "No tickets"\),\n\s+\.\.\.weekLine\(record\.infos\),/);

@@ -173,6 +173,19 @@ export function runChip(state: string | null, finished: boolean, userStopped: bo
   return { text: state ?? "unknown", cls: state ?? "", title: "" };
 }
 
+/**
+ * Which runs of a task stay on its open card while "Details" is closed (ticket
+ * the-open-task-card-shows-less-with-the, user decision 1): the newest run, and each run that works
+ * or waits at a prompt. One answer per run, in the order of the list.
+ */
+export function shownRuns(runs: readonly { state: string | null; startedAt: number | null }[]): boolean[] {
+  let newest = 0;
+  runs.forEach((run, at) => {
+    if ((run.startedAt ?? -Infinity) > (runs[newest].startedAt ?? -Infinity)) newest = at;
+  });
+  return runs.map((run, at) => at === newest || run.state === "working" || run.state === "blocked");
+}
+
 /** A step of a work run, as the host sends it (ticket under-work-run-i-want-to-see-bullets-of). */
 export interface WorkStep {
   number: number;

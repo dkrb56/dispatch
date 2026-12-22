@@ -1708,6 +1708,41 @@ button.task-head:hover {
   word-break: break-all;
 }
 
+/* The line "Details" of an open task card (ticket the-open-task-card-shows-less-with-the): the look of
+   the commands row; its rows show under it while it is open. */
+.task-details .task-details-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px;
+  border: none;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: calc(12px * var(--text-scale));
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-details .task-details-row .when {
+  color: var(--muted);
+}
+
+.task-details.open {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The numbers of a run whose row stays on the card, and the output file of a command: they wrap. */
+.task-details > .run-cost,
+.task-details > .task-details-line {
+  padding: 3px 8px;
+  color: var(--text-2);
+  font-size: calc(12px * var(--text-scale));
+  overflow-wrap: anywhere;
+}
+
 /* The result of a check step on the confirm card (ticket confirm-a-check-step-s-result-on-the). */
 .task-card .card-result {
   margin: 4px 0;

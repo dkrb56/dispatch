@@ -174,7 +174,7 @@ import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
 import { replyCounter, terminalChatTitle, terminalHeadText } from "./terminalhead";
-import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
+import { agentsText, fileRowTitle, reportChip, rowParts, runChip, type RunChip, runChoiceText, runChoiceTitle, type RunChoice, runCostText, runStepsText, runStepsTitle, runTokensTitle, shownRuns, stepRows, tokenText, type WorkStep, type WorkWait } from "./workerrow";
 import { commandLines, groupLabel, unverifiedText } from "./commandrows";
 import { cardTokens, costText, costTitle, type RunCost, type TaskCost, taskCost, weekOf, weekText, weeksTitle, weekTotals, outcomeWeeks, outcomesTitle } from "./cost";
 import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announce";
@@ -9564,6 +9564,8 @@ function mergeWaitCard(task: Task, wait: MergeWait): HTMLElement {
   return card;
 }
 
+/** The task keys whose line "Details" is open, until the app closes: a re-render keeps it (ticket the-open-task-card-shows-less-with-the). */
+const taskDetailsOpen = new Set<string>();
 /** The task keys whose list of the commands of the work run is open: a re-render keeps it. */
 const commandsOpen = new Set<string>();
 /** The commands of the open rows, read from the host on open and dropped on close (ticket dispatch-lags). */
@@ -9640,7 +9642,8 @@ Waited for your answer: ${durationText(step.waitMs)}`;
  */
 function commandsRow(key: string, task: Task, info: TaskInfo): HTMLElement | null {
   const open = commandsOpen.has(key);
-  if (open && !info.evidence && !commandsRead.has(key)) void readCommands(key, task);
+  // The row shows only under the open "Details": a closed one starts no read.
+  if (open && taskDetailsOpen.has(key) && !info.evidence && !commandsRead.has(key)) void readCommands(key, task);
   const read = info.evidence ? { list: info.evidence } : commandsRead.get(key);
   const lines = commandLines(read?.list);
   const count = info.evidence ? lines.length : (info.workCommands ?? 0);
@@ -9690,6 +9693,34 @@ function commandsRow(key: string, task: Task, info: TaskInfo): HTMLElement | nul
       made.append(head, tail);
     }
   }
+  return made;
+}
+
+/**
+ * The line "Details" of an open task card (ticket the-open-task-card-shows-less-with-the): closed at
+ * first; a click shows `rows` under it. Closed, the rows are not in the page.
+ */
+function detailsRow(key: string, rows: readonly HTMLElement[]): HTMLElement {
+  const open = taskDetailsOpen.has(key);
+  const made = document.createElement("div");
+  made.className = `task-details${open ? " open" : ""}`;
+  const row = document.createElement("button");
+  row.className = "task-details-row";
+  row.setAttribute("aria-expanded", String(open));
+  row.title = `${open ? "Hide" : "Show"} the earlier runs, the numbers, the commands, the log, the checks and the branch`;
+  const name = document.createElement("span");
+  name.textContent = "Details";
+  const when = document.createElement("span");
+  when.className = "when";
+  when.textContent = open ? "▾" : "▸";
+  row.append(name, when);
+  row.addEventListener("click", () => {
+    if (open) taskDetailsOpen.delete(key);
+    else taskDetailsOpen.add(key);
+    renderChats();
+  });
+  made.append(row);
+  if (open) made.append(...rows);
   return made;
 }
 
@@ -10985,11 +11016,22 @@ function branchRow(branch: BranchInfo, push = false): HTMLElement {
   const when = document.createElement("span");
   when.className = "when";
   // The push after the merge (ticket simpler-process): its words follow the merge, and a failed push
-  // also gets a reason line.
+  // also gets a reason line (`branchReasons`).
   const pushed = pushWords(branch.push ?? "");
   when.textContent = `from ${branch.base} · ${state}${pushed ? ` · ${pushed.words}` : ""}`;
   row.title = `The task works on ${branch.name}, made from ${branch.base}.${push ? "" : " The push stays with you."}`;
   row.append(name, when);
+  return row;
+}
+
+/**
+ * The error lines of the branch of a task, or null: a failed push, and why the checkout did not go
+ * back to the base. They stay on the open card while its branch row stands under "Details".
+ */
+function branchReasons(branch: BranchInfo): HTMLElement | null {
+  const row = document.createElement("div");
+  row.className = "task-branch";
+  const pushed = pushWords(branch.push ?? "");
   if (pushed?.failed) {
     const failed = document.createElement("div");
     failed.className = "card-reason";
@@ -11002,7 +11044,7 @@ function branchRow(branch: BranchInfo, push = false): HTMLElement {
     note.textContent = branch.note;
     row.append(note);
   }
-  return row;
+  return row.childElementCount > 0 ? row : null;
 }
 
 /**
@@ -11374,9 +11416,10 @@ function idleRow(task: Task): HTMLElement | null {
 }
 
 /**
- * The row of a run that hangs on a background command (ticket 1-2): the command, its output file,
+ * The row of a run that hangs on a background command (ticket 1-2): the command (its output file
+ * stands under "Details", see `stuckOutput`),
  * "Stop the command" (ends the command; the run gets its end notice and goes on) with its line below.
- * The Stop row above ends the task. A quiet command that still works gives the two lines without
+ * The Stop row above ends the task. A quiet command that still works gives the line without
  * the button (ticket a-working-test-no-longer-shows-as-stuck, user decision 3).
  */
 function stuckRow(task: Task): HTMLElement | null {
@@ -11396,7 +11439,7 @@ Background task: ${wait.task}`;
     made.title = facts;
     return made;
   };
-  row.append(line(`Waits on: ${waitName(wait)}`), line(wait.output ? `Output: ${wait.output}` : "Output file not found"));
+  row.append(line(`Waits on: ${waitName(wait)}`));
   if (!worker) return row;
   const { stuck } = worker;
   const button = (text: string, title: string, click: () => void) => {
@@ -11418,6 +11461,16 @@ Background task: ${wait.task}`;
   const error = actionError(task);
   if (error) row.append(error);
   return row;
+}
+
+/** The line of "Details" with the output file of the background command that a run waits on, or null. */
+function stuckOutput(task: Task): HTMLElement | null {
+  const wait = stuckWorker(task.workers)?.stuck ?? quietWorker(task.workers)?.quiet;
+  if (!wait) return null;
+  const line = document.createElement("div");
+  line.className = "task-details-line";
+  line.textContent = wait.output ? `Output: ${wait.output}` : "Output file not found";
+  return line;
 }
 
 /** The tasks that the user opened or closed, by `<project key>|<task>`, until the app closes. */
@@ -15708,15 +15761,30 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       const flags = kind ? task.project?.workerFlags?.[kind] : undefined;
       return workerRow(worker, kind, runChip(worker.state, finished, userStopped), runTokens.find((run) => run.session === worker.sessionId), own, flags);
     });
-    body.append(...workerRows);
+    // The rows under the line "Details" (ticket the-open-task-card-shows-less-with-the): first the
+    // numbers of the runs that stay on the card, then the other runs.
+    const details: HTMLElement[] = [];
+    const shown = shownRuns(task.workers);
+    workerRows.forEach((row, at) => {
+      if (!shown[at]) return;
+      const numbers = row.querySelector<HTMLElement>(".run-cost");
+      if (!numbers) return;
+      const run = workerRun(task, task.workers[at]);
+      numbers.prepend(`${run === "plan" ? "Plan run" : run === "work" ? "Work run" : "Worker"}: `);
+      numbers.title = row.title;
+      details.push(numbers);
+      numbers.remove();
+    });
+    body.append(...workerRows.filter((_, at) => shown[at]));
+    details.push(...workerRows.filter((_, at) => !shown[at]));
     const info = task.info;
-    // The steps stand directly under the row of the newest work run; without such a row, after the worker rows.
+    // The steps stand directly under the row of the newest work run; without such a row on the card, after the worker rows.
     const workRun = task.workers.reduce<Worker | null>(
       (best, worker) => (workerRun(task, worker) === "work" && (!best || (worker.startedAt ?? -Infinity) > (best.startedAt ?? -Infinity)) ? worker : best),
       null,
     );
     const steps = info ? stepsList(info, workRun) : null;
-    if (steps && workRun) workerRows[task.workers.indexOf(workRun)].after(steps);
+    if (steps && workRun && shown[task.workers.indexOf(workRun)]) workerRows[task.workers.indexOf(workRun)].after(steps);
     else if (steps) body.append(steps);
     // The plan row is a file, so it has no chip: a chip there read as a second run (task-plan-row-chip).
     // The state of the script stands in the header of the card and in the tooltip of the plan row.
@@ -15742,23 +15810,28 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       }
       body.append(report);
       const commands = commandsRow(key, task, info);
-      if (commands) body.append(commands);
-      // The cost of the task (ticket cost-of-a-task-in-its-report-and-per): one line under the report
-      // and its commands row, which stays right after the report row (ticket task-evidence).
+      if (commands) details.push(commands);
+      // The cost of the task (ticket cost-of-a-task-in-its-report-and-per): one line under the commands
+      // row, both under "Details".
       const cost = taskCost(info.cost);
-      if (cost) body.append(costRow(info.cost ?? [], cost));
+      if (cost) details.push(costRow(info.cost ?? [], cost));
       // The result of a check step, also after the run went on (ticket confirm-a-check-step-s-result-on-the).
       if ((info.checkResult ?? []).length > 0) body.append(checkResultRow(task, info.checkResult ?? []));
       // The pictures that the report names (ticket show-the-pictures-that-a-report-names-on).
       if ((info.pictures ?? []).length > 0) body.append(picturesRow(task, info.pictures ?? []));
     }
     // The log of the task: the plan, each command with its output, the report (ticket task-log).
-    if (info?.log) body.append(fileRow("Log", info.log, null, null));
+    if (info?.log) details.push(fileRow("Log", info.log, null, null));
     // The checks that the user chose at Approve (ticket task-checks), or the picked checks that ran
     // after the work run (ticket test-picker-an-agent-picks-the-checks).
     const checks = checksRow(info?.checks ?? []) ?? pickedRow(info);
-    if (checks) body.append(checks);
-    if (info?.branch) body.append(branchRow(info.branch, task.project ? task.project.pushAfterMerge : pushAfterMerge));
+    if (checks) details.push(checks);
+    if (info?.branch) details.push(branchRow(info.branch, task.project ? task.project.pushAfterMerge : pushAfterMerge));
+    const output = stuckOutput(task);
+    if (output) details.push(output);
+    if (details.length > 0) body.append(detailsRow(key, details));
+    const reasons = info?.branch ? branchReasons(info.branch) : null;
+    if (reasons) body.append(reasons);
     // The refusal before a re-gate reply, as old, while the new work run runs (ticket
     // auto-merge-keep-finish-order-and-re-gate): the Merge card is not drawn then.
     const old = oldRefusalOf(task);

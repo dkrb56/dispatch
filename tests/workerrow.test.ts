@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { agentsText, fileRowTitle, reportChip, rowParts, runChip, runChoiceText, runChoiceTitle, runCostText, runModelText, runStepsText, runStepsTitle, runTokensText, replyTokens, runTokensTitle, stepRows, tokenText } from "../src/workerrow.ts";
+import { agentsText, fileRowTitle, reportChip, rowParts, runChip, runChoiceText, runChoiceTitle, runCostText, runModelText, runStepsText, runStepsTitle, runTokensText, replyTokens, runTokensTitle, shownRuns, stepRows, tokenText } from "../src/workerrow.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const HTML = read("../index.html");
@@ -554,4 +554,32 @@ test("a stopped task shows Resume: main.ts calls task_resume for the stopped sta
   const stopStart = MAIN.indexOf("function stopRow(");
   const stop = MAIN.slice(stopStart, MAIN.indexOf("\n}\n", stopStart));
   assert.doesNotMatch(stop, /cannot be resumed/);
+});
+
+// Ticket the-open-task-card-shows-less-with-the: the open card shows the current run, and the rest under "Details".
+test("shownRuns: the newest run and each run that works or waits at a prompt stay on the card", () => {
+  const run = (state: string | null, startedAt: number | null) => ({ state, startedAt });
+  assert.deepEqual(shownRuns([]), []);
+  assert.deepEqual(shownRuns([run("working", 4), run("done", 3), run("done", 2), run("done", 1)]), [true, false, false, false]);
+  // The order of the list does not count, and a finished newest run stays.
+  assert.deepEqual(shownRuns([run("done", 1), run("stopped", 3), run("done", 2)]), [false, true, false]);
+  assert.deepEqual(shownRuns([run("done", 3), run("blocked", 2), run("working", 1)]), [true, true, true]);
+  // Without a start time one run still stays.
+  assert.deepEqual(shownRuns([run("done", null), run(null, null)]), [true, false]);
+  assert.deepEqual(shownRuns([run("done", null), run("done", 5)]), [false, true]);
+});
+
+test("the open card puts the rest under the line Details, and the error lines stay on the card", () => {
+  const card = MAIN.slice(MAIN.indexOf("function taskElement("));
+  for (const row of ["commands", "costRow(", "fileRow(\"Log\"", "checks", "branchRow(", "output"]) assert.ok(card.includes(`details.push(${row}`), `${row} stands under Details`);
+  for (const row of ["fileRow(\"Plan\"", "report", "checkResultRow(", "picturesRow(", "reasons", "stop", "stuck"]) assert.ok(card.includes(`body.append(${row}`), `${row} stays on the card`);
+  assert.match(card, /body\.append\(detailsRow\(key, details\)\);/);
+  // The state lives outside the card, so a redraw keeps it; the closed rows are not in the page.
+  assert.match(MAIN, /const taskDetailsOpen = new Set<string>\(\);/);
+  assert.match(MAIN, /if \(open\) made\.append\(\.\.\.rows\);/);
+  const reasons = MAIN.slice(MAIN.indexOf("function branchReasons("), MAIN.indexOf("function stopRow("));
+  assert.match(reasons, /pushed\?\.failed/);
+  assert.match(reasons, /branch\.note/);
+  assert.match(CSS, /\.task-details \.task-details-row \{/);
+  assert.match(HTML, /A click on <b>Details<\/b> shows the rest/);
 });
