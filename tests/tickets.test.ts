@@ -510,9 +510,9 @@ test("the tickets meet the page: the commands, the board, the dispatcher, the bo
   assert.ok(MAIN.includes("TICKETS_SIZE_KEY"), "the size is kept");
   assert.match(MAIN, /canDrag\(ticket, hasTask, queued\)/);
   assert.match(MAIN, /drop\.status === "done" \? USER_DONE/);
-  // The Help names the board, its columns, the queue, the sign and Open terminal, and no longer Todo or Ask triage.
+  // The Help names the board, its columns, the queue, the sign and Terminal, and no longer Todo or Ask triage.
   const help = HTML.slice(HTML.indexOf("<h3>Tickets</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
-  for (const name of ["Backlog", "Scheduled", "Planning", "Waiting for answer", "Working", "Done", "Canceled", "seven columns", "All → Backlog", "All → Scheduled", "yellow !", "<b>Open terminal</b>", "tickets.jsonl", "Ticket &lt;id&gt;: &lt;title&gt;"]) assert.ok(help.includes(name), name);
+  for (const name of ["Backlog", "Scheduled", "Planning", "Waiting for answer", "Working", "Done", "Canceled", "seven columns", "All → Backlog", "All → Scheduled", "yellow !", "<b>Terminal</b>", "tickets.jsonl"]) assert.ok(help.includes(name), name);
   for (const name of ["<b>Drag a card.</b>", "on Backlog, Scheduled, Done or Canceled", "done by hand", "does not drag", "bottom-right corner", "keeps the size", "double-click"]) assert.ok(help.includes(name), name);
   for (const gone of ["<b>Todo</b>", "→ Todo", "<b>Ask triage</b>", "Questions go at once"]) assert.ok(!HTML.includes(gone), gone);
   assert.doesNotMatch(HTML, /<b>Planned/);
@@ -699,14 +699,13 @@ test("tickets start their plan: no Setup switch, the Help and the README", () =>
     const start = HTML.indexOf(`<h3>${from}</h3>`);
     return HTML.slice(start, HTML.indexOf("<h3>", start + 4));
   };
-  const tickets = section("Tickets");
-  assert.ok(tickets.includes("With <b>Tickets start their plan</b> on,"), "a visible item");
-  for (const fact of ["question mark", "fewer than 3 workers", "goes to triage", "one line into the triage chat"]) assert.ok(tickets.includes(fact), fact);
-  assert.ok(section("Project settings").includes("<li><b>Tickets start their plan.</b>"));
-  assert.ok(section("Night mode").includes("With <b>Tickets start their plan</b> on, the Scheduled tickets start their plans at night too"));
-  assert.ok(section("What Setup pipeline changes").includes("Push after the merge and Tickets start their plan adds one line to the section"));
+  assert.ok(section("Tickets").includes("fewer than 3 workers"));
+  assert.ok(section("Night mode").includes("The Scheduled tickets start their plans at night too"));
+  // The setting is gone (ticket the-help-and-the-readme-explain-only): every project starts the plans itself.
+  assert.ok(!HTML.includes("Tickets start their plan"), "the Help");
   const readme = read("../README.md");
-  assert.ok(readme.includes('"Tickets start their plan" starts the plan run of a Scheduled ticket without triage'));
+  assert.ok(!readme.includes("Tickets start their plan"), "the README");
+  assert.ok(readme.includes("Dispatch writes the brief of each Scheduled ticket and starts its plan run by itself"));
 });
 
 test("board in progress: a running task without a ticket gets one, a linked or stopped task does not", () => {
@@ -807,7 +806,7 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.doesNotMatch(MAIN, /focus-terminal-button/);
   assert.match(MAIN, /async function openProjectTerminal\([\s\S]*?panes\.has\(kept\)\) return;/);
   assert.doesNotMatch(CSS, /\.focus-terminal-button/);
-  assert.match(HTML, /the <b>Terminal<\/b> switch at the right of the tabs; it has no Triage tab/);
+  assert.match(HTML, /the <b>Terminal<\/b> switch at the right of the tabs\. The switch opens a terminal;/);
   // The Overview button: always the note and the Chat of the project.
   assert.match(MAIN, /mapElement\("button", "focus-start", `\$\{NO_TRIAGE_NOTE\} · Chat`\);/);
   assert.match(MAIN, /startEl\.addEventListener\("click", \(\) => void openProjectChat\(ref\)\);/);
@@ -868,7 +867,7 @@ test("no triage: Focus shows the tickets board where triage would stand", () => 
   assert.match(drag, /document\.querySelectorAll\("\.drag-over, \.drag-after, \.drop-target"\)/);
   assert.match(CSS, /#tickets-columns,\n\.focus-board \.tickets-columns \{/);
   assert.match(CSS, /\.focus-board \{\n  display: flex;\n  flex: 1;/);
-  assert.match(HTML, /A project with <b>No triage<\/b> shows its tickets board in the main panel of its column/);
+  assert.match(HTML, /Each project shows its tickets board in the main panel of its column/);
 });
 
 test("focus board: a search box in the head narrows the columns (ticket add-search-to-ticket-board)", () => {
@@ -904,17 +903,20 @@ test("no triage: no Setup switch, the Help and the README", () => {
     return HTML.slice(start, HTML.indexOf("<h3>", start + 4));
   };
   const tickets = section("Tickets");
-  assert.ok(tickets.includes("With <b>No triage</b> on,"), "a visible item");
-  for (const fact of ["a question too", "<b>Retry</b>", "<b>Open terminal</b>"]) assert.ok(tickets.includes(fact), fact);
-  const settings = section("Project settings");
-  assert.ok(settings.includes("<li><b>No triage.</b>"));
-  assert.ok(settings.includes("<li><b>No triage</b> is on at the start, also for a project that you set up before"));
-  assert.ok(section("What Setup pipeline changes").includes("No triage adds one line too."));
+  for (const fact of ["A question and a ticket with only images start the same way", "<b>Retry</b>", "<b>Terminal</b>"]) assert.ok(tickets.includes(fact), fact);
+  assert.ok(section("What Setup pipeline changes").includes("One line says that Dispatch starts the plan of each ticket and that a plain chat starts no task."));
   assert.ok(HTML.includes("With No triage on, a task that is done or failed alerts too, but not in night mode."));
-  assert.ok(HTML.includes("With No triage on, the button is <b>Ask about this plan in a Chat</b>"));
+  assert.ok(section("Tasks and chats of a column").includes("<b>Ask about this plan in a Chat</b> sends it"));
+  // Ticket the-help-and-the-readme-explain-only, user decision 2: the Help never uses the word triage.
+  const start = HTML.indexOf('<dialog id="help">');
+  const help = HTML.slice(start, HTML.indexOf("</dialog>", start));
+  assert.ok(start >= 0 && help.includes("<h3>Other buttons</h3>"), "the whole Help");
+  assert.doesNotMatch(help, /triage/i);
   const readme = read("../README.md");
-  assert.ok(readme.includes('"No triage" runs the project without a triage chat'));
-  assert.ok(readme.includes('with the setting "No triage", starts the plan run of every Scheduled ticket itself'));
+  assert.ok(!readme.includes("No triage"), "the README");
+  // The parts and settings that are gone have no text in the Help and the README.
+  const gone = /Sent to triage|Triage reads|temporary card|new chat at|hand-off|\/compact|Start triage|Short reports|Fixed title|Tickets start their plan|to triage|into triage|tells triage|nightmode (start|end)/;
+  assert.doesNotMatch(help + readme, gone);
 });
 
 // Ticket ticket-form-optional-fields-on-a-new: the level of the plan run and the optional fields.

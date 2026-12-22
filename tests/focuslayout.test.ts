@@ -333,9 +333,9 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.match(css, /\.focus-queue\[hidden\]/);
   assert.match(html, /The number on <b>Queue<\/b> counts the tasks that wait for their turn/);
   assert.match(html, /The tabs and the switches stand in one line at the top of the column, above the left panel, the terminal and the board/);
-  assert.match(html, /<b>Triage<\/b> as the first tab/);
+  assert.doesNotMatch(html, /<b>Triage<\/b> as the first tab/);
   assert.match(html, /Each project remembers its tab after a restart/);
-  assert.match(html, /The Triage, Workers and terminal panes each have their own <b>Details<\/b> switch above them; it shows the side panels of that pane with Environment, Context and Outputs[^<]*off at each start/);
+  assert.match(html, /The Workers and terminal panes each have their own <b>Details<\/b> switch above them; it shows the side panels of that pane with Environment, Context and Outputs[^<]*off at each start/);
   assert.doesNotMatch(html, /<b>Workers<\/b> in the head of a column/);
 });
 

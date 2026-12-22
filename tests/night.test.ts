@@ -23,14 +23,14 @@ test("a change sends the skill command, then the Dispatch line", () => {
   assert.ok(NIGHT_OFF_LINE.startsWith("Dispatch: night mode is off in Dispatch"));
 });
 
-test("the Help text says the switch is kept over a restart and the triage chat follows it", () => {
+test("the Help text says the switch is kept over a restart, and names no triage chat", () => {
   const start = HTML.indexOf("<h3>Night mode</h3>");
   assert.ok(start >= 0, "index.html has the Night mode section");
   // The whole section, with its folded details (help-short).
   const section = HTML.slice(start, HTML.indexOf("<h3>Tasks and chats of a column</h3>", start));
   assert.match(section, /a restart brings it back/);
-  assert.match(section, /The triage chat follows the switch/);
-  assert.match(section, /night-mode\.json/);
+  assert.doesNotMatch(section, /triage/i);
+  assert.doesNotMatch(section, /night-mode\.json/);
 });
 
 // Ticket title-nightmode-switch-shows-on-but-this: the switch showed on while shared.json of this PC

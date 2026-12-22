@@ -1,6 +1,6 @@
 // Tests of the status rules of a triage session (src/pending.ts, ticket shell-status-free): when
-// triage is free, and the line above the message box. The page checks read src/chatview.ts and
-// index.html as text. Run: node --test tests/
+// triage is free, and the line above the message box. The page check reads src/chatview.ts as
+// text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -8,7 +8,6 @@ import { statusLine, triageFree } from "../src/pending.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const CHAT = read("../src/chatview.ts");
-const HTML = read("../index.html");
 
 test("the box gives each message to main.ts first; a line of Dispatch makes no ticket", () => {
   // Since ticket tickets the box gives each message to main.ts first, which makes it a ticket.
@@ -36,9 +35,7 @@ test("the line above the message box says nothing for shell; busy and a prompt k
   assert.equal(statusLine("waiting"), "Triage waits for you in the terminal (waiting).");
 });
 
-test("the rule meets the page: the chat view and the Help", () => {
+test("the rule meets the page: the chat view", () => {
   assert.match(CHAT, /statusLine\(reply\.status\)/);
   assert.match(CHAT, /triageFree\(reply\.status\)/);
-  const queue = HTML.slice(HTML.indexOf("<b>The queue.</b>"));
-  assert.match(queue.slice(0, queue.indexOf("</li>")), /background/);
 });
