@@ -493,6 +493,39 @@ test("main.ts: an Approve click and a queued approval that a merge refuses wait 
   assert.match(queued, /queueApproval\(key, approval\.planTime, approval\.at\);/, "it keeps its click time and goes to the end");
 });
 
+// Ticket a-worker-asks-all-its-open-questions-at: a choice that the plan has no steps for goes to the
+// plan run first, without a start lease and without a place in the queue.
+test("needsPlanSteps: only a choice without steps in a plan of a new host goes to the plan run", () => {
+  const start = MAIN.indexOf("function needsPlanSteps(");
+  assert.ok(start >= 0, "main.ts has the function needsPlanSteps");
+  const code = stripTypeScriptTypes(MAIN.slice(start, MAIN.indexOf("\n}\n", start) + 2));
+  const needs = new Function(`${code}\nreturn needsPlanSteps;`)() as (task: unknown, choices: unknown[]) => boolean;
+  const planning = { info: { state: "planning" } };
+  const decision = { options: [{ choice: "Link them", steps: false }, { choice: "Copy them", steps: false }, { choice: "Buy them", steps: true }] };
+  assert.equal(needs(planning, [{ decision, answer: "Link them" }]), false, "the recommended option starts directly");
+  assert.equal(needs(planning, [{ decision, answer: "Buy them" }]), false, "the plan holds its steps");
+  assert.equal(needs(planning, [{ decision, answer: "Link them.", own: true }]), false, "own words that are the recommended option");
+  assert.equal(needs(planning, [{ decision, answer: "Copy them" }]), true);
+  assert.equal(needs(planning, [{ decision, answer: "Link them" }, { decision, answer: "Copy two", own: true }]), true);
+  assert.equal(needs(planning, []), false, "a plan without decisions");
+  assert.equal(needs({ info: { state: "working" } }, [{ decision, answer: "Copy them" }]), false, "a plan out of planning starts as before");
+  const older = { options: [{ choice: "Link them" }, { choice: "Copy them" }] };
+  assert.equal(needs(planning, [{ decision: older, answer: "Copy them" }]), false, "an older host starts the work run directly");
+});
+
+test("main.ts: a choice without steps takes no lease and no queue, and its plan does not start by itself", () => {
+  const click = body("approveOrQueue");
+  assert.ok(click.indexOf("needsPlanSteps(task, choices)) return approveForSteps(") < click.indexOf("approveWait(task)"), "before the wait for the project");
+  assert.match(click, /needsPlanSteps\(task, choices\)\) return approveForSteps\(task, choices, how, saved\);/);
+  const steps = body("approveForSteps");
+  assert.doesNotMatch(steps, /leasedStart\(|queueApproval\(|markApproval\(|approveWait\(/);
+  assert.ok(steps.indexOf("writeDecisions(task, choices)") < steps.indexOf("saved?.()"));
+  assert.ok(steps.indexOf("saved?.()") < steps.indexOf('taskAction(task, "task_approve"'));
+  assert.match(body("approvePlans"), /ready: planReady\(task\) && !task\.info\?\.planUpdate,/);
+  assert.match(body("nightPlanOf"), /if \(task\.info\?\.planUpdate\) return null;/);
+  assert.match(body("taskStatus"), /task\.info\?\.planUpdate \? " · adds the steps for your choice"/);
+});
+
 // Ticket an-approval-waits-while-a-running-work: in a project without work folders the change of a
 // running work run of another task in a file of the task refuses the start with its own text; the
 // approval waits in the queue until that work run has ended, and the card names it.

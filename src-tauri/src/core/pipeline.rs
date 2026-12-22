@@ -921,6 +921,14 @@ impl Project {
         self.reports.join(format!("{ticket}.approved"))
     }
 
+    /// The yes of the user for a plan without steps for a choice (ticket
+    /// a-worker-asks-all-its-open-questions-at): one line, `update: <iso time>`, with the word `desktop`
+    /// from a window. It stays while the plan run adds the steps; the work run starts when the plan
+    /// holds them and no decision is open.
+    fn update_file(&self, ticket: &str) -> PathBuf {
+        self.reports.join(format!("{ticket}.update"))
+    }
+
     /// A reply that the worker script refused while a work folder or the branch of
     /// another task were busy (ticket keep-a-reply-that-the-worker-script): JSON with `text`, `at`
     /// and `report`. Dispatch sends it when the project is free; the task read drops a stale one.
@@ -1364,14 +1372,14 @@ impl Project {
         format!(
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
 {archive}{triage_start}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
-- Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. The reason of `- Default:` ends with its source: `Source: measurement` with the number and how it was measured, `Source: reference` with what the project copies, `Source: ticket` with the user's words, or `Source: guess`; night mode takes no default whose source is a guess or missing. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
+- Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. The reason of `- Default:` ends with its source: `Source: measurement` with the number and how it was measured, `Source: reference` with what the project copies, `Source: ticket` with the user's words, or `Source: guess`; night mode takes no default whose source is a guess or missing. Each option names in its reason the project rules that it meets and that need the user's yes, for example large files. The reason of an `- Other:` option whose steps the plan holds ends with `Steps: ready`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
 - Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Outcome:` (what a user of the product can do when the ticket is done), `Mark: pipeline` (work on the tools, rules and tests of the project, not on its product) and `Cost removed:` (the measured tokens, hours or failed gates that the work removes).
-{checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. {tasks_git}
+{checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. After a choice without steps, the plan run first writes the steps and all new questions of that choice into the plan; the work run starts when no decision is open. {tasks_git}
 {plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, and leaves every other change as it is. The user decides the push.
 - The run settings of a worker refuse with a reason: `git push`; `git merge` and `git pull`, except the base into a task branch; a branch switch; `git add -A`, `.` or `-u`; `git commit -a`; `git stash`, `git reset --hard`, `git clean` and a restore of the whole tree; an edit of `{reports}/tickets.jsonl`; `claude --bg`, `--resume` and `--continue`; the question tool and messages to a chat. Such a refusal is no `needs: permission`: go on without the command. The table is in `docs/worker-rules.md` of Dispatch.
 - A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end does not end the task: the report comes when the work is done.
 {branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. It starts with four lines `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed.
-- A question for the user goes into the report under `## Questions`: numbered items, each with its options as list items, the recommended option first. Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. The answer arrives as `Answer to question N: <option>`. An answered question never comes back unchanged: the worker takes it out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
+- A question for the user goes into the report under `## Questions`: numbered items, each with its options as list items, the recommended option first. Before you ask, look for the other questions that can be known now and ask them in the same report. Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. The answer arrives as `Answer to question N: <option>`. An answered question never comes back unchanged: the worker takes it out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
 - `needs: permission` means: a refused tool call stopped the work. The report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it; `Continue` follows when the user changed the rule. An option of a question is never a change of a permission rule.
 - A work run that cannot go on before other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id (a reason may follow a colon), and ends its turn. Dispatch sends the follow-up `Continue` when every named task is merged.
 - A check step whose result the user confirms (a step of the project rules that picks or judges for the user) writes the section `## Check result`: the result as the step gave it, one item per line, with its reason if any. `## Questions` then holds one question that names the step and asks whether the user agrees, with two options: the first keeps the result, the second changes it. Then the turn ends. A change arrives as `Answer to question N: <second option>: <the user's words>`; the run applies the words and goes on. The final report keeps `## Check result` with the confirmed result.
@@ -5132,7 +5140,7 @@ switch ($Verb) {
     # session is gone): a new plan run starts here and revises the old plan (ticket reject-isnt-working).
     $oldPlan = Join-Path $Reports "plans\$Id.md"
     if ($run -eq 'plan' -and (Test-Path -LiteralPath $oldPlan) -and $null -eq (Find-Worker (Get-Workers) $Id 'plan')) {
-      Start-Plan "The user rejected the plan $oldPlan of an earlier plan run: $text Read that plan and revise it."
+      Start-Plan "The user sent back the plan $oldPlan of an earlier plan run: $text Read that plan and revise it."
       break
     }
     $worker = Resume-Target $run
@@ -7770,6 +7778,9 @@ pub struct DecisionOption {
     /// The words after the kind of the source: the number, the reference or the user's words.
     #[serde(rename = "sourceNote")]
     pub(crate) source_note: String,
+    /// The option has the mark `Steps: ready` (ticket a-worker-asks-all-its-open-questions-at): the plan
+    /// holds its steps. The first option of a decision has its steps also without the mark.
+    pub(crate) steps: bool,
 }
 
 /// Reads the decisions of a plan. A line with more indent than its item continues the item or
@@ -7811,7 +7822,7 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
                 ("other", item.strip_prefix("Other:").unwrap_or(item))
             };
             decision.hold |= kind == "hold";
-            decision.options.push(DecisionOption { kind: kind.to_string(), choice: rest.trim().to_string(), reason: String::new(), source: String::new(), source_note: String::new() });
+            decision.options.push(DecisionOption { kind: kind.to_string(), choice: rest.trim().to_string(), reason: String::new(), source: String::new(), source_note: String::new(), steps: false });
             continue;
         }
         if !indented {
@@ -7837,7 +7848,7 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
         let (choice, reason) = first_sentence(decision.title[at + mark.len()..].trim());
         decision.title = decision.title[..at].trim().to_string();
         decision.hold |= kind == "hold";
-        decision.options.push(DecisionOption { kind: kind.to_string(), choice, reason, source: String::new(), source_note: String::new() });
+        decision.options.push(DecisionOption { kind: kind.to_string(), choice, reason, source: String::new(), source_note: String::new(), steps: false });
     }
     // An alternative named inside a reason (CAP-003, 2026-11-09: "*Other option:* send the 8-byte
     // config …; not chosen, because …") is an option of its own: a button in Dispatch.
@@ -7849,6 +7860,11 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
             others.extend(found);
         }
         decision.options.extend(others);
+    }
+    // The mark `Steps: ready` (ticket a-worker-asks-all-its-open-questions-at) leaves the texts first,
+    // so the user never reads it and the answer that Dispatch writes holds no mark.
+    for option in decisions.iter_mut().flat_map(|decision| decision.options.iter_mut()) {
+        option.steps = take_steps_mark(&mut option.reason) | take_steps_mark(&mut option.choice);
     }
     // The reason starts at "Recommended" or "Not recommended" after the end of a sentence.
     for option in decisions.iter_mut().flat_map(|decision| decision.options.iter_mut()) {
@@ -7870,6 +7886,23 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
         }
     }
     decisions
+}
+
+/// Takes the mark `Steps: ready` out of a text (ticket a-worker-asks-all-its-open-questions-at): after
+/// a space, and before a dot, the end of the text, the source or the reason. Gives whether it was there.
+fn take_steps_mark(text: &mut String) -> bool {
+    const MARK: &str = "Steps: ready";
+    let found = text.match_indices(MARK).map(|(at, _)| at).find(|&at| {
+        let rest = &text[at + MARK.len()..];
+        let next = rest.trim_start();
+        let ends = next.is_empty() || rest.starts_with('.') || ["Source:", "Recommended:", "Not recommended:"].iter().any(|mark| next.starts_with(mark));
+        ends && text[..at].chars().next_back().is_none_or(char::is_whitespace)
+    });
+    let Some(at) = found else { return false };
+    let rest = &text[at + MARK.len()..];
+    let rest = rest.strip_prefix('.').unwrap_or(rest).trim();
+    *text = format!("{} {rest}", text[..at].trim_end()).trim().to_string();
+    true
 }
 
 /// Takes the mark `Source: <kind> <note>` out of a text: at its start or after a space, with a
@@ -7915,7 +7948,7 @@ fn split_other_options(text: &str) -> (String, Vec<DecisionOption>) {
             None => first_sentence(tail),
         };
         let (why, after_why) = if remainder.starts_with("not chosen") { first_sentence(&remainder) } else { (String::new(), remainder) };
-        others.push(DecisionOption { kind: "other".to_string(), choice: choice.trim_end_matches('.').to_string(), reason: why, source: String::new(), source_note: String::new() });
+        others.push(DecisionOption { kind: "other".to_string(), choice: choice.trim_end_matches('.').to_string(), reason: why, source: String::new(), source_note: String::new(), steps: false });
         rest = [before, after_why].iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" ");
     }
     (rest, others)
@@ -7945,6 +7978,60 @@ fn first_sentence(text: &str) -> (String, String) {
 fn with_user_decisions(plan: &str, body: &str) -> String {
     with_section(plan, "## User decisions", body)
 }
+
+/// What the choices of the user still need before a work run can start (ticket
+/// a-worker-asks-all-its-open-questions-at).
+#[derive(PartialEq, Debug, Default)]
+struct ChoiceSteps {
+    /// The choices that the plan has no steps for, each as `<number>. <decision name>: <choice>`.
+    missing: Vec<String>,
+    /// A decision has no answer, or an answer has no decision in the plan.
+    open: bool,
+}
+
+/// Compares the section User decisions of a plan with its options. A choice has steps when it is the
+/// first option of its decision or an option with the mark `Steps: ready`; any other text has none. An
+/// own answer can hold line breaks: a line without a number continues the answer above it.
+fn choice_steps(plan: &str) -> ChoiceSteps {
+    let decisions = parse_decisions(plan);
+    let mut answers: Vec<(u32, String)> = Vec::new();
+    let mut in_section = false;
+    for line in plan.lines().map(str::trim) {
+        if let Some(heading) = line.strip_prefix("## ") {
+            in_section = heading.trim().eq_ignore_ascii_case("User decisions");
+        } else if in_section && !line.is_empty() {
+            match line.split_once(". ").and_then(|(number, rest)| Some((number.parse::<u32>().ok()?, rest))) {
+                Some((number, rest)) => answers.push((number, rest.to_string())),
+                None => {
+                    if let Some((_, answer)) = answers.last_mut() {
+                        answer.push(' ');
+                        answer.push_str(line);
+                    }
+                }
+            }
+        }
+    }
+    let plain = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches('.').trim_end().to_string();
+    let mut found = ChoiceSteps { open: decisions.iter().any(|decision| !answers.iter().any(|(number, _)| *number == decision.number)), ..ChoiceSteps::default() };
+    for (number, line) in &answers {
+        let Some(decision) = decisions.iter().find(|decision| decision.number == *number) else {
+            found.open = true;
+            continue;
+        };
+        let name = decision_name(&decision.title);
+        let answer = line.strip_prefix(name).and_then(|rest| rest.strip_prefix(':')).unwrap_or(line).trim();
+        let choice = plain(answer.strip_suffix(OWN_WORDS_MARK).unwrap_or(answer));
+        // A decision without options gives no choice in the window, so it has nothing to add steps for.
+        let ready = (choice.is_empty() && decision.options.is_empty()) || decision.options.iter().enumerate().any(|(at, option)| (at == 0 || option.steps) && plain(&option.choice) == choice);
+        if !ready {
+            found.missing.push(format!("{number}. {name}: {choice}"));
+        }
+    }
+    found
+}
+
+/// The end of an answer line in the words of the user (`decisionLines` in `src/main.ts`).
+pub(crate) const OWN_WORDS_MARK: &str = " (the user's own words)";
 
 /// Puts a section with a heading at the end of a plan, in place of an earlier section with the
 /// same heading (the user decisions, and the checks that the user chose, ticket task-checks).
@@ -8058,8 +8145,14 @@ pub(crate) fn decision_name(title: &str) -> &str {
 /// does, then the marker `<ticket>.approved` with the plan time. It starts no work run: the driver
 /// window queues the approval and starts it when the project is free. Each decision of the plan
 /// needs one answer: one of its options, or the user's own words. Without `model` and `effort`
-/// the advice of the plan applies. Gives the plan time of the marker.
+/// the advice of the plan applies. Gives the plan time of the marker. With a choice that the plan has
+/// no steps for it calls the plan run at once and writes no such marker (`send_plan_update`).
 pub fn task_approve_queue(cwd: String, id: String, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>) -> Result<u64, String> {
+    task_approve_queue_with(cwd, id, decisions, checks, model, effort, &|project, args| run_script(project, args))
+}
+
+/// `task_approve_queue` with the call of the script as an argument; a test gives a fake.
+fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<u64, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
     let path = project.plans().join(format!("{id}.md"));
@@ -8110,6 +8203,13 @@ pub fn task_approve_queue(cwd: String, id: String, decisions: Vec<DecisionAnswer
     };
     write_run_choice(&project, &id, "work", choice.as_ref())?;
     let time = file_entry(&path).map_or(0, |entry| entry.modified);
+    let missing = choice_steps(&text).missing;
+    if !missing.is_empty() {
+        let _ = fs::remove_file(project.approved_file(&id));
+        send_plan_update(&project, &id, &missing, false, start)?;
+        return Ok(time);
+    }
+    let _ = fs::remove_file(project.update_file(&id));
     write_file(&project.approved_file(&id), &format!("approved: {time} {}\n", crate::core::tickets::iso(now_millis())))?;
     Ok(time)
 }
@@ -8136,14 +8236,18 @@ pub fn task_approve_mark(cwd: String, id: String, time: u64) -> Result<(), Strin
 }
 
 /// Takes back an approval of the phone that waits (ticket approve-or-reject-a-plan-from-the-phone):
-/// removes the marker `<ticket>.approved`. The decisions stay in the plan. Ok without a marker.
+/// removes the marker `<ticket>.approved`, and the marker `<ticket>.update` of a choice without steps.
+/// The decisions stay in the plan. Ok without a marker.
 pub fn task_approve_cancel(cwd: String, id: String) -> Result<(), String> {
     check_ticket(&id)?;
-    let path = Project::find(&cwd)?.approved_file(&id);
-    match fs::remove_file(&path) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", path.display())),
-        _ => Ok(()),
+    let project = Project::find(&cwd)?;
+    for path in [project.update_file(&id), project.approved_file(&id)] {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {error}", path.display())),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Takes back a reply that the worker script kept for a busy project (ticket
@@ -8853,6 +8957,11 @@ pub struct TaskInfo {
     /// The marker came from a Dispatch window (its third word `desktop`), not from the phone.
     #[serde(rename = "approvedDesktop")]
     approved_desktop: bool,
+    /// The user approved a choice that the plan has no steps for (ticket
+    /// a-worker-asks-all-its-open-questions-at): the marker `<ticket>.update` is there, and the plan run
+    /// has not added the steps yet. The plan does not start by itself then.
+    #[serde(rename = "planUpdate")]
+    plan_update: bool,
     /// A reply that the worker script kept because the project was busy (ticket
     /// keep-a-reply-that-the-worker-script), while it belongs to the current report and the task
     /// is not stopped. None else.
@@ -11159,6 +11268,7 @@ struct PlanRead {
     work_choice: Option<Choice>,
     parts: Vec<PlanPart>,
     files: Vec<String>,
+    steps: ChoiceSteps,
 }
 
 impl PlanRead {
@@ -11176,6 +11286,7 @@ impl PlanRead {
             work_choice: plan_work_choice(text),
             parts: plan_parts(text),
             files: plan_files(text),
+            steps: choice_steps(text),
         }
     }
 }
@@ -11270,6 +11381,7 @@ fn empty_task(name: &str) -> TaskInfo {
         approved: None,
         approved_at: None,
         approved_desktop: false,
+        plan_update: false,
         kept: None,
         pictures: Vec::new(),
         damaged: Vec::new(),
@@ -11550,6 +11662,28 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
                 let _ = fs::remove_file(&path);
                 look.refresh(&path);
             }
+        }
+    }
+    // The yes of the user for a choice that had no steps (ticket a-worker-asks-all-its-open-questions-at)
+    // holds while the plan run adds them. A plan with the steps and without an open decision counts as
+    // approved at its time now, so the queue of the windows starts the work run. A plan that names a
+    // judge path still waits for the click.
+    for task in tasks.iter_mut().filter(|task| !copied.contains(&task.name)) {
+        let path = project.update_file(&task.name);
+        let Some(text) = look.text(&path) else { continue };
+        if task.state != "planning" {
+            let _ = fs::remove_file(&path);
+            look.refresh(&path);
+            continue;
+        }
+        let Some(entry) = task.plan.as_ref() else { continue };
+        let Some(plan) = look.part(&project.plans().join(format!("{}.md", task.name)), PlanRead::of) else { continue };
+        if !plan.steps.missing.is_empty() {
+            task.plan_update = true;
+        } else if !plan.steps.open && task.approved.is_none() && judge_matches(&plan.files, &judge).is_empty() {
+            task.approved = Some(entry.modified);
+            task.approved_at = look.modified(&path);
+            task.approved_desktop = text.split_whitespace().nth(2) == Some("desktop");
         }
     }
     part_mark!("report");
@@ -12284,14 +12418,51 @@ fn judge_stamps(project: &Project, judge: &[String]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Sends an approved plan back to its plan run, which adds the steps for the choices `missing` and asks
+/// every new question of them at one time (ticket a-worker-asks-all-its-open-questions-at). The marker
+/// `<ticket>.update` keeps the yes of the user; it is there before the call, because the plan run can
+/// end before the next task read. A failed call leaves no marker.
+fn send_plan_update(project: &Project, id: &str, missing: &[String], desktop: bool, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<String, String> {
+    let marker = project.update_file(id);
+    write_file(&marker, &format!("update: {}{}\n", crate::core::tickets::iso(now_millis()), if desktop { " desktop" } else { "" }))?;
+    start(project, &["reply", id, &plan_update_text(missing)]).inspect_err(|_| {
+        let _ = fs::remove_file(&marker);
+    })
+}
+
+/// The message of `send_plan_update`: one line without double quotes, because the script changes both.
+fn plan_update_text(missing: &[String]) -> String {
+    format!(
+        "The user approved this plan with the choices in its section User decisions. The plan has no steps for these choices: {}. \
+         Edit only the plan file, then end your turn. \
+         Write the steps, the files and the notes for each of these choices into the plan, in place of those of the option that it replaces. \
+         Move the chosen option to the first place of its decision as `- Default:` with the same words as in User decisions, and end its reason with `Steps: ready` and `Source: ticket`; the former first option becomes `- Other:`. \
+         The user's own words become such an option with the same words. \
+         Check the project rules that each choice meets, for example large files. \
+         Add every question that can be known now as a new decision with the next number, all at one time. \
+         Keep the sections User decisions and Checks chosen and the other decisions word for word. \
+         Without a new decision Dispatch starts the work run by itself.",
+        missing.join("; ").replace('"', "'")
+    )
+}
+
 /// `task_approve` with the start of the script as an argument; a test gives a fake. After the script
 /// started the work run, the parts of the plan become Backlog tickets of the ticket of the task (ticket
 /// subtickets). A failed approve opens nothing; a task without a ticket opens nothing and logs it.
 /// The brief gets the rule for the step lines before the start, because the work run reads it first.
+/// A plan without steps for a choice of the user goes to its plan run first (ticket
+/// a-worker-asks-all-its-open-questions-at): no work run starts and no part ticket opens then.
 fn task_approve_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<String, String> {
     check_ticket(id)?;
     // The approval of the phone is used now; a failed start drops it, as the desktop drops its own.
     let _ = fs::remove_file(project.approved_file(id));
+    if fs::read_to_string(project.reports.join(format!("{id}.state"))).unwrap_or_default().trim() == "planning" {
+        let missing = choice_steps(&fs::read_to_string(project.plans().join(format!("{id}.md"))).unwrap_or_default()).missing;
+        if !missing.is_empty() {
+            return send_plan_update(project, id, &missing, true, start);
+        }
+    }
+    let _ = fs::remove_file(project.update_file(id));
     add_step_lines(project, id);
     keep_judge_stamps(project, id);
     let output = start(project, &["approve", id])?;
@@ -12502,7 +12673,7 @@ fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Proje
 }
 
 /// The kinds of the files `<id>.<kind>` of a task in the task folder.
-pub(crate) const TASK_FILE_KINDS: [&str; 11] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "cost"];
+pub(crate) const TASK_FILE_KINDS: [&str; 12] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "update", "cost"];
 
 /// The kinds of the small task files that a crash can leave empty or zero-filled (ticket
 /// damaged-task-files-no-commit-and-a).
@@ -12581,6 +12752,8 @@ pub fn task_reject(cwd: String, id: String, reason: String) -> Result<String, St
         format!("Plan rejected: {reason} Revise the plan.")
     };
     let project = Project::find(&cwd)?;
+    // The user takes back the yes of an approval that waits for the steps of a choice.
+    let _ = fs::remove_file(project.update_file(&id));
     run_script(&project, &["reply", &id, &text]).map_err(|error| {
         let current = fs::read_to_string(project.script()).is_ok_and(|text| text.replace("\r\n", "\n") == WORKER_SCRIPT);
         if error.contains("no worker named") && !current {
@@ -14753,6 +14926,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// Ticket a-worker-asks-all-its-open-questions-at: an option names the project rules that need the
+    /// user's yes, a choice without steps goes to the plan run first, and a worker asks all the
+    /// questions that it can know now in one report.
+    #[test]
+    fn the_rules_ask_all_questions_of_a_choice_at_one_time() {
+        let project = scratch("all-questions");
+        let body = project.section_body();
+        for text in CHOICE_STEPS_RULES {
+            assert_eq!(body.matches(text).count(), 1, "{text}\n{body}");
+        }
+        let line = |start: &str| body.lines().find(|line| line.starts_with(start)).unwrap_or_default().to_string();
+        assert!(line("- Decisions: each a numbered item").contains(CHOICE_STEPS_RULES[0]), "{body}");
+        assert!(line("- Only the Approve click of the user").contains(CHOICE_STEPS_RULES[1]), "{body}");
+        assert!(line("- A question for the user goes into the report").contains(CHOICE_STEPS_RULES[2]), "{body}");
+        clean(&project);
+    }
+
+    /// The sentences of ticket a-worker-asks-all-its-open-questions-at in the rules of the worker, each
+    /// with the space before it.
+    const CHOICE_STEPS_RULES: [&str; 3] = [
+        " Each option names in its reason the project rules that it meets and that need the user's yes, for example large files. The reason of an `- Other:` option whose steps the plan holds ends with `Steps: ready`.",
+        " After a choice without steps, the plan run first writes the steps and all new questions of that choice into the plan; the work run starts when no decision is open.",
+        " Before you ask, look for the other questions that can be known now and ask them in the same report.",
+    ];
+
     /// Ticket a-task-that-waits-for-the-merge-of: the rules text tells the worker how to wait for
     /// the merge of other tasks.
     #[test]
@@ -14812,7 +15010,11 @@ pub(crate) mod tests {
         // Ticket a-recommended-option-shows-where-it: each limit also grows by the sentence on the
         // four sources of a `- Default:` line in the Decisions line, 286 characters (user decision 4).
         const SOURCE_LINE: usize = 286;
-        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE;
+        // Ticket a-worker-asks-all-its-open-questions-at: each limit also grows by the sentences on the
+        // steps and the questions of a choice, 471 characters (user decision 2).
+        const CHOICE_LINES: usize = 471;
+        assert_eq!(CHOICE_STEPS_RULES.iter().map(|text| text.len()).sum::<usize>(), CHOICE_LINES);
+        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES;
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
         assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
@@ -15192,8 +15394,8 @@ pub(crate) mod tests {
         assert_eq!(
             decisions[0].options,
             vec![
-                DecisionOption { kind: "hold".into(), choice: "Keep the map's ore as it is (8,000 pockets)".into(), reason: "Recommended: the spread was tuned.".into(), source: String::new(), source_note: String::new() },
-                DecisionOption { kind: "other".into(), choice: "the doc's 4,000 ore".into(), reason: "Not recommended: a tunnel meets ore every 2 km.".into(), source: String::new(), source_note: String::new() },
+                DecisionOption { kind: "hold".into(), choice: "Keep the map's ore as it is (8,000 pockets)".into(), reason: "Recommended: the spread was tuned.".into(), source: String::new(), source_note: String::new(), steps: false },
+                DecisionOption { kind: "other".into(), choice: "the doc's 4,000 ore".into(), reason: "Not recommended: a tunnel meets ore every 2 km.".into(), source: String::new(), source_note: String::new(), steps: false },
             ]
         );
         assert_eq!((decisions[1].number, decisions[1].hold), (10, false));
@@ -15606,7 +15808,54 @@ pub(crate) mod tests {
         clean(&project);
     }
 
-    const QUEUE_PLAN: &str = "# t-1: a plan\n\n## Decisions\n1. Colour. It shows on the card.\n   - Default: Blue.\n     Recommended: calm.\n   - Other: Red.\n     Not recommended: loud.\n\n## Checks\n- [x] unit — tests\n- [ ] lint — types\n\n## Work run\nmodel: opus\neffort: high\nThe reason.\n";
+    /// Ticket a-worker-asks-all-its-open-questions-at: the mark `Steps: ready` sets the field `steps` and
+    /// leaves the texts that the user reads, before or after the source.
+    #[test]
+    fn choice_steps_the_mark_leaves_the_texts() {
+        let plan = "## Decisions\n\n1. Copy?\n   - Default: Link the add-ons. Recommended: small. Source: guess\n   - Other: Copy the add-ons. Not recommended: large files need your yes. Steps: ready\n   - Other: Buy them. Not recommended: the price. Steps: ready-made\n2. Colour?\n   - Default: Red. Steps: ready. Recommended: you chose it. Source: ticket — \"Red\".\n   - Other: Blue. Steps: ready\n   - Other: Green. Not recommended: loud. Steps: ready. Source: reference the logo\n   - Other: Pink.\n     Not recommended: loud.\n     Steps: ready.\n";
+        let decisions = parse_decisions(plan);
+        let options: Vec<(&str, &str, &str, &str, bool)> = decisions.iter().flat_map(|decision| decision.options.iter()).map(|option| (option.choice.as_str(), option.reason.as_str(), option.source.as_str(), option.source_note.as_str(), option.steps)).collect();
+        assert_eq!(
+            options,
+            [
+                ("Link the add-ons", "Recommended: small.", "guess", "", false),
+                ("Copy the add-ons", "Not recommended: large files need your yes.", "", "", true),
+                ("Buy them", "Not recommended: the price. Steps: ready-made", "", "", false),
+                ("Red", "Recommended: you chose it.", "ticket", "\"Red\"", true),
+                ("Blue", "", "", "", true),
+                ("Green", "Not recommended: loud.", "reference", "the logo", true),
+                ("Pink", "Not recommended: loud.", "", "", true),
+            ]
+        );
+        assert!(serde_json::to_string(&decisions).unwrap().contains("\"steps\":true"));
+    }
+
+    /// Ticket a-worker-asks-all-its-open-questions-at: the choices that the plan has no steps for. The
+    /// first option and an option with `Steps: ready` have steps; own words have none until they are
+    /// such an option. A new decision without an answer is open.
+    #[test]
+    fn choice_steps_names_the_choices_without_steps() {
+        const PLAN: &str = "## Decisions\n1. Copy the add-ons?\n   - Default: Link them. Recommended: small.\n   - Other: Copy them. Not recommended: large.\n   - Other: Buy them. Not recommended: the price. Steps: ready\n2. Colour?\n   - HOLD: Red. Recommended: calm.\n   - Other: Blue. Not recommended: cold.\n";
+        let steps = |answers: &str| choice_steps(&with_user_decisions(PLAN, &format!("The user took these decisions in Dispatch on 2026-12-22 00:16. Each replaces the Default.\n\n{answers}")));
+        let missing = |answers: &str| steps(answers).missing;
+        assert_eq!(steps("1. Copy the add-ons?: Link them\n2. Colour?: Red"), ChoiceSteps::default());
+        assert_eq!(steps("1. Copy the add-ons?: Buy them.\n2. Colour?: Red (the user's own words)"), ChoiceSteps::default());
+        assert_eq!(missing("1. Copy the add-ons?: Copy them\n2. Colour?: Red"), ["1. Copy the add-ons?: Copy them"]);
+        assert_eq!(missing("1. Copy the add-ons?: Copy two,\nlink one. (the user's own words)\n2. Colour?: Blue"), ["1. Copy the add-ons?: Copy two, link one", "2. Colour?: Blue"]);
+        // An own answer that ends with the name of the first option is another answer.
+        assert_eq!(missing("1. Copy the add-ons?: not this: Link them (the user's own words)\n2. Colour?: Red").len(), 1);
+        assert!(!steps("1. Copy the add-ons?: Copy them\n2. Colour?: Blue").open);
+        // A decision without an answer, and an answer without a decision.
+        assert_eq!(steps("1. Copy the add-ons?: Link them"), ChoiceSteps { missing: Vec::new(), open: true });
+        assert!(steps("1. Copy the add-ons?: Link them\n2. Colour?: Red\n3. Size?: Big").open);
+        // Without the section every decision is open, and a plan without decisions has nothing open.
+        assert_eq!(choice_steps(PLAN), ChoiceSteps { missing: Vec::new(), open: true });
+        assert_eq!(choice_steps("# Plan\n\n## Steps\n1. Work.\n"), ChoiceSteps::default());
+        // A decision without options: the window writes an empty answer.
+        assert_eq!(choice_steps("## Decisions\n1. Colour?\n\n## User decisions\n\n1. Colour?: \n"), ChoiceSteps::default());
+    }
+
+    const QUEUE_PLAN: &str = "# t-1: a plan\n\n## Decisions\n1. Colour. It shows on the card.\n   - Default: Blue.\n     Recommended: calm.\n   - Other: Red.\n     Not recommended: loud. Steps: ready\n\n## Checks\n- [x] unit — tests\n- [ ] lint — types\n\n## Work run\nmodel: opus\neffort: high\nThe reason.\n";
 
     fn phone_answer(number: u32, answer: &str, own: bool) -> DecisionAnswer {
         DecisionAnswer { number, answer: answer.to_string(), own }
@@ -15622,7 +15871,8 @@ pub(crate) mod tests {
         write_file(&plan_path, QUEUE_PLAN).unwrap();
         write_file(&project.checks_file(), "unit | cargo test\nlint | npx tsc\n").unwrap();
         let queue = |answers: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<&str>, effort: Option<&str>| {
-            task_approve_queue(cwd.clone(), "t-1".into(), answers, checks, model.map(str::to_string), effort.map(str::to_string))
+            let planner = |_: &Project, args: &[&str]| -> Result<String, String> { if args[0] == "reply" { Ok("sent".to_string()) } else { Err(format!("no call {args:?}")) } };
+            task_approve_queue_with(cwd.clone(), "t-1".into(), answers, checks, model.map(str::to_string), effort.map(str::to_string), &planner)
         };
         // A task that does not wait in planning is refused.
         assert!(queue(vec![phone_answer(1, "Red", false)], Vec::new(), None, None).unwrap_err().contains("does not wait for Approve"));
@@ -15649,13 +15899,15 @@ pub(crate) mod tests {
         assert!(read(&project.approved_file("t-1")).starts_with(&format!("approved: {time} ")));
         assert_eq!(listed_task(&project, "t-1").approved, Some(time));
 
-        // Own words and the pickers of the phone; a second approval replaces the sections.
-        let time = queue(vec![phone_answer(1, "Green, please", true)], Vec::new(), Some("sonnet"), Some("low")).unwrap();
+        // Own words and the pickers of the phone; a second approval replaces the sections. The plan has no
+        // steps for own words, so the plan run gets them first (ticket a-worker-asks-all-its-open-questions-at).
+        queue(vec![phone_answer(1, "Green, please", true)], Vec::new(), Some("sonnet"), Some("low")).unwrap();
         let text = read(&plan_path);
         assert!(text.contains("\n\n1. Colour: Green, please (the user's own words)\n\n## Checks chosen\n"), "{text}");
         assert_eq!(text.matches("## User decisions").count(), 1, "{text}");
         assert_eq!(read(&project.models_file("t-1")), "work sonnet low\n");
-        assert_eq!(listed_task(&project, "t-1").approved, Some(time));
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update), (None, true));
         // Empty pickers: the lists of the computer apply, so the line goes.
         queue(vec![phone_answer(1, "Blue", false)], Vec::new(), Some(""), Some("")).unwrap();
         assert!(!project.models_file("t-1").exists());
@@ -15666,6 +15918,164 @@ pub(crate) mod tests {
         assert_eq!(listed_task(&project, "t-1").approved, None);
         task_approve_cancel(cwd.clone(), "t-1".into()).unwrap();
         assert!(task_approve_cancel(cwd.clone(), "../x".into()).is_err());
+        clean(&project);
+    }
+
+    /// A plan of the `choice_steps` tests: the task `t-1` in `planning`, with the answers of the user.
+    fn choice_plan(project: &Project, options: &str, answers: &str) -> PathBuf {
+        let path = project.plans().join("t-1.md");
+        write_file(&path, &with_user_decisions(&format!("# t-1: a plan\n\n## Decisions\n{options}"), &format!("The user took these decisions in Dispatch on 2026-12-22 00:16. Each replaces the Default.\n\n{answers}"))).unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        path
+    }
+
+    const COPY_OPTIONS: &str = "1. Copy the add-ons?\n   - Default: Link them. Recommended: small. Source: guess\n   - Other: Copy them. Not recommended: large files.\n";
+    /// The same decision after the plan run added the steps for `Copy them`.
+    const COPY_READY: &str = "1. Copy the add-ons?\n   - Default: Copy them. Recommended: you chose it. Steps: ready. Source: ticket\n   - Other: Link them. Not recommended: not chosen.\n";
+
+    /// Ticket a-worker-asks-all-its-open-questions-at: Approve starts the work run directly for a choice
+    /// with steps; another option goes to the plan run first, and its plan with the steps starts it.
+    #[test]
+    fn choice_steps_decide_whether_approve_starts_the_work_run() {
+        let project = scratch("choice-steps");
+        let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let ok = |_: &Project, args: &[&str]| -> Result<String, String> {
+            calls.borrow_mut().push(args.iter().map(|arg| arg.to_string()).collect());
+            Ok("ok".to_string())
+        };
+        let verbs = || calls.borrow_mut().drain(..).map(|call| call[0].clone()).collect::<Vec<_>>();
+        let marker = project.update_file("t-1");
+        // The recommended option starts directly, as an option whose steps the plan holds.
+        choice_plan(&project, COPY_OPTIONS, "1. Copy the add-ons?: Link them");
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        assert_eq!(verbs(), ["approve"]);
+        choice_plan(&project, &COPY_OPTIONS.replace("large files.", "large files. Steps: ready"), "1. Copy the add-ons?: Copy them");
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        assert_eq!(verbs(), ["approve"]);
+        assert!(!marker.exists());
+
+        // Another option: only the plan run gets a call, one line without double quotes.
+        choice_plan(&project, COPY_OPTIONS, "1. Copy the add-ons?: Copy them");
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        let sent = calls.borrow_mut().drain(..).collect::<Vec<_>>();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0][..2], ["reply", "t-1"]);
+        let text = &sent[0][2];
+        assert!(!text.contains(['"', '\n']), "{text}");
+        for words in ["1. Copy the add-ons?: Copy them", "User decisions", "`Steps: ready`", "`Source: ticket`", "all at one time", "Edit only the plan file"] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        assert!(read(&marker).starts_with("update: ") && read(&marker).trim_end().ends_with(" desktop"), "{}", read(&marker));
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update), (None, true));
+        assert!(serde_json::to_string(&listed).unwrap().contains("\"planUpdate\":true"));
+
+        // The plan run added the steps and a new question: the plan waits for its answer.
+        let question = format!("{COPY_READY}2. May the large files go in?\n   - HOLD: Yes. Recommended: the game needs them.\n   - Other: No. Not recommended: no build.\n");
+        choice_plan(&project, &question, "1. Copy the add-ons?: Copy them");
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update), (None, false));
+        assert!(marker.exists());
+
+        // Without a new question the plan counts as approved at its time, and the start uses the marker up.
+        let path = choice_plan(&project, COPY_READY, "1. Copy the add-ons?: Copy them");
+        let time = file_entry(&path).unwrap().modified;
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.approved_at, listed.approved_desktop, listed.plan_update), (Some(time), Some(file_entry(&marker).unwrap().modified), true, false));
+        assert_eq!(verbs(), Vec::<String>::new());
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        assert_eq!(verbs(), ["approve"]);
+        assert!(!marker.exists());
+        assert_eq!(listed_task(&project, "t-1").approved, None);
+        clean(&project);
+    }
+
+    /// Own words need steps too, until the plan holds them as an option. A plan that names a judge path
+    /// waits for the click, and the marker goes when the task leaves `planning`.
+    #[test]
+    fn choice_steps_of_own_words_a_judge_file_and_another_state() {
+        let project = scratch("choice-steps-own");
+        let ok = |_: &Project, args: &[&str]| -> Result<String, String> { Ok(args[0].to_string()) };
+        let answer = "1. Copy the add-ons?: Copy two of them. (the user's own words)";
+        choice_plan(&project, COPY_OPTIONS, answer);
+        assert_eq!(task_approve_with(&project, "t-1", &ok).unwrap(), "reply");
+        let ready = COPY_READY.replace("Default: Copy them.", "Default: Copy two of them.");
+        choice_plan(&project, &ready, answer);
+        assert!(listed_task(&project, "t-1").approved.is_some());
+        // The words of the plan are no longer those of the user: the card waits for Approve.
+        choice_plan(&project, COPY_READY, answer);
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update), (None, true));
+        // A judge path in the plan.
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        choice_plan(&project, &format!("{ready}\n## Files to change\n- `tests/a.test.ts`: a check.\n"), answer);
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update, listed.hold), (None, false, true));
+        // A plan whose work run ran before has another state and starts as before.
+        choice_plan(&project, COPY_OPTIONS, answer);
+        write_file(&project.reports.join("t-1.state"), "working\n").unwrap();
+        assert!(!listed_task(&project, "t-1").plan_update);
+        assert!(!project.update_file("t-1").exists());
+        assert_eq!(task_approve_with(&project, "t-1", &ok).unwrap(), "approve");
+        clean(&project);
+    }
+
+    /// The phone sends the plan back at once, for it does not wait for a free project.
+    #[test]
+    fn choice_steps_on_the_phone_go_to_the_plan_run_at_once() {
+        let project = scratch("choice-steps-phone");
+        let cwd = project.root.to_string_lossy().into_owned();
+        choice_plan(&project, COPY_OPTIONS, "");
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let ok = |_: &Project, args: &[&str]| -> Result<String, String> {
+            calls.borrow_mut().push(args[0].to_string());
+            Ok("ok".to_string())
+        };
+        let queue = |answer: &str| task_approve_queue_with(cwd.clone(), "t-1".into(), vec![phone_answer(1, answer, false)], Vec::new(), None, None, &ok).unwrap();
+        // The recommended option waits for the project as before.
+        queue("Link them");
+        assert!(calls.borrow().is_empty());
+        assert!(project.approved_file("t-1").exists() && !project.update_file("t-1").exists());
+        queue("Copy them");
+        assert_eq!(*calls.borrow(), ["reply"]);
+        assert!(!project.approved_file("t-1").exists());
+        assert!(!read(&project.update_file("t-1")).contains("desktop"));
+        assert!(listed_task(&project, "t-1").plan_update);
+        choice_plan(&project, COPY_READY, "1. Copy the add-ons?: Copy them");
+        let listed = listed_task(&project, "t-1");
+        assert!(listed.approved.is_some() && !listed.approved_desktop);
+        clean(&project);
+    }
+
+    /// Cancel approval, Reject and a call that fails take the yes back: no marker stays.
+    #[test]
+    fn choice_steps_leave_no_marker_after_cancel_reject_or_a_failed_call() {
+        let project = scratch("choice-steps-back");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let marker = project.update_file("t-1");
+        let ok = |_: &Project, _: &[&str]| -> Result<String, String> { Ok("ok".to_string()) };
+        let refused = |project: &Project, _: &[&str]| -> Result<String, String> {
+            assert!(project.update_file("t-1").exists(), "the marker is there before the call");
+            Err("refused".to_string())
+        };
+        choice_plan(&project, COPY_OPTIONS, "1. Copy the add-ons?: Copy them");
+        assert_eq!(task_approve_with(&project, "t-1", &refused).unwrap_err(), "refused");
+        assert!(!marker.exists());
+        assert!(task_approve_queue_with(cwd.clone(), "t-1".into(), vec![phone_answer(1, "Copy them", false)], Vec::new(), None, None, &refused).is_err());
+        assert!(!marker.exists() && !project.approved_file("t-1").exists());
+
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        assert!(marker.exists());
+        task_approve_cancel(cwd.clone(), "t-1".into()).unwrap();
+        assert!(!marker.exists());
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.plan_update), (None, false));
+
+        // This project has no worker script, so the call of Reject itself fails; the yes is gone anyway.
+        task_approve_with(&project, "t-1", &ok).unwrap();
+        assert!(marker.exists());
+        assert!(task_reject(cwd, "t-1".into(), "too big".into()).is_err());
+        assert!(!marker.exists());
         clean(&project);
     }
 
@@ -17026,6 +17436,7 @@ Blockers: none
             approved: None,
             approved_at: None,
             approved_desktop: false,
+            plan_update: false,
             kept: None,
             pictures: Vec::new(),
             damaged: Vec::new(),
@@ -28732,6 +29143,7 @@ process.exit(result.status === null ? 1 : result.status);
             approved: None,
             approved_at: None,
             approved_desktop: false,
+            plan_update: false,
             kept: None,
             pictures: Vec::new(),
             damaged: Vec::new(),
@@ -29411,7 +29823,7 @@ The second words.
     fn the_task_of_a_path_for_a_small_read() {
         let task = |path: &str| task_of_path(path);
         // Directly in the task folder.
-        for kind in ["state", "md", "models", "approved", "reply", "picked", "checked", "checks", "taken", "session", "branch", "cost"] {
+        for kind in ["state", "md", "models", "approved", "update", "reply", "picked", "checked", "checks", "taken", "session", "branch", "cost"] {
             assert_eq!(task(&format!("t-1.{kind}")).as_deref(), Some("t-1"), "{kind}");
         }
         assert_eq!(task("a.task-with.dots.state").as_deref(), Some("a.task-with.dots"));

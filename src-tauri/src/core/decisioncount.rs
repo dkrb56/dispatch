@@ -11,9 +11,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::core::archive::archive_dir;
-use crate::core::pipeline::{decision_name, files_with, parse_decisions, Decision, Project};
-
-const OWN_MARK: &str = " (the user's own words)";
+use crate::core::pipeline::{decision_name, files_with, parse_decisions, Decision, Project, OWN_WORDS_MARK};
 
 /// The counts of one plan.
 #[derive(Serialize, Debug, PartialEq, Default, Clone)]
@@ -43,7 +41,7 @@ pub struct DecisionCounts {
 
 /// The kind of an answer to the decision: `default` and `hold` count as recommended (user decision 1).
 fn kind_of(decision: &Decision, answer: &str) -> Option<&'static str> {
-    let own = answer.ends_with(OWN_MARK);
+    let own = answer.ends_with(OWN_WORDS_MARK);
     if own {
         return Some("own");
     }
@@ -55,7 +53,9 @@ fn kind_of(decision: &Decision, answer: &str) -> Option<&'static str> {
         let choice = option.choice[..cut].trim().trim_end_matches('.');
         !choice.is_empty() && (answer == choice || answer.ends_with(&format!(": {choice}")))
     })?;
-    Some(if option.kind == "other" { "other" } else { "recommended" })
+    // The plan run moves a choice that had no steps to the first place, with `Steps: ready` (ticket
+    // a-worker-asks-all-its-open-questions-at): it was another option when the user chose it.
+    Some(if option.kind == "other" || option.steps { "other" } else { "recommended" })
 }
 
 /// Counts the answer lines of the section User decisions of one plan.
@@ -198,5 +198,12 @@ mod tests {
         assert_eq!((counts.plans, counts.answered_plans, counts.decisions), (2, 1, 3));
         assert_eq!((counts.recommended, counts.other, counts.own, counts.unclear), (1, 0, 0, 2));
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn decision_counts_choice_steps_moved_to_the_first_place_stays_another_option() {
+        let text = "## Decisions\n1. First question?\n   - Default: Beta. Recommended: you chose it. Steps: ready. Source: ticket\n   - Other: Alpha. Not recommended: x.\n\n## User decisions\n\n1. First question?: Beta\n";
+        let count = count_plan("t-1", text);
+        assert_eq!((count.recommended, count.other, count.own, count.unclear), (0, 1, 0, 0));
     }
 }

@@ -2516,6 +2516,8 @@ interface TaskInfo {
   approvedAt?: number | null;
   /** The marker came from a Dispatch window, not from the phone (ticket work-run-starts-minutes-after-resume). An older host gives none. */
   approvedDesktop?: boolean;
+  /** The plan run adds the steps for a choice of the user that the plan had none for (ticket a-worker-asks-all-its-open-questions-at). Absent from an older host. */
+  planUpdate?: boolean;
   /** A reply that the worker script kept for a busy project (ticket keep-a-reply-that-the-worker-script). Null or absent without one. */
   kept?: KeptReply | null;
   /** The parts of the plan that follow its work run (ticket subtickets); empty for a part. Absent from an older host. */
@@ -2626,8 +2628,11 @@ interface Decision {
   title: string;
   /** The recommended option is HOLD: only the user takes it. */
   hold: boolean;
-  /** `source` and `sourceNote`: where the option comes from (ticket a-recommended-option-shows-where-it); absent from an older host. */
-  options: { kind: "default" | "hold" | "other"; choice: string; reason: string; source?: string; sourceNote?: string }[];
+  /**
+   * `source` and `sourceNote`: where the option comes from (ticket a-recommended-option-shows-where-it); absent from an older host.
+   * `steps`: the plan holds the steps of an option that is not the first (ticket a-worker-asks-all-its-open-questions-at); absent from an older host.
+   */
+  options: { kind: "default" | "hold" | "other"; choice: string; reason: string; source?: string; sourceNote?: string; steps?: boolean }[];
 }
 
 /** The reply of the `task_list` command. */
@@ -3678,7 +3683,8 @@ function approvePlans(): void {
       pipeline: pipelineCap(project),
       tasks: tasks.map((task) => ({
         name: task.name,
-        ready: planReady(task),
+        // A plan that still needs the steps for a choice of the user keeps that choice: only a click sends it again.
+        ready: planReady(task) && !task.info?.planUpdate,
         hold: !!task.info?.hold,
         // A start that the worker script refused for a work folder waits 60 s.
         busy: busyTasks.has(task.name) || startRefused(task) || startingOf(task) !== null,
@@ -7148,13 +7154,45 @@ async function writeDecisionLines(task: Task, choices: DecisionAnswer[]): Promis
 }
 
 /**
+ * The plan has no steps for a choice of the user (ticket a-worker-asks-all-its-open-questions-at): not
+ * the first option of its decision, nor one that the host marks with `steps`. The host decides with the
+ * same rule (`choice_steps` in pipeline.rs). An older host gives no `steps` and starts the work run
+ * directly, so its approval goes the old way; so does a plan that does not wait in `planning`.
+ */
+function needsPlanSteps(task: Task, choices: DecisionAnswer[]): boolean {
+  if (task.info?.state !== "planning") return false;
+  if (!choices.some(({ decision }) => decision.options.some((option) => option.steps !== undefined))) return false;
+  const plain = (text: string) => text.replace(/\s+/g, " ").trim().replace(/\.+$/, "").trimEnd();
+  return choices.some(({ decision, answer }) => decision.options.length > 0 && !decision.options.some((option, at) => (at === 0 || option.steps) && plain(option.choice) === plain(answer)));
+}
+
+/**
+ * Approve with a choice that the plan has no steps for: writes the choices into the plan, then
+ * `task_approve` sends it to its plan run, which adds the steps. A plan run needs no free project, so
+ * this takes no start lease and no place in the queue. The task list gives the plan as approved when it
+ * holds the steps and no decision is open; then the queue starts the work run.
+ */
+async function approveForSteps(task: Task, choices: DecisionAnswer[], how: string, saved?: () => void): Promise<boolean> {
+  busyTasks.add(task.name);
+  actionErrors.delete(task.name);
+  renderChats();
+  const written = await writeDecisions(task, choices);
+  busyTasks.delete(task.name);
+  if (written === null) return false;
+  saved?.();
+  return taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}. The plan has no steps for a choice of the user: its plan run adds them first. Dispatch starts the work run then; do not start it yourself.`);
+}
+
+/**
  * Approve of the user: starts the work run now, or, while the project is not free, writes the
  * decisions into the plan and queues the approval; `approvePlans` starts it when the project is
- * free. Gives `true` when the plan is approved or queued. `saved` runs once the choices are in the
+ * free. A plan without steps for a choice goes to its plan run first (`approveForSteps`).
+ * Gives `true` when the plan is approved or queued. `saved` runs once the choices are in the
  * plan (ticket approve-in-the-decisions-window-stays-on): the Decisions window closes then.
  */
 async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string, saved?: () => void): Promise<boolean> {
   if (busyTasks.has(task.name) || startingOf(task)) return false;
+  if (needsPlanSteps(task, choices)) return approveForSteps(task, choices, how, saved);
   const wait = approveWait(task);
   if (!wait) {
     // A merge that the list did not show yet refuses the start (ticket
@@ -7270,6 +7308,8 @@ function nightPlanOf(task: Task) {
   const project = task.project;
   const plan = task.info?.plan;
   if (!project || !plan || !planReady(task) || approvalQueued(task)) return null;
+  // Night mode does not take a plan that still needs the steps for a choice of the user (`approvePlans`).
+  if (task.info?.planUpdate) return null;
   const night = nightOf(project.host, project.cwd);
   if (!night) return null;
   // The tasks without the order of `taskList`: the order calls `taskAttentionWait`, which calls this
@@ -10770,7 +10810,8 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (live) {
     const run = workerRun(task, live);
     const name = run === "plan" ? "Plan run" : run === "work" ? "Work run" : "Worker";
-    return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt` } : { kind: "working", text: `${name} working` };
+    const steps = run === "plan" && task.info?.planUpdate ? " · adds the steps for your choice" : "";
+    return live.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt` } : { kind: "working", text: `${name} working${steps}` };
   }
   if (mergeWaits(task)) return { kind: "waits", text: mergeRunning(task) ? "merging its branch" : "branch waits for Merge" };
   // The checks picked after the work run (ticket test-picker-an-agent-picks-the-checks).
