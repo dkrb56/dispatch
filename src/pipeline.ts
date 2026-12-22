@@ -68,6 +68,10 @@ interface Options {
   pipelineFolders?: number;
   /** Each merge and its checks run in the merge folder `.dispatch/work/5`, which no task uses; needs Work folder (ticket a-work-folder-that-only-merges). Off at the start; absent from an older host. */
   mergeFolder?: boolean;
+  /** Dispatch merges all finished tasks that can merge now with one test run; needs Merge folder and `.dispatch/group-check.txt` (ticket dispatch-starts-the-groups-and-the-cards). Off at the start; absent from an older host. */
+  mergeGroup?: boolean;
+  /** The most tasks in one group, 2 to 10; 10 at the start. Absent from an older host. */
+  mergeGroupSize?: number;
   /** The context size in tokens at which a work run compacts, 100000 to 1000000 (ticket context-limit-for-work-runs). Absent from an older host: 250000. */
   workContextLimit?: number;
   /** A finished task moves to the archive this many days after its last change, 0 to 365; 0 turns the archive off (ticket the-archive-runs-by-itself-with-the). Absent from an older host: 14. */
@@ -142,6 +146,8 @@ const setupEl = document.querySelector<HTMLTextAreaElement>("#setup-work-setup")
 const workCountEl = document.querySelector<HTMLInputElement>("#setup-work-count")!;
 /** The limit of pipeline work runs, under the number of work folders (ticket pipeline-tickets-use-at-most-a-set). */
 const pipelineFoldersEl = document.querySelector<HTMLInputElement>("#setup-pipeline-folders")!;
+/** The most tasks that merge together, under the switch "Merge finished tasks together" (ticket dispatch-starts-the-groups-and-the-cards). */
+const mergeGroupSizeEl = document.querySelector<HTMLInputElement>("#setup-merge-group-size")!;
 /** The context limit of a work run in tokens (ticket context-limit-for-work-runs). */
 const contextLimitEl = document.querySelector<HTMLInputElement>("#setup-context-limit")!;
 /** The age of the archive in days, and the line about the last move under it (ticket the-archive-runs-by-itself-with-the). */
@@ -419,6 +425,11 @@ function currentOptions(): Options {
     const pipeline = Math.floor(Number(pipelineFoldersEl.value));
     options.pipelineFolders = pipelineFoldersEl.value.trim() !== "" && Number.isFinite(pipeline) ? Math.min(4, Math.max(0, pipeline)) : shownOptions.pipelineFolders;
   }
+  // An older host sends no size of a group: the page then sends none, and the box stays closed.
+  if (shownOptions?.mergeGroupSize !== undefined) {
+    const size = Math.floor(Number(mergeGroupSizeEl.value));
+    options.mergeGroupSize = mergeGroupSizeEl.value.trim() !== "" && Number.isFinite(size) ? Math.min(10, Math.max(2, size)) : shownOptions.mergeGroupSize;
+  }
   const limit = Math.floor(Number(contextLimitEl.value));
   options.workContextLimit = Number.isFinite(limit) && limit > 0 ? Math.min(1000000, Math.max(100000, limit)) : (shownOptions?.workContextLimit ?? 250000);
   // An older host sends no age: the page then sends none, and the box stays closed.
@@ -452,6 +463,8 @@ function show(plan: Plan): void {
   workCountEl.disabled = !(plan.options.taskBranches && plan.options.workFolders);
   if (document.activeElement !== pipelineFoldersEl) pipelineFoldersEl.value = String(plan.options.pipelineFolders ?? 0);
   pipelineFoldersEl.disabled = workCountEl.disabled || plan.options.pipelineFolders === undefined;
+  if (document.activeElement !== mergeGroupSizeEl) mergeGroupSizeEl.value = String(plan.options.mergeGroupSize ?? 10);
+  mergeGroupSizeEl.disabled = workCountEl.disabled || !plan.options.mergeFolder || !plan.options.mergeGroup || plan.options.mergeGroupSize === undefined;
   // The size line shows only with both switches on; the walk starts once per open, in the background.
   workSizeEl.hidden = workCountEl.disabled;
   mergeSizeEl.hidden = workCountEl.disabled;
@@ -574,6 +587,10 @@ export function initPipeline(
   pipelineFoldersEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
   });
+  // The most tasks in one group saves the same way (ticket dispatch-starts-the-groups-and-the-cards).
+  mergeGroupSizeEl.addEventListener("change", () => {
+    if (folder) void run("set_project_options", currentOptions());
+  });
   // The context limit of a work run saves the same way (ticket context-limit-for-work-runs).
   contextLimitEl.addEventListener("change", () => {
     if (folder) void run("set_project_options", currentOptions());
@@ -683,6 +700,8 @@ function open(host: HostId, target: string | null): void {
   workCountEl.disabled = true;
   pipelineFoldersEl.value = "";
   pipelineFoldersEl.disabled = true;
+  mergeGroupSizeEl.value = "";
+  mergeGroupSizeEl.disabled = true;
   contextLimitEl.value = "";
   contextLimitEl.disabled = true;
   archiveAgeEl.value = "";

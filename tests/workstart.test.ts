@@ -8,7 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, mergeHolder, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, mergeHolder, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, mergeGroupOf, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, type StepMerge, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -1498,4 +1498,74 @@ test("main.ts: the first task has one mark on the board, and both buttons change
   for (const name of ["ticketCard", "renderFocusQueue"]) assert.match(body(name), /firstButton\(/, name);
   assert.match(body("firstButton"), /toggleFirst\(key\)[^]*aria-pressed/);
   assert.match(body("ticketCard"), /queueKey\(ticketTask\)/);
+});
+
+// Ticket dispatch-starts-the-groups-and-the-cards: the tasks that merge together with one test run.
+const groupMerge = (name: string, reportTime: number, more: Partial<StepMerge> = {}): StepMerge => ({ ...waiting(name, { reportTime }), base: "main", ...more });
+const groupFacts = (merges: StepMerge[], more: Partial<StepFacts> = {}): StepFacts => stepFacts({ autoMerge: true, mergeFolder: true, groupSize: 10, merges, ...more });
+/** The group of the merge that the poll takes now. */
+const groupNow = (facts: StepFacts): string[] => {
+  const step = nextStep(facts);
+  assert.equal(step?.kind, "merge");
+  return mergeGroupOf(facts, step!.task);
+};
+
+test("mergeGroupOf: all finished tasks that can merge now, in the order of the Queue view, the next merge first", () => {
+  const facts = groupFacts([groupMerge("a", 30), groupMerge("b", 10), groupMerge("c", 20)]);
+  assert.deepEqual(groupNow(facts), ["b", "c", "a"]);
+  assert.deepEqual(groupNow({ ...facts, order: ["c", "a"] }), names(takeOrder({ ...facts, order: ["c", "a"] })), "the order of the user counts");
+  assert.deepEqual(groupNow({ ...facts, autoMerge: false, night: true }), ["b", "c", "a"], "night mode merges groups too");
+  assert.deepEqual(groupNow(groupFacts([groupMerge("a", 1)])), [], "one task alone is no group");
+});
+
+test("mergeGroupOf: the size of the group, the switch off and an older host", () => {
+  const facts = groupFacts([groupMerge("a", 1), groupMerge("b", 2), groupMerge("c", 3)]);
+  assert.deepEqual(groupNow({ ...facts, groupSize: 2 }), ["a", "b"]);
+  assert.deepEqual(groupNow({ ...facts, groupSize: 0 }), [], "the switch off");
+  assert.deepEqual(groupNow({ ...facts, groupSize: undefined }), [], "an older host gives no size");
+  const steps = nextStep(facts);
+  assert.deepEqual(nextStep({ ...facts, groupSize: 0 }), steps, "the next merge stays the same one");
+});
+
+test("mergeGroupOf: a task with the mark First merges alone", () => {
+  const facts = groupFacts([groupMerge("a", 1), groupMerge("b", 2), groupMerge("c", 3)]);
+  assert.deepEqual(groupNow({ ...facts, order: ["b"], first: "b" }), [], "as the next merge");
+  assert.deepEqual(mergeGroupOf({ ...facts, order: ["b"], first: "b" }, "a"), ["a", "c"], "as a later merge");
+});
+
+test("mergeGroupOf: a held, a tried, a busy and a waiting task stay out, and a task on another base branch", () => {
+  const others: [string, Partial<StepMerge>][] = [
+    ["held", { held: true }],
+    ["held by its files", { held: true, stuck: true }],
+    ["tried", { tried: true }],
+    ["busy", { busy: true }],
+    ["merges alone", { alone: true }],
+    ["another base", { base: "release" }],
+    ["not done", { state: "needs-decision" }],
+    ["no branch that waits", { waits: false }],
+  ];
+  for (const [why, more] of others) {
+    const facts = groupFacts([groupMerge("a", 1), groupMerge("x", 2, more), groupMerge("c", 3)]);
+    assert.deepEqual(mergeGroupOf(facts, "a"), ["a", "c"], why);
+    assert.deepEqual(mergeGroupOf(groupFacts([groupMerge("a", 1), groupMerge("x", 2, more)]), "a"), [], `${why}: no group of one`);
+    assert.deepEqual(mergeGroupOf(facts, "x"), [], `${why}: it leads no group`);
+  }
+  assert.deepEqual(mergeGroupOf(groupFacts([groupMerge("a", 1)]), "unknown"), []);
+});
+
+test("while a group merges, an answer to each of its tasks waits, and other tasks start", () => {
+  const facts = stepFacts({ mergeFolder: true, merging: "a", mergeGroup: ["a", "b", "c"], groupSize: 10, replies: [{ task: "b", at: 1 }, { task: "c", at: 2 }], approvals: [approved("s", 3)] });
+  assert.deepEqual(nextStep(facts), { kind: "start", task: "s", start: "queued" }, "both answers wait, and the approved plan starts");
+  assert.deepEqual(nextStep({ ...facts, order: ["c", "s"] }), { kind: "start", task: "s", start: "queued" }, "also with an order of the user");
+  assert.deepEqual(nextStep({ ...facts, replies: [...facts.replies, { task: "r", at: 2 }] }), { kind: "reply", task: "r" });
+  assert.deepEqual(nextStep({ ...facts, mergeGroup: undefined }), { kind: "reply", task: "b" }, "an older host names one merging task");
+  assert.deepEqual(names(takeOrder(facts)), ["s", "b", "c"], "the answers go after the merge");
+  for (const task of ["a", "b", "c"]) assert.equal(mergeHolder(facts, task), "a", task);
+  assert.equal(mergeHolder(facts, "s"), null);
+});
+
+test("takeOrder: a task that waits for the merge of a task in the running group goes on after it", () => {
+  const facts = stepFacts({ mergeFolder: true, merging: "a", mergeGroup: ["a", "b"] });
+  assert.deepEqual(takeOrder(facts, [{ task: "w", pending: ["b"] }]), [{ kind: "reply", task: "w" }]);
+  assert.deepEqual(takeOrder({ ...facts, mergeGroup: [] }, [{ task: "w", pending: ["b"] }]), []);
 });

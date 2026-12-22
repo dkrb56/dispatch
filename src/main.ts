@@ -192,12 +192,12 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
-import { checkAgainHeadline, checkAgainLine, checkAgainQueued, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
+import { checkAgainHeadline, checkAgainLine, checkAgainQueued, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupFailedQueued, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isCheckAgain, isGroupFailed, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
@@ -2692,6 +2692,10 @@ interface TaskListReply {
   tickets: Ticket[];
   /** The task whose branch Dispatch merges now (ticket task-branches). Absent from an older host. */
   merging?: string | null;
+  /** The tasks that merge now with one test run, in their order; `merging` names the first (ticket dispatch-starts-the-groups-and-the-cards). Absent from an older host. */
+  mergeGroup?: string[];
+  /** The most tasks that merge together, 2 to 10; 0: no group can run. Absent from an older host. */
+  groupSize?: number;
   mergeCheck?: { command: string; started: string } | null;
   /** The start of the merge that runs now, an ISO time (ticket the-queue-also-shows-about-when-a-merge). Absent from an older host. */
   mergingSince?: string | null;
@@ -2765,6 +2769,10 @@ interface ProjectTasks {
   tickets: Ticket[];
   /** The task whose branch Dispatch merges now: Approve waits for it (ticket task-branches). */
   merging: string | null;
+  /** The tasks that merge now with one test run, in their order; empty without a group (ticket dispatch-starts-the-groups-and-the-cards). */
+  mergeGroup: string[];
+  /** The most tasks that merge together, 2 to 10; 0: each task merges alone. */
+  groupSize: number;
   /** The check-again command that this merge runs now, and its start (ticket after-main-changed-a-script-checks-a). */
   mergeCheck: { command: string; started: string } | null;
   /** The start of the merge that runs now, an ISO time, or null (ticket the-queue-also-shows-about-when-a-merge). */
@@ -2820,6 +2828,8 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     setup: reply.setup ?? null,
     tickets: reply.tickets ?? [],
     merging: reply.merging ?? null,
+    mergeGroup: reply.mergeGroup ?? [],
+    groupSize: reply.groupSize ?? 0,
     mergeCheck: reply.mergeCheck ?? null,
     mergingSince: reply.mergingSince ?? null,
     lastMergeMs: reply.lastMergeMs ?? null,
@@ -3859,6 +3869,12 @@ function approvePlans(): void {
     const step = nextStep(stepFacts(project, tasks, busy));
     const task = step ? tasks.find((task) => task.name === step.task) : undefined;
     if (step?.kind === "merge" && task) {
+      // With "Merge finished tasks together" on, the other finished tasks merge with it (ticket dispatch-starts-the-groups-and-the-cards).
+      const group = mergeGroupOf(stepFacts(project, tasks, busy), task.name).flatMap((name) => tasks.find((one) => one.name === name) ?? []);
+      if (group.length > 1) {
+        void mergeTogether(project, group, night ? "night" : "auto");
+        continue;
+      }
       nightDone.add(mergeTryKey(task));
       void mergeTask(task, night ? "night" : "auto");
       continue;
@@ -3936,6 +3952,8 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
   return {
     ...busy,
     mergeFolder: project.mergeFolder,
+    mergeGroup: project.mergeGroup,
+    groupSize: project.groupSize,
     night,
     auto: project.autoApprove,
     plain: project.startPlain,
@@ -3978,6 +3996,8 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
             tried: mergeTried(task),
             held: mergeHeld(task),
             stuck: mergeStuck(task),
+            base: task.info?.branch?.base,
+            alone: mergesAlone.has(mergeTryKey(task)),
             reportTime: task.info?.report?.modified ?? null,
           }))
         : [],
@@ -4365,7 +4385,7 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     sendingReplies.delete(reply.key);
     return requestDraw();
   }
-  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isCheckAgain(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
+  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isCheckAgain(reply.line) || isGroupFailed(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
   if (await taskAction(task, "task_reply", { id: task.name, text: reply.text }, line)) {
@@ -6694,7 +6714,7 @@ function answerFolderOf(task: Task): { number: number; task: string } | null {
 function folderLabel(task: Task | undefined): HTMLElement | null {
   const project = task?.project;
   if (!task || !project) return null;
-  if (project.mergeFolder && project.merging === task.name) {
+  if ((project.mergeFolder && project.merging === task.name) || project.mergeGroup.includes(task.name)) {
     const merges = mapElement("span", "ticket-folder", "Merge folder");
     merges.title = "This ticket merges in the merge folder, which no other task uses";
     return merges;
@@ -8809,6 +8829,8 @@ function queueReply(task: Task, record: AnsweredReport, text: string, line: stri
       ? conflictFollowUpQueued(task.name, wait)
       : isCheckAgain(line)
         ? checkAgainQueued(task.name, wait)
+        : isGroupFailed(line)
+          ? groupFailedQueued(task.name, wait)
         : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
   tellTriage(projectFor(taskHost(task), taskCwd(task)), said);
   renderChats();
@@ -10099,14 +10121,180 @@ async function sendFailedCheck(task: Task, error: string): Promise<void> {
   await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, checkAgainLine(fresh.name, branch.base, refusal.command));
 }
 
+/** The key in `checkAgainSent` of the follow-up after a failed joined test: a failed check-again command of the same commits still goes out. */
+function groupFailedKey(task: Task): string {
+  return `group:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+}
+
+/** The follow-up after a failed joined test went out for the commits of now. */
+function groupFailedSent(task: Task): boolean {
+  const sent = checkAgainSent.get(groupFailedKey(task));
+  const pair = commitPair(task);
+  return !!sent && sent.base === pair.base && sent.branch === pair.branch;
+}
+
+/**
+ * Sends the failed joined test and its last lines to the work run of the task that broke it (ticket
+ * dispatch-starts-the-groups-and-the-cards), as `sendFailedCheck`: once per pair of base and branch commits,
+ * and through the queue of the project. The refusal stays on the board, because the Merge card goes away
+ * while the worker repairs the task (`oldGroupOf`).
+ */
+async function sendGroupFailed(task: Task, error: string): Promise<void> {
+  const refusal = groupRefusal(error);
+  if (!refusal) return;
+  const key = queueKey(task);
+  let logTime = Date.now();
+  try {
+    logTime = (await statFile(taskHost(task), null, refusal.log))?.modified ?? logTime;
+  } catch {
+    // The log is gone: the time of now is after the report too.
+  }
+  // The commit of an earlier request for a new gate run stays, so the same commit gets no second one.
+  changeCard(key, { regate: { head: regated.get(key)?.head ?? "", at: Date.now(), old: { error, logTime, choice: false } } });
+  const fresh = currentTask(task);
+  const branch = fresh.info?.branch;
+  if (!branch || groupFailedSent(fresh) || replyComes(fresh)) return;
+  const modified = fresh.info?.report?.modified ?? 0;
+  checkAgainSent.set(groupFailedKey(fresh), { ...commitPair(fresh), modified, at: Date.now() });
+  saveOwnFacts();
+  const text = groupText(branch.base, refusal);
+  await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, groupFailedLine(fresh.name, branch.base, refusal.command));
+}
+
+/** The kept refusal of the last joined test that the task broke, until its new report or its next merge, or null. */
+function oldGroupOf(task: Task): GroupRefusal | null {
+  const old = regated.get(queueKey(task))?.old;
+  if (!old || (task.info?.report?.modified ?? 0) > old.logTime) return null;
+  return groupRefusal(old.error);
+}
+
 /** The check-again command that the running merge of the task runs now, or null. */
 function mergeCheckOf(task: Task): { command: string; started: string } | null {
   return task.project?.merging === task.name ? task.project.mergeCheck : null;
 }
 
-/** The merge of the task runs now: clicked in this window, or the merge lock of its project names it. */
+/** The merge of the task runs now: clicked in this window, or the merge lock of its project names it, alone or in a group. */
 function mergeRunning(task: Task): boolean {
-  return mergeStarts.has(task.name) || (task.project ? task.project.merging : mergingTask) === task.name;
+  return mergeStarts.has(task.name) || (task.project ? task.project.merging : mergingTask) === task.name || !!task.project?.mergeGroup.includes(task.name);
+}
+
+/**
+ * The group that this window merges now (ticket dispatch-starts-the-groups-and-the-cards), by `projectKey`: the
+ * task names in their order. The cards name the tasks from it until the first read shows the merge lock.
+ */
+const groupStarts = new Map<string, readonly string[]>();
+
+/** The running group of the task, in its order, or an empty list. */
+function groupOf(task: Task): readonly string[] {
+  const listed = task.project?.mergeGroup ?? [];
+  const group = listed.length > 0 ? listed : (groupStarts.get(projectKey(taskHost(task), taskCwd(task))) ?? []);
+  return group.includes(task.name) ? group : [];
+}
+
+/**
+ * The tasks whose group could not run at all, by `mergeTryKey`, with the reason (user decision 2 of ticket
+ * dispatch-starts-the-groups-and-the-cards): each merges alone, and its card says why. In memory: after a
+ * restart, or after a new report, Dispatch tries a group again.
+ */
+const mergesAlone = new Map<string, string>();
+
+/**
+ * Merges several finished tasks with one test run (ticket dispatch-starts-the-groups-and-the-cards) through the
+ * worker script, which gives one result per task. A merged task gets its line for triage; a refused one keeps
+ * its refusal on the card, as after `mergeTask`; a waiting one is no try, and the poll takes it again. When the
+ * group cannot run at all, or no task of it can go on, tasks merge alone next (`mergesAlone`), so the poll does
+ * not repeat the same group without an end. Only the poll starts a group: a click merges its one task.
+ */
+async function mergeTogether(project: ProjectTasks, tasks: Task[], by: "night" | "auto"): Promise<void> {
+  const { host, cwd } = project;
+  const groupKey = projectKey(host, cwd);
+  const names = tasks.map((task) => task.name);
+  groupStarts.set(groupKey, names);
+  for (const task of tasks) {
+    nightDone.add(mergeTryKey(task));
+    busyTasks.add(task.name);
+  }
+  for (const task of tasks) {
+    const key = queueKey(task);
+    const asked = regated.get(key);
+    changeCard(key, { rank: { rank: taskRank(task), at: Date.now() }, ...(asked && { regate: { head: asked.head, at: asked.at } }) });
+    mergeStarts.set(task.name, Date.now());
+    actionErrors.delete(task.name);
+  }
+  renderChats();
+  const merged = new Set<string>();
+  const refused = new Map<string, string>();
+  const again = (task: Task) => nightDone.delete(mergeTryKey(task));
+  try {
+    for (const task of tasks) {
+      if (pickOn(task) && task.info?.picked) {
+        await call(host, "task_pick_choice", { cwd, id: task.name, names: choiceNames(task.info.checks ?? [], pickChoice(task)) });
+      }
+    }
+    const results = await call<{ ticket: string; state: "merged" | "refused" | "waiting"; text: string }[]>(host, "task_merge_group", { cwd, ids: names });
+    let held = false;
+    for (const task of tasks) {
+      const result = results.find((one) => one.ticket === task.name);
+      const branch = task.info!.branch!;
+      const key = queueKey(task);
+      if (result?.state === "merged") {
+        merged.add(task.name);
+        folderWaits.delete(task.name);
+        if (recheckMarks.has(key)) changeCard(key, { recheck: null });
+        const [first = "", pushed = ""] = result.text.split(/\r?\n/);
+        const commit = first.split(": ").pop()?.trim() ?? "";
+        const push = pushed.trim() ? `${pushed.trim().replace(/\.$/, "")}.` : "No push.";
+        const who = by === "night" ? "Night mode" : "Auto-merge";
+        tellTriage(projectFor(host, cwd), `${who} merged branch ${branch.name} of ${task.name} into ${branch.base} in Dispatch after the test of the joined code passed (merge ${commit}). ${push}`);
+      } else if (result?.state === "refused") {
+        folderWaits.delete(task.name);
+        refused.set(task.name, result.text);
+        actionErrors.set(task.name, result.text);
+      } else {
+        // No try: the task left the group, and the poll takes it again. A work folder in use holds it for 60 s.
+        again(task);
+        const holders = folderRefusal(result?.text ?? "");
+        if (holders) folderWaits.set(task.name, { holders, at: Date.now() });
+        held ||= holders !== null;
+      }
+    }
+    // The card and the worker of a bad task get every task of the joined test, not only the ones of its last part.
+    const tested = names.filter((name) => merged.has(name) || groupRefusal(refused.get(name) ?? "") !== null);
+    for (const [name, error] of refused) {
+      if (!groupRefusal(error)) continue;
+      const whole = groupRefusedWith(error, tested.filter((one) => one !== name));
+      refused.set(name, whole);
+      actionErrors.set(name, whole);
+    }
+    // Only waits, and none that ends by itself: the same group would come again at each poll.
+    if (merged.size === 0 && refused.size === 0 && !held) {
+      mergesAlone.set(mergeTryKey(tasks[0]), results.find((one) => one.ticket === names[0])?.text ?? "the worker script gave no result");
+    }
+  } catch (error) {
+    tasks.forEach(again);
+    // Another merge of the project runs: that is no failure of the group, and the poll waits for its end.
+    if (mergeRefusal(String(error)) === null) for (const task of tasks) mergesAlone.set(mergeTryKey(task), String(error));
+  } finally {
+    groupStarts.delete(groupKey);
+    for (const task of tasks) {
+      busyTasks.delete(task.name);
+      mergeStarts.delete(task.name);
+      changeCard(queueKey(task), merged.has(task.name) ? { rank: null, regate: null, conflict: null } : { rank: null });
+    }
+    tasksShown = "";
+    try {
+      await refreshTasks();
+    } catch (error) {
+      console.error("task list refresh failed", error);
+    }
+    renderChats();
+  }
+  for (const task of tasks) {
+    const error = refused.get(task.name);
+    if (!error) continue;
+    await sendConflictFollowUp(task, error);
+    await sendGroupFailed(task, error);
+  }
 }
 
 /**
@@ -10254,7 +10442,22 @@ function mergeCard(task: Task): HTMLElement {
   // (ticket merge-fail-list). Every other refusal keeps its one text.
   const refusal = gateRefusal(actionErrors.get(task.name) ?? "");
   const again = checkAgainRefusal(actionErrors.get(task.name) ?? "");
-  if (refusal) {
+  const failedNow = groupRefusal(actionErrors.get(task.name) ?? "");
+  const group = failedNow ?? (refusal || again || running ? null : oldGroupOf(task));
+  // The group of this task could not run, so it merges alone (ticket dispatch-starts-the-groups-and-the-cards, user decision 2).
+  const alone = mergesAlone.get(mergeTryKey(task));
+  if (alone !== undefined) {
+    const note = document.createElement("div");
+    note.className = "card-reason";
+    note.textContent = labelledText(groupAloneText(alone), task.project?.tickets ?? []);
+    card.append(note);
+  }
+  if (group) {
+    card.append(...groupBlock(task, group));
+    // The message to the worker did not go out: its error stands below the failed test.
+    const error = failedNow ? null : actionError(task);
+    if (error) card.append(error);
+  } else if (refusal) {
     card.append(...refusalBlock(task, refusal, null));
   } else if (again) {
     card.append(...checkAgainBlock(task, again));
@@ -10326,6 +10529,30 @@ function checkAgainBlock(task: Task, refusal: CheckAgainRefusal): HTMLElement[] 
   };
   const lines = [reason(checkAgainHeadline(task.info?.branch?.base ?? "the base", refusal)), reason(`Command: ${refusal.command}`)];
   if (failedCheckSent(task)) lines.push(reason("Dispatch sends this to the worker once for the same commits."));
+  const list = document.createElement("ul");
+  list.className = "merge-fails";
+  for (const text of lastLines(refusal.tail)) {
+    const item = document.createElement("li");
+    item.textContent = text;
+    list.append(item);
+  }
+  return [...lines, list, mergeLogRow(task, "Check log", refusal.log, false)];
+}
+
+/**
+ * The lines of a failed joined test (ticket dispatch-starts-the-groups-and-the-cards), on the card of the task
+ * that broke it: the first line, the tasks of the test, the command, its last lines and the row of its log.
+ */
+function groupBlock(task: Task, refusal: GroupRefusal): HTMLElement[] {
+  const reason = (text: string): HTMLElement => {
+    const line = document.createElement("div");
+    line.className = "card-reason";
+    line.textContent = text;
+    return line;
+  };
+  const titles = refusal.others.map((name) => labelIn(task.project, name));
+  const lines = [reason(groupHeadline(task.info?.branch?.base ?? "the base", refusal)), reason(groupTestedWith(titles)), reason(`Command: ${refusal.command}`)];
+  if (groupFailedSent(task)) lines.push(reason("Dispatch sends this to the worker once for the same commits."));
   const list = document.createElement("ul");
   list.className = "merge-fails";
   for (const text of lastLines(refusal.tail)) {
@@ -11382,7 +11609,7 @@ function taskNow(task: Task, state: NowState): NowFacts {
     }
     case "merge-runs": {
       const check = mergeCheckOf(task);
-      return { state, base, since: mergeStarts.get(task.name) ?? null, check: check && { command: check.command, since: Date.parse(check.started) || null } };
+      return { state, base, since: mergeStarts.get(task.name) ?? null, check: check && { command: check.command, since: Date.parse(check.started) || null }, together: groupOf(task).filter((name) => name !== task.name).map((name) => labelIn(task.project, name)) };
     }
     case "checks-run":
       return { state, since: Date.parse(info?.checked?.started ?? "") || null };
@@ -15547,6 +15774,15 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
       }
       body.append(card);
     }
+    // The failed joined test, while its worker repairs it or its message waits (ticket
+    // dispatch-starts-the-groups-and-the-cards): the Merge card, which shows it else, is not drawn then.
+    const group = mergeWaits(task) ? null : oldGroupOf(task);
+    if (group) {
+      const card = document.createElement("div");
+      card.className = "task-card";
+      card.append(...groupBlock(task, group));
+      body.append(card);
+    }
     // The damaged task files (ticket damaged-task-files-no-commit-and-a).
     const damaged = damagedRow(task);
     if (damaged) body.append(damaged);
@@ -18654,6 +18890,7 @@ function mergePlacesOf(project: ProjectTasks, steps?: ReturnType<typeof projectS
   const { tasks, runs, waits, order } = steps ?? projectSteps(project);
   const tickets = new Map(project.tickets.map((ticket) => [ticket.task || ticket.id, ticket]));
   const starts = startHolder(project.host, project.cwd);
+  const group = project.mergeGroup.length > 0 ? project.mergeGroup : (groupStarts.get(projectKey(project.host, project.cwd)) ?? []);
   const places = mergePlaces(tasks.map((task): MergeTask => {
     const info = task.info;
     const ticket = tickets.get(task.name);
@@ -18671,6 +18908,7 @@ function mergePlacesOf(project: ProjectTasks, steps?: ReturnType<typeof projectS
       started: info !== null && (!ticket || ticket.status === "in-progress") && (!stopped || finished),
       merged: countsMerged({ branchMerge: info?.branch ? info.branch.merge : null, reportState: report, live }),
       merging: mergeRunning(task),
+      ...(group.includes(task.name) && { mergeAt: group.indexOf(task.name) }),
       starting: starts === task.name || startingOf(task) !== null || answering,
       working,
       finished,
@@ -18703,7 +18941,7 @@ function usualTimesOf(project: ProjectTasks, tasks: readonly Task[]): UsualTimes
 
 /** The start of the running merge of a task: from the merge lock, else from the click in this window; null: not known. */
 function mergeStartOf(task: Task): number | null {
-  const since = task.project?.merging === task.name ? task.project.mergingSince : null;
+  const since = task.project?.merging === task.name || task.project?.mergeGroup.includes(task.name) ? task.project.mergingSince : null;
   return (since && Date.parse(since)) || (mergeStarts.get(task.name) ?? null);
 }
 

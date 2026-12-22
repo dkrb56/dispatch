@@ -92,6 +92,11 @@ export interface BusyFacts {
    * the project, as before.
    */
   mergeFolder?: boolean;
+  /**
+   * The tasks of the group that merges now with one test run, in their order (ticket
+   * dispatch-starts-the-groups-and-the-cards); `merging` names the first one. Absent or empty: no group merges.
+   */
+  mergeGroup?: readonly string[];
 }
 
 /** The number of work runs that can run in the project at the same time: 1 at least. */
@@ -102,10 +107,10 @@ function slotCount(facts: BusyFacts): number {
 
 /**
  * The merge that holds a task, or null (ticket new-tasks-and-answers-start-while-a): with "Merge folder" on
- * a running merge holds only its own task; without it, every task of the project.
+ * a running merge holds only its own task, and a group each of its tasks; without it, every task of the project.
  */
-export function mergeHolder(facts: Pick<BusyFacts, "merging" | "mergeFolder">, task: string): string | null {
-  return !facts.mergeFolder || facts.merging === task ? facts.merging : null;
+export function mergeHolder(facts: Pick<BusyFacts, "merging" | "mergeFolder" | "mergeGroup">, task: string): string | null {
+  return !facts.mergeFolder || facts.merging === task || facts.mergeGroup?.includes(task) ? facts.merging : null;
 }
 
 /**
@@ -672,6 +677,10 @@ export interface StepReply extends QueuedClick {
 export interface StepMerge extends MergeCandidate {
   /** Uncommitted changes in its files, or the checkout on its branch. */
   stuck?: boolean;
+  /** The branch that it merges into: a group has one (ticket dispatch-starts-the-groups-and-the-cards). */
+  base?: string;
+  /** It merges without a group, because its last group could not run. */
+  alone?: boolean;
 }
 
 /** All facts of one project for the choice of its next step (ticket a-queue-view-shows-the-order-of-all). */
@@ -686,6 +695,11 @@ export interface StepFacts extends BusyFacts {
   autoMerge: boolean;
   /** The project has a gate command. */
   gate: boolean;
+  /**
+   * The most tasks that merge together with one test run (ticket dispatch-starts-the-groups-and-the-cards), 2 to
+   * 10; 0 or absent (an older host): no group can run, and each task merges alone.
+   */
+  groupSize?: number;
   /** The other task whose branch the main checkout is on, or null. */
   checkout: string | null;
   /** The limit of pipeline work runs. */
@@ -743,11 +757,11 @@ export function goesBefore(one: string, other: string, order: readonly string[])
  * its merge that waits only for a work folder holds the replies below it, as a start does.
  */
 export function nextStep(facts: StepFacts): Step | null {
-  const { merging, runs, slots, leased, mergeFolder, night, checkout, pipeline } = facts;
+  const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
   const order = facts.order ?? [];
   const first = facts.first ?? null;
   if (order.length === 0) return ruleStep(facts);
-  const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder };
+  const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder, mergeGroup };
   // The merges that may not go stay in the list: a click that runs on one of them stops every merge.
   const merge = (may: (name: string) => boolean, now: BusyFacts = busy, merges = facts.merges): Step | null => {
     const task = chooseNightMerge({ ...now, night, auto: facts.autoMerge, gate: facts.gate, tasks: merges.map((one) => (may(one.name) ? one : { ...one, waits: false })) });
@@ -798,8 +812,8 @@ export function nextStep(facts: StepFacts): Step | null {
  * reply or an approval, by the time of the click, then an automatic start.
  */
 function ruleStep(facts: StepFacts): Step | null {
-  const { merging, runs, slots, leased, mergeFolder, night, checkout, pipeline } = facts;
-  const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder };
+  const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
+  const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder, mergeGroup };
   const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
   if (merge !== null) return { kind: "merge", task: merge };
   // The first approval with no hold. While the project is busy no approval can start, so none holds a reply.
@@ -832,6 +846,7 @@ function freed(facts: StepFacts): StepFacts {
   return {
     ...facts,
     merging: null,
+    mergeGroup: [],
     leased: null,
     checkout: null,
     // A run that stopped at a connection error and whose Continue waits keeps its place before every other task.
@@ -861,6 +876,7 @@ export function takeOrder(facts: StepFacts, waiters: readonly MergeWaiter[] = []
   }
   const merged = new Set(steps.filter((step) => step.kind === "merge").map((step) => step.task));
   if (facts.merging) merged.add(facts.merging);
+  for (const task of facts.mergeGroup ?? []) merged.add(task);
   let left = waiters.filter((one) => !steps.some((step) => step.task === one.task));
   now = freed({ ...now, runs: now.runs.filter((run) => !steps.some((step) => step.task === run.task)) });
   for (;;) {
@@ -875,4 +891,25 @@ export function takeOrder(facts: StepFacts, waiters: readonly MergeWaiter[] = []
     now = without(now, step.task);
     now = { ...now, runs: now.runs.filter((run) => run.task !== step.task) };
   }
+}
+
+/**
+ * The tasks that merge together with `lead`, the merge that `nextStep` gives now (ticket
+ * dispatch-starts-the-groups-and-the-cards): `lead` first, then each other finished task that can merge now, in
+ * the order of `takeOrder`, up to `groupSize`. Empty: `lead` merges alone, as without the setting. `takeOrder`
+ * also lists merges that something holds now, so the own facts of each task decide. The task with the mark
+ * "First" merges alone. A task for another base branch waits: the worker script tests one base at a time.
+ */
+export function mergeGroupOf(facts: StepFacts, lead: string): string[] {
+  const size = Math.floor(facts.groupSize ?? 0);
+  const base = facts.merges.find((one) => one.name === lead)?.base;
+  const free = new Set(
+    facts.merges
+      .filter((one) => one.waits && one.state === "done" && !one.tried && !one.held && !one.busy && !one.alone && one.name !== facts.first && one.base === base)
+      .map((one) => one.name),
+  );
+  if (!(size >= 2) || !free.has(lead)) return [];
+  const others = takeOrder(facts).filter((step) => step.kind === "merge" && step.task !== lead && free.has(step.task)).map((step) => step.task);
+  const group = [lead, ...others].slice(0, size);
+  return group.length > 1 ? group : [];
 }

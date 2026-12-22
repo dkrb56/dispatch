@@ -476,3 +476,11 @@ test("the usual time is the middle one of the newest 20 finished runs of the sam
   assert.deepEqual(usualTimes([[ended(4, 1, { kind: "plan" }), ended(12, 2)]]), { plan: 4 * MINUTE, work: 12 * MINUTE });
   assert.equal(usualTimes([[ended(5, 1, { started: null }), ended(0, 2)]]).work, null, "an older host sends no start");
 });
+
+// Ticket dispatch-starts-the-groups-and-the-cards.
+test("each task of a running group has its own line Merge folder, in the order of the group, and hides no free folder", () => {
+  const merge = (name: string) => queued(name, `Task ${name}`, { use: { folder: 5, work: "merge" } });
+  const numbers = new Map(["c", "a", "b"].map((name, place) => [name, { number: place + 1, waitsForUser: false }]));
+  const view = queueView(facts([merge("a"), merge("b"), merge("c"), queued("t-run", "Add the export button", { use: { folder: 1, work: "work" } })], { numbers }));
+  assert.deepEqual(group(view, "folders")?.lines.map((line) => [line.place, line.task, line.number]), [["Folder 1", "t-run", null], ["Folder 2", null, null], ["Merge folder", "c", 1], ["Merge folder", "a", 2], ["Merge folder", "b", 3]]);
+});

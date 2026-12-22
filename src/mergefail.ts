@@ -223,3 +223,93 @@ export function checkAgainLine(task: string, base: string, command: string): str
 export function checkAgainQueued(task: string, wait: string): string {
   return `A check command of ${task} failed after its base changed. ${wait} Dispatch sends it to the work run then by itself; do not send it yourself.`;
 }
+
+/**
+ * The parts of the refusal of a task whose joined test failed (ticket dispatch-starts-the-groups-and-the-cards):
+ * Dispatch tested several finished tasks together, and this one is the task that broke the test.
+ */
+export interface GroupRefusal extends CheckAgainRefusal {
+  /** The ids of the tasks that were in the failed test with it; empty: it failed alone. */
+  others: string[];
+}
+
+const GROUP_HEAD = /the group check failed with exit code (-?\d+), so \S+ was not merged \((.*)\)\. Tested together with: (.*)\. Its last 40 lines:\s*$/;
+
+/** The parts of the refusal of a failed joined test, or null for every other text; the command as in `checkAgainRefusal`. */
+export function groupRefusal(error: string): GroupRefusal | null {
+  const lines = error.split(/\r?\n/);
+  const head = lines.findIndex((line) => GROUP_HEAD.test(line));
+  if (head < 0) return null;
+  const match = GROUP_HEAD.exec(lines[head])!;
+  const at = match[2].lastIndexOf(LOG_MARK);
+  if (at < 0) return null;
+  const tail = lines.slice(head + 1);
+  while (tail.length > 0 && tail[tail.length - 1].trim() === "") tail.pop();
+  const others = match[3] === "no other task" ? [] : match[3].split(", ").filter(Boolean);
+  return { code: Number(match[1]), command: match[2].slice(0, at), log: match[2].slice(at + LOG_MARK.length), tail, others };
+}
+
+/**
+ * The same refusal with all tasks of the group test in place of the ones of the last test: the worker script
+ * names only the tasks of the smaller test that found the bad task, but the user reads the whole group.
+ */
+export function groupRefusedWith(error: string, others: readonly string[]): string {
+  const mark = "Tested together with: ";
+  const lines = error.split("\n");
+  const head = lines.findIndex((line) => GROUP_HEAD.test(line));
+  if (head < 0 || others.length === 0) return error;
+  const end = lines[head].endsWith("\r") ? "\r" : "";
+  lines[head] = `${lines[head].slice(0, lines[head].lastIndexOf(mark) + mark.length)}${others.join(", ")}. Its last 40 lines:${end}`;
+  return lines.join("\n");
+}
+
+/** The first line of the card for a failed joined test. */
+export function groupHeadline(base: string, refusal: GroupRefusal): string {
+  return `refused: the joined test failed with exit code ${refusal.code}, so this task is not in ${base}.`;
+}
+
+/** The line of the card with the tasks of the failed test; `titles` in the order of the test. */
+export function groupTestedWith(titles: readonly string[]): string {
+  return titles.length > 0 ? `Tested together with: ${titles.join(", ")}.` : "Tested alone, after the other tasks.";
+}
+
+/**
+ * The words of the follow-up for the work run of the task that broke the joined test: the command, its exit
+ * code, the other tasks, the log and its last lines. In one line and without double quotes, as `checkAgainText`.
+ */
+export function groupText(base: string, refusal: GroupRefusal): string {
+  const command = refusal.command.length > COMMAND_CUT ? `${refusal.command.slice(0, COMMAND_CUT - 1)}…` : refusal.command;
+  const lines = lastLines(refusal.tail);
+  const output = lines.length > 0 ? `Its last lines: ${lines.join(" / ")}.` : "It gave no output.";
+  const others = refusal.others.length > 0 ? `This task failed the test together with: ${refusal.others.join(", ")}.` : `This task failed the test alone on ${base}.`;
+  return (
+    `Dispatch tested the joined code of several finished tasks on ${base}, and this task broke the test. ${others} ` +
+    `The command failed with exit code ${refusal.code}, so this task was not merged: ${command} (the whole output is in ${refusal.log}). ${output} ` +
+    `Dispatch brings the newer commits of ${base} into the task branch with this message. Find the cause, repair it on the task branch, and run this command again until it passes. ` +
+    "Then commit, and write the report again with state: done. When the cause is not in the work of this task, ask the user under ## Questions."
+  ).replace(/"/g, "'");
+}
+
+/** The line of the card of a task whose group could not run at all, with the reason in the words of the worker script (user decision 2). */
+export function groupAloneText(reason: string): string {
+  const first = reason.split(/\r?\n/)[0].trim().replace(/^refused: /, "").replace(/\.$/, "");
+  return `Dispatch merges the finished tasks one at a time now, because they could not merge together: ${first}.`;
+}
+
+/** The start of each line of triage of this follow-up: no click of the user made it. */
+const GROUP_FAILED = "Dispatch sent a failed joined test by itself";
+
+/** Whether a reply line is the line of the follow-up after a failed joined test. */
+export function isGroupFailed(line: string): boolean {
+  return line.startsWith(GROUP_FAILED);
+}
+
+/** The line for triage when the failed joined test goes to the worker. */
+export function groupFailedLine(task: string, base: string, command: string): string {
+  return `${GROUP_FAILED} to ${task}: this command failed on the joined code of several finished tasks, and ${task} broke it: ${command}. The work run repairs it; Dispatch merges it into ${base} after its new report.`;
+}
+
+/** The line for triage when the failed joined test waits in the queue of the project. */
+export function groupFailedQueued(task: string, wait: string): string {
+  return `${task} broke the joined test of several finished tasks. ${wait} Dispatch sends it to the work run then by itself; do not send it yourself.`;
+}

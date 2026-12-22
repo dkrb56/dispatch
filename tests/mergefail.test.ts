@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkAgainHeadline, checkAgainLine, checkAgainQueued, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "../src/mergefail.ts";
+import { checkAgainHeadline, checkAgainLine, checkAgainQueued, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText, groupAloneText, groupFailedLine, groupFailedQueued, groupHeadline, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isGroupFailed } from "../src/mergefail.ts";
 import { autoContinueLine } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -331,4 +331,108 @@ test("main.ts: a failed check goes to the worker after the finally, once per pai
   const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
   assert.match(card, /checkAgainBlock\(task, again\)/);
   assert.match(card, /"Check log"/);
+});
+
+// Ticket dispatch-starts-the-groups-and-the-cards: the task that broke the test of the joined code.
+const GROUP_LOG = "D:\\projects\\game\\.dispatch\\merge\\t-3-301.log";
+const groupError = (command: string, others: string, lines: readonly string[], end = "\n") =>
+  `refused: the group check failed with exit code 7, so t-3 was not merged (${command}; the log is ${GROUP_LOG}). Tested together with: ${others}. Its last 40 lines:${end}${lines.join(end)}${end}`;
+
+test("a refusal of the joined test gives the command, the exit code, the log, the other tasks and the lines", () => {
+  const command = 'cmd /c (npm run "net test"; echo done). Tested together with: x & exit 7';
+  for (const end of ["\n", "\r\n"]) {
+    const text = groupError(command, "t-1, release-1.2.3", ["net-join: broken", "fresh: FAIL x"], end);
+    assert.deepEqual(groupRefusal(text), { code: 7, command, log: GROUP_LOG, tail: ["net-join: broken", "fresh: FAIL x"], others: ["t-1", "release-1.2.3"] });
+    assert.equal(gateRefusal(text), null);
+    assert.equal(checkAgainRefusal(text), null);
+  }
+  assert.deepEqual(groupRefusal(groupError("x", "no other task", []))?.others, []);
+  assert.equal(groupRefusal(againRefusal("x", [])), null, "a failed check-again command is none");
+  assert.equal(groupRefusal(""), null);
+});
+
+test("the script still writes the refusal text that groupRefusal reads", () => {
+  const rs = read("../src-tauri/src/core/pipeline.rs");
+  assert.ok(rs.includes('"the group check failed with exit code $($failed.Code), so $($Task.Id) was not merged ($($failed.Command); the log is $log). Tested together with: $with. Its last 40 lines:`n$($failed.Tail)"'));
+  assert.ok(rs.includes("if (-not $with) { $with = 'no other task' }"));
+});
+
+test("the card of a failed joined test names the other tasks, and the worker gets the failure in one line", () => {
+  const refusal = groupRefusal(groupError('npm run "net test"', "t-1, t-2", ["", "net-join: \u001b[31mbroken\u001b[0m", "3 of 40 failed"]))!;
+  assert.equal(groupHeadline("main", refusal), "refused: the joined test failed with exit code 7, so this task is not in main.");
+  assert.equal(groupTestedWith(["Add the shop", "Fix the map"]), "Tested together with: Add the shop, Fix the map.");
+  assert.equal(groupTestedWith([]), "Tested alone, after the other tasks.");
+  const text = groupText("main", refusal);
+  assert.ok(text.includes("This task failed the test together with: t-1, t-2."), text);
+  assert.ok(text.includes(`failed with exit code 7, so this task was not merged: npm run 'net test' (the whole output is in ${GROUP_LOG})`), text);
+  assert.ok(text.includes("Its last lines: net-join: broken / 3 of 40 failed."), text);
+  assert.match(text, /write the report again with state: done/);
+  assert.match(text, /ask the user under ## Questions/);
+  assert.doesNotMatch(text, /["\r\n\u001b]/);
+  assert.match(groupText("main", { ...refusal, others: [], tail: [] }), /failed the test alone on main\..*It gave no output\./);
+  assert.ok(groupText("main", { ...refusal, command: "y".repeat(7000), tail: Array.from({ length: 40 }, () => "x".repeat(900)) }).length < 6000);
+});
+
+test("the lines for triage of a failed joined test have a start of their own", () => {
+  const line = groupFailedLine("t-3", "main", "npm test");
+  assert.ok(isGroupFailed(line) && line.includes("npm test"), line);
+  assert.equal(isCheckAgain(line), false);
+  assert.equal(isGroupFailed(checkAgainLine("t-3", "main", "npm test")), false);
+  assert.match(groupFailedQueued("t-3", "The checkout is on task/t-2."), /^t-3 broke the joined test of several finished tasks\. The checkout is on task\/t-2\. Dispatch sends it to the work run then by itself/);
+});
+
+test("the card says why the tasks of a group merge one at a time", () => {
+  assert.equal(
+    groupAloneText("this project names no test for the joined code; write its commands into .dispatch\\group-check.txt\r\nat line 3"),
+    "Dispatch merges the finished tasks one at a time now, because they could not merge together: this project names no test for the joined code; write its commands into .dispatch\\group-check.txt.",
+  );
+  assert.match(groupAloneText("refused: a change is in the way."), /together: a change is in the way\.$/);
+});
+
+test("main.ts: the poll starts a group, and each result of it goes to its own card", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  const poll = fn("approvePlans");
+  assert.match(poll, /const group = mergeGroupOf\(stepFacts\(project, tasks, busy\), task\.name\)/);
+  assert.match(poll, /if \(group\.length > 1\) \{\s*void mergeTogether\(project, group, night \? "night" : "auto"\);\s*continue;/);
+  assert.equal(MAIN.split(" mergeTogether(").length - 1, 2, "only the poll starts a group: a click merges one task");
+  const group = fn("mergeTogether");
+  const call = group.indexOf('"task_merge_group"');
+  assert.ok(group.indexOf("nightDone.add(mergeTryKey(task));") < call && group.indexOf("busyTasks.add(task.name);") < call, "each task counts as tried and busy before the call");
+  assert.ok(group.indexOf('"task_pick_choice"') < call, "the choice of the picked checks goes first");
+  // Without the mark taken away a waiting task never merges by itself; without `mergesAlone` the same group comes again at each poll.
+  assert.match(group, /\} else \{[^}]*?again\(task\);\s*const holders = folderRefusal\(result\?\.text \?\? ""\);/);
+  assert.match(group, /merged\.size === 0 && refused\.size === 0 && !held\) \{\s*mergesAlone\.set\(mergeTryKey\(tasks\[0\]\)/);
+  assert.match(group, /tasks\.forEach\(again\);[^]*?if \(mergeRefusal\(String\(error\)\) === null\) for \(const task of tasks\) mergesAlone\.set\(mergeTryKey\(task\), String\(error\)\);/);
+  const end = group.indexOf("} finally {");
+  assert.ok(end > 0 && group.indexOf("sendGroupFailed(") > end && group.indexOf("sendConflictFollowUp(") > end, "the messages go out after the finally block");
+  const facts = fn("stepFacts");
+  assert.match(facts, /mergeGroup: project\.mergeGroup,\s*groupSize: project\.groupSize,/);
+  assert.match(facts, /alone: mergesAlone\.has\(mergeTryKey\(task\)\)/);
+  assert.match(MAIN, /mergeGroup: reply\.mergeGroup \?\? \[\],\s*groupSize: reply\.groupSize \?\? 0,/, "an older host has no group");
+});
+
+test("main.ts: the failed joined test goes to the worker once per pair of commits, and stays on the card meanwhile", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  const send = fn("sendGroupFailed");
+  assert.match(send, /if \(!branch \|\| groupFailedSent\(fresh\) \|\| replyComes\(fresh\)\) return;/);
+  assert.ok(send.indexOf("groupFailedSent(") < send.indexOf("checkAgainSent.set(") && send.indexOf("saveOwnFacts();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  assert.ok(send.indexOf("old: { error, logTime") < send.indexOf("groupFailedSent("), "the refusal is kept also without a message");
+  assert.match(fn("groupFailedKey"), /`group:\$\{projectKey\(/);
+  assert.match(fn("queueReply"), /isGroupFailed\(line\)\s*\? groupFailedQueued\(task\.name, wait\)/);
+  assert.match(fn("sendQueuedReply"), /\|\| isGroupFailed\(reply\.line\) \|\|[^?]*\? reply\.line :/, "the line goes word for word");
+  assert.match(fn("mergeCard"), /groupBlock\(task, group\)/);
+  assert.match(fn("mergeCard"), /const error = failedNow \? null : actionError\(task\);/, "an error of the message stands below the failed test, not in its place");
+  assert.match(fn("groupBlock"), /groupTestedWith\(titles\)/);
+  assert.match(MAIN, /const group = mergeWaits\(task\) \? null : oldGroupOf\(task\);/);
+  assert.match(MAIN, /together: groupOf\(task\)\.filter\(\(name\) => name !== task\.name\)\.map\(\(name\) => labelIn\(task\.project, name\)\)/);
+});
+
+test("the refusal of a bad task names every task of the joined test, not only the ones of its last part", () => {
+  const command = "node test.mjs; echo Tested together with: x";
+  for (const end of ["\n", "\r\n"]) {
+    const text = groupError(command, "t-1, t-2", ["bad.txt is there"], end);
+    assert.deepEqual(groupRefusal(groupRefusedWith(text, ["t-1", "t-2", "t-4"])), { ...groupRefusal(text), others: ["t-1", "t-2", "t-4"] });
+    assert.equal(groupRefusedWith(text, []), text);
+  }
+  assert.equal(groupRefusedWith("refused: something else", ["t-1"]), "refused: something else");
 });

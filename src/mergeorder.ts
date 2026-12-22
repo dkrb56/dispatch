@@ -16,6 +16,8 @@ export interface MergeTask {
   merged: boolean;
   /** Its merge runs now. */
   merging: boolean;
+  /** Its place in the group that merges now with one test run, from 0 (ticket dispatch-starts-the-groups-and-the-cards); absent without a group. */
+  mergeAt?: number;
   /** Its work run or its answer starts now. */
   starting: boolean;
   /** Its work run works now or waits at a prompt; not a stopped run that keeps its folder. */
@@ -44,7 +46,7 @@ const STAGES = ["work", "plan", "planning"];
 
 /**
  * The merge number of each started task that is not in main, by task name. The groups, first to last: the
- * merge that runs now, the merges that Dispatch takes (`steps`), the other finished tasks, the tasks at work,
+ * merge that runs now (a group in its own order), the merges that Dispatch takes (`steps`), the other finished tasks, the tasks at work,
  * the other steps, the rest. The steps keep their order; in the other groups the order of the user
  * (`userOrder`) goes first. A task that waits for merges stands behind the last of them.
  */
@@ -56,7 +58,7 @@ export function mergePlaces(tasks: readonly MergeTask[], steps: readonly Step[],
     const placed = userOrder.indexOf(task.name);
     const place = placed < 0 ? Infinity : placed;
     const time = task.time ?? Infinity;
-    if (task.merging) return [0, 0, 0];
+    if (task.merging) return [0, task.mergeAt ?? 0, 0];
     if (step !== undefined && steps[step].kind === "merge") return [1, step, 0];
     if (task.starting || task.working) return [3, place, time];
     if (task.finished) return [2, place, time];

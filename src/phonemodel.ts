@@ -132,7 +132,7 @@ export type PhoneFacts =
   | { state: "ended"; run: PhoneRun; button: "Continue" | "Plan again" }
   | { state: "connection"; at: string; next: null }
   | { state: "merge"; at: string; base: string; step: "click" }
-  | { state: "merge-runs"; base: string; since: null; check: { command: string; since: number | null } | null }
+  | { state: "merge-runs"; base: string; since: null; check: { command: string; since: number | null } | null; together: readonly string[] }
   | { state: "checks-run"; since: number | null }
   | { state: "checks-picked"; button: true }
   | { state: "checks-failed"; names: readonly string[] }
@@ -245,7 +245,15 @@ export interface PhoneTaskList {
   merging?: string | null;
   /** The check-again command that the merge of that task runs now (`mergeCheck` of main.ts); an older host sends none. */
   mergeCheck?: { command: string; started: string } | null;
+  /** The tasks of the group that merges now with one test run, in their order; `merging` names the first one. Empty without a group; an older host sends none. */
+  mergeGroup?: readonly string[];
 }
+
+/** The tasks whose branches merge now: one name, or each task of a group (ticket dispatch-starts-the-groups-and-the-cards). */
+export type PhoneMerging = string | readonly string[] | null | undefined;
+
+const mergingOf = (list: PhoneTaskList | null): PhoneMerging => (list?.mergeGroup?.length ? list.mergeGroup : list?.merging);
+const merges = (name: string, merging: PhoneMerging): boolean => (typeof merging === "string" ? merging === name : !!merging?.includes(name));
 
 /** A task: its files and its workers, joined by name. */
 export interface PhoneTask {
@@ -895,8 +903,8 @@ function liveState(task: PhoneTask, worker: PhoneWorker): PhoneState {
 }
 
 /** The state of a branch that is not merged: only a done report without open work, or a stopped task, has a Merge. */
-function branchState(task: PhoneTask, merging: string | null | undefined): PhoneState {
-  if (merging === task.name) return "merge-runs";
+function branchState(task: PhoneTask, merging: PhoneMerging): PhoneState {
+  if (merges(task.name, merging)) return "merge-runs";
   if (task.info?.state === "stopped") return "stopped";
   if (waitsForMerge(task)) return "merge-wait";
   if (reportUnverified(task)) return "unverified";
@@ -905,8 +913,8 @@ function branchState(task: PhoneTask, merging: string | null | undefined): Phone
   return "merge";
 }
 
-/** The kind of a task, for its colour and its place, and the name of its state. `merging` is the task whose branch merges now. */
-export function phoneStatus(task: PhoneTask, merging?: string | null): { kind: StatusKind; state: PhoneState } {
+/** The kind of a task, for its colour and its place, and the name of its state. `merging`: the tasks whose branches merge now. */
+export function phoneStatus(task: PhoneTask, merging?: PhoneMerging): { kind: StatusKind; state: PhoneState } {
   if (approvalQueued(task)) return { kind: "done", state: "approval-waits" };
   if (planReady(task)) return { kind: "waits", state: "plan-ready" };
   if (reportWaits(task)) return { kind: "waits", state: permissionWaits(task) ? "permission" : emptyDecisionWaits(task) ? "no-question" : "question" };
@@ -973,6 +981,7 @@ function phoneNow(
   tickets: readonly PhoneTicket[],
   tools: PhoneTools,
   check: PhoneTaskList["mergeCheck"],
+  merging: PhoneMerging,
 ): PhoneFacts {
   if (row.plan?.state === "sent" || row.answer?.sent || row.lost?.sent) return { state: "reply-waits", at: "", reply: "answer", waits: "the computer" };
   const info = task.info;
@@ -1028,8 +1037,10 @@ function phoneNow(
       if (picks === "running") return { state: "checks-run", since: Date.parse(info.checked?.started ?? "") || null };
       return picks === "picked" ? { state: "checks-picked", button: true } : { state: "checks-failed", names: tools.failedChecks(info.checked) };
     }
-    case "merge-runs":
-      return { state, base: base || "the main branch", since: null, check: check ? { command: check.command, since: Date.parse(check.started) || null } : null };
+    case "merge-runs": {
+      const together = (typeof merging === "string" ? [] : (merging ?? [])).filter((name) => name !== task.name).map((name) => rowTitle(name, tickets) || name);
+      return { state, base: base || "the main branch", since: null, check: check ? { command: check.command, since: Date.parse(check.started) || null } : null, together };
+    }
     case "away":
       return { state, approve: null };
     case "unverified":
@@ -1195,7 +1206,7 @@ function taskRow(
   task: PhoneTask,
   tasks: readonly PhoneTask[],
   tickets: readonly PhoneTicket[],
-  merging: string | null | undefined,
+  merging: PhoneMerging,
   tools: PhoneTools,
   sent: ReadonlySet<string>,
   numbers: PhoneProject["numbers"],
@@ -1213,7 +1224,7 @@ function taskRow(
     hasPlan: Boolean(task.info?.plan),
   });
   const blocks = { answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent) };
-  const line = tools.phoneLine(phoneNow(task, state, blocks, tasks, tickets, tools, check), blocks.lost !== null);
+  const line = tools.phoneLine(phoneNow(task, state, blocks, tasks, tickets, tools, check, merging), blocks.lost !== null);
   return { name: task.name, title: rowTitle(task.name, tickets), kind, line, about, now, ...blocks, place: numbers?.get(task.name) ?? null };
 }
 
@@ -1234,7 +1245,7 @@ export function phoneCards(projects: readonly PhoneProject[], tools: PhoneTools,
   return projects.map(({ root, host, hostName, key, workers, list, error, numbers }) => {
     const mine = workers.filter((worker) => workerInProject(worker, root));
     const tasks = phoneTasks(mine, list?.tasks ?? []);
-    const merging = list?.merging;
+    const merging = mergingOf(list);
     const view = (task: PhoneTask): PhoneView => ({
       kind: phoneStatus(task, merging).kind,
       queued: approvalQueued(task),
@@ -1312,7 +1323,7 @@ export function ticketTask<T extends Pick<PhoneTask, "name">>(ticket: Pick<Phone
 }
 
 /** The place of an In progress ticket: what waits for the user first, then what works, then the newest. */
-export function inProgressPlace(task: PhoneTask | null, ticket: Pick<PhoneTicket, "updated">, merging?: string | null): { rank: number; time: number } {
+export function inProgressPlace(task: PhoneTask | null, ticket: Pick<PhoneTicket, "updated">, merging?: PhoneMerging): { rank: number; time: number } {
   if (!task) return { rank: 3, time: ticket.updated };
   const kind = phoneStatus(task, merging).kind;
   return { rank: kind === "waits" ? 0 : kind === "working" ? 1 : 2, time: taskTime(task) };
@@ -1334,7 +1345,7 @@ export function phoneBoards(
   return projects.map(({ root, host, hostName, key, workers, list, error, numbers }) => {
     const mine = workers.filter((worker) => workerInProject(worker, root));
     const tasks = phoneTasks(mine, list?.tasks ?? []);
-    const merging = list?.merging;
+    const merging = mergingOf(list);
     const tickets = list?.tickets ?? [];
     const place = (ticket: PhoneTicket) => inProgressPlace(ticketTask(ticket, tasks), ticket, merging);
     // Planning: an In progress ticket whose plan run still writes the plan (ticket ticket-board-update-update-to-columns).

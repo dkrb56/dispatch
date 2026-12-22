@@ -1032,3 +1032,23 @@ test("a merge that checks again names the command on the phone, only on the task
   assert.equal(lines({ mergeCheck: null })[0], "The work goes into main now. You need to do nothing.");
   assert.equal(lines({})[0], "The work goes into main now. You need to do nothing.", "an older host");
 });
+
+// Ticket dispatch-starts-the-groups-and-the-cards: the tasks that merge together with one test run.
+test("each task of a running group says which tasks merge together with it; an older host names one task", () => {
+  const done = { ...DONE, branch: BRANCH };
+  const tasks = [info("a", done), info("b", done), info("c", done), info("d", done)];
+  const tickets = [ticket("a", "in-progress", { title: "Add the shop" }), ticket("b", "in-progress", { title: "Fix the map" })];
+  const lines = (more: object) => {
+    const rows = allRows(phoneCards([project({ list: { tasks, tickets, merging: "a", ...more }, error: "" })], tools));
+    return Object.fromEntries(rows.map((row) => [row.name, nowText(row.line, NOW)]));
+  };
+  const merges = "The work goes into main now.";
+  const waits = "The work is done since T5. Merge it on the computer.";
+  assert.deepEqual(lines({ mergeGroup: ["a", "b", "c"] }), {
+    a: `${merges} Merges together with: Fix the map, c. You need to do nothing.`,
+    b: `${merges} Merges together with: Add the shop, c. You need to do nothing.`,
+    c: `${merges} Merges together with: Add the shop, Fix the map. You need to do nothing.`,
+    d: waits,
+  });
+  for (const older of [{}, { mergeGroup: [] }]) assert.deepEqual(lines(older), { a: `${merges} You need to do nothing.`, b: waits, c: waits, d: waits });
+});

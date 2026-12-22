@@ -117,3 +117,14 @@ test("a task that waits for the merge of other tasks stands behind the last of t
   const step = facts({ merges: [waiting("m", 1)], approvals: [approved("a", 1)] });
   assert.deepEqual(order([task("w", { pending: ["m"] }), task("a"), task("m", { finished: true, time: 1 })], step, [{ task: "w", pending: ["m"] }]), ["m", "a", "w"], "its Continue comes after the clicks of now");
 });
+
+// Ticket dispatch-starts-the-groups-and-the-cards: the tasks that merge together with one test run.
+test("the running group has the numbers 1, 2, 3 in its order, and the next merge stands behind it", () => {
+  const merges = [waiting("a", 10), waiting("b", 20), waiting("c", 30), waiting("d", 5)];
+  const tasks = merges.map((one) => task(one.name, { finished: true, time: one.reportTime }));
+  const group = ["c", "a", "b"];
+  const running = tasks.map((one) => (group.includes(one.name) ? { ...one, merging: true, mergeAt: group.indexOf(one.name) } : one));
+  assert.deepEqual(order(running, facts({ merging: "c", mergeGroup: group, merges })), ["c", "a", "b", "d"]);
+  // One merging task without a group, as from an older host.
+  assert.deepEqual(order(tasks.map((one) => (one.name === "b" ? { ...one, merging: true } : one)), facts({ merging: "b", merges })), ["b", "d", "a", "c"]);
+});

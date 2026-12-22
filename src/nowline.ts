@@ -34,7 +34,8 @@ export type NowFacts =
   /** `blocked`: the Merge button is off, and the card says why. */
   | { state: "merge"; at: string; base: string; step: "click" | "auto" | "failed" | "blocked" }
   /** `check`: the check-again command that the merge runs now (ticket after-main-changed-a-script-checks-a). */
-  | { state: "merge-runs"; base: string; since: number | null; check?: { command: string; since: number | null } | null }
+  /** `together`: the titles of the other tasks that merge with it in one test run (ticket dispatch-starts-the-groups-and-the-cards). */
+  | { state: "merge-runs"; base: string; since: number | null; check?: { command: string; since: number | null } | null; together?: readonly string[] }
   | { state: "checks-run"; since: number | null }
   | { state: "checks-picked"; button: boolean }
   | { state: "checks-failed"; names: readonly string[] }
@@ -184,8 +185,12 @@ export function nowLine(facts: NowFacts): NowLine {
       if (facts.step === "blocked") return line(`${done}, but the merge cannot start yet.`, "Read the reason below.");
       return line(`${done}.`, `Click Merge into ${facts.base}.`);
     }
-    case "merge-runs":
-      return facts.check ? running(checksAgain(facts.base, facts.check.command), facts.check.since) : running(`The work goes into ${facts.base} now`, facts.since);
+    case "merge-runs": {
+      const shown = facts.check ? running(checksAgain(facts.base, facts.check.command), facts.check.since) : running(`The work goes into ${facts.base} now`, facts.since);
+      if (!facts.together?.length) return shown;
+      const others = ` Merges together with: ${facts.together.join(", ")}.`;
+      return shown.since === null ? { ...shown, before: shown.before + others } : { ...shown, after: shown.after + others };
+    }
     case "checks-pick":
       return line("Dispatch picks the checks for this work now.");
     case "checks-run":

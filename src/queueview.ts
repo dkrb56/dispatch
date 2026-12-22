@@ -134,7 +134,10 @@ const plain = (text: string): WaitReason => ({ short: text, full: text });
 /** The number of the merge folder (ticket a-work-folder-that-only-merges): the page numbers the work folders 1 to 4. */
 const MERGE_FOLDER = 5;
 
-/** The lines of the work folders: one per folder, free ones too; the merge folder only while a merge runs there. */
+/**
+ * The lines of the work folders: one per folder, free ones too; the merge folder only while a merge runs there,
+ * with one line for each task that merges in it (ticket dispatch-starts-the-groups-and-the-cards).
+ */
 function folderLines(facts: QueueFacts): QueueLine[] {
   const users = facts.tasks.filter((task) => task.use !== null);
   const text = (task: QueueTask) => plain(task.use!.work === "regate" && task.recheck ? task.recheck : folderWorkText(task.use!.work));
@@ -145,15 +148,20 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   const slots: (QueueTask | null)[] = Array.from({ length: facts.folders }, () => null);
   const rest: QueueTask[] = [];
   for (const task of users) {
+    if (task.use!.folder === MERGE_FOLDER) continue;
     const at = (task.use!.folder ?? 0) - 1;
     if (at < 0 || slots[at]) rest.push(task);
     else slots[at] = task; // Also a folder above the number: it still serves the task whose session runs there.
   }
   // A task without a known folder does not take the name of a folder that it may not use.
   const lines = Array.from(slots, (task, at): QueueLine | null => {
-    if (task) return line(facts, at + 1 === MERGE_FOLDER ? "Merge folder" : `Folder ${at + 1}`, task, text(task), runningTime(facts, task).text);
+    if (task) return line(facts, `Folder ${at + 1}`, task, text(task), runningTime(facts, task).text);
     return at < facts.folders ? { place: `Folder ${at + 1}`, number: null, task: null, title: "Free", wait: "", time: "", full: "", first: false, drag: false } : null;
   }).filter((one) => one !== null);
+  // The tasks of a group stand in the order in which they merge.
+  const place = (task: QueueTask) => facts.numbers.get(task.name)?.number ?? Infinity;
+  const merging = users.filter((task) => task.use!.folder === MERGE_FOLDER).sort((a, b) => (place(a) === place(b) ? 0 : place(a) - place(b)));
+  for (const task of merging) lines.push(line(facts, "Merge folder", task, text(task), runningTime(facts, task).text));
   // Its record is not read yet: it takes one free folder, but nobody knows which one.
   for (const task of rest) {
     const free = lines.findIndex((one) => one.task === null);

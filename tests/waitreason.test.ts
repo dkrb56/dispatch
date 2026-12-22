@@ -332,6 +332,24 @@ test("the window, the Help and the README have the merge folder (ticket a-work-f
   assert.ok(read("../README.md").includes('"Merge folder"'));
 });
 
+test("the window, the Help and the README have the merge of several tasks (ticket dispatch-starts-the-groups-and-the-cards)", () => {
+  const at = HTML.indexOf('data-option="mergeGroup"');
+  assert.ok(HTML.indexOf('data-option="mergeFolder"') < at && at < HTML.indexOf('id="setup-merge-group-size"'), "under Merge folder, with the size below it");
+  assert.match(HTML, /<label class="switch-row" data-under="taskBranches workFolders mergeFolder">\s*<input type="checkbox" data-option="mergeGroup" \/>\s*<span><b>Merge finished tasks together<\/b>/);
+  const row = HTML.slice(at, HTML.indexOf("</label>", at));
+  for (const need of ["Turn on Merge folder first.", "<code>.dispatch/group-check.txt</code>", "click Apply", "Auto-merge finished tasks"]) assert.ok(row.includes(need), need);
+  assert.match(HTML, /id="setup-merge-group-size" min="2" max="10"/);
+  const page = read("../src/pipeline.ts");
+  assert.match(page, /if \(shownOptions\?\.mergeGroupSize !== undefined\) \{/, "an older host gets no size");
+  assert.match(page, /Math\.min\(10, Math\.max\(2, size\)\)/);
+  assert.match(page, /mergeGroupSizeEl\.disabled = [^;]*plan\.options\.mergeGroupSize === undefined;/);
+  const help = HTML.slice(HTML.indexOf("<h3>Project settings</h3>"), HTML.indexOf("<h3>The workspace</h3>"));
+  assert.ok(help.includes("<b>Merge finished tasks together</b> is off at the start."));
+  assert.ok(HTML.includes("<td>Merge finished tasks together</td><td><code>.dispatch/group-check.txt</code></td>"));
+  const readme = read("../README.md");
+  assert.ok(readme.includes('"Merge finished tasks together"') && readme.includes("`.dispatch/group-check.txt`"));
+});
+
 test("the limit of pipeline work runs: the card names the pipeline tasks, after all folders and before one folder (ticket pipeline-tickets-use-at-most-a-set)", () => {
   const pipeline = { tasks: ["A"], limit: 1 };
   const reason = waitReason({ editing: null, dirty: [], pipeline });

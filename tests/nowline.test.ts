@@ -94,6 +94,10 @@ const CASES: [NowFacts, string][] = [
   [{ state: "merge-runs", base: "main", since: 0, check: { command: "npm run net-test", since } }, "Dispatch checks this task again on the new main: “npm run net-test”, 35 min so far. You need to do nothing."],
   [{ state: "merge-runs", base: "main", since, check: { command: "x".repeat(200), since: null } }, `Dispatch checks this task again on the new main: “${"x".repeat(79)}…”. You need to do nothing.`],
   [{ state: "merge-runs", base: "main", since, check: null }, "The work goes into main now, 35 min so far. You need to do nothing."],
+  // Ticket dispatch-starts-the-groups-and-the-cards: the other tasks of the group, also with an unknown start.
+  [{ state: "merge-runs", base: "main", since, together: ["Add the shop", "Fix the map"] }, "The work goes into main now, 35 min so far. Merges together with: Add the shop, Fix the map. You need to do nothing."],
+  [{ state: "merge-runs", base: "main", since: null, together: ["Add the shop"] }, "The work goes into main now. Merges together with: Add the shop. You need to do nothing."],
+  [{ state: "merge-runs", base: "main", since, together: [] }, "The work goes into main now, 35 min so far. You need to do nothing."],
   [{ state: "checks-pick" }, "Dispatch picks the checks for this work now. You need to do nothing."],
   [{ state: "checks-run", since }, "The checks are running, 35 min so far. You need to do nothing."],
   [{ state: "checks-picked", button: true }, "The checks for this work are picked. Click Run checks."],
@@ -129,7 +133,7 @@ test("each state has a case, two sentences, and an action or no need to act at t
   assert.deepEqual([...new Set(CASES.map(([facts]) => facts.state))].sort(), Object.keys(all).sort());
   for (const [facts, text] of CASES) {
     const { action } = nowLine(facts);
-    assert.equal(text.split(/(?<=\.) (?=[A-Z])/).length, text.includes("End time not known.") ? 3 : 2, text);
+    assert.equal(text.split(/(?<=\.) (?=[A-Z])/).length, /End time not known\.|Merges together with:/.test(text) ? 3 : 2, text);
     assert.ok(text.endsWith(`. ${action}`), text);
     assert.ok(action === NOTHING || /^(Read|Click|Commit|Do|Open|Answer|Change|Get)\b/.test(action), action);
   }

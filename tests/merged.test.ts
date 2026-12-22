@@ -379,6 +379,11 @@ test("isMergeRefusal: the merge refusals are true, a refused Stop and a start or
   assert.equal(isMergeRefusal(again), true);
   assert.equal(refusalGoes(again, { merged: true, dirty: [] }), true);
   assert.equal(refusalGoes(again, { merged: false, dirty: [] }), false);
+  // Ticket dispatch-starts-the-groups-and-the-cards: a failed joined test too.
+  const group = "refused: the group check failed with exit code 7, so t-1 was not merged (npm test; the log is C:\\p\\t-1-301.log). Tested together with: t-2. Its last 40 lines:\nbroken";
+  assert.equal(isMergeRefusal(group), true);
+  assert.equal(refusalGoes(group, { merged: true, dirty: [] }), true);
+  assert.equal(refusalGoes(group, { merged: false, dirty: [] }), false);
   assert.equal(isMergeRefusal("refused: the worker of t-1 is not running"), false, "a refused Stop");
   assert.equal(isMergeRefusal("Not started: the work run of x starts in this project now."), false);
   assert.equal(isMergeRefusal(SESSION_FOLDER), false, "a run of the session is no merge refusal");
