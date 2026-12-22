@@ -302,7 +302,7 @@ export interface StartCandidate {
   tried: number | undefined;
   /** A running action approves this plan by itself (ticket project-actions). */
   auto?: boolean;
-  /** An uncommitted change touches a file of the task (ticket leftover-files-block-tasks): it does not start. */
+  /** An uncommitted change touches a file of the task (ticket leftover-files-block-tasks), of a running task or a forgotten one: it does not start. */
   blocked?: boolean;
   /** The plan has no decisions (ticket simpler-process): it starts with the setting "Start plans without decisions". */
   plain?: boolean;
@@ -342,7 +342,8 @@ export type StartKind = "queued" | "night" | "auto" | "plain";
  * and not tried before with the same plan file, with the setting or night mode on, or of a task
  * that a running action approves by itself (ticket project-actions), or a plan without decisions with
  * the setting "Start plans without decisions" (ticket simpler-process). A blocked task is skipped, and
- * the next one can start (ticket leftover-files-block-tasks). A plain plan with that setting gets the
+ * the next one can start (ticket leftover-files-block-tasks). It needs no look at who made the change: a
+ * running work run holds the project until its end. A plain plan with that setting gets the
  * kind "plain", also in night mode, so the triage line names why it started. Tasks whose plans name
  * the same file start at the same time (ticket two-tasks-on-the-same-files-run-together). A pipeline
  * task over the limit of pipeline work runs waits, also as the queued approval, and the next task can
@@ -421,6 +422,11 @@ export interface NightPlanFacts {
   guess: boolean;
   /** An uncommitted change touches a file of the task (`StartCandidate.blocked`). */
   blocked: boolean;
+  /**
+   * The running task that made every such change (`changesOfRun`, ticket
+   * night-mode-does-not-hold-a-plan-for-the), or null; absent or null: the changes are forgotten ones.
+   */
+  blockedBy?: string | null;
   /** An automatic try was made for the same plan file (`StartCandidate.tried`). */
   tried: boolean;
   /** The task whose branch Dispatch merges now, or null. */
@@ -445,17 +451,31 @@ export interface NightPlanFacts {
 }
 
 /**
+ * The running task that made all uncommitted changes in the files of a plan, or null (ticket
+ * night-mode-does-not-hold-a-plan-for-the): the first run that started at or before the time of the
+ * oldest change (`TaskInfo.leftoversSince`). An unknown time or start gives null, so the plan waits
+ * for the user. The worker script has the same rule for an approval of the user (`Running-Holder`).
+ */
+export function changesOfRun(since: number | null | undefined, runs: readonly { task: string; started: number | null }[]): string | null {
+  if (since == null) return null;
+  return runs.find((run) => run.started !== null && run.started <= since)?.task ?? null;
+}
+
+/**
  * What night mode does with one ready plan: null with night mode off; `approves` with the words that
  * say what it waits for; or not `approves` with the reason that the plan waits for the user. It
  * mirrors `chooseStart`: a plan that `chooseStart` never starts at night does not get `approves`
  * (ticket task-card-show-that-night-mode-will). The reasons that never clear by themselves come first.
+ * Changes of the running work run clear with its commit, so they do not hold the plan. Until then
+ * `chooseStart` starts nothing, because that run holds the project; changes that it leaves behind
+ * hold the plan again, for the run is gone then.
  */
 export function nightPlan(facts: NightPlanFacts): { approves: true; text: string } | { approves: false; why: string } | null {
   if (!facts.night) return null;
   if (facts.hold) return { approves: false, why: "a HOLD decision" };
   if (facts.guess) return { approves: false, why: "a recommended option that the planner guessed" };
   if (facts.nightHold) return { approves: false, why: "night mode may not start this part" };
-  if (facts.blocked) return { approves: false, why: "changed files of this task" };
+  if (facts.blocked && !facts.blockedBy) return { approves: false, why: "changed files of this task" };
   if (facts.tried) return { approves: false, why: "night mode does not try this plan again" };
   if (facts.merging) return { approves: true, text: `night mode approves it after the merge of ${facts.merging}` };
   if (facts.folders && facts.folders.length > 0) return { approves: true, text: `night mode approves it when a work folder is free (${facts.folders.join(", ")} ${facts.folders.length === 1 ? "uses one" : "use them"})` };
@@ -463,7 +483,7 @@ export function nightPlan(facts: NightPlanFacts): { approves: true; text: string
     const { tasks, limit } = facts.pipeline;
     return { approves: true, text: `night mode approves it when a pipeline work run ends (${tasks.join(", ")} ${tasks.length === 1 ? "uses" : "use"} the limit of ${limit})` };
   }
-  if (facts.running) return { approves: true, text: `night mode approves it after ${facts.running}'s work run` };
+  if (facts.running) return { approves: true, text: `night mode approves it after the work run of ${facts.running}` };
   if (facts.checkout) return { approves: true, text: `night mode approves it after the checkout leaves ${facts.checkout}'s branch` };
   return { approves: true, text: "night mode approves it now" };
 }

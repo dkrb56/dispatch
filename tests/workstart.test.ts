@@ -406,7 +406,7 @@ test("night mode does not start a plan with a guessed default", () => {
 test("nightPlan: night mode approves a plan without HOLD after the running work run, and names why it does not", () => {
   const base: NightPlanFacts = { night: true, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
   assert.equal(nightPlan({ ...base, night: false, running: "t-a" }), null, "night mode off: no words");
-  assert.deepEqual(nightPlan({ ...base, running: "t-a" }), { approves: true, text: "night mode approves it after t-a's work run" });
+  assert.deepEqual(nightPlan({ ...base, running: "t-a" }), { approves: true, text: "night mode approves it after the work run of t-a" });
   assert.deepEqual(nightPlan({ ...base, merging: "t-m", running: "t-a" }), { approves: true, text: "night mode approves it after the merge of t-m" });
   assert.deepEqual(nightPlan({ ...base, checkout: "t-c" }), { approves: true, text: "night mode approves it after the checkout leaves t-c's branch" });
   assert.deepEqual(nightPlan(base), { approves: true, text: "night mode approves it now" });
@@ -414,6 +414,40 @@ test("nightPlan: night mode approves a plan without HOLD after the running work 
   assert.deepEqual(nightPlan({ ...base, nightHold: true }), { approves: false, why: "night mode may not start this part" });
   assert.deepEqual(nightPlan({ ...base, blocked: true }), { approves: false, why: "changed files of this task" });
   assert.deepEqual(nightPlan({ ...base, tried: true }), { approves: false, why: "night mode does not try this plan again" });
+});
+
+// The facts of one night with one work folder (ticket night-mode-does-not-hold-a-plan-for-the): the plan
+// waits, its files have changes, and the oldest of them is from `since`.
+const changesOfRun = (since: number | null | undefined, runs: { task: string; started: number | null }[]): string | null => workstart.changesOfRun(since, runs);
+const nightFacts: NightPlanFacts = { night: true, hold: false, nightHold: false, guess: false, blocked: true, tried: false, merging: null, running: null, checkout: null };
+const nightStart = (runs: string[], blocked: boolean) =>
+  chooseStart({ merging: null, runs: runs.map((task) => ({ task })), leased: null, queued: null, auto: false, night: true, tasks: [{ ...candidate("plan"), blocked }] });
+const HELD = { approves: false, why: "changed files of this task" };
+
+test("night mode and the files of the running work run: all changes are of that run, so night mode approves", () => {
+  const blockedBy = changesOfRun(1000, [{ task: "t-a", started: 1000 }]);
+  assert.equal(blockedBy, "t-a");
+  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy }), { approves: true, text: "night mode approves it after the work run of t-a" });
+  assert.equal(nightStart(["t-a"], true), null, "nothing starts while that run runs");
+  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, hold: true }), { approves: false, why: "a HOLD decision" });
+  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, guess: true }), { approves: false, why: "a recommended option that the planner guessed" });
+  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, nightHold: true }), { approves: false, why: "night mode may not start this part" });
+});
+
+test("night mode and the files of the running work run: the run ended and committed, so the plan starts", () => {
+  assert.deepEqual(nightStart([], false), { task: "plan", kind: "night" });
+  assert.deepEqual(nightPlan({ ...nightFacts, blocked: false }), { approves: true, text: "night mode approves it now" });
+});
+
+test("night mode and the files of the running work run: forgotten changes hold the plan", () => {
+  assert.equal(changesOfRun(5000, []), null, "no work run runs, or it ended and left its files");
+  assert.equal(changesOfRun(999, [{ task: "t-a", started: 1000 }]), null, "one file is older than the run");
+  assert.equal(changesOfRun(undefined, [{ task: "t-a", started: 1000 }]), null, "an older host gives no time");
+  assert.equal(changesOfRun(null, [{ task: "t-a", started: 1000 }]), null, "a deleted file has no time");
+  assert.equal(changesOfRun(5000, [{ task: "t-a", started: null }]), null, "the start is not known");
+  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy: null }), HELD);
+  assert.deepEqual(nightPlan({ ...nightFacts, blockedBy: null }), HELD);
+  assert.equal(nightStart([], true), null, "chooseStart skips the plan");
 });
 
 // Ticket an-answer-waits-in-the-queue-while: answers, a Confirm or a Continue that came while the
@@ -699,7 +733,7 @@ test("nightPlan with several work folders: it names the tasks that use them, aft
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"] }), { approves: true, text: "night mode approves it when a work folder is free (t-1, t-2 use them)" });
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"], running: "t-3" }), { approves: true, text: "night mode approves it when a work folder is free (t-1, t-2 use them)" });
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"], merging: "t-m" }), { approves: true, text: "night mode approves it after the merge of t-m" });
-  assert.deepEqual(nightPlan({ ...base, folders: [], running: "t-3" }), { approves: true, text: "night mode approves it after t-3's work run" });
+  assert.deepEqual(nightPlan({ ...base, folders: [], running: "t-3" }), { approves: true, text: "night mode approves it after the work run of t-3" });
   assert.deepEqual(nightPlan({ ...base, folders: ["t-1", "t-2"], hold: true }), { approves: false, why: "a HOLD decision" });
 });
 
@@ -766,6 +800,7 @@ test("main.ts: the card with several work folders names all folders and the fold
   assert.match(night, /const editing = several \? null : /, "several: no running task holds the plan by its files");
   assert.match(night, /folders: several \? folderHolders\(task, runs\)\.map\(label\) : \[\],/);
   assert.match(night, /running: editing && editing !== task\.name \? label\(editing\) : null,/);
+  assert.match(night, /blockedBy: several \? null : changesOfRun\(task\.info\?\.leftoversSince, /, "the running work run that made the changes (ticket night-mode-does-not-hold-a-plan-for-the)");
   assert.match(body("folderHolders"), /projectTaskList\(project, false\)/);
   assert.match(body("replyFolderHolder"), /projectTaskList\(project, false\)/);
 });

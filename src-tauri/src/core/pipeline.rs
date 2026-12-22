@@ -8960,6 +8960,11 @@ pub struct TaskInfo {
     /// list of the project when the script of the project is not the one of this version: that
     /// script refuses on any change.
     leftovers: Vec<String>,
+    /// The time of the oldest change of `leftovers` in milliseconds (`leftovers_since`, ticket
+    /// night-mode-does-not-hold-a-plan-for-the), only for a task in the state planning: the page
+    /// compares it with the start of the running work run. None for the other tasks.
+    #[serde(rename = "leftoversSince")]
+    leftovers_since: Option<u64>,
     /// The paths of the section "Files to change" of the plan (`plan_files`, ticket
     /// up-to-4-work-folders-more-than-one-task). Empty without a plan.
     #[serde(rename = "planFiles")]
@@ -9320,6 +9325,22 @@ pub(crate) fn own_changes(root: &Path, lines: &[String], end: std::time::SystemT
         })
         .cloned()
         .collect()
+}
+
+/// The time of the oldest change of `git status --porcelain` lines in milliseconds (ticket
+/// night-mode-does-not-hold-a-plan-for-the): the newest file under each path, as in `own_changes`,
+/// then the oldest of these times. None without lines, and when a path has no file (a deletion).
+/// The worker script reads the same times (`Running-Holder`).
+fn leftovers_since(root: &Path, lines: &[String]) -> Option<u64> {
+    let times: Option<Vec<u64>> = lines
+        .iter()
+        .map(|line| {
+            let path = line.get(3..)?.split(" -> ").last()?;
+            let time = newest_file(&root.join(path.trim().trim_matches('"')))?;
+            epoch_millis(time)
+        })
+        .collect();
+    times?.into_iter().min()
 }
 
 /// The newest modification time of a file, or of the files in a folder and its subfolders. None
@@ -11457,6 +11478,7 @@ fn empty_task(name: &str) -> TaskInfo {
         tldr: Vec::new(),
         measure_changed: Vec::new(),
         leftovers: Vec::new(),
+        leftovers_since: None,
         plan_files: Vec::new(),
         branch: None,
         tokens: Vec::new(),
@@ -12241,11 +12263,14 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             } else {
                 dirty.clone()
             };
+            // Only a plan that waits needs the time; the other tasks cost no read of their files.
+            task.leftovers_since = if task.state == "planning" { leftovers_since(&project.root, &task.leftovers) } else { None };
         }
     } else {
         // A copy of a kept task has the changes of the read that kept it.
         for task in tasks.iter_mut().filter(|task| copied.contains(&task.name)) {
             task.leftovers = Vec::new();
+            task.leftovers_since = None;
         }
     }
     part_mark!("setup");
@@ -17513,6 +17538,7 @@ Blockers: none
             tldr: Vec::new(),
             measure_changed: Vec::new(),
             leftovers: Vec::new(),
+            leftovers_since: None,
             plan_files: Vec::new(),
             branch: None,
             tokens: Vec::new(),
@@ -27075,6 +27101,9 @@ the line of t-2");
         let list = task_list(cwd.clone()).unwrap();
         let task = list.tasks.iter().find(|task| task.name == "t-1").unwrap();
         assert_eq!(task.leftovers, vec![" M README.md".to_string()]);
+        // The page compares the time of the change with the start of the running work run.
+        let changed = fs::metadata(project.root.join("README.md")).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        assert_eq!(task.leftovers_since, Some(changed));
         git_out(&project, &["checkout", "--", "README.md"]);
         let (code, out) = run_script(&project, &fake, "done", &["approve", "t-1"]);
         assert_eq!(code, 0, "{out}");
@@ -28545,6 +28574,30 @@ process.exit(result.status === null ? 1 : result.status);
         clean(&project);
     }
 
+    /// Ticket night-mode-does-not-hold-a-plan-for-the: the newest file under each path, then the oldest path.
+    #[test]
+    fn leftovers_since_is_the_oldest_change_of_the_lines() {
+        let project = scratch("leftovers-since");
+        let start: u64 = 1_794_675_000_000;
+        let file = |path: &str, after: u64| {
+            let full = project.root.join(path);
+            write_file(&full, "x\n").unwrap();
+            let time = UNIX_EPOCH + std::time::Duration::from_millis(start + after);
+            fs::File::options().write(true).open(&full).unwrap().set_modified(time).unwrap();
+        };
+        file("tool.py", 9000);
+        file("notes/old.md", 1000);
+        file("notes/deep/new.md", 7000);
+        file("new.txt", 5000);
+        let since = |lines: &[&str]| leftovers_since(&project.root, &lines.iter().map(|line| line.to_string()).collect::<Vec<_>>());
+        assert_eq!(since(&[" M tool.py"]), Some(start + 9000));
+        assert_eq!(since(&[" M tool.py", "?? notes/"]), Some(start + 7000), "the newest file of a folder counts");
+        assert_eq!(since(&[" M tool.py", "?? notes/", "R  old.txt -> new.txt"]), Some(start + 5000), "the new path of a rename");
+        assert_eq!(since(&[" M tool.py", " D gone.txt"]), None, "a deleted file has no time");
+        assert_eq!(since(&[]), None);
+        clean(&project);
+    }
+
     #[test]
     fn own_changes_are_the_task_files_not_later_than_the_end() {
         let project = scratch("own-changes");
@@ -29521,6 +29574,7 @@ process.exit(result.status === null ? 1 : result.status);
             tldr: Vec::new(),
             measure_changed: Vec::new(),
             leftovers: Vec::new(),
+            leftovers_since: None,
             plan_files: Vec::new(),
             branch: None,
             tokens: Vec::new(),

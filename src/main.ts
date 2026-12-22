@@ -190,7 +190,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
@@ -2454,6 +2454,12 @@ interface TaskInfo {
    * leftover-files-block-tasks): only they hold its approval and its start. Absent from an older host.
    */
   leftovers?: string[];
+  /**
+   * The time of the oldest change of `leftovers` in ms since 1970 (ticket
+   * night-mode-does-not-hold-a-plan-for-the), only for a task whose plan waits. Null without a
+   * change and when a changed file is gone; absent from an older host.
+   */
+  leftoversSince?: number | null;
   /**
    * The paths of the section "Files to change" of the plan (ticket up-to-4-work-folders-more-than-one-task).
    * Absent from an older host.
@@ -7378,12 +7384,20 @@ function nightPlanOf(task: Task) {
   // The names go only into the text of the card: each task by its ticket title.
   const label = (name: string) => labelIn(project, name);
   const checkout = otherCheckout(tasks, task.name)?.task;
+  // The changes since the first work run of a running task are its own, also those from before an
+  // answer of the user (ticket night-mode-does-not-hold-a-plan-for-the, user decision 2).
+  const started = (name: string) => {
+    const running = tasks.find((other) => other.name === name);
+    const starts = (running?.workers ?? []).flatMap((worker) => (running && workerRun(running, worker) === "work" && worker.startedAt ? [worker.startedAt] : []));
+    return starts.length > 0 ? Math.min(...starts) : null;
+  };
   return nightPlan({
     night,
     hold: !!task.info?.hold,
     nightHold: !!task.info?.nightHold,
     guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
     blocked: taskLeftovers(project, task.info).length > 0,
+    blockedBy: several ? null : changesOfRun(task.info?.leftoversSince, runs.map((run) => ({ task: run.task, started: started(run.task) }))),
     tried: autoApproved.get(task.name) === plan.modified,
     merging: project.merging ? label(project.merging) : null,
     folders: several ? folderHolders(task, runs).map(label) : [],
