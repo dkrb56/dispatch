@@ -504,6 +504,7 @@ pub fn project_rules(core: &Core, cwd: String) -> Result<Rules, String> {
         ("Measuring commands", project.measure_commands_file()),
         ("Merge gate command", project.merge_gate_file()),
         ("Check-again commands", project.check_again_file()),
+        ("Group check commands", project.group_check_file()),
         ("Work folder set-up command", project.work_setup_file()),
     ] {
         if let Ok(flags) = fs::read_to_string(&path) {

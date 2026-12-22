@@ -61,6 +61,9 @@ pub(super) const MAX_WORK_FOLDERS: u8 = 4;
 const MERGE_FOLDER: u8 = MAX_WORK_FOLDERS + 1;
 /// The time limit of the gate command in seconds, when its file names none.
 const GATE_LIMIT: u32 = 14400;
+/// The most tasks of one group with "Merge finished tasks together" on (ticket
+/// dispatch-merges-finished-tasks-together, user decision 2).
+const MERGE_GROUP_MAX: u8 = 10;
 /// The prefix of a task branch: the branch of ticket `t-1` is `task/t-1`.
 const BRANCH_PREFIX: &str = "task/";
 /// The line of the root `.gitignore` that keeps the task folder out of git (ticket ignore-tasks).
@@ -228,6 +231,13 @@ pub struct Options {
     /// (ticket a-work-folder-that-only-merges): no run of a task takes it, and no merge takes a work
     /// folder. Off at the start and in a settings file without the field (the default of the struct).
     merge_folder: bool,
+    /// Finished tasks merge together with one test run of the joined code, with "Merge folder" on and a
+    /// command in `group-check.txt` (ticket dispatch-merges-finished-tasks-together, user decision 1).
+    /// Off at the start and in a settings file without the field (the default of the struct).
+    merge_group: bool,
+    /// The most tasks of one group: 2 to `MERGE_GROUP_MAX`; `MERGE_GROUP_MAX` at the start and in a
+    /// settings file without the field (the default of the struct).
+    merge_group_size: u8,
     /// The context size in tokens at which a work run compacts its context (ticket
     /// context-limit-for-work-runs): `work-flags.txt` gets `--autocompact <tokens>`, so approve, reply
     /// and resume use it. `WORK_CONTEXT_MIN` to `WORK_CONTEXT_MAX`; 250000 at the start, and a settings
@@ -244,7 +254,7 @@ pub struct Options {
 // field it does not know, so such a file reads without an error.
 impl Default for Options {
     fn default() -> Self {
-        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, merge_folder: false, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
+        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, merge_folder: false, merge_group: false, merge_group_size: MERGE_GROUP_MAX, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
     }
 }
 
@@ -844,6 +854,12 @@ impl Project {
         self.reports.join("check-again.txt")
     }
 
+    /// The test of the joined code of a group (ticket dispatch-merges-finished-tasks-together), one
+    /// command per line: it takes the place of the merge gate for the tasks of the group.
+    pub(crate) fn group_check_file(&self) -> PathBuf {
+        self.reports.join("group-check.txt")
+    }
+
     /// The model and the effort of the plan run of each ticket level (ticket
     /// when-task-is-automatically-put-into): one line per level, `<level> <model> <effort>`, `-` for
     /// no value. Without a line, the level keeps its built-in choice.
@@ -978,7 +994,7 @@ impl Project {
 
     /// The judge paths (ticket judge-files-need-the-user-s-click): the lines of `judge-paths.txt`,
     /// trimmed, without comments and empty lines, plus the list of checks, the gate file, the
-    /// check-again commands, the list itself and each word of the gate command that names a file under the root. Empty without the
+    /// check-again commands, the group check commands, the list itself and each word of the gate command that names a file under the root. Empty without the
     /// file: a project without the list works as before.
     fn judge_paths(&self) -> Vec<String> {
         let Ok(text) = fs::read_to_string(self.judge_paths_file()) else {
@@ -991,7 +1007,7 @@ impl Project {
             .map(str::to_string)
             .collect();
         let reports = self.reports_text();
-        for name in ["checks.txt", "merge-gate.txt", "check-again.txt", "judge-paths.txt"] {
+        for name in ["checks.txt", "merge-gate.txt", "check-again.txt", "group-check.txt", "judge-paths.txt"] {
             paths.push(format!("{reports}/{name}"));
         }
         for word in self.merge_gate().split_whitespace() {
@@ -1092,6 +1108,20 @@ impl Project {
         self.work_folders_with(options) && options.merge_folder
     }
 
+    /// The most tasks of a group that merges with one test run (ticket
+    /// dispatch-merges-finished-tasks-together), 2 to `MERGE_GROUP_MAX`; 0 when no group can run: the
+    /// switch or "Merge folder" is off, or `group-check.txt` has no command (user decision 4).
+    fn group_size_with(&self, options: &Options) -> u8 {
+        if !options.merge_group || !self.merge_folder_with(options) {
+            return 0;
+        }
+        let text = fs::read_to_string(self.group_check_file()).unwrap_or_default();
+        if !text.lines().map(str::trim).any(|line| !line.is_empty() && !line.starts_with('#')) {
+            return 0;
+        }
+        options.merge_group_size.clamp(2, MERGE_GROUP_MAX)
+    }
+
     /// The number of work folders of the project (ticket up-to-4-work-folders-more-than-one-task): the
     /// setting, 1 to 4; a file edited by hand with another number gets the nearest of them.
     pub(crate) fn work_folder_count(&self) -> u8 {
@@ -1146,13 +1176,35 @@ impl Project {
         Some(MergeCheck { command: fields.next()?.to_string(), started })
     }
 
+    /// The tasks of the group whose process holds the merge lock, in their order (ticket
+    /// dispatch-merges-finished-tasks-together), from `merge/group`: the process id, the start time and
+    /// the ids. Empty without a group; a file that a killed group left names another process.
+    fn merge_group(&self) -> Vec<String> {
+        let text = |name: &str| fs::read_to_string(self.merge_dir().join(name)).unwrap_or_default();
+        let group = text("group");
+        let fields: Vec<&str> = group.trim().split('\t').collect();
+        if fields.len() < 3 || text("lock").split('\t').next().map(str::trim) != Some(fields[0]) {
+            return Vec::new();
+        }
+        fields[2].split(' ').filter(|ticket| !ticket.is_empty()).map(str::to_string).collect()
+    }
+
     /// The ticket whose merge holds the merge lock, while the lock is younger than the time limit of
     /// the gate and of the check-again commands (a lock of a crashed merge is not shown for ever; the
-    /// script removes it).
+    /// script removes it). A group (ticket dispatch-merges-finished-tasks-together) has several test runs
+    /// and is longer than one merge: its age counts from the last change of `merge/group`, which the
+    /// script touches before each command, and the limit is the one of its longest command.
     fn merging(&self) -> Option<String> {
         let lock = self.merge_dir().join("lock");
-        let age = fs::metadata(&lock).and_then(|meta| meta.modified()).ok()?.elapsed().unwrap_or_default();
-        if age.as_secs() > u64::from(self.merge_gate_limit()) + self.check_again_limit() + 600 {
+        let age_of = |file: &Path| fs::metadata(file).and_then(|meta| meta.modified()).ok().map(|time| time.elapsed().unwrap_or_default());
+        let mut age = age_of(&lock)?;
+        let mut limit = u64::from(self.merge_gate_limit()) + self.check_again_limit();
+        if !self.merge_group().is_empty() {
+            age = age_of(&self.merge_dir().join("group")).unwrap_or(age);
+            let longest = self.merge_gate_limit().max(list_limit(&self.group_check_file(), GATE_LIMIT)).max(list_limit(&self.checks_file(), GATE_LIMIT));
+            limit = u64::from(longest);
+        }
+        if age.as_secs() > limit + 600 {
             return None;
         }
         fs::read_to_string(&lock).ok()?.split('\t').nth(1).map(|ticket| ticket.trim().to_string()).filter(|ticket| !ticket.is_empty())
@@ -1930,6 +1982,9 @@ Dispatch worker script. Triage starts and resumes a worker only through this fil
   measure <ticket-id> <n>       run command n of measure-commands.txt for the plan run (Measure before the plan)
   merge <ticket-id>             merge the task branch into its base after the gate command (Task branches; Dispatch only);
                                 with Push after the merge, then push the base to its upstream branch, never with force
+  merge-group <ticket-id> <ticket-id> ...
+                                merge several finished tasks, in this order, with one test run of the joined code
+                                (Merge finished tasks together; Dispatch only); the results go to merge\group-results.json
   check <ticket-id>             run the picked checks of <ticket-id>.checks in the checkout (Pick the checks after the work run);
                                 the logs go to checks\<ticket-id>\<n>.log, the results to <ticket-id>.checked
   check full                    run every check of checks\full\checks (the scheduled full run) in the checkout on
@@ -1984,13 +2039,20 @@ the merge starts when it is free", "the merge folder of this project is blocked:
 "the work folder <k> of this project is in use (task x); the merge starts when it is free".
 Such a merge holds only its own task: approve and the replies of other tasks go on beside it. A reply, a resume and
 check <ticket-id> of the task that merges are refused: "a merge of this project runs (task x); the run starts when it has ended".
+With mergeGroup in options.json, Merge folder on and the commands of group-check.txt (the form of check-again.txt), merge-group
+makes one merge commit per task, each on top of the one before, and runs these commands one time on the last commit in the
+merge folder; they take the place of the gate. They get DISPATCH_TICKETS (the ids in the tested code, parted by a space),
+DISPATCH_BASE (the commit of the base before the merge) and DISPATCH_WORK_FOLDER, and they make no commit. With Pick the checks
+after the work run, the picked checks of the tasks run before them, each different command one time. When they pass, the base
+moves one time. When they fail, halves of the group are tested until the bad task is known, and the others merge.
+A group has 2 to mergeGroupSize tasks (10 at most). While it runs, merge\group names them, and each of them gets no new run.
 A free folder with index.lock that a stopped git command left: while a git process older than the lock runs, the start waits
 ("a git command still runs in the work folder ..."); when each changed file is in a commit, the start removes the lock and
 cleans the folder; else no start takes the folder, and "the work folder ... is blocked: ..." names the file, the folder and the lock.
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'check', 'compacted', 'guard', 'repeat', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -2006,7 +2068,15 @@ $Project = Split-Path -Parent $Reports
 # Mac the script runs in PowerShell 7 (ticket mac-worker-pipeline).
 $OnWindows = $env:OS -eq 'Windows_NT'
 
+# Inside a step of one task of a group (Group-Step), a refusal ends that step and not the script.
+$script:InGroup = $false
+$script:GroupWhy = ''
+$script:GroupWaits = $false
 function Refuse([string]$Why) {
+  if ($script:InGroup) {
+    $script:GroupWhy = $Why
+    throw $Why
+  }
   [Console]::Error.WriteLine("refused: $Why")
   exit 2
 }
@@ -2017,6 +2087,7 @@ function Refuse([string]$Why) {
 # without one), and Dispatch sends it when the project is free. A newer reply replaces it.
 $script:KeepReply = ''
 function Refuse-Wait([string]$Why) {
+  if ($script:InGroup) { $script:GroupWaits = $true }
   if ($script:KeepReply) {
     $report = Join-Path $Reports "$Id.md"
     $time = 0
@@ -3280,12 +3351,22 @@ function Folder-Count {
 # it, so no work run, answer, check run or plan run takes it.
 $MergeFolderNo = 5
 function Merge-Folder-On { (Folders-On) -and (Option-On 'mergeFolder') }
+# The most tasks of a group (ticket dispatch-merges-finished-tasks-together): the field mergeGroupSize of
+# options.json, 2 to 10; 10 without the file or the field.
+function Group-Size {
+  $size = $null
+  try { $size = ((Get-Content -LiteralPath (Join-Path $Reports 'options.json') -Raw) | ConvertFrom-Json).mergeGroupSize } catch { }
+  if ($null -eq $size) { return 10 }
+  [Math]::Max(2, [Math]::Min(10, [int]$size))
+}
 # With "Merge folder" on, a merge runs beside the runs of other tasks and holds only its own task (ticket
 # new-tasks-and-answers-start-while-a): a commit of that task now would miss the merge, and the merge
 # then deletes the branch. Dispatch reads the words "a merge of this project runs (task x)".
 function Refuse-OwnMerge {
   if (-not (Merge-Folder-On)) { return }
-  if ((Lock-Holder (Merge-Lock)) -ceq $Id) { Refuse-Wait "a merge of this project runs (task $Id); the run starts when it has ended" }
+  $holder = Lock-Holder (Merge-Lock)
+  # A group holds each of its tasks, and the lock names the first one.
+  if ($holder -and ($holder -ceq $Id -or (Group-Tasks) -ccontains $Id)) { Refuse-Wait "a merge of this project runs (task $Id); the run starts when it has ended" }
 }
 # The work folders of the project, git worktrees, and their records: work\1 to work\4. $N is the
 # number of a folder; without it, the folder of this run, which Enter-WorkFolder picks. Not $Folder:
@@ -4501,6 +4582,273 @@ function Merge-InWorkFolder($Info, [string]$Gate, [int]$Limit) {
   ''
 }
 
+# A group of finished tasks that merge with one test run (ticket
+# dispatch-merges-finished-tasks-together, verb merge-group). Each task is an object: Id, Branch, Base,
+# State ('' while it can merge, else merged, refused or waiting), Text (the result), Aside (it conflicts
+# with a task before it in the group), Commit (its merge commit) and Failed (the test run that it failed).
+# merge\group holds the id of this process, the start time and the ids, parted by tabs, the ids by a
+# space. Its file time says that the group goes on: Dispatch takes the age of the merge lock from it.
+$script:GroupStart = ''
+$script:GroupIds = ''
+$script:GroupLog = 200
+$script:GroupFirst = ''
+function Group-Path { Join-Path $Reports 'merge\group' }
+function Write-GroupState([string[]]$Ids) {
+  $text = "$Ids"
+  if ($Ids -and $text -cne $script:GroupIds) {
+    $script:GroupIds = $text
+    [IO.File]::WriteAllText((Group-Path), "$PID`t$script:GroupStart`t$text`n")
+  } else { [IO.File]::SetLastWriteTimeUtc((Group-Path), [DateTime]::UtcNow) }
+}
+# The tasks of the group whose process holds the merge lock; none without one. A file that a killed
+# group left names another process than the lock.
+function Group-Tasks {
+  $fields = @("$(Get-Content -LiteralPath (Group-Path) -Raw -ErrorAction SilentlyContinue)".Trim() -split "`t")
+  $owner = @("$(Get-Content -LiteralPath (Merge-Lock) -Raw -ErrorAction SilentlyContinue)".Trim() -split "`t")
+  if ($fields.Count -lt 3 -or $fields[0] -ne $owner[0]) { return @() }
+  @($fields[2] -split ' ' | Where-Object { $_ })
+}
+
+# Runs $Do for the task $Task of the group. A refusal in it (Refuse throws then) or an error concerns
+# this task alone: it leaves the group, and it waits when the refusal ends by itself (Refuse-Wait).
+function Group-Step($Task, [scriptblock]$Do) {
+  $script:Id = $Task.Id
+  $script:GroupWhy = ''
+  $script:GroupWaits = $false
+  $script:InGroup = $true
+  try { & $Do | Out-Null } catch { if (-not $script:GroupWhy) { $script:GroupWhy = "$($_.Exception.Message)" } } finally { $script:InGroup = $false }
+  if ($script:GroupWhy) { End-GroupTask $Task $(if ($script:GroupWaits) { 'waiting' } else { 'refused' }) $script:GroupWhy }
+}
+function End-GroupTask($Task, [string]$State, [string]$Text) {
+  $Task.State = $State
+  $Task.Text = if ($State -eq 'refused') { "refused: $Text" } else { $Text }
+}
+
+# The refusals of the verb merge for one task of the group, with its texts.
+function Check-GroupTask($Task) {
+  $info = Read-BranchFile $Id
+  if ($null -eq $info -or -not $info.branch -or -not $info.base) { Refuse "the task $Id has no branch file" }
+  if ($info.merge) { Refuse "the branch $($info.branch) is merged already: $($info.merge)" }
+  if (-not (Ref-Hash $Project "refs/heads/$($info.branch)")) { Refuse "the branch $($info.branch) does not exist; the task had no work run" }
+  $current = Current-Branch
+  if ($current -eq $info.branch) {
+    Refuse "the project folder is on $($info.branch), the branch of this task, from before Work folder was on; Dispatch switches it back to $($info.base) when its run has ended and no file of the task has uncommitted changes (the task card names what holds it); then click Merge again"
+  }
+  $held = if ($current -eq $info.base) { @(Task-Leftovers) } else { @() }
+  if ($held.Count -gt 0) { Refuse "the checkout has uncommitted changes in files that the branch changes; commit, stash or undo them first:`n$($held -join "`n")" }
+  $Task.Branch = $info.branch
+  $Task.Base = $info.base
+}
+
+# Adds the merge commits of the tasks $Try, in their order, on top of the commits of the tasks that
+# passed ($script:GroupGood on the base tip $From). A task that conflicts there is set aside until the
+# end (End-GroupAside). Gives Top and the tasks with their commits.
+function Add-GroupCommits([object[]]$Try, [string]$From) {
+  $chain = [pscustomobject]@{ Top = $From; Tasks = @() }
+  if ($null -ne $script:GroupGood) { $chain.Top = $script:GroupGood.Top; $chain.Tasks = @($script:GroupGood.Tasks) }
+  foreach ($task in $Try) {
+    $script:Id = $task.Id
+    $built = Build-Merge $chain.Top ([pscustomobject]@{ branch = $task.Branch; base = $task.Base })
+    if ($built.Why) { End-GroupTask $task 'refused' "git could not merge $($task.Branch): $($built.Why)"; continue }
+    if ($built.Conflicts.Count -gt 0) { $task.Aside = $true; continue }
+    # Without a commit, a commit before it holds the branch already.
+    $task.Commit = $built.Commit
+    if ($built.Commit) { $chain.Top = $built.Commit }
+    $chain.Tasks += $task
+  }
+  $chain
+}
+
+# The merge folder on the commit $Commit, detached and clean. A failure concerns the whole group.
+function Enter-GroupCommit([string]$Commit) {
+  $work = Work-Folder
+  Invoke-GitAt $work @('reset', '-q', '--hard') | Out-Null
+  Invoke-GitAt $work @('clean', '-fdq') | Out-Null
+  $out = Invoke-GitAt $work @('checkout', '-q', '-f', '--detach', $Commit)
+  if ($out.Code -ne 0) { Refuse "git could not check out the joined code in the merge folder: $($out.Text)" }
+}
+
+# The log of the next command of the group: merge\<first task>-<n>.log with n from 201.
+function Next-GroupLog {
+  $script:GroupLog++
+  Write-GroupState @()
+  Join-Path $Reports "merge\$script:GroupFirst-$script:GroupLog.log"
+}
+
+# The files outside .dispatch of a commit as one text: the same text means the same code.
+function Code-Key([string]$Commit) {
+  $tree = Invoke-Git @('ls-tree', $Commit)
+  if ($tree.Code -ne 0) { Refuse "git could not read the joined code ${Commit}: $($tree.Text)" }
+  @($tree.Lines | Where-Object { $_ -notmatch "`t\.dispatch$" }) -join "`n"
+}
+
+# Tests the joined code of $Chain: the picked checks of its tasks, each different command one time, then
+# the commands of group-check.txt. The merge folder is on the top commit, with no open merge. The same
+# code outside .dispatch is tested one time only ($script:GroupTested). Gives Pass, for a failure Code,
+# Command, Log, Tail and Ids, and after a pass Top and Wrote (the commit on top of it with the tracked
+# files that the test wrote, or '').
+function Test-GroupChain($Chain, [string]$From) {
+  if ($Chain.Top -eq $From) { return [pscustomobject]@{ Pass = $true; Top = $From; Wrote = '' } }
+  $key = Code-Key $Chain.Top
+  if ($script:GroupTested.ContainsKey($key)) { return $script:GroupTested[$key] }
+  $work = Work-Folder
+  Enter-GroupCommit $Chain.Top
+  $ids = @($Chain.Tasks | ForEach-Object { $_.Id })
+  $failed = $null
+  $moved = "the test of the joined code moved HEAD or opened a merge in the merge folder, so nothing was merged; its commands must make no commit"
+  $env:DISPATCH_TICKETS = $ids -join ' '
+  $env:DISPATCH_BASE = $From
+  $env:DISPATCH_WORK_FOLDER = "$script:FolderNo"
+  try {
+    $picked = @()
+    if ((Option-On 'pickChecks') -and -not (Option-On 'checksAtGate')) {
+      $seen = @()
+      foreach ($line in @($ids | ForEach-Object { Chosen-Checks (Join-Path $Reports "$_.checks") })) {
+        $command = "$(@($line -split "`t", 2)[1])".Trim()
+        if ($command -and $seen -cnotcontains $command) { $seen += $command; $picked += "$line" }
+      }
+    }
+    if ($picked.Count -gt 0) {
+      $list = Join-Path $Reports 'merge\group.checks'
+      [IO.File]::WriteAllText($list, (($picked -join "`n") + "`n"))
+      $failed = Run-Checks 'merge' { param($n) Next-GroupLog } (Command-Limit 'checks.txt' 14400) -StopAtFailure -List $list -Checked (Join-Path $Reports 'merge\group.checked') -RunIn $work
+      if ((Head-Hash $work) -ne $Chain.Top -or (Merge-Open $work)) { Refuse $moved }
+    }
+    if ($null -eq $failed) {
+      $limit = Command-Limit 'group-check.txt' 14400
+      foreach ($command in @(Command-Lines 'group-check.txt')) {
+        $log = Next-GroupLog
+        $code = Run-Measured $command $log $limit $work
+        if ((Head-Hash $work) -ne $Chain.Top -or (Merge-Open $work)) { Refuse $moved }
+        if ($code -ne 0) { $failed = [pscustomobject]@{ Code = $code; Command = $command; Log = $log }; break }
+      }
+    }
+  } finally {
+    Remove-Item Env:DISPATCH_TICKETS, Env:DISPATCH_BASE, Env:DISPATCH_WORK_FOLDER -ErrorAction SilentlyContinue
+  }
+  if ($null -ne $failed) {
+    $tail = if (Test-Path -LiteralPath $failed.Log) { (Get-Content -LiteralPath $failed.Log -Tail 40) -join "`n" } else { '' }
+    $result = [pscustomobject]@{ Pass = $false; Code = $failed.Code; Command = "$($failed.Command)"; Log = $failed.Log; Tail = $tail; Ids = $ids }
+  } else {
+    $result = [pscustomobject]@{ Pass = $true; Top = $Chain.Top; Wrote = '' }
+    $changed = Invoke-GitAt $work @('-c', 'core.quotePath=false', 'diff', '--name-only', 'HEAD', '--', '.', ':(exclude).dispatch')
+    $written = @($changed.Lines | Where-Object { $_ -and $_ -notmatch '^(warning|error|fatal|hint): ' })
+    if ($changed.Code -eq 0 -and $written.Count -gt 0) {
+      $own = Invoke-GitPathsAt $work @('commit', '-q', '-m', "$($ids -join ', '): files that the group check wrote") $written
+      if ($own.Code -eq 0) { $result.Wrote = Head-Hash $work }
+      else { [Console]::Error.WriteLine("warning: git could not commit the files that the group check wrote ($($written -join ', ')): $($own.Text)") }
+    }
+  }
+  $script:GroupTested[$key] = $result
+  $result
+}
+
+# Finds the tasks of $Try that can join the ones that passed ($script:GroupGood), and tests as little as
+# possible: all of $Try at once, and after a failure the first half, which is the smaller one, then the
+# second half on top of what passed. One task that fails on top of them is the bad one, so of two tasks
+# that fail only together the later one gets the failure. After a good first half the second half gives
+# the failed code again, and the kept result splits it at once.
+function Split-Group([object[]]$Try, [string]$From) {
+  $chain = Add-GroupCommits $Try $From
+  $Try = @($Try | Where-Object { -not $_.State -and -not $_.Aside })
+  if ($Try.Count -eq 0) { return }
+  $result = Test-GroupChain $chain $From
+  if ($result.Pass) { $script:GroupGood = $chain; return }
+  if ($Try.Count -eq 1) { $Try[0].Failed = $result; $Try[0].State = 'failed'; return }
+  $half = [int][Math]::Floor($Try.Count / 2)
+  Split-Group @($Try[0..($half - 1)]) $From
+  Split-Group @($Try[$half..($Try.Count - 1)]) $From
+}
+
+# The commit that the base moves to: the top of the good chain, or on it the commit with the files that
+# its test wrote. When the test ran on another top commit with the same code, that commit is picked onto
+# this one; '' when git cannot, and then the test runs again.
+function Group-Target([string]$From) {
+  $top = $script:GroupGood.Top
+  $result = Test-GroupChain $script:GroupGood $From
+  if (-not $result.Wrote) { return $top }
+  if ($result.Top -eq $top) { return $result.Wrote }
+  Enter-GroupCommit $top
+  $work = Work-Folder
+  $pick = Invoke-GitAt $work @('cherry-pick', $result.Wrote)
+  if ($pick.Code -eq 0) { return (Head-Hash $work) }
+  Invoke-GitAt $work @('cherry-pick', '--abort') | Out-Null
+  $script:GroupTested.Remove((Code-Key $top))
+  ''
+}
+
+# Tests the tasks $Tasks on the tip of the base and moves the base in one step to the good ones, as
+# Merge-InWorkFolder does. When the base moved during the test, the chain is built again on the new tip;
+# only other code than before is tested again. Gives the reason why no good task merged, or ''.
+function Merge-GroupTasks([object[]]$Tasks, [string]$Base, [string]$From) {
+  $moves = 0
+  while ($true) {
+    $script:GroupGood = $null
+    Split-Group @($Tasks | Where-Object { -not $_.State -and -not $_.Aside }) $From
+    if ($null -eq $script:GroupGood) { return '' }
+    $target = Group-Target $From
+    if (-not $target) { continue }
+    $now = Ref-Hash $Project "refs/heads/$Base"
+    if ($now -eq $From) {
+      $script:Dirty = $null
+      if ((Current-Branch) -eq $Base) {
+        $blocking = @(Switch-Blockers $target)
+        if ($blocking.Count -gt 0) { return "these uncommitted files of the project folder would be overwritten by the merge; commit, stash or undo them, then click Merge again: $($blocking -join ', ')" }
+        $move = Invoke-Git @('merge', '--ff-only', '-q', $target)
+      } else {
+        $move = Invoke-Git @('update-ref', "refs/heads/$Base", $target, $From)
+      }
+      if ($move.Code -eq 0) { return '' }
+      $now = Ref-Hash $Project "refs/heads/$Base"
+      if ($now -eq $From) { return "git could not move ${Base}: $($move.Text)" }
+    }
+    $moves++
+    if ($moves -ge 3) { return "the base $Base moved three times during the merge; click Merge again" }
+    $From = $now
+  }
+}
+
+# The results of the good tasks: merged, with a branch file that names the merge commit of the task, or
+# refused with $Why when the base did not move.
+function End-GroupGood([string]$Why) {
+  if ($null -eq $script:GroupGood) { return }
+  foreach ($task in $script:GroupGood.Tasks) {
+    $script:Id = $task.Id
+    if ($Why) { End-GroupTask $task 'refused' $Why; continue }
+    End-GroupMerged $task
+  }
+}
+function End-GroupMerged($Task) {
+  $script:Id = $Task.Id
+  $short = if ($Task.Commit) { (Invoke-Git @('rev-parse', '--short', $Task.Commit)).Text } else { 'nothing to merge' }
+  Invoke-Git @('branch', '-D', $Task.Branch) | Out-Null
+  Write-BranchFile $Task.Branch $Task.Base "done $(if ($Task.Commit) { $short } else { 'nothing-to-merge' }) $((Get-Date).ToString('s'))"
+  Remove-Item -LiteralPath (Join-Path $Reports "merge\$Id.gated") -Force -ErrorAction SilentlyContinue
+  End-GroupTask $Task 'merged' "merged $($Task.Branch) into $($Task.Base): $short"
+}
+
+# The result of a task that failed the group check: a log of its own, <task>-301.log, and the tasks that
+# were tested with it.
+function End-GroupFailed($Task) {
+  $failed = $Task.Failed
+  $log = Join-Path $Reports "merge\$($Task.Id)-301.log"
+  Copy-Item -LiteralPath $failed.Log -Destination $log -Force -ErrorAction SilentlyContinue
+  if (-not (Test-Path -LiteralPath $log)) { $log = $failed.Log }
+  $with = @($failed.Ids | Where-Object { $_ -cne $Task.Id }) -join ', '
+  if (-not $with) { $with = 'no other task' }
+  End-GroupTask $Task 'refused' "the group check failed with exit code $($failed.Code), so $($Task.Id) was not merged ($($failed.Command); the log is $log). Tested together with: $with. Its last 40 lines:`n$($failed.Tail)"
+}
+
+# The result of a task that conflicted in the group: with a conflict on the base as it is now, the
+# refusal of a single merge; else the other task did not merge, and this one waits for its next merge.
+function End-GroupAside($Task) {
+  $script:Id = $Task.Id
+  $built = Build-Merge (Ref-Hash $Project "refs/heads/$($Task.Base)") ([pscustomobject]@{ branch = $Task.Branch; base = $Task.Base })
+  if ($built.Why) { End-GroupTask $Task 'refused' "git could not merge $($Task.Branch): $($built.Why)" }
+  elseif ($built.Conflicts.Count -gt 0) { End-GroupTask $Task 'refused' "the merge of $($Task.Branch) into $($Task.Base) does not apply; nothing was merged. Conflicts in:`n$($built.Conflicts -join "`n")" }
+  else { End-GroupTask $Task 'waiting' "$($Task.Id) changed the same file as a task of its group that did not merge; it waits for its next merge" }
+}
+
 # Pushes the base after its merge (Push after the merge, ticket simpler-process): only the base to its
 # upstream branch (branch.<base>.remote and branch.<base>.merge), never with force, without a prompt
 # for a password, with the time limit of 300 s. Gives the value of the push line of the branch file.
@@ -5550,6 +5898,88 @@ switch ($Verb) {
       elseif ($push -eq 'no-upstream') { "no push: $($info.base) has no upstream branch" }
       else { "push failed: $($push.Substring(7)); $($info.base) is merged on this computer only" }
     }
+  }
+  'merge-group' {
+    Need-Id
+    if ($env:CLAUDECODE) { Refuse 'only the Merge button of Dispatch merges a task branch; a Claude Code session may not run this verb' }
+    if (-not (Option-On 'mergeGroup')) { Refuse 'Merge finished tasks together is off in this project; Setup pipeline turns it on' }
+    if (-not (Merge-Folder-On)) { Refuse 'a group of tasks merges only in the merge folder; turn Merge folder on in Setup pipeline first' }
+    if (@(Command-Lines 'group-check.txt').Count -eq 0) { Refuse 'this project names no test for the joined code; write its commands into .dispatch\group-check.txt' }
+    $ids = @(@($Id) + @($Message) | Where-Object { $_ } | Select-Object -Unique)
+    if ($ids.Count -lt 2) { Refuse 'a group needs 2 tasks; one task merges with the verb merge' }
+    $most = Group-Size
+    if ($ids.Count -gt $most) { Refuse "a group of this project has at most $most tasks" }
+    $output = Join-Path $Reports 'merge\group-results.json'
+    Remove-Item -LiteralPath $output -Force -ErrorAction SilentlyContinue
+    $tasks = @($ids | ForEach-Object { [pscustomobject]@{ Id = "$_"; Branch = ''; Base = ''; State = ''; Text = ''; Aside = $false; Commit = ''; Failed = $null } })
+    # The lock, the marker and the record of the merge folder name the first task of the group.
+    Enter-Lock (Merge-Lock) 60 'merge'
+    $marker = Join-Path $Reports 'merge\open'
+    $running = Join-Path $Reports 'merge\again'
+    $script:GroupTested = @{}
+    $script:GroupGood = $null
+    $script:GroupStart = (Get-Date).ToString('o')
+    $base = ''
+    try {
+      Remove-Item -LiteralPath $running -Force -ErrorAction SilentlyContinue
+      Write-GroupState $ids
+      # No wait for a work folder that is in use: its task leaves the group and stays waiting.
+      $wait = $env:DISPATCH_FOLDER_WAIT
+      $env:DISPATCH_FOLDER_WAIT = '0'
+      foreach ($task in $tasks) {
+        Remove-Item -LiteralPath (Join-Path $Reports "merge\$($task.Id).aborted") -Force -ErrorAction SilentlyContinue
+        Group-Step $task { Check-GroupTask $task }
+        if ($task.State) { continue }
+        if (-not $base) { $base = $task.Base }
+        if ($task.Base -cne $base) { End-GroupTask $task 'waiting' "$($task.Id) merges into $($task.Base), the other tasks of its group into $base; it waits for its next merge"; continue }
+        Group-Step $task { Release-TaskBranch $task.Branch }
+        if ($task.State) { continue }
+        $script:Id = $task.Id
+        if ((Invoke-Git @('merge-base', '--is-ancestor', "refs/heads/$($task.Branch)", "refs/heads/$base")).Code -eq 0) { End-GroupMerged $task }
+      }
+      $env:DISPATCH_FOLDER_WAIT = $wait
+      $rest = @($tasks | Where-Object { -not $_.State })
+      if ($rest.Count -eq 1) { End-GroupTask $rest[0] 'waiting' "no other task of its group can merge now; $($rest[0].Id) waits for its next merge" }
+      elseif ($rest.Count -gt 1) {
+        $script:Id = $rest[0].Id
+        $script:GroupFirst = $Id
+        Write-GroupState @($rest | ForEach-Object { $_.Id })
+        $from = Ref-Hash $Project "refs/heads/$base"
+        [IO.File]::WriteAllText($marker, "$PID`t$Id`t$(Ref-Hash $Project "refs/heads/$($rest[0].Branch)")`t$from`t$((Get-Date).ToString('o'))`tfolder`n")
+        Enter-WorkFolder 'merge' | Out-Null
+        foreach ($task in $rest) { Group-Step $task { Carry-KeptFiles (Work-Folder) } }
+        $why = "$(Merge-GroupTasks $rest $base $from)"
+        End-GroupGood $why
+        foreach ($task in $rest) {
+          if ($task.State -eq 'failed') { End-GroupFailed $task }
+          elseif (-not $task.State -and $task.Aside) { End-GroupAside $task }
+        }
+      }
+    } finally {
+      $record = Read-Record $MergeFolderNo
+      if ($null -ne $record -and $record.pid -eq "$PID") { Remove-Item -LiteralPath (Work-Record $MergeFolderNo) -Force -ErrorAction SilentlyContinue }
+      Remove-Item -LiteralPath $marker, (Group-Path), (Join-Path $Reports 'merge\group.checks'), (Join-Path $Reports 'merge\group.checked') -Force -ErrorAction SilentlyContinue
+      Exit-Lock (Merge-Lock)
+    }
+    # One push for the group, outside the merge lock, as after a single merge.
+    $merged = @($tasks | Where-Object { $_.State -eq 'merged' -and $_.Commit })
+    if ($merged.Count -gt 0 -and (Option-On 'pushAfterMerge') -and (Branches-On)) {
+      $script:Id = $merged[0].Id
+      $push = Push-Base $base
+      $said = if ($push.StartsWith('pushed ')) { "pushed $base to $(($push -split ' ')[1])" }
+        elseif ($push -eq 'no-upstream') { "no push: $base has no upstream branch" }
+        else { "push failed: $($push.Substring(7)); $base is merged on this computer only" }
+      foreach ($task in $merged) {
+        $script:Id = $task.Id
+        $done = Read-BranchFile $Id
+        Write-BranchFile $done.branch $done.base $done.merge $push
+        $task.Text += "`n$said"
+      }
+    }
+    # Dispatch reads the results from this file: the console output has another encoding.
+    $list = @($tasks | ForEach-Object { ConvertTo-Json ([pscustomobject][ordered]@{ ticket = "$($_.Id)"; state = "$($_.State)"; text = "$($_.Text)" }) -Compress })
+    [IO.File]::WriteAllText($output, "[$($list -join ",`n")]`n")
+    foreach ($task in $tasks) { "$($task.Id): $(@($task.Text -split "`n")[0])" }
   }
   'check' {
     Need-Id
@@ -10254,6 +10684,11 @@ pub struct TaskList {
     /// The merges run in a folder of their own (ticket a-work-folder-that-only-merges,
     /// `Project::merge_folder_with`): the page lets a merge start while every work folder is in use.
     merge_folder: bool,
+    /// The tasks of the group that merges now with one test run, in their order (ticket
+    /// dispatch-merges-finished-tasks-together); `merging` names the first one. Empty without a group.
+    merge_group: Vec<String>,
+    /// The most tasks of a group, 2 to 10; 0 when no group can run (`Project::group_size_with`).
+    group_size: u8,
     /// The gate command of the merge step, for the Merge card; empty without one.
     gate: String,
     /// The actions of the Actions panel and their last runs (ticket project-actions).
@@ -10322,7 +10757,7 @@ fn look_key(path: &Path) -> String {
 /// and the kept reply `<t>.reply`; `plans/<t>.md`, `briefs/<t>.md` and `logs/<t>.md`; each entry of `measure/<t>` and of
 /// `checks/<t>`, and the folder `measure/<t>` itself; `merge/<t>-<n>.log` and `merge/<t>.aborted`;
 /// `work/<t>.setup-error`. The tickets file, the options, the record of a work folder and the
-/// markers `merge/open` and `merge/again` are no file of a task: the read of the whole project follows them.
+/// markers `merge/open`, `merge/again` and `merge/group` are no file of a task: the read of the whole project follows them.
 fn task_of_path(path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split(['\\', '/']).collect();
     // The name of a file without its extension, when the extension is one of `kinds`.
@@ -12464,6 +12899,8 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             tickets,
             repairs,
             merge_check: merging.as_deref().and_then(|ticket| project.check_again(ticket)),
+            merge_group: if merging.is_some() { project.merge_group() } else { Vec::new() },
+            group_size: project.group_size_with(&options),
             merging,
             work_folders: project.work_folders_with(&options),
             work_folder_user: records[0].as_deref().and_then(record_ticket),
@@ -13430,7 +13867,8 @@ fn unfinished_git(project: &Project) -> bool {
 /// and HEAD the recorded base. A merge of the user stays. The reason goes into
 /// `.dispatch/merge/<ticket>.aborted` for the card. Gives the reason, or none without a cancel.
 /// With Work folder on, the marker has a sixth field `folder`, and no merge of the project folder is
-/// cancelled (ticket merge-in-the-work-folder).
+/// cancelled (ticket merge-in-the-work-folder). A killed group (ticket
+/// dispatch-merges-finished-tasks-together) left `merge/group` too: the reason goes to each of its tasks.
 fn cancel_left_merge(project: &Project) -> Option<String> {
     let dir = project.merge_dir();
     let marker = dir.join("open");
@@ -13454,6 +13892,14 @@ fn cancel_left_merge(project: &Project) -> Option<String> {
     // merge to cancel; the next user of the work folder cleans it. While the base is at that tip, the
     // card says why nothing was merged; a base that moved needs no reason.
     if field(5) == "folder" {
+        let state = dir.join("group");
+        let group = fs::read_to_string(&state).unwrap_or_default();
+        let group: Vec<&str> = group.trim().split('\t').collect();
+        let mut tickets = vec![ticket];
+        if group.len() > 2 && group[0] == field(0) {
+            tickets.extend(group[2].split(' ').filter(|other| *other != ticket && check_ticket(other).is_ok()));
+        }
+        let _ = fs::remove_file(&state);
         let _ = fs::remove_file(&marker);
         if check_ticket(ticket).is_err() || base.is_empty() {
             return None;
@@ -13463,7 +13909,9 @@ fn cancel_left_merge(project: &Project) -> Option<String> {
             return None;
         }
         let reason = "The merge stopped halfway: the merge script ended before it was done, for example when Dispatch closed or restarted. The base did not move, so nothing was merged; Dispatch cleans the work folder at its next use. Click Merge to try again.";
-        let _ = write_file(&dir.join(format!("{ticket}.aborted")), &format!("{reason}\n"));
+        for ticket in tickets {
+            let _ = write_file(&dir.join(format!("{ticket}.aborted")), &format!("{reason}\n"));
+        }
         return Some(format!("{ticket}: {reason}"));
     }
     let merge_head = project.repo().and_then(gitfiles::Repo::merge_head);
@@ -15113,13 +15561,19 @@ fn judge_changes(project: &Project, id: &str, judge: &[String]) -> Vec<String> {
 pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
-    let changed = judge_changes(&project, &id, &project.judge_paths());
-    if !changed.is_empty() {
-        let branch = read_branch_file(&project.branch_file(&id)).map_or_else(|| format!("{BRANCH_PREFIX}{id}"), |info| info.name);
-        let (noun, what) = if changed.len() == 1 { ("file", "a file that passes or fails tasks") } else { ("files", "files that pass or fail tasks") };
-        return Err(format!("Auto-merge waits for your Merge click: {branch} changed the judge {noun} {}, {what}.", changed.join(", ")));
-    }
+    judge_click(&project, &id)?;
     task_merge(cwd, id)
+}
+
+/// The refusal of a merge without the Merge click for a task that changed a judge path.
+fn judge_click(project: &Project, id: &str) -> Result<(), String> {
+    let changed = judge_changes(project, id, &project.judge_paths());
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let branch = read_branch_file(&project.branch_file(id)).map_or_else(|| format!("{BRANCH_PREFIX}{id}"), |info| info.name);
+    let (noun, what) = if changed.len() == 1 { ("file", "a file that passes or fails tasks") } else { ("files", "files that pass or fail tasks") };
+    Err(format!("Auto-merge waits for your Merge click: {branch} changed the judge {noun} {}, {what}.", changed.join(", ")))
 }
 
 /// Merges the branch of a task into its base: the Merge button of the task card. The task files
@@ -15128,29 +15582,88 @@ pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
 pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
-    // Merge only a finished work run (ticket 1, user decision 3): a report that does not say done or
-    // an answer that waits for the worker refuses the merge, also from a stale card. A stopped task keeps its merge.
-    let stopped = fs::read_to_string(project.reports.join(format!("{id}.state"))).is_ok_and(|text| text.trim() == "stopped");
-    if !stopped {
-        let report = fs::read_to_string(project.reports.join(format!("{id}.md"))).unwrap_or_default();
-        if let Some(state) = report_state(&report).filter(|state| state != "done") {
-            return Err(format!("the report of {id} says {state}; Merge waits until its work run reports done"));
-        }
-        if project.reply_file(&id).exists() {
-            return Err(format!("an answer to {id} waits to go to its worker; Merge waits until that run reports done"));
-        }
-    }
+    merge_ready(&project, &id)?;
     // A merge that a killed merge script left open would refuse this one (ticket
     // title-auto-merge-left-the-main-checkout); after a failed script, its own open merge goes too.
     cancel_left_merge(&project);
     if let Err(error) = keep_tasks_committed(&project) {
         eprintln!("task files not committed before the merge: {error}");
     }
-    run_script(&project, &["merge", &id]).map_err(|error| match cancel_left_merge(&project) {
+    run_script(&project, &["merge", &id]).map_err(|error| with_left_merge(&project, error))
+}
+
+/// The refusal `error` of the merge script, with the reason of a merge that the script left halfway.
+fn with_left_merge(project: &Project, error: String) -> String {
+    match cancel_left_merge(project) {
         Some(reason) => format!("{error}
 {}", reason.split_once(": ").map_or(reason.as_str(), |(_, reason)| reason)),
         None => error,
-    })
+    }
+}
+
+/// Merge only a finished work run (ticket 1, user decision 3): a report that does not say done or an
+/// answer that waits for the worker refuses the merge, also from a stale card. A stopped task keeps its merge.
+fn merge_ready(project: &Project, id: &str) -> Result<(), String> {
+    let stopped = fs::read_to_string(project.reports.join(format!("{id}.state"))).is_ok_and(|text| text.trim() == "stopped");
+    if !stopped {
+        let report = fs::read_to_string(project.reports.join(format!("{id}.md"))).unwrap_or_default();
+        if let Some(state) = report_state(&report).filter(|state| state != "done") {
+            return Err(format!("the report of {id} says {state}; Merge waits until its work run reports done"));
+        }
+        if project.reply_file(id).exists() {
+            return Err(format!("an answer to {id} waits to go to its worker; Merge waits until that run reports done"));
+        }
+    }
+    Ok(())
+}
+
+/// The result of one task of a group (ticket dispatch-merges-finished-tasks-together).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct GroupResult {
+    pub ticket: String,
+    /// `merged`; `refused`: `text` is the refusal, as the error of `task_merge`; or `waiting`: nobody
+    /// tried this task to the end, and it waits for its next merge.
+    pub state: String,
+    pub text: String,
+}
+
+/// Merges finished tasks together with one test run of the joined code (ticket
+/// dispatch-merges-finished-tasks-together): `ids` in the order of the queue. Each task first goes
+/// through the checks of `task_auto_merge` and of `task_merge`; a task that they refuse leaves the
+/// group. Gives one result per task, in the same order. An error concerns the whole group, and then
+/// nothing merged.
+pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult>, String> {
+    let mut seen = std::collections::HashSet::new();
+    for id in &ids {
+        check_ticket(id)?;
+        if !seen.insert(id) {
+            return Err(format!("the group names {id} two times"));
+        }
+    }
+    let project = Project::find(&cwd)?;
+    let result = |id: &str, state: &str, text: String| GroupResult { ticket: id.to_string(), state: state.to_string(), text };
+    let mut results: Vec<GroupResult> = Vec::new();
+    let mut ready: Vec<&str> = Vec::new();
+    for id in &ids {
+        match judge_click(&project, id).and_then(|()| merge_ready(&project, id)) {
+            Ok(()) => ready.push(id),
+            Err(why) => results.push(result(id, "refused", why)),
+        }
+    }
+    if let [id] = ready[..] {
+        results.push(result(id, "waiting", format!("no other task of its group can merge now; {id} waits for its next merge")));
+    } else if !ready.is_empty() {
+        cancel_left_merge(&project);
+        if let Err(error) = keep_tasks_committed(&project) {
+            eprintln!("task files not committed before the merge: {error}");
+        }
+        let args: Vec<&str> = std::iter::once("merge-group").chain(ready.iter().copied()).collect();
+        run_script(&project, &args).map_err(|error| with_left_merge(&project, error))?;
+        let text = fs::read_to_string(project.merge_dir().join("group-results.json")).map_err(err)?;
+        results.extend(serde_json::from_str::<Vec<GroupResult>>(&text).map_err(err)?);
+    }
+    results.sort_by_key(|one| ids.iter().position(|id| *id == one.ticket));
+    Ok(results)
 }
 
 /// Saves the settings of the project of a folder. The steps then show what Apply must change.
@@ -15163,6 +15676,8 @@ pub fn set_project_options(cwd: String, options: Options) -> Result<Plan, String
         work_folder_count: options.work_folder_count.clamp(1, MAX_WORK_FOLDERS),
         // The limit of pipeline work runs (ticket pipeline-tickets-use-at-most-a-set): 0 is no limit.
         pipeline_folders: options.pipeline_folders.min(MAX_WORK_FOLDERS),
+        // The size of a group (ticket dispatch-merges-finished-tasks-together).
+        merge_group_size: options.merge_group_size.clamp(2, MERGE_GROUP_MAX),
         work_context_limit: options.work_context_limit.clamp(WORK_CONTEXT_MIN, WORK_CONTEXT_MAX),
         archive_age_days: options.archive_age_days.min(ARCHIVE_AGE_MAX_DAYS),
         ..options
@@ -25499,6 +26014,612 @@ the line of t-2");
         }
     }
 
+    /// Ticket dispatch-merges-finished-tasks-together: `merge-group` builds one merge commit per task on
+    /// the newest base, tests the joined code one time and moves the base one time. A failed group splits
+    /// in halves until the bad task is known.
+    mod merge_group {
+        use super::merge_folder::merge_project;
+        use super::*;
+
+        /// `merge_project` with "Merge finished tasks together" on, a file `logs/record.md` in the base,
+        /// and `lines` as the test of the joined code.
+        fn group_project(name: &str, lines: &[&str]) -> (Project, PathBuf, String) {
+            let (project, fake, base) = merge_project(name, 1);
+            write_file(&project.root.join("logs").join("record.md"), "# records\n").unwrap();
+            git_out(&project, &["add", "--", "logs/record.md"]);
+            git_out(&project, &["commit", "-q", "-m", "the records"]);
+            set_group(&project, "mergeGroup", json!(true));
+            set_commands(&project, lines);
+            (project, fake, base)
+        }
+
+        /// One field of the settings file.
+        fn set_group(project: &Project, field: &str, value: Value) {
+            let mut options: Value = serde_json::from_str(&read(&project.options_file())).unwrap();
+            options[field] = value;
+            write_file(&project.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
+        }
+
+        fn set_commands(project: &Project, lines: &[&str]) {
+            write_file(&project.reports.join("group-check.txt"), &format!("{}\n", lines.join("\n"))).unwrap();
+        }
+
+        /// A finished task `ticket` with `files` on its branch, made without a run.
+        fn finished(project: &Project, base: &str, ticket: &str, files: &[(&str, &str)]) {
+            let branch = format!("task/{ticket}");
+            git_out(project, &["update-ref", &format!("refs/heads/{branch}"), base]);
+            branch_commit(project, &branch, files);
+            write_file(&project.reports.join(format!("{ticket}.branch")), &format!("branch: {branch}\nbase: {base}\n")).unwrap();
+            write_file(&project.reports.join(format!("{ticket}.state")), "working\n").unwrap();
+            write_report(project, ticket);
+        }
+
+        /// A command that notes the tasks of a test run, one line per run.
+        fn counter(project: &Project) -> String {
+            let file = project.merge_dir().join("group-count.txt");
+            if cfg!(windows) { format!(">>\"{}\" echo %DISPATCH_TICKETS%", file.display()) } else { format!("echo $DISPATCH_TICKETS >> \"{}\"", file.display()) }
+        }
+
+        /// The tasks of each test run of `counter`, in the order of the runs.
+        fn runs(project: &Project) -> Vec<String> {
+            read(&project.merge_dir().join("group-count.txt")).lines().map(|line| line.trim().to_string()).collect()
+        }
+
+        /// A command that fails with exit code 7 while the joined code holds a file `bad.txt`.
+        fn no_bad_file() -> &'static str {
+            shell("if exist bad.txt (echo tests: FAIL bad.txt & exit 7)", "if [ -f bad.txt ]; then echo 'tests: FAIL bad.txt'; exit 7; fi")
+        }
+
+        /// The result of each task that the script wrote: the ticket, the state and the text.
+        fn results(project: &Project) -> Vec<(String, String, String)> {
+            let list: Vec<Value> = serde_json::from_str(&read(&project.merge_dir().join("group-results.json"))).unwrap();
+            let field = |one: &Value, name: &str| one[name].as_str().unwrap().to_string();
+            list.iter().map(|one| (field(one, "ticket"), field(one, "state"), field(one, "text"))).collect()
+        }
+
+        fn states(project: &Project) -> Vec<(String, String)> {
+            results(project).into_iter().map(|(ticket, state, _)| (ticket, state)).collect()
+        }
+
+        fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+            list.iter().map(|(ticket, state)| (ticket.to_string(), state.to_string())).collect()
+        }
+
+        fn text_of(project: &Project, ticket: &str) -> String {
+            results(project).into_iter().find(|(name, _, _)| name == ticket).unwrap().2
+        }
+
+        fn group(project: &Project, fake: &Path, tickets: &[&str]) -> (i32, String) {
+            let args: Vec<&str> = std::iter::once("merge-group").chain(tickets.iter().copied()).collect();
+            run_script(project, fake, "done", &args)
+        }
+
+        fn tip(project: &Project, rev: &str) -> String {
+            git_out(project, &["rev-parse", rev])
+        }
+
+        /// The subjects of the commits of the base after `old`, the first parents only, the oldest first.
+        fn merged_since(project: &Project, old: &str, base: &str) -> Vec<String> {
+            git_out(project, &["log", "--first-parent", "--reverse", "--format=%s", &format!("{old}..{base}")]).lines().map(str::to_string).collect()
+        }
+
+        fn merge_subject(ticket: &str, base: &str) -> String {
+            format!("Merge task/{ticket} into {base} ({ticket})")
+        }
+
+        /// How many times the base moved.
+        fn moves(project: &Project, base: &str) -> usize {
+            git_out(project, &["reflog", "show", "--format=%h", &format!("refs/heads/{base}")]).lines().count()
+        }
+
+        fn has_branch(project: &Project, ticket: &str) -> bool {
+            git(&project.root, &["rev-parse", "-q", "--verify", &format!("refs/heads/task/{ticket}")]).is_some()
+        }
+
+        /// No lock, marker, state file or record of the group stays, and no merge is open.
+        fn assert_no_trace(project: &Project) {
+            for name in ["lock", "open", "group", "again"] {
+                assert!(!project.merge_dir().join(name).exists(), "{name} stayed");
+            }
+            assert!(!project.folder_record(MERGE_FOLDER).exists(), "the record of the merge folder stayed");
+            assert_no_merge_left(project);
+        }
+
+        /// Three finished tasks need one test run in the merge folder. The base moves one time and gets
+        /// three merge commits in the given order, and each card names its own commit.
+        #[test]
+        fn three_finished_tasks_merge_with_one_test_run() {
+            let (project, fake, base) = group_project("group-three", &[]);
+            for ticket in ["t-1", "t-2", "t-3"] {
+                plan_and_approve(&project, &fake, ticket);
+                write_report(&project, ticket);
+            }
+            let seen = shell("cd & echo base %DISPATCH_BASE% folder %DISPATCH_WORK_FOLDER% & if exist work-t-1.txt if exist work-t-2.txt if exist work-t-3.txt echo joined code", "pwd; echo base $DISPATCH_BASE folder $DISPATCH_WORK_FOLDER; test -f work-t-1.txt && test -f work-t-2.txt && test -f work-t-3.txt && echo joined code");
+            set_commands(&project, &["# limit 600", "# the tests", &counter(&project), seen]);
+            let (old, moved) = (tip(&project, &base), moves(&project, &base));
+            // The order of the queue is not the order of the names.
+            let (code, out) = group(&project, &fake, &["t-2", "t-1", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-2 t-1 t-3"]);
+            assert_eq!(merged_since(&project, &old, &base), ["t-2", "t-1", "t-3"].map(|ticket| merge_subject(ticket, &base)));
+            assert_eq!(moves(&project, &base), moved + 1, "the base moved more than one time");
+            assert_eq!(states(&project), pairs(&[("t-2", "merged"), ("t-1", "merged"), ("t-3", "merged")]));
+            for (at, ticket) in ["t-3", "t-1", "t-2"].into_iter().enumerate() {
+                let commit = git_out(&project, &["rev-parse", "--short", &format!("{base}~{at}")]);
+                assert!(read(&project.branch_file(ticket)).contains(&format!("merge: done {commit} ")), "{ticket}: {}", read(&project.branch_file(ticket)));
+                assert_eq!(text_of(&project, ticket), format!("merged task/{ticket} into {base}: {commit}"));
+                assert!(!has_branch(&project, ticket));
+            }
+            let log = read(&project.merge_dir().join("t-2-202.log"));
+            assert!(log.lines().any(|line| same_folder(line, &project.work_folder_at(MERGE_FOLDER))), "{log}");
+            assert!(log.contains(&format!("base {old} folder 5")) && log.contains("joined code"), "{log}");
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// The third of four tasks is bad: 4 test runs find it, and the other three merge in one move. Its
+        /// refusal has the command, the exit code, a log of its own and the tasks tested with it.
+        #[test]
+        fn a_bad_third_task_of_four_stays_and_the_others_merge() {
+            let (project, fake, base) = group_project("group-bad-third", &[]);
+            set_commands(&project, &[&counter(&project), no_bad_file()]);
+            for (ticket, file) in [("t-1", "one.txt"), ("t-2", "two.txt"), ("t-3", "bad.txt"), ("t-4", "four.txt")] {
+                finished(&project, &base, ticket, &[(file, "text\n")]);
+            }
+            let (old, moved) = (tip(&project, &base), moves(&project, &base));
+            let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3", "t-4"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-2 t-3 t-4", "t-1 t-2", "t-1 t-2 t-3", "t-1 t-2 t-4"]);
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "merged"), ("t-3", "refused"), ("t-4", "merged")]));
+            assert_eq!(merged_since(&project, &old, &base), ["t-1", "t-2", "t-4"].map(|ticket| merge_subject(ticket, &base)));
+            assert_eq!(moves(&project, &base), moved + 1);
+            let log = project.merge_dir().join("t-3-301.log");
+            let why = text_of(&project, "t-3");
+            let head = format!("refused: the group check failed with exit code 7, so t-3 was not merged ({}; the log is {}). Tested together with: t-1, t-2. Its last 40 lines:\n", no_bad_file(), log.display());
+            assert!(why.starts_with(&head), "{why}");
+            assert!(why.contains("tests: FAIL bad.txt") && read(&log).contains("tests: FAIL bad.txt"), "{why}");
+            assert!(has_branch(&project, "t-3") && !read(&project.branch_file("t-3")).contains("merge:"));
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:bad.txt")]).is_none(), "the bad code is in the base");
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// A task that changed the same file as an earlier task of the group gets the conflict refusal of a
+        /// single merge; the others merge with one test run.
+        #[test]
+        fn a_task_that_conflicts_with_an_earlier_one_leaves_the_group() {
+            let (project, fake, base) = group_project("group-conflict", &[]);
+            set_commands(&project, &[&counter(&project)]);
+            finished(&project, &base, "t-1", &[("same.txt", "one\n")]);
+            finished(&project, &base, "t-2", &[("same.txt", "two\n")]);
+            finished(&project, &base, "t-3", &[("three.txt", "three\n")]);
+            let old = tip(&project, &base);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-3"]);
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "refused"), ("t-3", "merged")]));
+            assert_eq!(text_of(&project, "t-2"), format!("refused: the merge of task/t-2 into {base} does not apply; nothing was merged. Conflicts in:\nsame.txt"));
+            assert_eq!(merged_since(&project, &old, &base), ["t-1", "t-3"].map(|ticket| merge_subject(ticket, &base)));
+            assert!(has_branch(&project, "t-2"));
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// Without the switch, the merge folder, the test list or a second task there is no group, and
+        /// nothing changes.
+        #[test]
+        fn a_project_that_is_not_ready_refuses_a_group() {
+            let (project, fake, base) = group_project("group-not-ready", &["echo passed"]);
+            finished(&project, &base, "t-1", &[("one.txt", "one\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "two\n")]);
+            let old = tip(&project, &base);
+            let refused = |tickets: &[&str], why: &str| {
+                let (code, out) = group(&project, &fake, tickets);
+                assert_eq!(code, 2, "{out}");
+                assert!(out.contains(why), "{out}");
+                assert_eq!(tip(&project, &base), old);
+                assert!(has_branch(&project, "t-1") && has_branch(&project, "t-2"));
+                assert!(!project.work_folder_at(MERGE_FOLDER).exists() && !project.merge_dir().join("group-results.json").exists());
+                assert_no_trace(&project);
+            };
+            set_group(&project, "mergeGroup", json!(false));
+            refused(&["t-1", "t-2"], "Merge finished tasks together is off in this project");
+            set_group(&project, "mergeGroup", json!(true));
+            set_group(&project, "mergeFolder", json!(false));
+            refused(&["t-1", "t-2"], "a group of tasks merges only in the merge folder");
+            set_group(&project, "mergeFolder", json!(true));
+            set_commands(&project, &["# no command yet"]);
+            refused(&["t-1", "t-2"], "this project names no test for the joined code");
+            set_commands(&project, &["echo passed"]);
+            refused(&["t-1"], "a group needs 2 tasks");
+            refused(&["t-1", "t-1"], "a group needs 2 tasks");
+            set_group(&project, "mergeGroupSize", json!(2));
+            refused(&["t-1", "t-2", "t-3"], "a group of this project has at most 2 tasks");
+            let (code, out) = run_script_env(&project, &fake, "done", &["merge-group", "t-1", "t-2"], &[("CLAUDECODE", "1")]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("a Claude Code session may not run this verb"), "{out}");
+            clean(&project);
+        }
+
+        /// The switch is off and the size is 10 at the start and in a settings file without the fields; a
+        /// typed size goes to 2 to 10.
+        #[test]
+        fn the_two_settings_go_through_the_settings_file() {
+            let project = git_scratch("group-settings");
+            apply(&project, &[]).unwrap();
+            let cwd = project.root.to_string_lossy().into_owned();
+            write_file(&project.options_file(), "{\n  \"taskBranches\": true,\n  \"workFolders\": true,\n  \"mergeFolder\": true\n}\n").unwrap();
+            for options in [Options::default(), project.options()] {
+                assert_eq!((options.merge_group, options.merge_group_size), (false, 10));
+            }
+            for (typed, kept) in [(0, 2), (5, 5), (200, 10)] {
+                set_project_options(cwd.clone(), Options { merge_group: true, merge_group_size: typed, ..project.options() }).unwrap();
+                let shown = serde_json::to_value(&plan(&project).unwrap().options).unwrap();
+                assert_eq!((&shown["mergeGroup"], &shown["mergeGroupSize"]), (&json!(true), &json!(kept)));
+            }
+            clean(&project);
+        }
+
+        /// Two tasks that fail only together: the later one gets the failure, and the others merge.
+        #[test]
+        fn of_two_tasks_that_fail_only_together_the_later_one_stays() {
+            let (project, fake, base) = group_project("group-together", &[]);
+            let both = shell("if exist a.txt if exist b.txt exit 3", "if [ -f a.txt ] && [ -f b.txt ]; then exit 3; fi");
+            set_commands(&project, &[&counter(&project), both]);
+            for (ticket, file) in [("t-1", "a.txt"), ("t-2", "b.txt"), ("t-3", "c.txt")] {
+                finished(&project, &base, ticket, &[(file, "text\n")]);
+            }
+            let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-2 t-3", "t-1", "t-1 t-2", "t-1 t-3"]);
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "refused"), ("t-3", "merged")]));
+            assert!(text_of(&project, "t-2").contains("exit code 3, so t-2 was not merged") && text_of(&project, "t-2").contains("Tested together with: t-1. "), "{}", text_of(&project, "t-2"));
+            clean(&project);
+        }
+
+        /// The last task is bad: the failed run of the whole group is not repeated for it.
+        #[test]
+        fn a_bad_last_task_needs_no_second_run_of_the_same_code() {
+            let (project, fake, base) = group_project("group-bad-last", &[]);
+            set_commands(&project, &[&counter(&project), no_bad_file()]);
+            for (ticket, file) in [("t-1", "one.txt"), ("t-2", "two.txt"), ("t-3", "three.txt"), ("t-4", "bad.txt")] {
+                finished(&project, &base, ticket, &[(file, "text\n")]);
+            }
+            let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3", "t-4"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-2 t-3 t-4", "t-1 t-2", "t-1 t-2 t-3"]);
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "merged"), ("t-3", "merged"), ("t-4", "refused")]));
+            assert!(text_of(&project, "t-4").contains("Tested together with: t-1, t-2, t-3. "));
+            clean(&project);
+        }
+
+        /// A task that conflicts only with the bad task gets no refusal: it waits for its next merge.
+        #[test]
+        fn a_task_that_conflicts_only_with_the_bad_one_waits() {
+            let (project, fake, base) = group_project("group-aside", &[]);
+            set_commands(&project, &[&counter(&project), no_bad_file()]);
+            finished(&project, &base, "t-1", &[("bad.txt", "text\n"), ("same.txt", "one\n")]);
+            finished(&project, &base, "t-2", &[("same.txt", "two\n")]);
+            finished(&project, &base, "t-3", &[("three.txt", "text\n")]);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-3", "t-1", "t-3"]);
+            assert_eq!(states(&project), pairs(&[("t-1", "refused"), ("t-2", "waiting"), ("t-3", "merged")]));
+            assert!(text_of(&project, "t-1").contains("Tested together with: no other task. "));
+            assert!(has_branch(&project, "t-2"));
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// A command that commits `path` in the project folder: one time, or in each test run.
+        fn main_moves(project: &Project, path: &str, each: bool) -> String {
+            let root = project.root.display();
+            let flag = project.merge_dir().join("moved.txt");
+            if cfg!(windows) {
+                let file = path.replace('/', "\\");
+                let commit = format!("echo x>> \"{}\" & echo changed>> \"{root}\\{file}\" & git -C \"{root}\" add -f {path} & git -C \"{root}\" commit -q -m \"main changed\"", flag.display());
+                if each { commit } else { format!("if not exist \"{}\" ({commit})", flag.display()) }
+            } else {
+                let commit = format!("echo x >> \"{}\"; echo changed >> \"{root}/{path}\"; git -C \"{root}\" add -f {path}; git -C \"{root}\" commit -q -m 'main changed'", flag.display());
+                if each { commit } else { format!("if [ ! -f \"{}\" ]; then {commit}; fi", flag.display()) }
+            }
+        }
+
+        /// Other code on main during the test: the group is built again on it and tested again.
+        #[test]
+        fn a_main_with_new_code_is_tested_again() {
+            let (project, fake, base) = group_project("group-moved-code", &[]);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "text\n")]);
+            set_commands(&project, &[&counter(&project), &main_moves(&project, "newer.txt", false), shell("if exist newer.txt echo newest main", "if [ -f newer.txt ]; then echo newest main; fi")]);
+            let old = tip(&project, &base);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-2", "t-1 t-2"]);
+            assert!(read(&project.merge_dir().join("t-1-206.log")).contains("newest main"));
+            assert_eq!(merged_since(&project, &old, &base), ["main changed".to_string(), merge_subject("t-1", &base), merge_subject("t-2", &base)]);
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// Only task files changed on main: the same code is not tested again. The files that the test
+        /// wrote come along, in one commit on top of the merge commits.
+        #[test]
+        fn a_main_with_new_task_files_needs_no_second_run() {
+            let (project, fake, base) = group_project("group-moved-tasks", &[]);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "text\n")]);
+            let writes = shell("echo EVIDENCE>> logs\\record.md & echo new> logs\\new.md & git add logs/new.md", "echo EVIDENCE >> logs/record.md; echo new > logs/new.md; git add logs/new.md");
+            set_commands(&project, &[&counter(&project), &main_moves(&project, ".dispatch/note.md", false), writes]);
+            let old = tip(&project, &base);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project), ["t-1 t-2"]);
+            assert_eq!(
+                merged_since(&project, &old, &base),
+                ["main changed".to_string(), merge_subject("t-1", &base), merge_subject("t-2", &base), "t-1, t-2: files that the group check wrote".to_string()]
+            );
+            assert!(git_out(&project, &["show", &format!("{base}:logs/record.md")]).contains("EVIDENCE"));
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:logs/new.md")]).is_some());
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:.dispatch/note.md")]).is_some());
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// Files that a failed test run wrote do not reach the next run or main.
+        #[test]
+        fn a_file_that_the_test_wrote_is_in_main_and_not_from_a_failed_run() {
+            let (project, fake, base) = group_project("group-wrote", &[]);
+            let writes = shell("echo %DISPATCH_TICKETS% .>> logs\\record.md & echo left> left.txt", "echo $DISPATCH_TICKETS . >> logs/record.md; echo left > left.txt");
+            set_commands(&project, &[shell("if exist left.txt echo stale file", "if [ -f left.txt ]; then echo stale file; fi"), writes, no_bad_file()]);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("bad.txt", "text\n")]);
+            let old = tip(&project, &base);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(merged_since(&project, &old, &base), [merge_subject("t-1", &base), "t-1: files that the group check wrote".to_string()]);
+            let record = git_out(&project, &["show", &format!("{base}:logs/record.md")]);
+            assert!(record.contains("t-1 .") && !record.contains("t-2"), "{record}");
+            assert!(!read(&project.merge_dir().join("t-1-204.log")).contains("stale file"));
+            assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:left.txt")]).is_none());
+            clean(&project);
+        }
+
+        /// A main that moves in each test run stops the group after three runs.
+        #[test]
+        fn a_main_that_moves_each_time_stops_the_group() {
+            let (project, fake, base) = group_project("group-moved-thrice", &[]);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "text\n")]);
+            set_commands(&project, &[&counter(&project), &main_moves(&project, "newer.txt", true)]);
+            let old = tip(&project, &base);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(runs(&project).len(), 3);
+            for ticket in ["t-1", "t-2"] {
+                assert_eq!(text_of(&project, ticket), format!("refused: the base {base} moved three times during the merge; click Merge again"));
+                assert!(has_branch(&project, ticket) && !read(&project.branch_file(ticket)).contains("merge:"));
+            }
+            assert_eq!(merged_since(&project, &old, &base), ["main changed"; 3]);
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// A command that makes a commit stops the whole group, and nothing merges.
+        #[test]
+        fn a_test_that_makes_a_commit_merges_nothing() {
+            let commit = shell("git -c user.name=x -c user.email=x@x commit -q --allow-empty -m own", "git -c user.name=x -c user.email=x@x commit -q --allow-empty -m own");
+            let (project, fake, base) = group_project("group-commit", &[commit]);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "text\n")]);
+            let old = tip(&project, &base);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the test of the joined code moved HEAD"), "{out}");
+            assert_eq!(tip(&project, &base), old);
+            assert!(has_branch(&project, "t-1") && has_branch(&project, "t-2"));
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// The picked checks of the tasks run before the list, each different command one time.
+        #[test]
+        fn each_different_picked_check_runs_one_time() {
+            let (project, fake, base) = group_project("group-picked", &[]);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "text\n")]);
+            set_pick(&project, true);
+            let note = |word: &str| format!("echo {word} . >> \"{}\"", project.merge_dir().join("picked.txt").display());
+            write_file(&project.reports.join("t-1.checks"), &format!("unit\t{}\n", note("unit"))).unwrap();
+            write_file(&project.reports.join("t-2.checks"), &format!("tests\t{}\nlint\t{}\n", note("unit"), note("lint"))).unwrap();
+            set_commands(&project, &[&note("list")]);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            let seen: Vec<String> = read(&project.merge_dir().join("picked.txt")).lines().map(|line| line.split(' ').next().unwrap().to_string()).collect();
+            assert_eq!(seen, ["unit", "lint", "list"]);
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "merged")]));
+            clean(&project);
+        }
+
+        /// The base is pushed one time after the group, and each branch file has the result.
+        #[test]
+        fn a_group_is_pushed_one_time() {
+            let (project, fake, base) = group_project("group-push", &["echo passed"]);
+            let bare = with_remote(&project, &base);
+            set_simpler(&project, false, false, true);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("two.txt", "text\n")]);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(remote_head(&bare, &base), tip(&project, &base));
+            for ticket in ["t-1", "t-2"] {
+                assert!(read(&project.branch_file(ticket)).contains(&format!("push: pushed origin/{base} ")), "{}", read(&project.branch_file(ticket)));
+                assert!(text_of(&project, ticket).ends_with(&format!("\npushed {base} to origin/{base}")), "{}", text_of(&project, ticket));
+            }
+            assert!(project.merge_dir().join("t-1-push.log").exists() && !project.merge_dir().join("t-2-push.log").exists());
+            clean(&project);
+        }
+
+        /// A task whose work folder another task uses leaves the group and waits; the others merge.
+        #[test]
+        fn a_task_whose_work_folder_is_in_use_waits() {
+            let (project, fake, base) = group_project("group-held", &["echo passed"]);
+            plan_and_approve(&project, &fake, "t-2");
+            write_report(&project, "t-2");
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-3", &[("three.txt", "text\n")]);
+            super::work_folder_count::write_folder_record(&project, 1, "t-8", "check", std::process::id());
+            let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "waiting"), ("t-3", "merged")]));
+            assert_eq!(text_of(&project, "t-2"), "the work folder of this project is in use (task t-8); the merge starts when it is free");
+            assert!(has_branch(&project, "t-2"));
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// While a group runs, the task list names its tasks, and the script refuses a run of each of them
+        /// but not of another task. After a kill, each task of the group has the reason on its card, and
+        /// the next group merges.
+        #[test]
+        fn a_running_group_holds_its_tasks_and_a_killed_one_tells_each() {
+            let (project, fake, base) = group_project("group-killed", &[shell("ping -n 900 127.0.0.1 >nul", "sleep 899")]);
+            let cwd = project.root.to_string_lossy().into_owned();
+            for (ticket, file) in [("t-1", "one.txt"), ("t-2", "two.txt"), ("t-9", "nine.txt")] {
+                finished(&project, &base, ticket, &[(file, "text\n")]);
+            }
+            set_pick(&project, true);
+            for ticket in ["t-2", "t-9"] {
+                write_file(&project.reports.join(format!("{ticket}.checks")), "unit\techo passed\n").unwrap();
+            }
+            let old = tip(&project, &base);
+            let mut child = spawn_script(&project, &fake, &["merge-group", "t-1", "t-2"]);
+            let log = project.merge_dir().join("t-1-202.log");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+            while !log.exists() {
+                assert!(std::time::Instant::now() < deadline, "the test did not start");
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            let value = serde_json::to_value(&task_list(cwd.clone()).unwrap()).unwrap();
+            assert_eq!((&value["merging"], &value["mergeGroup"], &value["groupSize"]), (&json!("t-1"), &json!(["t-1", "t-2"]), &json!(10)));
+            let (code, out) = run_script(&project, &fake, "done", &["check", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("a merge of this project runs (task t-2); the run starts when it has ended"), "{out}");
+            let (code, out) = run_script(&project, &fake, "done", &["check", "t-9"]);
+            assert_eq!(code, 0, "{out}");
+            kill_merge_script(&mut child);
+
+            let list = task_list(cwd.clone()).unwrap();
+            assert!(list.merge_group.is_empty() && list.merging.is_none());
+            for ticket in ["t-1", "t-2"] {
+                let branch = list.tasks.iter().find(|task| task.name == ticket).and_then(|task| task.branch.clone()).unwrap();
+                assert!(branch.exists && branch.aborted.contains("The base did not move"), "{ticket}: {branch:?}");
+            }
+            assert_eq!(tip(&project, &base), old);
+            for name in ["lock", "open", "group"] {
+                assert!(!project.merge_dir().join(name).exists(), "{name} stayed");
+            }
+            set_commands(&project, &["echo passed"]);
+            let (code, out) = group(&project, &fake, &["t-1", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "merged")]));
+            assert!(!project.merge_dir().join("t-2.aborted").exists());
+            assert_no_trace(&project);
+            clean(&project);
+        }
+
+        /// The call of the page: a task whose report is not done and a task that changed a judge file leave
+        /// the group with the texts of a single merge; the results come in the order of the call.
+        #[test]
+        fn the_call_leaves_out_a_task_that_may_not_merge() {
+            let (project, _fake, base) = group_project("group-call", &["echo passed"]);
+            let cwd = project.root.to_string_lossy().into_owned();
+            write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+            for (ticket, file) in [("t-1", "one.txt"), ("t-2", "tests/two.txt"), ("t-3", "three.txt"), ("t-4", "four.txt")] {
+                finished(&project, &base, ticket, &[(file, "text\n")]);
+            }
+            write_file(&project.reports.join("t-1.md"), "state: needs-decision\nneeds: decision\nfiles: none\nplan: p\n\nA question.\n").unwrap();
+            let call = |ids: &[&str]| task_merge_group(cwd.clone(), ids.iter().map(|id| id.to_string()).collect());
+            assert!(call(&["t-3", "t-3"]).unwrap_err().contains("two times"));
+            assert!(call(&["t-3", "../t-4"]).unwrap_err().contains("invalid ticket id"));
+
+            let alone = call(&["t-1", "t-2", "t-3"]).unwrap();
+            assert_eq!(alone.iter().map(|one| one.state.as_str()).collect::<Vec<_>>(), ["refused", "refused", "waiting"]);
+            let results = call(&["t-1", "t-2", "t-4", "t-3"]).unwrap();
+            assert_eq!(results.iter().map(|one| (one.ticket.as_str(), one.state.as_str())).collect::<Vec<_>>(), [("t-1", "refused"), ("t-2", "refused"), ("t-4", "merged"), ("t-3", "merged")]);
+            assert_eq!(results[0].text, "the report of t-1 says needs-decision; Merge waits until its work run reports done");
+            assert_eq!(results[1].text, "Auto-merge waits for your Merge click: task/t-2 changed the judge file tests/two.txt, a file that passes or fails tasks.");
+            assert!(has_branch(&project, "t-1") && has_branch(&project, "t-2") && !has_branch(&project, "t-3") && !has_branch(&project, "t-4"));
+            set_commands(&project, &["# none"]);
+            assert!(call(&["t-1", "t-2"]).is_ok(), "no task is left, so the script does not run");
+            clean(&project);
+        }
+
+        /// The size of a group is 0 while no group can run. The lock of a group is as old as its state file,
+        /// and a state file of another process counts for nothing.
+        #[test]
+        fn the_task_list_has_the_group_and_its_size() {
+            let (project, _fake, _base) = group_project("group-list", &["# limit 100", "echo passed"]);
+            let shown = || serde_json::to_value(&task_list(project.root.to_string_lossy().into_owned()).unwrap()).unwrap();
+            let value = shown();
+            assert_eq!((&value["groupSize"], &value["mergeGroup"]), (&json!(10), &json!([])));
+            for (field, off, on) in [("mergeGroup", json!(false), json!(true)), ("mergeFolder", json!(false), json!(true))] {
+                set_group(&project, field, off);
+                assert_eq!(shown()["groupSize"], json!(0), "{field}");
+                set_group(&project, field, on);
+            }
+            set_commands(&project, &["# none"]);
+            assert_eq!(shown()["groupSize"], json!(0));
+            set_commands(&project, &["# limit 100", "echo passed"]);
+            set_group(&project, "mergeGroupSize", json!(4));
+            assert_eq!(shown()["groupSize"], json!(4));
+
+            write_file(&project.merge_gate_file(), "# limit 100\nnode gate.mjs\n").unwrap();
+            write_file(&project.checks_file(), "# limit 100\n").unwrap();
+            let (lock, state) = (project.merge_dir().join("lock"), project.merge_dir().join("group"));
+            let write = |file: &Path, text: String, seconds: u64| {
+                write_file(file, &text).unwrap();
+                fs::File::options().write(true).open(file).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds)).unwrap();
+            };
+            let pid = std::process::id();
+            write(&lock, format!("{pid}\tt-1\t{}\n", now_iso()), 5000);
+            assert_eq!(project.merging(), None, "a single merge is not that long");
+            write(&state, format!("{pid}\t{}\tt-1 t-2\n", now_iso()), 650);
+            assert_eq!(project.merging().as_deref(), Some("t-1"));
+            assert_eq!(project.merge_group(), ["t-1", "t-2"]);
+            write(&state, format!("{pid}\t{}\tt-1 t-2\n", now_iso()), 750);
+            assert_eq!(project.merging(), None, "the command is over its limit");
+            write(&state, format!("{NO_PROCESS}\t{}\tt-1 t-2\n", now_iso()), 0);
+            assert_eq!(project.merging(), None);
+            assert!(project.merge_group().is_empty());
+            clean(&project);
+        }
+
+        /// The Rules window shows the commands.
+        #[test]
+        fn the_rules_window_shows_the_group_check_commands() {
+            struct NoSink;
+            impl crate::core::EventSink for NoSink {
+                fn emit(&self, _event: &str, _payload: Value) {}
+            }
+            let (project, _fake, _base) = group_project("group-rules", &["node build.mjs", "node test.mjs"]);
+            let home = project.root.parent().unwrap().to_path_buf();
+            let core = crate::core::Core {
+                sessions: Default::default(),
+                transcripts: Default::default(),
+                git_cache: Default::default(),
+                chat_cache: Default::default(),
+                data_dir: Ok(home.join("data")),
+                home_dir: Ok(home),
+                version: String::new(),
+                sink: std::sync::Arc::new(NoSink),
+            };
+            let rules = serde_json::to_string(&crate::core::rules::project_rules(&core, project.root.to_string_lossy().into_owned()).unwrap()).unwrap();
+            assert!(rules.contains("Group check commands") && rules.contains("node build.mjs"), "{rules}");
+            clean(&project);
+        }
+    }
+
     /// Ticket confirm-a-check-step-s-result-on-the: the task read gives the lines of the section
     /// `## Check result` of the report, with marks and blank lines; a report without it gives none.
     #[test]
@@ -27274,12 +28395,17 @@ the line of t-2");
     /// Starts the merge verb of a ticket without a wait, with the fake `claude` first on PATH, as
     /// `run_script_env` runs it.
     fn spawn_merge(project: &Project, fake: &Path, ticket: &str) -> std::process::Child {
+        spawn_script(project, fake, &["merge", ticket])
+    }
+
+    /// Starts the script with `args` and does not wait for it.
+    fn spawn_script(project: &Project, fake: &Path, args: &[&str]) -> std::process::Child {
         let current = std::env::var_os("PATH").unwrap_or_default();
         let path = std::env::join_paths(std::iter::once(fake.to_path_buf()).chain(std::env::split_paths(&current))).unwrap();
         Command::new(POWERSHELL)
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(project.script())
-            .args(["merge", ticket])
+            .args(args)
             .env("PATH", path)
             .env("FAKE_STATE", "done")
             .env("FAKE_NAME", fake_name(project))
@@ -29989,7 +31115,7 @@ process.exit(result.status === null ? 1 : result.status);
         write_file(&project.judge_paths_file(), "# the files that judge a task\ntests/\n\n  src/*.test.ts  \n").unwrap();
         assert_eq!(
             project.judge_paths(),
-            ["tests/", "src/*.test.ts", ".dispatch/checks.txt", ".dispatch/merge-gate.txt", ".dispatch/check-again.txt", ".dispatch/judge-paths.txt", "tools/gate.ps1"]
+            ["tests/", "src/*.test.ts", ".dispatch/checks.txt", ".dispatch/merge-gate.txt", ".dispatch/check-again.txt", ".dispatch/group-check.txt", ".dispatch/judge-paths.txt", "tools/gate.ps1"]
         );
         let files: Vec<String> = ["src/main.ts", "src/main.test.ts", "Tests/a.rs", "tools/gate.ps1", ".dispatch/checks.txt", "README.md"].map(String::from).to_vec();
         assert_eq!(judge_matches(&files, &project.judge_paths()), ["src/main.test.ts", "Tests/a.rs", "tools/gate.ps1", ".dispatch/checks.txt"]);

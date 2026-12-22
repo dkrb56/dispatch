@@ -16,7 +16,7 @@ use crate::core::chats::{self, Chat, ChatView, Worker};
 use crate::core::context::{self, ContextUsage};
 use crate::core::flow::{self, FlowFile};
 use crate::core::info::{self, DirList, FileEntry, GitState, PaneInfo};
-use crate::core::pipeline::{self, Choice, Options, Plan, PlanLevel, ProjectRoot, TaskCommitPreview, WorkerFlags};
+use crate::core::pipeline::{self, Choice, GroupResult, Options, Plan, PlanLevel, ProjectRoot, TaskCommitPreview, WorkerFlags};
 use crate::core::rules::{self, Rules};
 use crate::core::rules_check::{self, RulesCheck};
 use crate::core::shared::Shared;
@@ -611,6 +611,11 @@ pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
 #[tauri::command(async)]
 pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
     pipeline::task_auto_merge(cwd, id)
+}
+
+#[tauri::command(async)]
+pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult>, String> {
+    pipeline::task_merge_group(cwd, ids)
 }
 
 #[tauri::command(async)]

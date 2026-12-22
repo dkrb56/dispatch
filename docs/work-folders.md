@@ -136,6 +136,23 @@ Ticket a-work-folder-that-only-merges, 2026-12-22. The switch "Merge folder" in 
 - The user's decisions of 2026-12-22: (1) a running merge holds only its own task (ticket new-tasks-and-answers-start-while-a); (2) Dispatch makes the folder at the first merge; (3) a merge folder that cannot be used stops the merge; (4) the proof is a small practice project.
 - The risk: one more folder can build and test at the same time. In a project whose build writes a file outside the project (an engine file), two folders already collided once, and nobody measured three.
 
+## Merging a group
+
+Ticket dispatch-merges-finished-tasks-together, 2026-12-22. Without it, each merge changes main, and each other finished task can need a new test run: up to 45 runs for 10 tasks. A group merges several finished tasks with one test run of the joined code. This is the merge itself (the verb `merge-group` of the worker script and the call `task_merge_group`); part 1 of the ticket adds the switch in Setup pipeline, the automatic start and the line on the card.
+
+- A group can run when `mergeGroup` in `.dispatch/options.json` is on (off at the start), "Merge folder" is on, and `.dispatch/group-check.txt` names at least one command. It has 2 to `mergeGroupSize` tasks (10 at the start, and 10 at most). Without one of these, tasks merge one at a time.
+- `.dispatch/group-check.txt` has the form of `check-again.txt`: one command per line, with an optional first line `# limit <seconds>` (4 hours each at the start). These commands take the place of the gate. They run in the merge folder on the finished last commit, with no open merge, and get `DISPATCH_TICKETS` (the ids in the tested code, parted by a space), `DISPATCH_BASE` (the commit of main before the merge) and `DISPATCH_WORK_FOLDER` (5). They make no commit: a command that moves HEAD stops the whole group. The file is a judge path and stands in the Rules window.
+- With "Pick the checks after the work run" on, the picked checks of the tasks run before the list, each different command one time.
+- The steps: Dispatch builds one merge commit per task with `git merge-tree`, each on top of the one before, in the order of the queue. It tests the last commit one time. When the test passes, main moves one time. The files that the test wrote go into one more commit on top.
+- When the test fails, Dispatch tests the first half, then the second half on top of what passed, until it knows the bad task. The good tasks then merge together. Main gets only a last commit whose code passed. The same code outside `.dispatch` is never tested two times. A bad third task of four costs 4 runs.
+- The bad task gets "the group check failed ..." with the last lines of the log and the names of the tasks that were tested with it. Of tasks that fail only together, the later one in the queue is the bad one.
+- A task that conflicts with an earlier task of the group leaves the group. When it still conflicts with the new main, it gets the conflict refusal of a single merge. Else the earlier task did not merge, and this one waits for its next merge.
+- A task that a single merge would refuse leaves the group with the same text. A task whose work folder is in use waits.
+- When main moved during the test, Dispatch builds the commits again on the new main. It tests again only when files outside `.dispatch` changed, and it stops after three moves.
+- While a group runs, `merge/group` names its tasks, and no answer, resume or check run of them starts. The age of the merge lock counts from the last command of the group. After a kill, main did not move, and each task of the group shows the reason.
+- The logs are `merge/<first task>-201.log` and up, one per command; the bad task has a copy, `merge/<task>-301.log`. The results are in `merge/group-results.json`. With "Push after the merge", main is pushed one time after the group.
+- The user's decisions of 2026-12-22: (1) off at the start, the user turns it on per project; (2) 10 tasks at most; (3) a task marked "Do this first" merges alone before the group (part 1); (4) the test of the joined code has its own list; (5) the good tasks go into main together, when the bad one is known.
+
 ## What goes away
 
 When every project uses work folders (the last task below):

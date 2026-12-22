@@ -136,6 +136,7 @@ pub fn run() {
             commands::task_replan,
             commands::task_merge,
             commands::task_auto_merge,
+            commands::task_merge_group,
             commands::action_save,
             commands::action_delete,
             commands::action_run,
