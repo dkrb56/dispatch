@@ -151,12 +151,18 @@ export interface TicketFolderFacts {
 /**
  * The work folder number that a ticket card shows (ticket show-the-work-folder-of-a-ticket-on-its),
  * or null: only while the work run or the merge of the task runs, and only with Work folder on. A
- * record alone is stale (a work run leaves its record), so it never gives a label by itself.
+ * record alone is stale (a work run leaves its record), so it never gives a label by itself. After an
+ * answer moved to another folder, the worker list shows the old folder for some seconds: its record
+ * names another task then, and the record that names this task gives the number (ticket
+ * a-waiting-answer-goes-out-in-any-free).
  */
 export function ticketFolder(facts: TicketFolderFacts): number | null {
   if (!facts.workFolders || (!facts.running && !facts.merging)) return null;
-  if (facts.running && facts.session !== null) return facts.session;
   const at = facts.users.indexOf(facts.task);
+  if (facts.running && facts.session !== null) {
+    const user = facts.users[facts.session - 1];
+    return user && user !== facts.task && at >= 0 ? at + 1 : facts.session;
+  }
   if (at >= 0) return at + 1;
   return facts.legacyUser === facts.task && facts.users.length === 0 ? 1 : null;
 }
@@ -180,7 +186,7 @@ export interface AnswerFolderFacts {
 /**
  * The work folder where the work run of a task will start on top of a task that waits for an answer
  * (ticket 1), or null: when every free folder 1..slots has a record that names a waiting task, the
- * lowest one with that task; the answer then waits for this run. A folder without a record counts as
+ * lowest one with that task; the answer then waits until a folder is free. A folder without a record counts as
  * free and not reserved; with no free folder the run waits anyway.
  */
 export function answerFolderNote(facts: AnswerFolderFacts): { number: number; task: string } | null {
@@ -364,13 +370,19 @@ export function chooseStart(facts: StartFacts): { task: string; kind: StartKind 
   return { task: task.name, kind: plain(task) ? "plain" : night(task) ? "night" : "auto" };
 }
 
+/** Other tasks use every work folder. The own place of the task does not count (ticket a-waiting-answer-goes-out-in-any-free). */
+export function foldersFull(facts: BusyFacts, task: string): boolean {
+  return facts.runs.filter((run) => run.task !== task).length >= slotCount(facts);
+}
+
 /** A click of the user that waits in the queue of a project: the task and the time of the click. */
 export interface QueuedClick {
   task: string;
   at: number;
   /**
    * For a reply with several work folders: the other task that uses the work folder of the session of
-   * this task now, or null. The reply waits for it (ticket the-page-lets-more-than-one-work-run).
+   * this task now, or null. The reply then goes to another free folder, and waits only while other
+   * tasks use all of them (ticket a-waiting-answer-goes-out-in-any-free).
    */
   folder?: string | null;
 }
@@ -390,9 +402,9 @@ export interface QueuedFacts extends BusyFacts {
  * is busy (as `chooseStart`) or while the checkout is on the branch of another task. A reply takes its
  * place among the approvals by its click time: a startable approval clicked before it starts first.
  * After the reply the work run of its task holds the project, so the next approval waits for it.
- * With several work folders (ticket the-page-lets-more-than-one-work-run) a reply needs no free folder
- * of its own: it goes to the folder of its session, so it waits only for a merge, a start in
- * flight, the task that uses that folder (`folder`), or the checkout.
+ * With several work folders a reply goes to the folder of its session, or to another free folder while
+ * another task uses that one (ticket a-waiting-answer-goes-out-in-any-free). So it waits only for a
+ * merge, a start in flight, a free folder while other tasks use all of them (`foldersFull`), or the checkout.
  * The reply of a held task (`WorkRun.held`, ticket a-work-run-that-ends-on-an-api-error) goes before every
  * approval and every other reply, and its own place does not hold it, also with one work folder.
  */
@@ -403,7 +415,7 @@ export function chooseQueued(facts: QueuedFacts): string | null {
   const keeps = (name: string) => facts.runs.some((run) => run.held && run.task === name);
   // With one work folder a running work run holds every reply; held runs do not hold each other.
   const full = (name: string) => !several && (keeps(name) ? facts.runs.some((run) => !run.held) : projectBusy(facts));
-  const reply = [...facts.replies].sort((a, b) => Number(keeps(b.task)) - Number(keeps(a.task)) || a.at - b.at).find((reply) => !held(reply.task) && !full(reply.task) && !(several && !!reply.folder));
+  const reply = [...facts.replies].sort((a, b) => Number(keeps(b.task)) - Number(keeps(a.task)) || a.at - b.at).find((reply) => !held(reply.task) && !full(reply.task) && !(several && !!reply.folder && foldersFull(facts, reply.task)));
   if (!reply) return null;
   if (keeps(reply.task)) return reply.task;
   if (facts.approval && !held(facts.approval.task) && facts.approval.at <= reply.at) return null;

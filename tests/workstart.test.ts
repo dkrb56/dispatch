@@ -713,12 +713,14 @@ test("a merge during work runs: with two work folders and one run auto-merge and
   assert.equal(chooseNightMerge(autoDay([waiting("a", { tried: true }), waiting("b", { reportTime: 200 })], { ...free, merging })), "b");
 });
 
-test("chooseQueued with several work folders: a reply waits for the folder of its session", () => {
+test("chooseQueued with several work folders: a reply goes out while a folder is free", () => {
   const free: QueuedFacts = { merging: null, runs: [run("t-run")], slots: 2, leased: null, checkout: null, approval: null, replies: [] };
   assert.equal(chooseQueued({ ...free, replies: [{ task: "a", at: 1, folder: null }] }), "a", "a run in another folder does not hold it");
   assert.equal(chooseQueued({ ...free, runs: [run("t-1"), run("t-2")], replies: [{ task: "a", at: 1, folder: null }] }), "a", "the folder of its session is free: it needs no other folder");
-  assert.equal(chooseQueued({ ...free, replies: [{ task: "a", at: 1, folder: "t-run" }] }), null, "another task uses the folder of its session");
-  assert.equal(chooseQueued({ ...free, replies: [{ task: "a", at: 1, folder: "t-run" }, { task: "b", at: 2 }] }), "b", "the next reply goes");
+  assert.equal(chooseQueued({ ...free, replies: [{ task: "a", at: 1, folder: "t-run" }] }), "a", "another task uses the folder of its session, and folder 2 is free (ticket a-waiting-answer-goes-out-in-any-free)");
+  const full = { ...free, runs: [run("t-run"), run("t-2")] };
+  assert.equal(chooseQueued({ ...full, replies: [{ task: "a", at: 1, folder: "t-run" }] }), null, "other tasks use all folders");
+  assert.equal(chooseQueued({ ...full, replies: [{ task: "a", at: 1, folder: "t-run" }, { task: "b", at: 2 }] }), "b", "the next reply goes: its own folder is free");
   assert.equal(chooseQueued({ ...free, approval: { task: "c", at: 0 }, replies: [{ task: "b", at: 2 }] }), null, "an earlier approval that can start goes first");
   for (const busy of [{ merging: "m" }, { leased: "l" }, { checkout: "t-other" }]) {
     assert.equal(chooseQueued({ ...free, ...busy, replies: [{ task: "a", at: 1 }] }), null, JSON.stringify(busy));
@@ -782,19 +784,19 @@ test("main.ts: a start or a reply that the script refuses for a folder goes back
   assert.match(click, /approveWait\(task\)\.replace\(/, "the triage line names the wait");
   assert.match(body("sendQueuedReply"), /\.includes\(OTHER_BRANCH\) \|\| folderOrFilesRefusal\(task\)/);
   const reply = body("replyOrQueue");
-  assert.match(reply, /otherCheckout\(tasks, task\.name\) \|\| replyFolderHolder\(task\)\) \{/);
+  assert.match(reply, /otherCheckout\(tasks, task\.name\) \|\| \(task\.project && replyFolderHolder\(task\) && foldersFull\(\{ merging: null, leased: null, \.\.\.runFacts\(task\.project, tasks\) \}, task\.name\)\)\) \{/);
   assert.match(reply, /\.includes\(OTHER_BRANCH\) && !folderOrFilesRefusal\(task\)/);
   assert.match(body("queueReply"), /while the project was not free for the reply/);
   assert.match(body("taskStatus"), /"answered · goes out when the project is free for it"/);
 });
 
-test("main.ts: the card with several work folders names all folders and the folder of the session", () => {
+test("main.ts: the card with several work folders names all folders, also for an answer", () => {
   const facts = body("waitFacts");
   assert.match(facts, /if \(!task\.project \|\| slotsOf\(task\.project\) < 2\) \{/, "one work folder keeps the rule of today");
   assert.match(facts, /editing: leased && leased !== task\.name \? leased : null,/, "several: only the start in flight holds every start");
   assert.match(facts, /folders: holders\.length > 1 \? holders : null,/);
   assert.doesNotMatch(MAIN, /sameFiles/, "no card waits for the same files");
-  assert.match(facts, /sessionFolder: replyFolderHolder\(task\),/);
+  assert.doesNotMatch(facts, /sessionFolder/, "an answer waits for no single folder (ticket a-waiting-answer-goes-out-in-any-free)");
   const night = body("nightPlanOf");
   assert.match(night, /projectTaskList\(project, false\)/, "the unsorted list: the sorted one calls nightPlanOf");
   assert.match(night, /const editing = several \? null : /, "several: no running task holds the plan by its files");
@@ -816,6 +818,14 @@ test("ticketFolder: the folder number of a working or merging task, else null", 
   assert.equal(ticketFolder(folderFacts({ running: false, users: ["x", "t"] })), null);
   assert.equal(ticketFolder(folderFacts({ users: ["x"] })), null);
   assert.equal(ticketFolder(folderFacts({ legacyUser: "t" })), 1);
+});
+
+test("ticketFolder: an answer that moved to another folder has the new number at once (ticket a-waiting-answer-goes-out-in-any-free)", () => {
+  assert.equal(ticketFolder(folderFacts({ session: 1, users: ["x", "t"] })), 2, "the worker list still shows the old folder, which another task uses");
+  assert.equal(ticketFolder(folderFacts({ session: 2, users: ["x", "t"] })), 2, "the worker list shows the new folder");
+  assert.equal(ticketFolder(folderFacts({ session: 1, users: ["t", "t"] })), 1, "an old record of the task does not move it");
+  assert.equal(ticketFolder(folderFacts({ session: 1, users: ["x", "y"] })), 1, "no record names the task");
+  assert.equal(ticketFolder(folderFacts({ session: 1, users: [null, "t"] })), 1, "no other task uses the folder of its session");
 });
 
 test("folderUse: the busy work folders of a project and the share of the bar", () => {
@@ -892,7 +902,7 @@ test("answerFolderNote: the folder and the task when every free folder holds a w
 test("main.ts: the plan card shows the folder note", () => {
   const card = MAIN.slice(MAIN.indexOf("function planCard("), MAIN.indexOf("function planCard(") + 8000);
   assert.match(card, /const answerFolder = answerFolderOf\(task\);/);
-  assert.match(card, /`Its work run will start in work folder \$\{answerFolder\.number\}, where \$\{labelIn\(task\.project, answerFolder\.task\)\} waits for your answer; that answer then waits until this run ends\.`/);
+  assert.match(card, /`Its work run will start in work folder \$\{answerFolder\.number\}, where \$\{labelIn\(task\.project, answerFolder\.task\)\} waits for your answer; that answer then waits until a work folder is free\.`/);
   const of = MAIN.slice(MAIN.indexOf("function answerFolderOf("), MAIN.indexOf("function folderLabel("));
   assert.match(of, /if \(!project\?\.workFolders\) return null;/);
   assert.match(of, /reportWaits\(other\) \|\| !!queuedReplyOf\(other\) \|\| !!mergeWaitOf\(other\)/);
@@ -1103,7 +1113,8 @@ test("the reply of a held task goes: its own place does not block it, and it goe
   const two: QueuedFacts = { ...one, slots: 2, runs: [run("t-1"), heldRun("t-stop")], approval: { task: "a", at: 1 } };
   assert.equal(chooseQueued(two), "t-stop", "two work folders");
   assert.equal(chooseQueued({ ...two, replies: [{ task: "b", at: 2, folder: null }, { task: "t-stop", at: 9 }] }), "t-stop", "an earlier reply does not bring the approval first");
-  assert.equal(chooseQueued({ ...two, replies: [{ task: "t-stop", at: 9, folder: "t-1" }] }), null, "another task uses the folder of its session");
+  assert.equal(chooseQueued({ ...two, replies: [{ task: "t-stop", at: 9, folder: "t-1" }] }), "t-stop", "its own place does not count, so a folder is free for it");
+  assert.equal(chooseQueued({ ...two, runs: [run("t-1"), run("t-2")], replies: [{ task: "t-stop", at: 9, folder: "t-1" }] }), null, "other tasks use all folders");
   for (const busy of [{ merging: "m" }, { leased: "l" }, { checkout: "t-other" }]) {
     assert.equal(chooseQueued({ ...one, ...busy }), null, JSON.stringify(busy));
     assert.equal(chooseQueued({ ...two, ...busy }), null, JSON.stringify(busy));

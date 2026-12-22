@@ -191,7 +191,7 @@ test("the work folder: the reason comes after a merge and before the work run, a
 });
 
 // Ticket the-page-lets-more-than-one-work-run: with several work folders a task waits for a free
-// folder, and an answer waits for the folder of its session.
+// folder. An answer waits only while other tasks use all of them (ticket a-waiting-answer-goes-out-in-any-free).
 test("several work folders: all in use names the tasks, after a merge and before one folder and the work run", () => {
   assert.deepEqual(waitReason({ editing: null, dirty: [], folders: ["t-1", "t-2"] }), {
     short: "Waits for a work folder: t-1 and t-2 use them.",
@@ -206,20 +206,13 @@ test("several work folders: all in use names the tasks, after a merge and before
   }
 });
 
-test("several work folders: an answer waits for the folder of its session and names its number and its task", () => {
-  const sessionFolder = { number: 2, task: "t-3" };
-  assert.deepEqual(answerWait({ editing: null, dirty: [], sessionFolder }), {
-    short: "Your answers wait for work folder 2, which t-3 uses.",
-    full: "Your answers go to the worker when the work run of t-3 ends and work folder 2, where the session of this task runs, is free.",
-  });
-  assert.equal(answerWait({ editing: null, dirty: [], sessionFolder, folders: ["t-1", "t-3"] })?.short, "Your answers wait for work folder 2, which t-3 uses.", "the folder of the session comes before all folders");
-  assert.match(answerWait({ editing: null, dirty: [], sessionFolder, merging: "t-0" })?.short ?? "", /merge of t-0/);
+test("several work folders: an answer waits only while all of them are in use, and names the tasks", () => {
+  assert.match(answerWait({ editing: null, dirty: [], folders: ["t-1", "t-2"], merging: "t-0" })?.short ?? "", /merge of t-0/);
   assert.deepEqual(answerWait({ editing: null, dirty: [], folders: ["t-1", "t-2"] }), {
     short: "Your answers wait: t-1 and t-2 use all work folders.",
     full: "Your answers go to the worker when a work folder is free. All work folders of the project are in use: t-1 and t-2.",
   });
-  assert.equal(answerWait({ editing: null, dirty: [], sessionFolder: null }), null);
-  assert.equal(waitReason({ editing: null, dirty: [], sessionFolder }), null, "the folder of the session holds only an answer");
+  assert.equal(answerWait({ editing: null, dirty: [], folders: null }), null, "a folder is free");
 });
 
 test("several work folders: every short line has 12 words at most, also with four names", () => {
@@ -228,7 +221,7 @@ test("several work folders: every short line has 12 words at most, also with fou
   const cases = [
     waitReason({ editing: null, dirty: [], folders: four }),
     answerWait({ editing: null, dirty: [], folders: four }),
-    answerWait({ editing: null, dirty: [], sessionFolder: { number: 4, task: long } }),
+    answerWait({ editing: null, dirty: [], folder: long }),
   ];
   for (const reason of cases) {
     assert.ok(reason);
@@ -256,10 +249,9 @@ test("answerWait: the scheduled full run of all checks holds the answer (ticket 
 });
 
 test("answerWait: the automatic Continue gets texts about Continue, not about your answers (ticket question-possible-bug-a-waiting-task)", () => {
-  const sessionFolder = { number: 1, task: "the-late-joiner-s-loading-screen-did-not" };
-  assert.deepEqual(answerWait({ editing: null, dirty: [], sessionFolder, autoContinue: true }), {
-    short: "Continue waits for work folder 1, which the-late-joiner-s-loading-screen-did-not uses.",
-    full: "Dispatch sends Continue to the worker when the work run of the-late-joiner-s-loading-screen-did-not ends and work folder 1, where the session of this task runs, is free.",
+  assert.deepEqual(answerWait({ editing: null, dirty: [], folders: ["the-late-joiner-s-loading-screen-did-not", "t-2"], autoContinue: true }), {
+    short: "Continue waits: the-late-joiner-s-loading-screen-did-not and t-2 use all work folders.",
+    full: "Dispatch sends Continue to the worker when a work folder is free. All work folders of the project are in use: the-late-joiner-s-loading-screen-did-not and t-2.",
   });
   assert.deepEqual(answerWait({ editing: null, dirty: [], approval: "t-2", autoContinue: true }), {
     short: "Continue waits: the approved plan of t-2 starts first.",
@@ -275,22 +267,22 @@ test("answerWait: the reasons keep the order of the holds of the queue (ticket q
     dirty: [],
     merging: "t-merge",
     fullRun: true,
-    sessionFolder: { number: 1, task: "t-folder" },
+    folders: ["t-folder", "t-run"],
     checkout: { task: "t-out", branch: "task/t-out", base: "main", note: "" },
     approval: "t-approved",
   };
   assert.match(answerWait(all)?.short ?? "", /merge of t-merge/);
   assert.match(answerWait({ ...all, merging: null })?.short ?? "", /full run of all checks/, "the full run holds the queue before the reply is chosen");
-  assert.match(answerWait({ ...all, merging: null, fullRun: false })?.short ?? "", /work folder 1, which t-folder/);
-  assert.match(answerWait({ ...all, merging: null, fullRun: false, sessionFolder: null })?.short ?? "", /work run of t-run/);
-  assert.match(answerWait({ ...all, merging: null, fullRun: false, sessionFolder: null, editing: null })?.short ?? "", /checkout on the branch of t-out/);
-  assert.match(answerWait({ ...all, merging: null, fullRun: false, sessionFolder: null, editing: null, checkout: null })?.short ?? "", /approved plan of t-approved starts first/, "the earlier approval comes last, as in chooseQueued");
+  assert.match(answerWait({ ...all, merging: null, fullRun: false })?.short ?? "", /t-folder and t-run use all work folders/);
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null })?.short ?? "", /work run of t-run/);
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null, editing: null })?.short ?? "", /checkout on the branch of t-out/);
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null, editing: null, checkout: null })?.short ?? "", /approved plan of t-approved starts first/, "the earlier approval comes last, as in chooseQueued");
   const long = "a-long-ticket-name-with-many-parts";
   for (const reason of [
     answerWait({ editing: null, dirty: [], approval: long }),
     answerWait({ editing: null, dirty: [], approval: long, autoContinue: true }),
     answerWait({ editing: null, dirty: [], fullRun: true, autoContinue: true }),
-    answerWait({ editing: null, dirty: [], sessionFolder: { number: 4, task: long }, autoContinue: true }),
+    answerWait({ editing: null, dirty: [], folder: long, autoContinue: true }),
     answerWait({ editing: null, dirty: [], folders: ["a-long-ticket-name-one", "a-long-ticket-name-two", "a-long-ticket-name-three", "a-long-ticket-name-four"], autoContinue: true }),
   ]) {
     assert.ok(reason);
@@ -311,7 +303,9 @@ test("the Help and the README explain more than one work folder (ticket setup-pi
   const help = HTML.slice(HTML.indexOf("<h3>Project settings</h3>"), HTML.indexOf("<h3>The workspace</h3>"));
   assert.ok(help.includes("1 to 4"));
   assert.ok(help.includes("a task beyond that number waits"));
-  assert.ok(help.includes("An answer goes to the folder where its task works"));
+  // Ticket a-waiting-answer-goes-out-in-any-free: another free folder when a different task uses that one.
+  assert.ok(help.includes("An answer goes to the folder where its task worked. While another task uses that folder, the task goes on in another free folder"));
+  assert.ok(!HTML.includes("waits until that folder is free"));
   assert.ok(help.includes("Two tasks that change the same file work at the same time."));
   assert.ok(!HTML.includes("Two tasks whose plans name the same file never work at the same time"));
   assert.ok(help.includes("a folder above it stays and serves its task"));
@@ -324,6 +318,7 @@ test("the Help and the README explain more than one work folder (ticket setup-pi
   assert.ok(block.includes('id="setup-work-count"'));
   const readme = read("../README.md");
   assert.ok(readme.includes('"Work folders"'));
+  assert.ok(readme.includes("or to another free one while a different task uses that folder"));
   assert.ok(readme.includes("1 to 4"));
 });
 
@@ -373,7 +368,7 @@ test("namedFacts puts the title of each task into the reasons, and keeps the bra
     [{ pipeline: { tasks: ["a"], limit: 1 } }, "Waits for a pipeline slot: Title a uses the limit of 1."],
   ];
   for (const [facts, short] of cases) assert.equal(waitReason(namedFacts({ ...none, ...facts }, label))?.short, short);
-  assert.equal(answerWait(namedFacts({ ...none, sessionFolder: { number: 2, task: "a" } }, label))?.short, "Your answers wait for work folder 2, which Title a uses.");
+  assert.equal(answerWait(namedFacts({ ...none, folders: ["a", "b"] }, label))?.short, "Your answers wait: Title a and Title b use all work folders.");
   assert.equal(answerWait(namedFacts({ ...none, approval: "a" }, label))?.short, "Your answers wait: the approved plan of Title a starts first.");
   const checkout = { task: "a", branch: "task/a", base: "main", note: "a note" };
   const facts: WaitFacts = { ...none, dirty: [" M a"], checkout };
@@ -415,11 +410,11 @@ test("turnWait and mergesWait name the tasks that come first", () => {
 });
 
 test("answerWait: a check after a merge has its own words, and the reply of the user keeps its words", () => {
-  const facts = { editing: null, dirty: [], sessionFolder: { number: 2, task: "Fix A" } };
-  assert.equal(answerWait({ ...facts, regate: true })?.short, "The check after a merge waits for work folder 2, which Fix A uses.");
-  assert.match(answerWait({ ...facts, regate: true })?.full ?? "", /^The worker runs its check again when the work run of Fix A ends/);
+  const facts = { editing: null, dirty: [], folders: ["Fix A", "Fix C"] };
+  assert.equal(answerWait({ ...facts, regate: true })?.short, "The check after a merge waits: Fix A and Fix C use all work folders.");
+  assert.match(answerWait({ ...facts, regate: true })?.full ?? "", /^The worker runs its check again when a work folder is free/);
   assert.equal(answerWait({ editing: null, dirty: [], regate: true, approval: "Fix B" })?.full, "The plan of Fix B was approved before this reply came, so its work run starts first. Then the worker runs its check again.");
-  assert.equal(answerWait(facts)?.short, "Your answers wait for work folder 2, which Fix A uses.");
+  assert.equal(answerWait(facts)?.short, "Your answers wait: Fix A and Fix C use all work folders.");
 });
 
 test("folderWorkText: each use of a folder has one line", () => {

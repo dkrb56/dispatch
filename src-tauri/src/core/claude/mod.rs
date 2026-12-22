@@ -79,7 +79,7 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--json", "cli::agents, Claude-Agents of the worker script block: the list of the sessions as JSON."),
     ("--all", "cli::agents, Claude-Agents of the worker script block: the list also holds the ended sessions."),
     ("--resume", "cli::context: the session to read. Claude-Args of the worker script block resumes a run with it; a worker may not use it. The terminal lines: terminal::start_line and triageLine of src/claude.ts continue a chat with it."),
-    ("--fork-session", "cli::context: the read of /context does not change the session of the user."),
+    ("--fork-session", "cli::context: the read of /context does not change the session of the user. Claude-Args of the worker script block: a work run that moves to another work folder goes on as a copy there."),
     ("--no-session-persistence", "cli::context, cli::print, cli::usage_args: no saved chat for the call."),
     ("--strict-mcp-config", "cli::context, cli::print, cli::usage_args: no MCP server starts for the call."),
     ("--output-format", "cli::context, cli::print, cli::usage_args: with json, one JSON reply with the result text and the turn count."),

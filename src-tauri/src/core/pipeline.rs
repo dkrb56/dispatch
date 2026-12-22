@@ -1938,6 +1938,10 @@ With workFolderCount 2 to 4 in options.json, the work folders are work\1 to work
 and its own set-up log work\<n>-setup.log, and up to <n> tasks are in their work run at the same time. Approve and merge take
 the free folder that has the task branch checked out, else the one whose record names the task, else the lowest free one;
 a reply, a resume and check <ticket-id> go into the folder where the session of the work run runs, also above the number.
+While another task uses that folder, a reply and a resume go on in another free folder: a copy of the conversation
+(--fork-session) with a note about the new folder, the task branch, a WIP commit of the files that were not committed, and
+the ignored files of .claude\state. They wait only while no folder is free, or while the task branch is still checked out in
+the used folder; check <ticket-id> waits for its folder. An Edit or a Write of such a run in the folder of another task is refused.
 Tasks whose plans name the same file work at the same time. The refusals:
 "all <n> work folders of this project are in use (tasks a, b); the run starts when one is free" (the merge: "...; the merge
 starts when one is free") and "the work folder <k> of this project, where the session of this task runs, is in use (task x);
@@ -2095,6 +2099,10 @@ function Run-Settings([string]$From, [string]$Run) {
 # Bash(claude *) check the git and claude rules; an Edit or a Write of the tickets file is refused; each
 # rule line of worker-deny.txt gets its own hook with its line number, and an Edit rule there also
 # covers the Write tool, as a permission rule does.
+# $script:GuardFolders: a reply or a resume with 2 or more work folders names the other folders here (ticket
+# a-waiting-answer-goes-out-in-any-free), because its conversation can hold paths of a folder that
+# another task uses now; one hook per folder, so PowerShell starts only for an Edit or a Write there.
+$script:GuardFolders = @()
 function Guard-Hooks([string]$Shell, [string]$Script) {
   $entries = @(
     (Guard-Entry $Shell $Script 'Bash' @('Bash(git *)') ''),
@@ -2102,6 +2110,7 @@ function Guard-Hooks([string]$Shell, [string]$Script) {
   )
   $root = Rule-Path $Reports
   if ($root) { $entries += Guard-Entry $Shell $Script 'Edit|Write' @("Edit($root/tickets.jsonl)", "Write($root/tickets.jsonl)") '' }
+  if ($root) { foreach ($n in $script:GuardFolders) { $entries += Guard-Entry $Shell $Script 'Edit|Write' @("Edit($root/work/$n/**)", "Write($root/work/$n/**)") '' } }
   foreach ($line in @(Deny-Lines)) {
     if ($line.Tool -ceq 'Edit' -and $line.Pattern) { $entries += Guard-Entry $Shell $Script 'Edit|Write' @($line.Rule, "Write($($line.Pattern))") "$($line.N)" }
     else { $entries += Guard-Entry $Shell $Script $line.Tool @($line.Rule) "$($line.N)" }
@@ -2312,6 +2321,7 @@ function Guard-Why([string]$Rule) {
     'wipe' { 'a worker leaves every other change as it is. git stash, git reset --hard, git clean and a git restore or git checkout -- of the whole tree also throw away changes that are not its own. To undo a change of your own, name its file: git restore <file>.' }
     'claude' { 'a worker starts no session and resumes none (claude --bg, --resume, --continue); only Dispatch starts and resumes runs. A question for the user goes into the report under ## Questions.' }
     'tickets' { "Dispatch keeps the tickets file $tasks/tickets.jsonl; triage and the workers do not edit it. Name a needed ticket in the report under ## Follow-ups." }
+    'folder' { 'this work folder belongs to another task now. This run works in the folder where its commands start: use the same file there.' }
   }
 }
 
@@ -2449,7 +2459,14 @@ function Guard-Reason($Call, [string]$Line) {
   }
   if (($tool -ceq 'Edit' -or $tool -ceq 'Write') -and "$($given.file_path)") {
     $tickets = [IO.Path]::GetFullPath((Join-Path $Reports 'tickets.jsonl'))
-    if ([string]::Equals((Shell-Path $cwd "$($given.file_path)"), $tickets, [StringComparison]::OrdinalIgnoreCase)) { return Guard-Why 'tickets' }
+    $path = Shell-Path $cwd "$($given.file_path)"
+    if ([string]::Equals($path, $tickets, [StringComparison]::OrdinalIgnoreCase)) { return Guard-Why 'tickets' }
+    # A work folder whose record names another task (ticket a-waiting-answer-goes-out-in-any-free).
+    foreach ($n in 1..4) {
+      if (-not $path.StartsWith([IO.Path]::GetFullPath((Work-Folder $n)) + $Sep, [StringComparison]::OrdinalIgnoreCase)) { continue }
+      $record = Read-Record $n
+      if ($null -ne $record -and $record.ticket -and $record.ticket -ne $Id) { return Guard-Why 'folder' }
+    }
   }
   ''
 }
@@ -2631,9 +2648,13 @@ function Job-InFlight($Worker) {
 # The arguments of a start of claude: the prompt first (--tools and --allowedTools take a list and
 # would take a prompt after them as a list item), then --resume and $Session when $Session is not
 # empty, then --bg and --name with the run name, then $Flags.
-function Claude-Args($Prompt, $Session, [string]$Run, $Flags) {
+# $Fork, for a resume in another folder than the one of the session (ticket
+# a-waiting-answer-goes-out-in-any-free): --fork-session starts a copy of the conversation in the folder
+# of this call.
+function Claude-Args($Prompt, $Session, [string]$Run, $Flags, [switch]$Fork) {
   $arguments = @($Prompt)
   if ($Session) { $arguments += @('--resume', $Session) }
+  if ($Session -and $Fork) { $arguments += '--fork-session' }
   $arguments += @('--bg', '--name', (Run-Name $Run))
   ,($arguments + $Flags)
 }
@@ -3426,6 +3447,18 @@ function Pick-Folder($Holders, [int]$Count) {
   0
 }
 
+# True when the branch of the task is checked out in a work folder of $Holders that another task holds.
+function Branch-Held($Holders) {
+  $info = Read-BranchFile $Id
+  $branch = if ($info -and $info.branch) { $info.branch } else { "task/$Id" }
+  foreach ($entry in @(Worktree-Entries $Project)) {
+    if ($entry.Branch -ne $branch -or -not $entry.Folder) { continue }
+    $n = Folder-Number $entry.Folder
+    if (@($Holders | Where-Object { $_.N -eq $n -and $_.Holder -and $_.Holder -ne $Id }).Count -gt 0) { return $true }
+  }
+  $false
+}
+
 # The job id of the newest worker named "<ticket> [work]", or - (for the record).
 function Work-Job {
   $workers = @()
@@ -3501,9 +3534,13 @@ function Folder-Wait {
 # seconds, for the tests), writes no branch file, and checks out the tip of the base without a branch.
 # The folder (ticket up-to-4-work-folders-more-than-one-task): a work run with a session ($Worker:
 # reply, resume) and a check run go into the folder where the session of the work run runs, also
-# above the number of work folders, and wait while it is held (user decision 1); approve, a merge and
-# a session without such a folder take Pick-Folder. Tasks whose plans name the same file work at the
-# same time (ticket two-tasks-on-the-same-files-run-together). $script:FolderNo is the folder then.
+# above the number of work folders; a check run waits while it is held. With 2 or more work folders, a
+# work run whose folder another task holds goes on in the folder of Pick-Folder (ticket
+# a-waiting-answer-goes-out-in-any-free), and $script:MovedFrom is the number of its old folder, else 0.
+# It waits while its branch is still checked out in a held folder: the new user of that folder has not yet
+# committed the files that the run left there. approve, a merge and a session without such a folder take
+# Pick-Folder. Tasks whose plans name the same file work at the same time (ticket
+# two-tasks-on-the-same-files-run-together). $script:FolderNo is the folder then.
 # With Merge folder on (ticket a-work-folder-that-only-merges), a merge takes the merge folder: it looks
 # at no work folder and waits for none. A merge folder that cannot be used refuses the merge, which then
 # takes no work folder in its place (user decision 3).
@@ -3520,12 +3557,17 @@ function Enter-WorkFolder([string]$Use, $Worker) {
     $session = 0
     if ($Use -eq 'check' -or ($Use -eq 'work' -and $null -ne $Worker)) { $session = Session-Folder $Worker }
     $holders = @(if ($own) { Folder-Entry $MergeFolderNo } else { Folder-Holders $count })
+    $script:MovedFrom = 0
+    if ($Use -eq 'work' -and $session -gt 0 -and $count -ge 2) {
+      $holder = Record-Holder $session
+      if ($holder -and $holder -ne $Id -and -not (Branch-Held $holders)) { $script:MovedFrom = $session }
+    }
     if ($own) {
       # One merge at a time: the merge lock is held, so normally nothing holds this folder.
       $number = $MergeFolderNo
       if ($holders[0].Holder) { Refuse-Wait "the merge folder of this project is in use (task $($holders[0].Holder)); the merge starts when it is free" }
       if ($holders[0].Blocked) { Refuse-Blocked $holders[0] 'the merge folder of this project' 'merge' }
-    } elseif ($session -gt 0) {
+    } elseif ($session -gt 0 -and $script:MovedFrom -eq 0) {
       $number = $session
       $holder = Record-Holder $session
       if ($holder -and $count -eq 1 -and $session -eq 1) { Refuse-Wait "the work folder of this project is in use (task $holder); the run starts when it is free" }
@@ -3660,6 +3702,8 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       Copy-Item -LiteralPath (Join-Path $Project ".claude\$name") -Destination (Join-Path $target $name) -Force
     }
   }
+  # A run that moved takes the logs along that git ignores; its session is still in the old folder here.
+  if ($script:MovedFrom -gt 0) { Carry-KeptFiles $folder }
   # The session-log pointer of the work folder names the log of this task (ticket merge-gate-runs-with-the-session-log-of).
   if ($Use -eq 'work' -or $Use -eq 'check') { Set-LogPointer $folder (Task-Log $folder $info.base $info.branch) }
   Write-Record $Use '-'
@@ -4087,9 +4131,10 @@ function Merge-Branch($Info, [string]$Gate, [int]$Limit) {
   ''
 }
 
-# The kept files of the work run in the merge folder $Work (ticket the-merge-gate-finds-the-logs-that-a):
-# a merge can run in another work folder than its work run, and a gate reads the logs that the run kept
-# relative to its own folder. The source is the folder of the session of the work run; when that is
+# The kept files of the work run in the folder $Work of a merge (ticket the-merge-gate-finds-the-logs-that-a)
+# or of a run that moved (ticket a-waiting-answer-goes-out-in-any-free): a merge can run in another work
+# folder than its work run, and a gate reads the logs that the run kept relative to its own folder. The
+# source is the folder of the session of the work run; when that is
 # unknown or $Work itself, each other work folder on the disk (user decision 2). From the source, each
 # direct entry of .claude\state that git ignores, except the pointer session-log, is copied into
 # .claude\state of $Work when no entry of that name is there. Nothing is overwritten or deleted; a copy
@@ -4129,7 +4174,7 @@ function Carry-KeptFiles([string]$Work) {
         if (-not (Test-Path -LiteralPath $target)) { New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null }
         Copy-Item -LiteralPath (Join-Path $state $name) -Destination $to -Recurse -Force -ErrorAction Stop
       } catch {
-        [Console]::Error.WriteLine("warning: Dispatch could not copy the kept file $(Join-Path $state $name) into the merge folder: $($_.Exception.Message)")
+        [Console]::Error.WriteLine("warning: Dispatch could not copy the kept file $(Join-Path $state $name) into ${Work}: $($_.Exception.Message)")
       }
     }
   }
@@ -5069,12 +5114,19 @@ function Old-Session($Worker) {
   (Folder-Number $cwd) -eq 0
 }
 
+# The sentence for a work run that goes on in another work folder than before (ticket
+# a-waiting-answer-goes-out-in-any-free): its conversation holds the paths of the old folder.
+function Move-Sentence {
+  $old = Work-Folder $script:MovedFrom
+  $new = Work-Folder
+  " This run moved to another work folder: another task now uses $old, so this run goes on in $new. The branch of this task and its files are there; files that were not committed are now in a commit with WIP in its message, and the ignored files of .claude/state were copied. Build output and other ignored files stayed in the old folder. The earlier messages of this conversation name paths in ${old}: use the same path in $new in their place, and read, change and run nothing in $old, also not with Bash."
+}
+
 # Resumes the session of $Worker for $Run with $Text: the start of reply and of resume. $State, when
 # given, is written before the branch switch; without it a tracked branch rewrites the current state.
 # The own changes of a stopped run are found while the state still says stopped: the state file time
 # is the end of that run. A failed claude writes $StateOnFailure back when one is given.
 function Resume-Run([string]$Run, $Worker, [string]$Text, [string]$State, [string]$StateOnFailure) {
-  $flags = Run-Flags $Run
   # Work folder (ticket work-run-in-the-work-folder): a work run goes on in the work folder on the
   # branch of its task; the project folder is not switched, and its changes hold nothing.
   # A session that started in the project folder (a task of the old path, ticket moving-a-project)
@@ -5082,6 +5134,10 @@ function Resume-Run([string]$Run, $Worker, [string]$Text, [string]$State, [strin
   # session in the work folder takes it over (user decision 1).
   if ($Run -eq 'work' -and (Folders-On)) {
     $note = Enter-WorkFolder 'work' $Worker
+    if ($script:MovedFrom -gt 0) { $note = (Move-Sentence) + (Folder-Sentence) + $note }
+    # The run settings name the other work folders, so they come after the choice of the folder.
+    if ((Folder-Count) -ge 2) { $script:GuardFolders = @(1..4 | Where-Object { $_ -ne $script:FolderNo }) }
+    $flags = Run-Flags $Run
     if ($State) { Set-State $State }
     if (Old-Session $Worker) {
       $info = Read-BranchFile $Id
@@ -5089,12 +5145,13 @@ function Resume-Run([string]$Run, $Worker, [string]$Text, [string]$State, [strin
       $prompt += (Folder-Sentence) + $note
       $printed = Run-Claude (Claude-Args $prompt '' $Run $flags) $StateOnFailure '' (Work-Folder)
     } else {
-      $printed = Run-Claude (Claude-Args ($Text + $note) $Worker.sessionId $Run $flags) $StateOnFailure '' (Work-Folder)
+      $printed = Run-Claude (Claude-Args ($Text + $note) $Worker.sessionId $Run $flags -Fork:($script:MovedFrom -gt 0)) $StateOnFailure '' (Work-Folder)
     }
     Save-Session $Run $printed
     Write-Record 'work' (Work-Job)
     return
   }
+  $flags = Run-Flags $Run
   # Task branches: a work run goes on on the branch of its task, also after Dispatch switched back.
   $branch = if ($Run -eq 'work' -and (Branches-On)) { Read-BranchFile $Id } else { $null }
   $tracked = $null -ne $branch -and -not $branch.merge
@@ -23910,8 +23967,10 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         }
 
         /// User decision 1: a reply and a check run go into the folder where the session of the work run
-        /// of the task runs, not into a free folder with a lower number; while another task uses that
-        /// folder, they wait for it.
+        /// of the task runs, not into a free folder with a lower number. While another task uses that
+        /// folder, a check run waits for it, and a reply waits while the branch of its task is still
+        /// checked out there: the files that its run left are not committed yet (ticket
+        /// a-waiting-answer-goes-out-in-any-free).
         #[test]
         fn a_reply_and_a_check_run_go_into_the_folder_of_the_session() {
             let (project, fake, _base) = work_project("work-session");
@@ -23931,6 +23990,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert_eq!(code, 0, "{out}");
             let call = last_call(&fake);
             assert!(call[0].starts_with("Answer to question 1: This way") && call.contains(&"--resume".to_string()), "{call:?}");
+            assert!(!call.contains(&"--fork-session".to_string()), "{call:?}");
             assert!(same_folder(&read(&fake.join("cwd.txt")), &two), "{}", read(&fake.join("cwd.txt")));
             assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
             let record = read(&project.folder_record(2));
@@ -23958,7 +24018,8 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert!(same_folder(&log, &two), "{log}");
             assert!(!project.folder_record(2).exists(), "the check run left its record");
 
-            // Another task uses folder 2: the check run and the answer wait for it, and folder 1 stays as it is.
+            // Another task has just taken folder 2, with the branch of t-2 still there: the check run and
+            // the answer wait, and the free folder 1 stays as it is.
             // (The check run first: a reply removes the chosen checks of the task before it starts.)
             write_folder_record(&project, 2, "t-3", "check", std::process::id());
             let held = "the work folder 2 of this project, where the session of this task runs, is in use (task t-3); the run starts when it is free";
@@ -23970,6 +24031,150 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert!(out.contains(held), "{out}");
             assert_eq!(folder_branch(&one), "task/t-1");
             assert!(read(&project.folder_record(2)).starts_with("ticket: t-3\n"));
+            clean(&project);
+        }
+
+        /// A task `t-1` whose work run ended in work folder 1 with a question, with one uncommitted
+        /// file and one ignored log there; then `t-3` started in folder 1 and still holds it.
+        fn moved_out(name: &str, count: u8) -> (Project, PathBuf) {
+            let (project, fake, _base) = work_project(name);
+            set_work_folder_count(&project, count);
+            ignore_session_log(&project);
+            let one = project.work_folder_at(1);
+            plan_and_approve(&project, &fake, "t-1");
+            write_file(&one.join("left.txt"), "left by t-1\n").unwrap();
+            write_file(&one.join(".claude").join("state").join("kept-x").join("log.txt"), "kept by t-1\n").unwrap();
+            plan_and_approve(&project, &fake, "t-3");
+            assert_eq!(folder_branch(&one), "task/t-3");
+            write_file(&project.reports.join("t-1.md"), "state: needs-decision\nneeds: decision\nfiles: left.txt\nplan: p\n\n## Questions\n1. Which way?\n   - This way\n   - That way\n").unwrap();
+            write_folder_record(&project, 1, "t-3", "work", std::process::id());
+            (project, fake)
+        }
+
+        /// Ticket a-waiting-answer-goes-out-in-any-free: another task works in the folder of the session
+        /// of t-1, and folder 2 is free. The answer goes out in folder 2, with the branch of the task, its
+        /// uncommitted file (a WIP commit) and its ignored log, and folder 1 stays as it is.
+        #[test]
+        fn a_reply_moves_to_a_free_folder() {
+            let (project, fake) = moved_out("work-reply-moves", 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            let one_text = one.to_string_lossy().into_owned();
+            write_file(&one.join("busy.txt"), "t-3 works\n").unwrap();
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "Answer to question 1: This way"], &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            assert!(same_folder(&read(&fake.join("cwd.txt")), &two), "{}", read(&fake.join("cwd.txt")));
+            assert_eq!(folder_branch(&two), "task/t-1");
+            assert_eq!(read(&two.join("left.txt")).trim(), "left by t-1");
+            assert_eq!(read(&two.join(".claude").join("state").join("kept-x").join("log.txt")), "kept by t-1\n");
+            assert!(read(&project.folder_record(2)).starts_with("ticket: t-1\nuse: work\n"));
+            assert_eq!(git_out(&project, &["log", "-1", "--format=%s", "task/t-1"]), "t-1 WIP (Dispatch: files of the work run)");
+            // The same conversation, as a copy in the new folder, with a note about both folders.
+            let call = last_call(&fake);
+            assert!(call[0].starts_with("Answer to question 1: This way This run moved to another work folder: "), "{call:?}");
+            assert!(call[0].contains(&format!("another task now uses {}, so this run goes on in {}.", one.display(), two.display())), "{call:?}");
+            assert!(call[0].contains(&format!("this run works in the work folder 2 of 2, the folder {}", two.display())), "{call:?}");
+            assert_eq!(call[1..4], ["--resume", "sess-1", "--fork-session"], "{call:?}");
+
+            // The folder of the other task keeps its branch, its files and its record.
+            assert_eq!(folder_branch(&one), "task/t-3");
+            assert_eq!(read(&one.join("busy.txt")), "t-3 works\n");
+            assert!(read(&project.folder_record(1)).starts_with("ticket: t-3\nuse: work\n"));
+
+            // The next answer resumes in the new folder: its session runs there, so nothing moves.
+            let two_text = two.to_string_lossy().into_owned();
+            fs::remove_file(fake.join("cwd.txt")).unwrap();
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "go on"], &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", two_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            assert!(same_folder(&read(&fake.join("cwd.txt")), &two), "{}", read(&fake.join("cwd.txt")));
+            let call = last_call(&fake);
+            assert_eq!(call[0], "go on");
+            assert!(!call.contains(&"--fork-session".to_string()), "{call:?}");
+            clean(&project);
+        }
+
+        /// Ticket a-waiting-answer-goes-out-in-any-free: Resume of a stopped work run moves as an answer does.
+        #[test]
+        fn a_resume_of_a_stopped_run_moves_to_a_free_folder() {
+            let (project, fake) = moved_out("work-resume-moves", 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            let one_text = one.to_string_lossy().into_owned();
+            write_file(&project.reports.join("t-1.state"), "stopped\n").unwrap();
+            let (code, out) = run_script_env(&project, &fake, "stopped", &["resume", "t-1"], &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            assert!(same_folder(&read(&fake.join("cwd.txt")), &two), "{}", read(&fake.join("cwd.txt")));
+            assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-3".to_string(), "task/t-1".to_string()));
+            let call = last_call(&fake);
+            assert!(call[0].contains(" This run moved to another work folder: ") && call.contains(&"--fork-session".to_string()), "{call:?}");
+            assert_eq!(read(&project.reports.join("t-1.state")).trim(), "working");
+            clean(&project);
+        }
+
+        /// Ticket a-waiting-answer-goes-out-in-any-free: while other tasks use all work folders, the
+        /// answer is refused with the text about all folders and kept, and no folder changes. With its own
+        /// folder free, it goes there and not into the other free folder.
+        #[test]
+        fn a_reply_waits_while_every_folder_is_in_use_and_prefers_its_own() {
+            let (project, fake) = moved_out("work-reply-all-used", 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            let one_text = one.to_string_lossy().into_owned();
+            let reply = ["reply", "t-1", "Answer to question 1: This way"];
+            let env = [("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one_text.as_str())];
+            write_folder_record(&project, 2, "t-4", "work", std::process::id());
+            let (code, out) = run_script_env(&project, &fake, "done", &reply, &env);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("all 2 work folders of this project are in use (tasks t-3, t-4); the run starts when one is free; Dispatch keeps this reply and sends it then"), "{out}");
+            assert!(project.reply_file("t-1").exists());
+            assert!(!two.exists());
+            assert_eq!(folder_branch(&one), "task/t-3");
+
+            // Its own folder is free again: the answer goes there, also while folder 2 is free.
+            fs::remove_file(project.folder_record(1)).unwrap();
+            fs::remove_file(project.folder_record(2)).unwrap();
+            let (code, out) = run_script_env(&project, &fake, "done", &reply, &env);
+            assert_eq!(code, 0, "{out}");
+            assert!(same_folder(&read(&fake.join("cwd.txt")), &one), "{}", read(&fake.join("cwd.txt")));
+            assert_eq!(folder_branch(&one), "task/t-1");
+            assert!(!two.exists() && !project.reply_file("t-1").exists());
+            let call = last_call(&fake);
+            assert_eq!(call[0], reply[2]);
+            assert!(!call.contains(&"--fork-session".to_string()), "{call:?}");
+            clean(&project);
+        }
+
+        /// Ticket a-waiting-answer-goes-out-in-any-free: the conversation of a run that moved holds paths
+        /// of its old folder. The guard refuses an Edit and a Write there while the record of that folder
+        /// names another task; its own folder and a folder without a record pass. A new work run gets no
+        /// such hook, and neither does a project with one work folder.
+        #[test]
+        fn the_guard_refuses_an_edit_in_the_folder_of_another_task() {
+            let (project, fake) = moved_out("work-guard-folder", 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            let one_text = one.to_string_lossy().into_owned();
+            let settings = || -> Value { serde_json::from_str(&read(&project.reports.join("run-settings").join("t-1.json"))).unwrap() };
+            let rule = |tool: &str, n: u8| format!("{tool}({}/work/{n}/**)", rule_form(&project.reports.to_string_lossy().replace('\\', "/")).unwrap());
+            assert!(!settings().to_string().contains("/work/"), "a new work run has no such hook: {}", settings());
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "go on"], &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            let settings = settings();
+            assert!(!settings.to_string().contains("/work/2/"), "no hook for its own folder: {settings}");
+            for tool in ["Edit", "Write"] {
+                let calls = [
+                    file_call(tool, &one.join("left.txt").to_string_lossy(), &two),
+                    file_call(tool, &format!("{}/left.txt", one_text.replace('\\', "/")), &two),
+                    file_call(tool, "../1/src/new.txt", &two),
+                    file_call(tool, &two.join("left.txt").to_string_lossy(), &two),
+                    file_call(tool, "left.txt", &two),
+                    file_call(tool, &project.work_folder_at(3).join("left.txt").to_string_lossy(), &two),
+                ];
+                let reasons = run_guard(&settings, &rule(tool, 1), &calls);
+                for (n, reason) in reasons.iter().enumerate() {
+                    match reason {
+                        Some(reason) if n < 3 => assert!(reason.starts_with("Dispatch refused this call: this work folder belongs to another task now."), "{reason}"),
+                        None if n >= 3 => {}
+                        _ => panic!("{tool} call {n}: {reason:?}"),
+                    }
+                }
+            }
             clean(&project);
         }
 
@@ -23994,7 +24199,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             let kept_file = project.reply_file("t-2");
             let kept_of = |list: &TaskList| list.tasks.iter().find(|task| task.name == "t-2").and_then(|task| task.kept.clone());
 
-            // Another task holds folder 2: the reply is refused and kept.
+            // Another task has just taken folder 2, with the branch of t-2 still there: the reply is refused and kept.
             write_folder_record(&project, 2, "t-3", "work", std::process::id());
             let held = "the work folder 2 of this project, where the session of this task runs, is in use (task t-3); the run starts when it is free";
             let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-2", "Answer to question 1: \"Keep\" it"], &[("FAKE_NAME", "t-2 [work]"), ("FAKE_CWD", two_text.as_str())]);

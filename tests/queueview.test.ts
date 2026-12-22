@@ -26,7 +26,7 @@ test("the case of the ticket: a work run, a merge check, an answer and two appro
   const held: WaitFacts = { ...NONE, merging: "Fix the slow start" };
   const view = queueView(facts([
     queued("t-plan-b", "Remove the old page", { approved: true, facts: held }),
-    queued("t-answer", "Show the user name", { reply: true, facts: { ...held, sessionFolder: { number: 1, task: "Add the export button" } } }),
+    queued("t-answer", "Show the user name", { reply: true, facts: held }),
     queued("t-plan-a", "Sort the list", { approved: true, facts: held }),
     queued("t-merge", "Fix the slow start", { use: { folder: 2, work: "merge" } }),
     queued("t-run", "Add the export button", { use: { folder: 1, work: "work" } }),
@@ -46,6 +46,27 @@ test("the case of the ticket: a work run, a merge check, an answer and two appro
   assert.equal(view.notice, "");
 });
 
+test("an answer whose own folder is in use takes the free folder, in its place in the order (ticket a-waiting-answer-goes-out-in-any-free)", () => {
+  const step: StepFacts = {
+    merging: null, runs: [{ task: "t-run" }], slots: 2, leased: null, night: false, auto: false, plain: false, autoMerge: false, gate: false, checkout: null,
+    approvals: [{ task: "t-late", at: 3, blocked: false, waits: false }],
+    replies: [{ task: "t-answer", at: 2, folder: "t-run" }],
+    starts: [], merges: [],
+  };
+  assert.deepEqual(takeOrder(step), [{ kind: "reply", task: "t-answer" }, start("t-late")], "folder 2 is free: the answer goes now");
+  const early = { ...step, approvals: [{ task: "t-early", at: 1, blocked: false, waits: false }, { task: "t-late", at: 3, blocked: false, waits: false }] };
+  assert.deepEqual(takeOrder(early).map((one) => one.task), ["t-early", "t-answer", "t-late"], "an earlier approval takes folder 2, and the answer is next");
+  // After the move the worker list names the new folder: the lines of the two tasks show their folders.
+  const view = queueView(facts([
+    queued("t-answer", "Show the user name", { use: { folder: 2, work: "work" } }),
+    queued("t-run", "Add the export button", { use: { folder: 1, work: "work" } }),
+  ]));
+  assert.deepEqual(short(group(view, "folders")), [
+    ["Folder 1", "t-run", "Add the export button", "Its work run works now."],
+    ["Folder 2", "t-answer", "Show the user name", "Its work run works now."],
+  ]);
+});
+
 test("each kind of wait in the order has its own text", () => {
   const folders: WaitFacts = { ...NONE, folders: ["Task X", "Task Y"] };
   const cases: [Step, Partial<QueueTask>, string][] = [
@@ -53,7 +74,7 @@ test("each kind of wait in the order has its own text", () => {
     [start("t"), { approved: true, facts: { ...NONE, editing: "Task X" } }, "Waits for the work run of Task X."],
     [{ kind: "merge", task: "t" }, { facts: folders }, "Its merge waits for a work folder: Task X and Task Y use them."],
     [{ kind: "merge", task: "t" }, { facts: { ...NONE, merging: "Task X" } }, "Its merge waits for the merge of Task X."],
-    [{ kind: "reply", task: "t" }, { reply: true, facts: { ...NONE, sessionFolder: { number: 1, task: "Task X" } } }, "Your answers wait for work folder 1, which Task X uses."],
+    [{ kind: "reply", task: "t" }, { reply: true, facts: folders }, "Your answers wait: Task X and Task Y use all work folders."],
     [{ kind: "reply", task: "t" }, { reply: true, facts: { ...folders, regate: true } }, "The check after a merge waits: Task X and Task Y use all work folders."],
     [{ kind: "reply", task: "t" }, { reply: true, facts: { ...folders, autoContinue: true } }, "Continue waits: Task X and Task Y use all work folders."],
     [{ kind: "reply", task: "t" }, { merges: ["Task X"], facts: folders }, "Waits for the merge of Task X."],

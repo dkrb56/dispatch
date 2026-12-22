@@ -29,6 +29,7 @@ The rules of the section Background workers that say "never", "only", "no" or "a
 | Never `git commit -a` (work run) | checkable | guard hook: refuses `-a`, `--all`, and a short option group with `a` before a letter that takes a value (`-am` is refused, `-ma` is the message "a") | refused list: "`git commit -a`" |
 | Leaves every other change as it is (work run) | judgment (whose change it is); the commands that throw away all changes are checkable | guard hook: refuses `git stash` (except `list` and `show`), `git reset --hard`, `git clean` (except a dry run), and `git restore` or `git checkout --` of the whole tree (except `git restore --staged`) | work-run bullet: "and leaves every other change as it is"; refused list: "`git stash`, `git reset --hard`, `git clean` and a restore of the whole tree" |
 | Workers do not edit `.dispatch/tickets.jsonl` | checkable for Edit and Write; judgment for a Bash redirect | guard hook on Edit and Write of that path (one hook for each tool) | refused list: "an edit of `.dispatch/tickets.jsonl`"; new-tickets bullet: "never into `.dispatch/tickets.jsonl`" |
+| A run that goes on after an answer edits no file in the work folder of another task (ticket a-waiting-answer-goes-out-in-any-free) | checkable for Edit and Write; judgment for a Bash write | guard hook on Edit and Write below each other `.dispatch/work/<n>`, only for a reply or a resume in a project with 2 or more work folders: refuses while the record of that folder names another task | — (the first message after a move and the refusal reason tell the worker) |
 | A worker starts no session | checkable | `plan`, `approve`, `reply`, `resume` and `stop` of the worker script refuse a caller with `DISPATCH_WORKER`; the guard hook refuses `claude --bg`, `--resume`, `-r`, `--continue` and `-c` | refused list: "`claude --bg`, `--resume` and `--continue`" |
 | Triage never runs approve; only the Merge button merges | checkable, existed before | deny rules of the local settings; the verb `merge` refuses a caller with `CLAUDECODE` (unchanged) | "Only the Approve click of the user in Dispatch starts a work run, or night mode"; Task branches line: "The user merges the branch in Dispatch." |
 | No question tool; no message to a chat | checkable, existed before | `--disallowedTools AskUserQuestion,SendMessage` (unchanged) | refused list: "the question tool and messages to a chat" |
@@ -85,6 +86,7 @@ Ticket shorter-prose-for-the-enforced-worker made the section Background workers
 
 - A command inside another program is not seen: `bash -c "git push"`, `powershell -Command "git push"`, `cmd /c`, `xargs git add`, `find -exec`, a git alias, and a script file that runs git.
 - A command inside `"$(...)"` within double quotes is one word for the guard and is not checked. A command in `$(...)` without quotes is checked.
+- A Bash write into the work folder of another task is not refused.
 - A Bash redirect into the tickets file (`echo x >> .dispatch/tickets.jsonl`) is not refused.
 - `--git-dir` and `--work-tree` do not move the folder whose branch the merge rule reads; only `-C` does.
 - `claude -p` (one answer, no session in the background) passes.

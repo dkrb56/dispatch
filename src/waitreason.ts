@@ -30,8 +30,6 @@ export interface WaitFacts {
    * pipeline-tickets-use-at-most-a-set), or null. Only the start of a work run waits for it.
    */
   pipeline?: { tasks: readonly string[]; limit: number } | null;
-  /** For an answer: the work folder where the session of this task runs and the other task that uses it now, or null. */
-  sessionFolder?: { number: number; task: string } | null;
   /** The scheduled full run of every check runs in the project now (ticket scheduled-full-run-of-all-checks). */
   fullRun?: boolean;
   /**
@@ -57,7 +55,6 @@ export function namedFacts(facts: WaitFacts, label: (name: string) => string): W
   if (facts.approval) named.approval = label(facts.approval);
   if (facts.folders) named.folders = facts.folders.map(label);
   if (facts.pipeline) named.pipeline = { ...facts.pipeline, tasks: facts.pipeline.tasks.map(label) };
-  if (facts.sessionFolder) named.sessionFolder = { ...facts.sessionFolder, task: label(facts.sessionFolder.task) };
   if (facts.checkout) named.checkout = { ...facts.checkout, task: label(facts.checkout.task) };
   return named;
 }
@@ -139,8 +136,7 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
  * answers, a Confirm of a check result or a Continue that came while the checkout was on the branch of
  * another task. The order of the holds of `approvePlans` and `chooseQueued` (merge, full run of
  * the checks, work folders, work run, checkout, an approval clicked earlier), with texts
- * about the reply; the folder of the session of the task comes first of the folders. The Continue
- * that Dispatch sends by itself (`autoContinue`) gets texts about Continue. Uncommitted changes hold
+ * about the reply. The Continue that Dispatch sends by itself (`autoContinue`) gets texts about Continue. Uncommitted changes hold
  * no reply. Null when nothing holds it: it goes out at the next poll.
  */
 export function answerWait(facts: WaitFacts): WaitReason | null {
@@ -158,15 +154,8 @@ export function answerWait(facts: WaitFacts): WaitReason | null {
       full: `${goes} when the scheduled full run of all checks of the project ends.`,
     };
   }
-  // With several work folders (ticket the-page-lets-more-than-one-work-run) an answer goes to the
-  // folder where the session of its task runs; the list of all folders is the fallback without it.
-  if (facts.sessionFolder) {
-    const { number, task } = facts.sessionFolder;
-    return {
-      short: `${waits} for work folder ${number}, which ${task} uses.`,
-      full: `${goes} when the work run of ${task} ends and work folder ${number}, where the session of this task runs, is free.`,
-    };
-  }
+  // With several work folders an answer goes out in any free folder (ticket
+  // a-waiting-answer-goes-out-in-any-free), so it waits only while other tasks use all of them.
   if (facts.folders && facts.folders.length > 0) {
     const names = joinNames(facts.folders);
     return {

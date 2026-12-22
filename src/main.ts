@@ -190,7 +190,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
@@ -3649,7 +3649,7 @@ function approvePlans(): void {
     // finished tasks" does the same by day (ticket create-project-settings-option-to-auto).
     // Then a reply of the user that waited for the checkout goes out in its place in the queue (ticket
     // an-answer-waits-in-the-queue-while). Its resumed work run then holds the project. With several
-    // work folders it waits only for the folder of its session (ticket the-page-lets-more-than-one-work-run).
+    // work folders it waits only while other tasks use all of them (ticket a-waiting-answer-goes-out-in-any-free).
     // Then a plan that the user approved while the project was not free starts, before every other plan.
     // `nextStep` is the one rule for this order; the Queue view asks it too (ticket a-queue-view-shows-the-order-of-all).
     const step = nextStep(stepFacts(project, tasks, busy));
@@ -6561,27 +6561,28 @@ function showWatchSigns(): void {
 }
 
 /**
- * The other task that uses the work folder of the session of a task while its work run runs, with
- * the number of the folder, or null (ticket the-page-lets-more-than-one-work-run): an answer to the
- * worker goes into that folder, so it waits for it.
+ * The other task that uses the work folder of the session of a task while its work run runs, or
+ * null (ticket the-page-lets-more-than-one-work-run). With one work folder an answer to the worker
+ * waits for that task; with several it goes on in another free folder (`replyHolder`).
  */
-function replyFolderHolder(task: Task): { number: number; task: string } | null {
+function replyFolderHolder(task: Task): string | null {
   const project = task.project;
   const number = project?.workFolders ? sessionFolder(task) : null;
   if (!project || number === null) return null;
   const user = project.workFolderUsers[number - 1] ?? (number === 1 ? project.workFolderUser : null);
   if (!user || user === task.name) return null;
-  return workRuns(projectTaskList(project, false)).some((run) => run.name === user) ? { number, task: user } : null;
+  return workRuns(projectTaskList(project, false)).some((run) => run.name === user) ? user : null;
 }
 
 /**
- * The other task that holds a waiting reply of a task with several work folders, or null: the task
- * that uses the folder of its session, or, when the page does not know that folder, the first running
- * task while every folder is in use (the worker script then needs a free folder).
+ * The other task that uses the folder of a waiting reply of a task with several work folders, or null:
+ * the task that uses the folder of its session, or, when the page does not know that folder, the first
+ * running task while every folder is in use. `chooseQueued` holds the reply for it only while other
+ * tasks use all folders (ticket a-waiting-answer-goes-out-in-any-free).
  */
 function replyHolder(task: Task, runs: readonly WorkRun[]): string | null {
   const holder = replyFolderHolder(task);
-  if (holder) return holder.task;
+  if (holder) return holder;
   const others = runs.filter((run) => run.task !== task.name);
   return sessionFolder(task) === null && others.length > 0 && others.length >= slotsOf(task.project) ? others[0].task : null;
 }
@@ -7017,7 +7018,7 @@ function planCard(task: Task): HTMLElement {
   if (answerFolder) {
     const note = document.createElement("div");
     note.className = "card-reason";
-    note.textContent = `Its work run will start in work folder ${answerFolder.number}, where ${labelIn(task.project, answerFolder.task)} waits for your answer; that answer then waits until this run ends.`;
+    note.textContent = `Its work run will start in work folder ${answerFolder.number}, where ${labelIn(task.project, answerFolder.task)} waits for your answer; that answer then waits until a work folder is free.`;
     card.append(note);
   }
   if (cancelArmed) {
@@ -7454,8 +7455,8 @@ function waitFacts(task: Task): WaitFacts {
     return { editing: editing && editing !== task.name ? editing : null, folder, dirty, merging, checkout, fullRun, approval };
   }
   // Several work folders (ticket the-page-lets-more-than-one-work-run): a running work run holds the
-  // task only when every folder is in use or when it uses the folder of the session of the task. The
-  // start in flight holds every start, one per poll.
+  // task only when every folder is in use, also an answer (ticket a-waiting-answer-goes-out-in-any-free).
+  // The start in flight holds every start, one per poll.
   const { runs } = runFacts(task.project, tasks);
   const holders = folderHolders(task, runs);
   // The limit of pipeline work runs holds only the start of a pipeline task (ticket pipeline-tickets-use-at-most-a-set).
@@ -7465,7 +7466,6 @@ function waitFacts(task: Task): WaitFacts {
     folder: holders.length === 1 ? holders[0] : null,
     folders: holders.length > 1 ? holders : null,
     pipeline: pipeline.length > 0 ? { tasks: pipeline, limit: task.project.pipelineFolders } : null,
-    sessionFolder: replyFolderHolder(task),
     dirty,
     merging,
     checkout,
@@ -8540,14 +8540,13 @@ const OTHER_BRANCH = "the branch of another task";
  * Sends a reply of the user to the worker of a task (answers, a Confirm or a Continue), or keeps it in
  * the queue of its project while the checkout is on the branch of another task (ticket
  * an-answer-waits-in-the-queue-while): `approvePlans` sends it word for word when the checkout is back
- * on the base. A refusal of the script for that reason (an older list) queues it too. The work folder
- * of its session holds it the same way, also after a refusal of
- * the script (ticket the-page-lets-more-than-one-work-run). `record` is kept as answered only when the reply went.
+ * on the base. A refusal of the script for that reason (an older list) queues it too. Work folders
+ * that are all in use, with its own among them, hold it the same way, also after a refusal of the script. `record` is kept as answered only when the reply went.
  */
 async function replyOrQueue(task: Task, record: AnsweredReport, text: string, line: string): Promise<ReplyResult> {
   const tasks = task.project ? projectTaskList(task.project) : taskList(workerList, taskInfos);
-  // The work folder of its session holds it too (ticket the-page-lets-more-than-one-work-run).
-  if (otherCheckout(tasks, task.name) || replyFolderHolder(task)) {
+  // Work folders that are all in use hold it too (ticket a-waiting-answer-goes-out-in-any-free).
+  if (otherCheckout(tasks, task.name) || (task.project && replyFolderHolder(task) && foldersFull({ merging: null, leased: null, ...runFacts(task.project, tasks) }, task.name))) {
     queueReply(task, record, text, line);
     return "queued";
   }
