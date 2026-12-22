@@ -15,6 +15,8 @@ import {
   comesAfter,
   comesBefore,
   draftChanges,
+  namedLoop,
+  planTicketName,
   draftTickets,
   earlyText,
   flowTickets,
@@ -534,7 +536,7 @@ test("a ticket added after another and a ticket taken out of the flow", () => {
   const draft = withTicketAfter(makeDraft(TREE), "  Write the help ", "e");
   assert.deepEqual(draft.added, [{ key: "new-1", text: "Write the help" }]);
   const list = draftTickets(TREE, draft);
-  assert.deepEqual(list.at(-1), { id: "new-1", status: "backlog", after: ["e"] });
+  assert.deepEqual(list.at(-1), { id: "new-1", status: "backlog", title: "Write the help", after: ["e"] });
   assert.equal(withTicketAfter(draft, "Two", "new-1").added[1].key, "new-2");
   // Taking d out joins b and c to e, without doubles, and d has no arrow.
   const out = takenOut(TREE, makeDraft([...TREE.slice(0, 4), t("e", "new", ["d", "b"]), t("f", "new")]), "d");
@@ -1810,4 +1812,42 @@ test("the page catches cards of the shelf and comment boxes, moves them with the
   assert.match(main, /sideButton\("Take out of the section", [^\n]*withTicketOutOfSections\(groups, id\)/, "a ticket leaves its section");
   assert.match(main, /if \(!isSection\(group\)\) \{\n    const holder = planGroupsOf\(ref\)\.find/, "a comment or a group leaves its section in its menu");
   assert.match(main, /spots: \{ \.\.\.\(group\.spots \?\? \{\}\), \.\.\.moved \}/, "the drop of a section saves the spots of its cards");
+});
+
+// Names by title (ticket the-plan-view-names-tickets-by-title).
+
+const named = (id: string, title: string, status: string, after: string[] = []): PlanTicket => ({ ...t(id, status, after), title });
+const NAMED = [named("a", "Add the help", "new"), named("b", "Fix the queue", "new", ["a"]), named("c", "  ", "in-progress", ["b"])];
+
+test("the Plan view names a ticket by its title, and by its id without a title", () => {
+  assert.equal(planTicketName(NAMED[0]), "Add the help");
+  assert.equal(planTicketName(named("x", "  Spaced  ", "new")), "Spaced");
+  assert.equal(planTicketName(NAMED[2]), "c");
+  assert.equal(planTicketName(t("d", "new")), "d");
+  assert.equal(standLine(NAMED, "b"), "Waits for Add the help");
+  assert.equal(standLine(NAMED, "c"), "Started before Fix the queue was done");
+  assert.equal(arrowRefusal(NAMED, "c", "a"), "That arrow would make a loop: c already comes after Add the help.");
+  const draft = withTicketAfter(makeDraft(NAMED), "Write the help", "a");
+  const list = draftTickets(NAMED, draft);
+  assert.equal(standLine([...list, named("e", "Last", "new", ["new-1"])], "e"), "Waits for Write the help");
+  assert.deepEqual(draftChanges(NAMED, withoutArrow(NAMED, draft, { from: "a", to: "b" })).lines, [
+    "New ticket: Write the help",
+    'Arrow added: Add the help → "Write the help"',
+    "Arrow removed: Add the help → Fix the queue",
+  ]);
+});
+
+test("the host text of a loop names the tickets by title", () => {
+  assert.equal(namedLoop("the arrows make a loop: a → b → c → a", NAMED), "the arrows make a loop: Add the help → Fix the queue → c → Add the help");
+  assert.equal(namedLoop("Error: the arrows make a loop: a → zz → a", NAMED), "Error: the arrows make a loop: Add the help → zz → Add the help");
+  assert.equal(namedLoop("a ticket has no words", NAMED), "a ticket has no words");
+});
+
+test("the cards and the side list of the Plan view show no id above a title", () => {
+  const main = read("../src/main.ts");
+  assert.doesNotMatch(main, /"plan-name", ticket\.id/);
+  const top = main.slice(main.indexOf("function planTicketTop("), main.indexOf("\n}", main.indexOf("function planTicketTop(")));
+  assert.match(top, /mapElement\("div", "plan-card-title", planTicketName\(ticket\)\)/);
+  const text = main.slice(main.indexOf("function planCardText("), main.indexOf("\n}", main.indexOf("function planCardText(")));
+  assert.doesNotMatch(text, /plan-card-title/);
 });

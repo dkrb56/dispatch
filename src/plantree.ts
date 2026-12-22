@@ -8,6 +8,7 @@
 export interface PlanTicket {
   id: string;
   status: string;
+  title?: string;
   /** The ids of the tickets that this ticket comes after; an older host sends none. */
   after?: readonly string[];
   /** The end word of a Done or Canceled ticket; `failed` holds the tickets after it. A group node has none. */
@@ -1369,13 +1370,29 @@ export function comesBefore(tickets: readonly PlanTicket[], id: string): string[
     .map((arrow) => arrow.to);
 }
 
+/** The name of a ticket in the texts of the Plan view: its title, or its id without a title. */
+export function planTicketName(ticket: PlanTicket): string {
+  return ticket.title?.trim() || ticket.id;
+}
+
+/** The name of the ticket `id` of the list; the id itself for an unknown id. */
+function nameOf(tickets: readonly PlanTicket[], id: string): string {
+  const ticket = tickets.find((one) => one.id === id);
+  return ticket ? planTicketName(ticket) : id;
+}
+
+/** The host text "the arrows make a loop: a → b → a" with names in place of the ids; every other text stays. */
+export function namedLoop(text: string, tickets: readonly PlanTicket[]): string {
+  return text.replace(/(the arrows make a loop: )(.+)$/, (_all, start: string, ids: string) => start + ids.split(" → ").map((id) => nameOf(tickets, id)).join(" → "));
+}
+
 /** Where a ticket stands, in one line for the side panel. */
 export function standLine(tickets: readonly PlanTicket[], id: string): string {
   const ticket = tickets.find((one) => one.id === id);
   if (!ticket) return "";
   if (ticket.status === "done") return "Done";
   if (ticket.status === "canceled") return "Canceled";
-  const open = openBefore(tickets, id);
+  const open = openBefore(tickets, id).map((one) => nameOf(tickets, one));
   if (ticket.status === "in-progress") {
     if (open.length === 0) return "In work";
     return `Started before ${open.join(", ")} ${open.length === 1 ? "was" : "were"} done`;
@@ -1460,7 +1477,7 @@ export function makeDraft(tickets: readonly PlanTicket[]): PlanDraft {
 export function draftTickets(tickets: readonly PlanTicket[], draft: PlanDraft): PlanTicket[] {
   return [
     ...tickets.map((ticket) => ({ ...ticket, after: draft.after[ticket.id] ?? ticket.after ?? [] })),
-    ...draft.added.map((one) => ({ id: one.key, status: "backlog", after: draft.after[one.key] ?? [] })),
+    ...draft.added.map((one) => ({ id: one.key, status: "backlog", title: one.text, after: draft.after[one.key] ?? [] })),
   ];
 }
 
@@ -1504,7 +1521,7 @@ export function arrowRefusal(tickets: readonly PlanTicket[], from: string, to: s
   if (from === to) return "An arrow cannot point from a ticket to itself.";
   const target = tickets.find((ticket) => ticket.id === to);
   if (target?.after?.includes(from)) return "That arrow exists already.";
-  if (comesAfterDeep(tickets, from, to)) return `That arrow would make a loop: ${from} already comes after ${to}.`;
+  if (comesAfterDeep(tickets, from, to)) return `That arrow would make a loop: ${nameOf(tickets, from)} already comes after ${nameOf(tickets, to)}.`;
   return null;
 }
 
@@ -1635,7 +1652,7 @@ export function draftChanges(tickets: readonly PlanTicket[], draft: PlanDraft): 
   const list = draftTickets(tickets, draft);
   const name = (id: string) => {
     const added = draft.added.find((one) => one.key === id);
-    return added ? `"${added.text}"` : id;
+    return added ? `"${added.text}"` : nameOf(tickets, id);
   };
   const diff = arrowDiff(tickets, list);
   const lines = [

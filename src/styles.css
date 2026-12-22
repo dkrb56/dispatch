@@ -12009,8 +12009,10 @@ svg.links {
 /* The title of the ticket on its card: 2 lines, more on a taller card (--plan-card-lines). */
 .plan-card-title {
   display: -webkit-box;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  color: var(--text-2);
+  color: var(--text);
   font-size: calc(12px * var(--text-scale));
   line-height: 1.3;
   -webkit-box-orient: vertical;
@@ -12070,10 +12072,19 @@ svg.links {
   min-width: 0;
 }
 
+/* The title of a ticket can take two lines: the dot and the spinner stand at its first line. */
+.plan-ticket .plan-card-top {
+  align-items: flex-start;
+}
+
+.plan-ticket .plan-card-top .plan-dot,
+.plan-ticket .plan-card-top .ticket-spinner {
+  margin-top: 4px;
+}
+
 .plan-name {
   overflow: hidden;
   color: var(--text);
-  font-family: "Cascadia Mono", Consolas, monospace;
   font-size: calc(12px * var(--text-scale));
   text-overflow: ellipsis;
   white-space: nowrap;

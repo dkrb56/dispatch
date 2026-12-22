@@ -91,6 +91,8 @@ import {
   PLAN_PAD,
   earlyText,
   moveWarning,
+  namedLoop,
+  planTicketName,
   runningAfter,
   planArrows,
   planBadges,
@@ -20889,17 +20891,16 @@ function planApplyCardSize(size: PlanCardSize): void {
   planBoardEl.style.setProperty("--plan-card-about-lines", String(Math.max(1, lines - 1)));
 }
 /**
- * The title of a Plan card and, when Describe wrote one, the short line under it (ticket
- * show-a-short-description-on-each-ticket). A card with a line gets the class `described` and the
- * line in its tooltip after the title; a card without one stays as it was.
+ * The short line of a Plan card when Describe wrote one (ticket show-a-short-description-on-each-ticket).
+ * A card with a line gets the class `described` and the line in its tooltip after the title; a card
+ * without one stays as it was.
  */
 function planCardText(key: string, ticket: Ticket, el: HTMLElement): HTMLElement[] {
-  const title = mapElement("div", "plan-card-title", ticket.title);
   const about = planDescriptions.get(key)?.get(ticket.id)?.text;
-  if (!about) return [title];
+  if (!about) return [];
   el.classList.add("described");
   el.title = el.title.startsWith(ticket.title) ? `${ticket.title}\n${about}${el.title.slice(ticket.title.length)}` : `${el.title}\n${about}`;
-  return [title, mapElement("div", "plan-card-about", about)];
+  return [mapElement("div", "plan-card-about", about)];
 }
 /**
  * The handle in the bottom right corner of a card: a drag makes every card of the project bigger or
@@ -21593,7 +21594,7 @@ function renderPlanWindow(): void {
   const scroll = planWindowEl.querySelector(".plan-window-body")?.scrollTop ?? 0;
   const head = planFrameHead(
     planWindowFrame,
-    ticket.id,
+    planTicketName(ticket),
     open.min,
     () => {
       open.min = !open.min;
@@ -21604,7 +21605,7 @@ function renderPlanWindow(): void {
   const body = mapElement("div", "plan-window-body");
   body.append(ticketCard(planWindow.key, ticket, queueOrder(record.tickets).map((one) => one.id), record, true));
   planWindowEl.replaceChildren(head, body);
-  planWindowEl.setAttribute("aria-label", `Ticket ${ticket.id}`);
+  planWindowEl.setAttribute("aria-label", `Ticket ${planTicketName(ticket)}`);
   // The line stands above the cards and under the window, both on the canvas: the pan and the zoom move them.
   if (planWireEl.parentElement !== canvas) canvas.append(planWireEl);
   if (planWindowEl.parentElement !== canvas) canvas.append(planWindowEl);
@@ -22248,7 +22249,7 @@ async function planConfirm(): Promise<void> {
     planSelectedArrow = null;
     planConfirmNote = `Confirmed: ${moved} ticket${moved === 1 ? "" : "s"} moved`;
   } catch (error) {
-    planRefusal = `Not confirmed: ${String(error)}`;
+    planRefusal = `Not confirmed: ${namedLoop(String(error), planBoardTickets(key))}`;
     console.error("plan_confirm failed", error);
   } finally {
     planConfirming = false;
@@ -22418,7 +22419,7 @@ function planCardState(ticket: Ticket, queueIds: string[], record: ProjectTasks)
 }
 
 /**
- * The top line of a ticket card of the Plan view: the dot, the ticket id and the folder tag. It also
+ * The top line of a ticket card of the Plan view: the dot, the ticket title and the folder tag. It also
  * gives the card the state class of its frame, and a run that works now (also a running merge) shows the
  * turning spinner of the tickets board in place of the dot (ticket in-plan-mode-on-ticket-which-is-being,
  * user decision 1).
@@ -22439,7 +22440,7 @@ function planTicketTop(el: HTMLElement, ticket: Ticket, state: PlanCardState, re
     dot.setAttribute("aria-hidden", "true");
     top.append(dot);
   }
-  top.append(mapElement("span", "plan-name", ticket.id));
+  top.append(mapElement("div", "plan-card-title", planTicketName(ticket)));
   const folderTag = task ? folderLabel(task) : null;
   if (folderTag) top.append(folderTag);
   return top;
@@ -22581,8 +22582,11 @@ function renderPlan(): void {
   const addedArrows = new Set(diff.added.map(arrowKey));
   const removedArrows = new Set(diff.removed.map(arrowKey));
   const addedOf = (id: string) => draft?.added.find((one) => one.key === id);
-  /** The name of a ticket of the draft: its id, or the words of an added ticket. */
-  const planName = (id: string) => addedOf(id)?.text ?? id;
+  /** The name of a ticket of the draft: its title, or the words of an added ticket. */
+  const planName = (id: string) => {
+    const ticket = byId.get(id);
+    return addedOf(id)?.text ?? (ticket ? planTicketName(ticket) : id);
+  };
   // The collapsed groups stand for their tickets; the layout takes the nodes unchanged.
   const tree = collapsedTree(layoutList, groups);
   // One card size for every card of the project (ticket resize-the-ticket-cards-of-the-plan-view).
@@ -23121,7 +23125,7 @@ function renderPlan(): void {
       el.style.top = `${card.y}px`;
       const open = counts.tickets - counts.done - counts.inWork;
       const countLine = `${plural(counts.tickets, "ticket")} · ${counts.done} done · ${counts.inWork} in work · ${open} open`;
-      el.title = `${group.title || "Untitled"}: ${countLine}\n${group.tickets.join(", ")}`;
+      el.title = `${group.title || "Untitled"}: ${countLine}\n${groupMembers(tickets, group).map(planTicketName).join("\n")}`;
       const top = mapElement("div", "plan-card-top");
       top.append(mapElement("span", "plan-group-name", group.title || "Untitled"));
       const expand = mapElement("button", "plan-group-toggle", "▾");
@@ -23492,7 +23496,7 @@ function renderPlan(): void {
     const state = planCardState(ticket, queueIds, record);
     const dot = mapElement("span", `plan-dot ${state.dot}`);
     dot.setAttribute("aria-hidden", "true");
-    row.append(dot, mapElement("span", "plan-name", ticket.id), mapElement("span", "plan-side-state", state.word));
+    row.append(dot, mapElement("span", "plan-name", planTicketName(ticket)), mapElement("span", "plan-side-state", state.word));
     if (select) row.addEventListener("click", () => planReveal(ticket.id));
     return row;
   };
@@ -23751,7 +23755,7 @@ function renderPlan(): void {
     const ticket = byId.get(id);
     const added = addedOf(id);
     if (ticket || added) {
-      const top = ticket ? head(ticket.id, ticket.title) : head("New ticket", added?.text ?? id);
+      const top = ticket ? head(planTicketName(ticket)) : head("New ticket", added?.text ?? id);
       const word = ticket ? planCardState(ticket, queueIds, record).word : "Opens in Backlog at Confirm";
       top.append(mapElement("p", "plan-side-state-line", `${word} · ${standLine(flow, id)}`));
       // A ticket of a section names it and leaves it (ticket tickets-and-comments-join-a-section-on).
