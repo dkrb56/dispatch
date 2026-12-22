@@ -1,69 +1,6 @@
-// One triage chat per project on one host, whatever the number of Dispatch windows (ticket
-// why-are-there-two-chats). A window that opens a project whose triage chat runs in a terminal of
-// another window of the same host joins that terminal: both windows show the same chat, and the
-// user can type in each (user decision 1). A chat that runs in a program outside the host (the
-// window of "This PC does the work" next to a host on the same PC, or a terminal outside Dispatch)
-// gets a note: no window starts a second chat for it.
+// The rules of a terminal of Dispatch: what a joined window sends to it, what a pane does when it
+// attaches again, its output on Windows, the terminals that show, and the record of its last output.
 // No imports of the page, so a test can load this file with Node (tests/triageowner.test.ts).
-
-/** The facts of `chat_list` about the remembered triage chat. */
-export interface ChatRun {
-  /** A Claude Code process has the chat open. */
-  running: boolean;
-  /** The terminal of this window in which the chat runs, as the program of the window knows it. */
-  pane: string | null;
-  /** The terminal of another window of the same host in which the chat runs (host only). */
-  foreignPane?: string | null;
-}
-
-/** Where the triage chat of a project runs, seen from one window. */
-export type TriagePlace =
-  | { kind: "none" }
-  | { kind: "own"; pane: string }
-  | { kind: "joinable"; terminal: string }
-  | { kind: "outside" };
-
-/**
- * The place of the triage chat for one window. `ownPane` says whether a pane id is a pane of this
- * window: a pane that the program knows and the window does not have counts as outside.
- */
-export function triagePlace(chat: ChatRun | null | undefined, ownPane: (id: string) => boolean): TriagePlace {
-  if (!chat?.running) return { kind: "none" };
-  if (chat.pane) return ownPane(chat.pane) ? { kind: "own", pane: chat.pane } : { kind: "outside" };
-  if (chat.foreignPane) return ownPane(chat.foreignPane) ? { kind: "own", pane: chat.foreignPane } : { kind: "joinable", terminal: chat.foreignPane };
-  return { kind: "outside" };
-}
-
-/** What a window does when it opens the triage of a project. */
-export type TriageStart =
-  | { kind: "new" }
-  | { kind: "resume"; chat: string }
-  | { kind: "join"; terminal: string }
-  | { kind: "show"; pane: string }
-  | { kind: "note" };
-
-/**
- * The start of triage in one window: show the own pane, join the terminal of another window, give
- * the note for a chat outside the host, or else continue the remembered chat (`chat`, when it still
- * has the role of the project) or start a new one. No action starts a second process for a chat
- * that runs.
- */
-export function triageStart(chat: string | null | undefined, place: TriagePlace): TriageStart {
-  switch (place.kind) {
-    case "own":
-      return { kind: "show", pane: place.pane };
-    case "joinable":
-      return { kind: "join", terminal: place.terminal };
-    case "outside":
-      return { kind: "note" };
-    case "none":
-      return chat ? { kind: "resume", chat } : { kind: "new" };
-  }
-}
-
-/** The note in place of Start triage when the chat runs in a program outside the host. */
-export const OUTSIDE_NOTE =
-  "Triage of this project runs in another program on this computer, so Dispatch starts no second chat. Show it in the window that runs it.";
 
 /**
  * A report of the terminal: the answer of xterm.js to a query of the program (cursor position,
@@ -148,15 +85,4 @@ export function addToTrail(trail: Trail, entry: TrailEntry, limit = TRAIL_CHARS)
   let drop = 0;
   while (drop < trail.entries.length - 1 && trail.chars > limit) trail.chars -= trail.entries[drop++].data.length;
   trail.entries.splice(0, drop);
-}
-
-/** How long a joined chat may show no session before the window leaves the terminal: a new chat in it takes a few seconds to start. */
-export const JOINED_GONE_MS = 25_000;
-
-/**
- * Whether a window leaves a joined terminal whose chat stopped (user decision 2: it then shows
- * Start triage). `goneSince` is the first poll without a session, 0 while a session shows.
- */
-export function leaveJoined(goneSince: number, now: number): boolean {
-  return goneSince > 0 && now - goneSince >= JOINED_GONE_MS;
 }

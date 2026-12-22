@@ -1,11 +1,6 @@
 // The Overview (overview-mode): one card per project with three parts (ticket overview-backlog):
-// the tasks in work, the 5 newest finished tasks, and the tickets (ticket tickets); then the message box of
-// its triage chat, without the chat history. No imports and no access to the page, so a test can
-// load this file with Node (`node --test`).
-//
-// The box is not built a second time: it is the Chat view of the project's triage pane. While the
-// Overview shows, that element stands in the card of its project; afterwards it goes back into its
-// pane. The pane and its terminal stay in their tab, so triage keeps running and keeps its size.
+// the tasks in work, the 5 newest finished tasks, and the tickets (ticket tickets). No imports and no
+// access to the page, so a test can load this file with Node (`node --test`).
 
 /** A task as the Overview sees it. `kind` is the kind of `taskStatus` in main.ts. */
 export interface OverviewTask {
@@ -215,87 +210,6 @@ export function doneTasks<T>(tasks: readonly T[], view: (task: T) => OverviewTas
     .filter((task) => !inWork(view(task)))
     .sort((a, b) => time(b) - time(a))
     .slice(0, limit);
-}
-
-/** An element that the Overview moves: the Chat view of a triage pane. */
-export interface ChatNode {
-  readonly parentElement: unknown;
-  remove(): void;
-}
-
-/** A place that takes an element: the chat place of a card, or the terminal place of a pane. */
-export interface ChatPlace<N> {
-  append(node: N): void;
-}
-
-/** A card of the Overview: the key of its project and its place for the chat. */
-export interface ChatCard<N> {
-  key: string;
-  slot: ChatPlace<N>;
-}
-
-/** The Chat view of a triage pane: its project, its place in the pane, and whether it shows. */
-export interface TriageChat<N> {
-  key: string;
-  home: ChatPlace<N>;
-  el: N;
-  visible(): boolean;
-  setVisible(visible: boolean): void;
-}
-
-export interface ChatPlacer<N> {
-  /**
-   * Puts the Chat view of each project into the card of that project; an element that stands in
-   * its card already is not touched, so its box keeps the text and the keyboard. A Chat view without
-   * a card goes back into its pane; one whose pane closed leaves its card. Gives the keys of the
-   * cards without a triage pane.
-   */
-  place(cards: readonly ChatCard<N>[], chats: readonly TriageChat<N>[]): string[];
-  /** Puts every moved Chat view back into its pane, shown or hidden as it was before. */
-  restore(): void;
-}
-
-export function chatPlacer<N extends ChatNode>(): ChatPlacer<N> {
-  /** The moved elements: their place in the pane, and whether they showed before the Overview. */
-  const moved = new Map<N, { home: ChatPlace<N>; shown: boolean; setVisible: (visible: boolean) => void }>();
-  const back = (el: N) => {
-    const entry = moved.get(el);
-    if (!entry) return;
-    moved.delete(el);
-    entry.home.append(el);
-    entry.setVisible(entry.shown);
-  };
-  return {
-    place(cards, chats) {
-      const without: string[] = [];
-      const used = new Set<N>();
-      for (const card of cards) {
-        const chat = chats.find((one) => one.key === card.key);
-        if (!chat) {
-          without.push(card.key);
-          continue;
-        }
-        used.add(chat.el);
-        if (chat.el.parentElement === card.slot) continue;
-        if (!moved.has(chat.el)) moved.set(chat.el, { home: chat.home, shown: chat.visible(), setVisible: chat.setVisible });
-        // A pane that shows its terminal has its Chat view hidden; the card needs the box.
-        if (!chat.visible()) chat.setVisible(true);
-        card.slot.append(chat.el);
-      }
-      for (const el of [...moved.keys()]) {
-        if (used.has(el)) continue;
-        if (chats.some((chat) => chat.el === el)) back(el);
-        else {
-          el.remove();
-          moved.delete(el);
-        }
-      }
-      return without;
-    },
-    restore() {
-      for (const el of [...moved.keys()]) back(el);
-    },
-  };
 }
 
 /** The four views of Dispatch. */

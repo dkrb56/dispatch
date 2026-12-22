@@ -780,26 +780,37 @@ test("no triage: no line goes to a triage chat, and a queued line leaves the que
 });
 
 test("no triage: the workspace opens with the agent view only and starts no triage chat", () => {
-  const open = MAIN.slice(MAIN.indexOf("async function openWorkspace("), MAIN.indexOf("const triageNotes = new Set<string>();"));
-  assert.match(open, /if \(!tabTriage && action\.kind !== "note" && !info\.noTriage\) \{/);
-  assert.match(open, /\(pane\.role === "triage" && info\.noTriage\)/);
-  const fresh = open.slice(open.indexOf("if (info.noTriage) {"));
-  assert.ok(open.indexOf("if (info.noTriage) {") < open.indexOf("const triage = workspaceTriage(host, project, action);"), "before the tab with triage");
-  assert.match(fresh, /role: "agents"/);
-  assert.match(fresh, /layout: agents, focus: agents\.id/);
-  assert.match(MAIN, /if \(info\.noTriage\) \{\s*const starts = new Map\(roles\.filter\(\(pane\) => pane\.role !== "triage"\)/);
-  assert.match(MAIN, /if \(triage \|\| \(agents && projectNoTriage\(refKey\(ref\)\)\)\) return;/);
+  const open = MAIN.slice(MAIN.indexOf("async function openWorkspace("), MAIN.indexOf("const NO_TRIAGE_NOTE ="));
+  // An open tab: only its idle agent view starts again.
+  assert.match(open, /if \(pane\.role !== "agents" \|\| \(await call<boolean>\(pane\.host, "pane_busy", \{ id: pane\.id \}\)\)\) continue;/);
+  assert.match(open, /agentViewLine\(project, pane\.shell\)/);
+  // A new tab: one pane with the agent view.
+  assert.match(open, /role: "agents"/);
+  assert.match(open, /layout: agents, focus: agents\.id/);
+  assert.doesNotMatch(open, /role: "triage"|chat_list/);
+  // A saved triage pane goes before the call to the host, so the error path gives the layout without it too.
+  const restored = MAIN.slice(MAIN.indexOf("async function restoredStarts("), MAIN.indexOf("async function openWorkspace("));
+  assert.match(restored, /const layout = withoutTriage<SavedNode>\(saved\);\n  if \(!layout\) return \{ layout: null, starts: undefined \};/);
+  assert.ok(restored.indexOf("withoutTriage<SavedNode>(saved)") < restored.indexOf("await call"), "the strip stands before the call");
+  assert.match(restored, /catch \(error\) \{[\s\S]*?return \{ layout, starts: undefined \};/);
+  assert.doesNotMatch(restored.slice(restored.indexOf("if (!layout)")), /\bsaved\b/);
+  assert.match(MAIN, /if \(agents && projectNoTriage\(refKey\(ref\)\)\) return;/);
+  // The old triage chat stays out of the Chats list.
+  assert.match(MAIN, /const remembered = rememberedTriage\(column\.host, column\.root\);/);
+  assert.match(MAIN, /&& chat\.id !== remembered\)/);
   // User decision 2: the note and a Chat button where triage would stand (in Focus, above the tickets board).
   assert.match(MAIN, /const NO_TRIAGE_NOTE = "No triage in this project";/);
   assert.match(MAIN, /const boardNoteEl = mapElement\("span", "focus-board-note", NO_TRIAGE_NOTE\);\n[\s\S]*?\n  boardHead\.append\(boardNoteEl, boardCountEl, boardSearchEl\);/);
   // Ticket issues-with-details-button: the Terminal switch stands right after the tab buttons, not in the board head.
   assert.match(MAIN, /const terminal = stripSwitch\("focus-terminal-details focus-terminal-switch"\);/);
-  assert.match(MAIN, /tabRowEl\.append\(tabButtons\.triage, tabButtons\.tickets, tabButtons\.queue, tabButtons\.workers, chats, terminal, autoEl\);/);
+  assert.match(MAIN, /tabRowEl\.append\(tabButtons\.tickets, tabButtons\.queue, tabButtons\.workers, chats, terminal, autoEl\);/);
   assert.doesNotMatch(MAIN, /focus-terminal-button/);
   assert.match(MAIN, /async function openProjectTerminal\([\s\S]*?panes\.has\(kept\)\) return;/);
   assert.doesNotMatch(CSS, /\.focus-terminal-button/);
   assert.match(HTML, /the <b>Terminal<\/b> switch at the right of the tabs; it has no Triage tab/);
-  assert.match(MAIN, /projectNoTriage\(key\) \? openProjectChat\(ref\) : ensureWorkspace\(ref\)\.then\(renderOverview\)/);
+  // The Overview button: always the note and the Chat of the project.
+  assert.match(MAIN, /mapElement\("button", "focus-start", `\$\{NO_TRIAGE_NOTE\} · Chat`\);/);
+  assert.match(MAIN, /startEl\.addEventListener\("click", \(\) => void openProjectChat\(ref\)\);/);
 
   // Ticket when-terminal-is-open-in-focus-mode-it: in Focus the terminal stands between the tasks and the board.
   assert.match(MAIN, /const id = await openProjectChat\(ref, found /);

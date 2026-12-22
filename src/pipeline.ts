@@ -545,13 +545,11 @@ async function run(
 
 /**
  * Connects the Setup pipeline button and its dialog. `currentFolder` gives the folder of
- * the focused terminal and its host. `onClose` runs when the dialog closes. `beforeApply` runs
- * with the host and the folder before the setup changes the files.
+ * the focused terminal and its host. `onClose` runs when the dialog closes.
  */
 export function initPipeline(
   currentFolder: () => { host: HostId; folder: string | null | undefined },
   onClose: () => void,
-  beforeApply: (host: HostId, folder: string) => Promise<void>,
 ): void {
   document.querySelector("#setup-pipeline")!.addEventListener("click", () => {
     const current = currentFolder();
@@ -625,14 +623,9 @@ export function initPipeline(
     const added = count() - before;
     messageEl.textContent = `${added > 0 ? `Find tests added ${added} to the list.` : "Find tests found nothing new."} ${messageEl.textContent}`;
   });
-  applyEl.addEventListener("click", async () => {
+  applyEl.addEventListener("click", () => {
     if (!folder) return;
     applyEl.disabled = true;
-    try {
-      await beforeApply(folderHost, folder);
-    } catch (error) {
-      console.error("the record of the triage role failed", error);
-    }
     void run("pipeline_apply");
   });
   commitEl.addEventListener("click", async () => {

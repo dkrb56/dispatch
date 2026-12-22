@@ -7096,18 +7096,13 @@ button.ticket-level {
   font-size: calc(11px * var(--text-scale));
 }
 
-/* The name of the pane: "Triage" or "Workers". */
+/* The name of the pane: "Workers". */
 .pane-bar > span:first-child {
   padding: 2px 8px;
   border-radius: 4px;
   background: var(--card);
   color: var(--text-2);
   font-weight: 600;
-}
-
-.pane-bar.triage > span:first-child {
-  background: var(--accent-bg);
-  color: var(--accent);
 }
 
 .pane-bar select {
@@ -7172,33 +7167,6 @@ button.ticket-level {
   position: absolute;
   inset: 6px 0 0 10px;
   overflow: auto;
-}
-
-/* The switch between the chat view and the terminal of a triage pane. */
-.view-switch {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 6px;
-  background: var(--bg);
-}
-
-.view-switch button {
-  height: 20px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--text-2);
-  font: inherit;
-  cursor: pointer;
-}
-
-.view-switch button.active {
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--line);
-  color: var(--text);
-  font-weight: 600;
 }
 
 /* The chat view of a triage pane. It covers the terminal. */
@@ -8957,7 +8925,7 @@ body.chats-sized .focus-side {
   min-height: 0;
 }
 
-/* The left column of a project: its triage chat and its other chats, like the chat panel. */
+/* The left column of a project: its chats, like the chat panel. */
 .focus-side {
   display: flex;
   flex: 0 1 auto;
@@ -8988,14 +8956,9 @@ body.chats-sized .focus-side {
   padding: 6px;
 }
 
-.focus-triage,
 .focus-agents {
   display: flex;
   min-height: 0;
-}
-
-.focus-triage {
-  flex: 1;
 }
 
 /* The tickets board of a project with "No triage" where triage would stand (ticket
@@ -9067,7 +9030,6 @@ body.chats-sized .focus-side {
   display: none;
 }
 
-.focus-triage[hidden],
 .focus-board[hidden],
 .focus-queue[hidden],
 .focus-board-note[hidden] {
@@ -9670,19 +9632,19 @@ body.resizing:has(.focus-work:not(.stacked) .term-pane-resize.dragging) {
   container: focus-term / inline-size;
 }
 
-/* The class `details` of the three slots is more specific than their hide rules, so it wins. */
-:is(.focus-terminal, .focus-triage, .focus-agents).details .pane {
+/* The class `details` of the two slots is more specific than their hide rules, so it wins. */
+:is(.focus-terminal, .focus-agents).details .pane {
   flex-direction: column;
 }
 
 /* The terminal gives up height to the band; the pane clips what does not fit. */
-:is(.focus-terminal, .focus-triage, .focus-agents).details .term-column {
+:is(.focus-terminal, .focus-agents).details .term-column {
   min-height: 0;
 }
 
 /* Step 1: a slim band above the terminal, two columns. The band takes the height of its rows, at
    most a third; the terminal refits when the band changes height. */
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side {
+:is(.focus-terminal, .focus-agents).details .side {
   display: grid;
   grid-template-columns: 1fr 1fr;
   grid-template-areas:
@@ -9702,33 +9664,33 @@ body.resizing:has(.focus-work:not(.stacked) .term-pane-resize.dragging) {
   border-bottom: 1px solid var(--hairline);
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side h2 {
+:is(.focus-terminal, .focus-agents).details .side h2 {
   margin: 6px 0 4px;
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side h2:nth-of-type(1) {
+:is(.focus-terminal, .focus-agents).details .side h2:nth-of-type(1) {
   grid-area: env-h;
   margin-top: 0;
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side .info {
+:is(.focus-terminal, .focus-agents).details .side .info {
   grid-area: env;
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side h2:nth-of-type(2) {
+:is(.focus-terminal, .focus-agents).details .side h2:nth-of-type(2) {
   grid-area: ctx-h;
   margin-top: 0;
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side .context {
+:is(.focus-terminal, .focus-agents).details .side .context {
   grid-area: ctx;
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side h2:nth-of-type(3) {
+:is(.focus-terminal, .focus-agents).details .side h2:nth-of-type(3) {
   grid-area: out-h;
 }
 
-:is(.focus-terminal, .focus-triage, .focus-agents).details .side .thumbs {
+:is(.focus-terminal, .focus-agents).details .side .thumbs {
   grid-area: out;
 }
 
@@ -9761,7 +9723,6 @@ body.resizing:has(.focus-work:not(.stacked) .term-pane-resize.dragging) {
   display: none;
 }
 
-.focus-triage .side,
 .focus-agents .side {
   display: none;
 }
@@ -10312,13 +10273,11 @@ body.resizing:has(#focus.rows .col-resize.dragging) {
   padding: 0 14px 14px 4px;
 }
 
-.focus-triage .pane,
 .focus-agents .pane {
   border: 1px solid var(--line);
   border-radius: 12px;
 }
 
-.focus-triage .pane-bar,
 .focus-agents .pane-bar {
   border-bottom: 0;
   background: var(--surface);
@@ -10467,18 +10426,6 @@ body.resizing:has(#focus.rows .col-resize.dragging) {
 #bar select {
   border-color: transparent;
   background: none;
-  color: var(--muted);
-}
-
-/* The triage row of a column: the soft accent surface of the design. */
-.focus-side .focus-triage-row {
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--accent-bg);
-  color: var(--text);
-}
-
-.focus-side .focus-triage-row .when {
   color: var(--muted);
 }
 
@@ -11494,9 +11441,8 @@ svg.links {
 }
 
 /* ---------------------------------------------------------------------------------------------
-   The Overview (overview-mode): one card per project with only its tasks in work and the message
-   box of its triage chat. The box is the Chat view of the triage pane, moved into the card; these
-   rules show it in the flow of the card and hide every message of it but an open question.
+   The Overview (overview-mode): one card per project with its tasks in work, its finished
+   tasks and its tickets, and a button that opens a plain chat of the project.
    --------------------------------------------------------------------------------------------- */
 
 /* A free canvas (overview-drag-cards): each card stands at its place, the page scrolls down and right.
@@ -11722,45 +11668,6 @@ svg.links {
 .overview-card > .focus-start {
   align-self: flex-start;
   margin: 4px 12px 12px;
-}
-
-/* The Chat view stands in the flow of the card instead of covering a terminal. */
-#overview .chat-view {
-  position: static;
-  z-index: auto;
-  background: none;
-}
-
-#overview .chat-messages {
-  flex: none;
-  padding: 0;
-  overflow: visible;
-}
-
-#overview .chat-messages:empty::before {
-  content: none;
-}
-
-/* No chat history: every message of a task frame is off the page, and the frame shows nothing of
-   its own. Only an open question of triage comes back, with its buttons. */
-#overview .chat-section {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  opacity: 1;
-}
-
-#overview .chat-section > * {
-  display: none;
-}
-
-#overview .chat-messages > :not(.chat-section) {
-  display: none;
-}
-
-#overview .chat-section > .msg.question.open {
-  display: block;
-  margin: 4px 12px 0;
 }
 
 /* ---------------------------------------------------------------------------------------------

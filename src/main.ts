@@ -137,7 +137,7 @@ import {
   type PlanPlace,
   type PlanTicket,
 } from "./plantree";
-import { cardLayout, type CardFolds, type CardSizes, chatPlacer, type DecisionCounts, decisionCountText, decisionCountTitle, doneTasks, freePlace, idleRun, inWork, isCardFolded, parseCardFolds, toggledCardFold, limitStop, listedTasks, type LostWorker, movedPlaces, newestWorker, type OverviewPlaces, type OverviewRect, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost as planLostRule, parsePlaces, parseSizes, runStarting, savedView, sizeOf, snapPlace, toggledSize, type ViewMode, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "./overview";
+import { cardLayout, type CardFolds, type CardSizes, type DecisionCounts, decisionCountText, decisionCountTitle, doneTasks, freePlace, idleRun, inWork, isCardFolded, parseCardFolds, toggledCardFold, limitStop, listedTasks, type LostWorker, movedPlaces, newestWorker, type OverviewPlaces, type OverviewRect, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost as planLostRule, parsePlaces, parseSizes, runStarting, savedView, sizeOf, snapPlace, toggledSize, type ViewMode, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "./overview";
 import {
   allowanceLine,
   bars,
@@ -167,7 +167,7 @@ import { registerOsc52 } from "./osc52";
 import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurecord";
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
 import { getVersion } from "@tauri-apps/api/app";
-import { agentViewLine, choiceFlags, triageLine } from "./claude.ts";
+import { agentViewLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME, type TaskPicturesReply } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
@@ -189,8 +189,8 @@ import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReaso
 import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
-import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
+import { withoutTriage, type ProjectLoad } from "./notriage";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
@@ -239,7 +239,7 @@ import { initRules, openRules } from "./rules";
 import { claudeTest, initStatusBar, redrawStatusBar } from "./statusbar";
 import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
-import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
+import { nightButton, nightChanges, nightLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
 import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
@@ -327,8 +327,6 @@ interface Pane extends SavedPane {
   termEl: HTMLDivElement;
   /** The bar above the terminal of a workspace pane. It has the model and effort selectors. */
   barEl: HTMLElement;
-  /** The model and effort options with which the app started triage in this pane. */
-  startedWith?: string;
   /** The chat view of a triage pane. It covers the terminal when it is visible. */
   chat?: ChatView;
   sideEl: HTMLElement;
@@ -374,8 +372,6 @@ interface Pane extends SavedPane {
   spawnArgs?: Record<string, unknown>;
   /** The size of the terminal of a joined pane: the owner window sets it. */
   ptySize?: { cols: number; rows: number };
-  /** A joined pane: the first poll that found no chat in the terminal, 0 while a chat runs. */
-  goneSince?: number;
 }
 
 /** The reply of the `pane_info` command. */
@@ -419,8 +415,6 @@ interface Chat {
   running: boolean;
   /** The terminal of this app in which the chat runs. */
   pane: string | null;
-  /** The terminal of another window of the host in which the chat runs; this window can join it. */
-  foreignPane?: string | null;
   /** The host that has the chat; the window adds it to the reply (remote-multi-host). */
   host: HostId;
 }
@@ -545,17 +539,8 @@ interface StartCommand {
   attach?: string;
   /** A new session, or the agent view. */
   run?: "claude" | "claude agents";
-  /** Give the session the triage role from the file `.claude/triage.md` of the project. */
-  triage?: boolean;
-  /** Give a new session the name "Triage". */
-  named?: boolean;
-  /** The model and the effort of the session. An empty text uses the settings of the user. */
-  model?: string;
-  effort?: string;
   /** No shell starts: the pane joins the terminal of another window with its id (`pty_join`, why-are-there-two-chats). */
   join?: boolean;
-  /** A plain shell starts and shows this note: the triage chat runs in a program outside the host. */
-  note?: string;
   /**
    * A name for the terminal: the host remembers it, and another window finds the terminal with
    * `pty_find` and joins it (the Open terminal of a project, ticket if-terminal-in-non-triage-mode-is-opened).
@@ -756,12 +741,6 @@ function setTheme(name: string | null): void {
 
 /** The terminal that has the keyboard focus in the visible tab. */
 function focusedPane(): Pane | undefined {
-  // In focus mode, the triage pane of the column that the user worked in last.
-  if (focusOn) {
-    const root = focusProjects.find((known) => refKey(known) === focusCurrent) ?? focusProjects[0];
-    const triage = root ? workspacePanes(root).triage : undefined;
-    if (triage) return triage;
-  }
   return panes.get(tabs.get(activeId ?? "")?.focus ?? "");
 }
 
@@ -1257,16 +1236,6 @@ async function askTerminal(ref: ProjectRef): Promise<string | undefined> {
   return pane.id;
 }
 
-/** The key under which the app remembers the triage chat of a project (its project key, with the host). */
-function triageKey(host: HostId, project: string): string {
-  return `triage:${projectKey(host, project)}`;
-}
-
-/** The key under which the app remembers the role mark of the triage chat of a project. */
-function roleKey(host: HostId, project: string): string {
-  return `triage-role:${projectKey(host, project)}`;
-}
-
 /**
  * The triage chat of each project, by project key. It is in `shared.json` of the program that does
  * the work (remote-shared-state), so every window of this PC or of the host continues the same chat.
@@ -1278,19 +1247,6 @@ const triageRecords = new Map<string, TriageRecord>();
 /** The id of the triage chat that the app remembers for a project, or null. */
 function rememberedTriage(host: HostId, project: string | null | undefined): string | null {
   return triageRecords.get(projectKey(host, project))?.chat ?? null;
-}
-
-/** Records the triage chat of a project and its role mark, in the shared file of its host and in the browser store. */
-function rememberTriage(host: HostId, project: string, record: TriageRecord): void {
-  triageRecords.set(projectKey(host, project), record);
-  try {
-    localStorage.setItem(triageKey(host, project), record.chat);
-    if (record.role !== null) localStorage.setItem(roleKey(host, project), record.role);
-  } catch {
-    // The shared file has the record.
-  }
-  // The host keys its records by the path of the project.
-  void call(host, "shared_set", { triage: { [pathKey(project)]: record } }).catch((error) => console.error("save of the triage chat failed", error));
 }
 
 /** Takes the triage records of the shared file of one host: the host keys them by path. */
@@ -1322,37 +1278,6 @@ function loadTriageRecords(byHost: readonly (readonly [HostId, unknown])[]): voi
   } catch {
     // Without the browser store, only the records of state.json count.
   }
-}
-
-/**
- * Records the role of the remembered triage chat of a project, if the app has no record.
- * It runs before the setup changes the role file.
- */
-async function recordTriageRole(host: HostId, cwd: string): Promise<void> {
-  const { root, triageStamp } = await call<ProjectRoot>(host, "project_root", { cwd });
-  const record = triageRecords.get(projectKey(host, root));
-  if (record && record.role === null) rememberTriage(host, root, { ...record, role: triageStamp });
-}
-
-/**
- * The chat that the triage pane of a project continues: the chat that ran there last.
- * A chat from a different place does not have the triage role, thus the app uses no other chat.
- * `stamp` is the mark of the role file at this time. Only the chats of the project's host count.
- */
-async function triageChat(host: HostId, project: string, stamp: string): Promise<Chat | undefined> {
-  const key = pathKey(project);
-  const workerChats = new Set(workerList.filter((worker) => worker.host === host).map((worker) => worker.sessionId));
-  const chats = (await call<Omit<Chat, "host">[]>(host, "chat_list")).filter((chat) => {
-    const folder = pathKey(chat.cwd);
-    return (folder === key || folder.startsWith(`${key}\\`)) && !workerChats.has(chat.id);
-  });
-  const record = triageRecords.get(projectKey(host, project));
-  const remembered = record?.chat ?? null;
-  // A chat keeps the role with which it started. After a change of the role file, a new chat starts.
-  const role = record?.role ?? null;
-  if (role !== null && role !== stamp) return undefined;
-  const found = chats.find((chat) => chat.id === remembered);
-  return found ? { ...found, host } : undefined;
 }
 
 /** A model and an effort for Claude Code. An empty text uses the settings of the user. */
@@ -1392,40 +1317,14 @@ function showAgentCount(pane: Pane): void {
   count.hidden = count.textContent === "";
 }
 
-/** The model and the effort that the user selected for triage in a project (by its project key). */
-function triageChoice(key: string): Choice {
-  try {
-    const saved = JSON.parse(localStorage.getItem(`triage-choice:${key}`) ?? "{}");
-    return {
-      model: MODELS.includes(saved.model) ? saved.model : "",
-      effort: EFFORTS.includes(saved.effort) ? saved.effort : "",
-    };
-  } catch {
-    return { model: "", effort: "" };
-  }
-}
-
 type TriageView = "chat" | "terminal";
 
 /** Shows the chat view or the terminal of a triage pane. */
 function showTriageView(pane: Pane, view: TriageView): void {
   pane.chat?.setVisible(view === "chat");
-  for (const button of pane.barEl.querySelectorAll<HTMLElement>(".view-switch button")) {
-    button.classList.toggle("active", button.dataset.view === view);
-  }
 }
 
-/** The view of triage that a new triage pane shows: the last choice in localStorage `triage-view`. */
-function savedTriageView(): TriageView {
-  try {
-    if (localStorage.getItem("triage-view") === "terminal") return "terminal";
-  } catch {
-    // The pane then shows the chat view.
-  }
-  return "chat";
-}
-
-/** Runs when the user selects a view of a triage pane. A new triage pane starts with the last choice. */
+/** Shows the chat view or the terminal of a triage pane and gives it the keyboard. */
 function selectTriageView(pane: Pane, view: TriageView): void {
   showTriageView(pane, view);
   try {
@@ -1465,15 +1364,13 @@ function runLabel(text: string, title: string): HTMLSpanElement {
 }
 
 /**
- * Fills the bar above a workspace pane. The triage pane selects the model and the effort
- * of triage. The pane of the agent view selects the model and the effort of the plan run
- * and of the work run of the workers.
+ * Fills the bar above the pane of the agent view. It selects the model and the effort of the
+ * plan run and of the work run of the workers.
  */
 function fillPaneBar(pane: Pane): void {
   const project = pane.project ?? "";
-  const key = paneKey(pane);
   const label = document.createElement("span");
-  label.textContent = pane.role === "triage" ? "Triage" : "Workers";
+  label.textContent = "Workers";
   const model = selector(MODELS, "model");
   const effort = selector(EFFORTS, "effort");
   const hint = document.createElement("span");
@@ -1483,42 +1380,8 @@ function fillPaneBar(pane: Pane): void {
   lists.className = "pane-bar-lists";
   lists.append(hint, model, effort);
   pane.barEl.append(label, lists);
-  if (pane.role) pane.barEl.classList.add(pane.role);
+  pane.barEl.classList.add("agents");
   pane.barEl.hidden = false;
-
-  if (pane.role === "triage") {
-    // The triage pane shows the chat as formatted text, or the terminal of Claude Code.
-    const views = document.createElement("div");
-    views.className = "view-switch";
-    for (const view of ["chat", "terminal"] as const) {
-      const button = document.createElement("button");
-      button.textContent = view === "chat" ? "Chat" : "Terminal";
-      button.title = view === "chat" ? "Show the triage chat as formatted text with a message box" : "Show Claude Code itself in the terminal";
-      button.dataset.view = view;
-      button.addEventListener("click", () => selectTriageView(pane, view));
-      views.append(button);
-    }
-    label.after(views);
-    showTriageView(pane, savedTriageView());
-
-    ({ model: model.value, effort: effort.value } = triageChoice(key));
-    const changed = () => {
-      const choice = { model: model.value, effort: effort.value };
-      try {
-        localStorage.setItem(`triage-choice:${key}`, JSON.stringify(choice));
-      } catch {
-        // The choice then applies until the app closes.
-      }
-      // Claude Code takes the model and the effort when a session starts.
-      const waits = pane.startedWith !== undefined && pane.startedWith !== choiceFlags(choice);
-      hint.textContent = waits ? "Applies at the next start of triage" : "";
-      hint.title = hint.textContent;
-      pane.term.focus();
-    };
-    model.addEventListener("change", changed);
-    effort.addEventListener("change", changed);
-    return;
-  }
 
   // The first pair of selectors is the plan run. The second pair is the work run, with the
   // limit for the agents of each worker and the number of agents that the workers started.
@@ -1672,41 +1535,6 @@ async function askFolder(title: string, start?: { host: HostId; path: string | n
   return !folder || Array.isArray(folder) ? null : { host: LOCAL, folder };
 }
 
-/** How the workspace of the project of a folder starts triage. */
-interface WorkspaceStart {
-  info: ProjectRoot;
-  /** The model and the effort that the user selected above the triage pane. */
-  choice: Choice;
-  flags: string;
-  /** The remembered triage chat, when it still has the role of the project. */
-  chat: Chat | undefined;
-  /** The start command of a new triage pane. */
-  triage: StartCommand;
-  /** What this window does: one triage chat per project, whatever the number of windows (why-are-there-two-chats). */
-  action: TriageStart;
-}
-
-/** `own` says whether a terminal id is a pane of this window; a restore also counts its saved panes. */
-async function workspaceStart(host: HostId, cwd: string, own: (id: string) => boolean = (id) => panes.has(id)): Promise<WorkspaceStart> {
-  const info = await call<ProjectRoot>(host, "project_root", { cwd });
-  const choice = triageChoice(projectKey(host, info.root));
-  const chat = await triageChat(host, info.root, info.triageStamp);
-  const action = triageStart(chat?.id, triagePlace(chat, own));
-  const triage: StartCommand = {
-    ...(action.kind === "join"
-      ? { join: true }
-      : action.kind === "note"
-        ? { note: OUTSIDE_NOTE }
-        : chat
-          ? { resume: chat.id }
-          : { run: "claude" as const }),
-    triage: info.triagePrompt,
-    named: info.triageName,
-    ...choice,
-  };
-  return { info, choice, flags: choiceFlags(choice), chat, triage, action };
-}
-
 /** Whether a project has a workspace: an open one, or a triage chat that the app remembers. */
 function hasWorkspace(host: HostId, project: string): boolean {
   const key = projectKey(host, project);
@@ -1715,41 +1543,22 @@ function hasWorkspace(host: HostId, project: string): boolean {
 }
 
 /**
- * The start commands of the workspace panes of a saved tab, when the app starts: triage resumes
- * its chat and the agent view starts, as if the user clicked Workspace. A tab without a
- * workspace pane gets none. With "No triage" (ticket with-no-triage-on-a-project-shows-no) the
- * layout to open has no triage pane; `null` when no pane is left.
+ * The start commands of the workspace panes of a saved tab, when the app starts: the agent view
+ * starts, as if the user clicked Workspace. A tab without a workspace pane gets none. A saved
+ * triage pane never opens (ticket with-no-triage-on-a-project-shows-no), also when the host does
+ * not answer; the layout is `null` when no pane is left.
  */
-async function restoredStarts(layout: SavedNode): Promise<{ layout: SavedNode | null; starts: Map<string, StartCommand> | undefined }> {
+async function restoredStarts(saved: SavedNode): Promise<{ layout: SavedNode | null; starts: Map<string, StartCommand> | undefined }> {
+  const layout = withoutTriage<SavedNode>(saved);
+  if (!layout) return { layout: null, starts: undefined };
   const roles: SavedPane[] = [];
   const walk = (node: SavedNode) => ("children" in node ? node.children.forEach(walk) : node.role && roles.push(node));
   walk(layout);
   const first = roles.find((pane) => pane.project);
-  const project = first?.project;
-  if (!first || !project) return { layout, starts: undefined };
+  if (!first) return { layout, starts: undefined };
   try {
-    const saved = new Set(roles.map((pane) => pane.id));
-    const host = knownBackend(first.host);
-    const { info, triage, action } = await workspaceStart(host, project, (id) => panes.has(id) || saved.has(id));
-    // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 7): a triage pane gets no start command.
-    // A saved triage pane does not open (ticket with-no-triage-on-a-project-shows-no): the agent view stays.
-    if (info.noTriage) {
-      const starts = new Map(roles.filter((pane) => pane.role !== "triage").map((pane) => [pane.id, { run: "claude agents" as const }]));
-      return { layout: withoutTriage<SavedNode>(layout), starts };
-    }
-    for (const pane of roles) {
-      if (pane.role !== "triage") continue;
-      if (action.kind === "join" && pane.id !== action.terminal) {
-        // The chat runs in a terminal of another window now: this pane shows that terminal. Its own
-        // idle shell on the host ends.
-        if (!pane.joined) void call(host, "pty_kill", { id: pane.id }).catch(() => {});
-        pane.id = action.terminal;
-        pane.joined = true;
-      }
-    }
-    // A joined pane joins again; when the chat stopped, it leaves and the project shows Start triage (decision 2).
-    const starts = new Map(roles.map((pane) => [pane.id, pane.role === "triage" ? (pane.joined ? { join: true } : triage) : { run: "claude agents" as const }]));
-    return { layout, starts };
+    await call<ProjectRoot>(knownBackend(first.host), "project_root", { cwd: first.project });
+    return { layout, starts: new Map(roles.map((pane) => [pane.id, { run: "claude agents" as const }])) };
   } catch (error) {
     // A project folder that is gone gives plain shells.
     console.error("workspace restore failed", error);
@@ -1757,171 +1566,34 @@ async function restoredStarts(layout: SavedNode): Promise<{ layout: SavedNode | 
   }
 }
 
-/**
- * The command that starts triage in the shell of an idle triage pane: it continues `chat`, or
- * starts a new chat when there is none, or when that chat runs in a different pane.
- */
-function triageCommand(info: ProjectRoot, flags: string, chat: Chat | undefined): string {
-  return triageLine(chat && !chat.pane ? chat.id : null, flags, Boolean(info.triageName), Boolean(info.triagePrompt));
-}
-
-/** Opens triage and the agent view of the project of a folder of a host, side by side. */
+/** Opens the agent view of the project of a folder of a host. */
 async function openWorkspace(host: HostId, cwd: string | null | undefined): Promise<void> {
   if (!cwd) return;
-  const { info, flags, chat, triage: start, action } = await workspaceStart(host, cwd);
-  const { root: project } = info;
+  const { root: project } = await call<ProjectRoot>(host, "project_root", { cwd });
   const key = projectKey(host, project);
   // Every workspace stands in the project rail (ticket project-rail-at-the-left-edge-of-the).
   rememberProject({ host, root: project });
-  // The chat runs in a program outside the host: no second chat, the project shows the note.
-  if (action.kind === "note") triageNotes.add(key);
-  else triageNotes.delete(key);
 
-  // The project has a workspace tab. Start the programs again in the panes that are idle.
+  // The project has a workspace tab. Start the agent view again in the panes that are idle.
   const known = [...panes.values()].find((pane) => pane.role && paneKey(pane) === key);
   if (known) {
     activate(known.tabId);
-    const tabTriage = tabPanes(known.tabId).find((pane) => pane.role === "triage");
-    // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 7): no triage pane and no triage chat.
-    if (!tabTriage && action.kind !== "note" && !info.noTriage) {
-      // A joined pane left after its chat stopped (decision 2): the tab gets a triage pane again, at the left.
-      const agents = tabPanes(known.tabId).find((pane) => pane.role === "agents") ?? known;
-      await addTriagePane(agents, workspaceTriage(host, project, action), start, flags);
-    }
     for (const pane of tabPanes(known.tabId)) {
-      if (!pane.role || pane.joined || (pane.role === "triage" && info.noTriage) || (await call<boolean>(pane.host, "pane_busy", { id: pane.id }))) continue;
-      if (pane.role === "triage" && action.kind === "join") {
-        // The chat runs in a terminal of another window: this idle pane gives way to that terminal.
-        await replaceTriagePane(pane, workspaceTriage(host, project, action), start, flags);
-        continue;
-      }
-      if (pane.role === "triage" && action.kind === "note") continue;
-      const triage = triageCommand(info, flags, chat);
+      if (pane.role !== "agents" || (await call<boolean>(pane.host, "pane_busy", { id: pane.id }))) continue;
       // The agent view shows only the background sessions of the project.
-      const command = pane.role === "agents" ? agentViewLine(project, pane.shell) : triage;
-      await call(pane.host, "pty_write", { id: pane.id, data: `${command}\r` });
-      if (pane.role === "triage") {
-        pane.startedWith = flags;
-        pane.barEl.querySelector(".hint")!.textContent = "";
-      }
+      await call(pane.host, "pty_write", { id: pane.id, data: `${agentViewLine(project, pane.shell)}\r` });
     }
     await saveState();
     return;
   }
 
-  // "No triage" (point 7): a new workspace tab has the agent view only.
-  if (info.noTriage) {
-    const agents: SavedPane = { id: crypto.randomUUID(), shell: "powershell", cwd: project, role: "agents", project, host };
-    await openTab({ id: crypto.randomUUID(), layout: agents, focus: agents.id }, false, new Map<string, StartCommand>([[agents.id, { run: "claude agents" }]]));
-    await saveState();
-    return;
-  }
-
-  // The triage chat runs in a different terminal of this app. Show that terminal.
-  const open = panes.get(action.kind === "show" ? action.pane : "");
-  if (open) {
-    activate(open.tabId);
-    open.term.focus();
-    await saveState();
-    return;
-  }
-  if (action.kind === "note") {
-    renderFocus();
-    renderOverview();
-    renderMap();
-    return;
-  }
-
-  const triage = workspaceTriage(host, project, action);
   const agents: SavedPane = { id: crypto.randomUUID(), shell: "powershell", cwd: project, role: "agents", project, host };
-  const starts = new Map<string, StartCommand>([
-    [triage.id, start],
-    [agents.id, { run: "claude agents" }],
-  ]);
-  const layout: SavedSplit = { dir: "row", children: [triage, agents] };
-  await openTab({ id: crypto.randomUUID(), layout, focus: triage.id }, false, starts);
-  const started = panes.get(triage.id);
-  if (started) started.startedWith = flags;
+  await openTab({ id: crypto.randomUUID(), layout: agents, focus: agents.id }, false, new Map<string, StartCommand>([[agents.id, { run: "claude agents" }]]));
   await saveState();
 }
-
-/**
- * The projects whose triage chat runs in a program outside the host, by project key: Start triage
- * shows the note there and starts no second chat (why-are-there-two-chats).
- */
-const triageNotes = new Set<string>();
 
 /** Where triage would stand in a project with "No triage" on (ticket no-triage-a-project-switch-no-triage-in, user decision 2). */
 const NO_TRIAGE_NOTE = "No triage in this project";
-
-/** The saved form of a new triage pane: a joined pane takes the id of the terminal that it shows. */
-function workspaceTriage(host: HostId, project: string, action: TriageStart): SavedPane {
-  const joined = action.kind === "join";
-  return { id: joined ? action.terminal : crypto.randomUUID(), shell: "powershell", cwd: project, role: "triage", project, host, ...(joined ? { joined: true } : {}) };
-}
-
-/** Adds a triage pane at the left of a pane of a workspace tab, whose triage pane left (decision 2). */
-async function addTriagePane(source: Pane, saved: SavedPane, start: StartCommand, flags: string): Promise<void> {
-  const pane = await splitPane(source, "row", saved, start);
-  (focusMoved.get(source.id) ?? source.el).before(pane.el);
-  pane.startedWith = flags;
-  if (focusOn) renderFocus();
-  await saveState();
-}
-
-/** Puts a new triage pane in the place of an idle one, whose shell ends: the chat runs in a terminal of another window. */
-async function replaceTriagePane(old: Pane, saved: SavedPane, start: StartCommand, flags: string): Promise<void> {
-  moveBack(old);
-  const pane = createPane(old.tabId, saved);
-  pane.el.style.flexGrow = old.el.style.flexGrow;
-  old.el.replaceWith(pane.el);
-  panes.delete(old.id);
-  for (const waiter of old.promptWaiters.splice(0)) waiter();
-  old.term.dispose();
-  showGallery(old.thumbsEl, [], () => {});
-  const tab = tabs.get(old.tabId);
-  if (tab?.focus === old.id) tab.focus = pane.id;
-  await call(old.host, "pty_kill", { id: old.id }).catch((error) => console.warn("the idle triage shell did not end", error));
-  if (focusOn) renderFocus();
-  await startPane(pane, false, start);
-  pane.startedWith = flags;
-  fitTab(pane.tabId);
-  await saveState();
-}
-
-/** Remembers the chat that runs in each triage pane. It runs again and again. */
-async function pollTriage(): Promise<void> {
-  for (const pane of panes.values()) {
-    if (pane.role !== "triage" || !pane.project) continue;
-    try {
-      const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd });
-      if (pane.joined) {
-        // The shared chat stopped: this window leaves the terminal and shows Start triage (user decision 2).
-        pane.goneSince = info.session ? 0 : pane.goneSince || Date.now();
-        if (leaveJoined(pane.goneSince, Date.now())) {
-          await closePane(pane.id);
-          renderFocus();
-          renderOverview();
-          renderMap();
-          continue;
-        }
-      }
-      const remembered = rememberedTriage(pane.host, pane.project);
-      if (info.session && remembered !== info.session.id) {
-        // A new chat started. Record the role that it got.
-        const { triageStamp } = await call<ProjectRoot>(pane.host, "project_root", { cwd: pane.project });
-        rememberTriage(pane.host, pane.project, { chat: info.session.id, role: triageStamp });
-        // The chat before it stays in the chat list, marked as an earlier triage chat.
-        if (remembered) addEarlierTriage(paneKey(pane), remembered);
-        // A new triage chat follows the Nightmode switch too.
-        void syncNight(pane.host, pane.project);
-      }
-    } catch (error) {
-      console.error("triage chat check failed", error);
-    }
-  }
-  setTimeout(() => void pollTriage(), CHATS_REFRESH_MS);
-}
 
 // ---------------------------------------------------------------------------------------------
 // The earlier triage chats of each project: they stay in the Chats list with the mark "earlier triage".
@@ -1941,19 +1613,6 @@ function loadEarlierTriage(): void {
     }
   } catch {
     // Without the record the earlier chats show without their mark.
-  }
-}
-
-function addEarlierTriage(project: string, id: string): void {
-  earlierTriage.add(id);
-  const key = `triage-earlier:${project}`;
-  try {
-    const ids: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-    const list = Array.isArray(ids) ? ids.filter((known) => typeof known === "string") : [];
-    if (!list.includes(id)) list.push(id);
-    localStorage.setItem(key, JSON.stringify(list));
-  } catch {
-    // The mark then holds until the app closes.
   }
 }
 
@@ -2483,23 +2142,6 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
   if (!told) actionRunsTold.set(key, (told = new Set()));
   fireAlerts(actionEndNotices(before?.actions.runs, record.actions.runs, projectName({ host: record.host, root: record.cwd }), nightAny(), told));
   projectReadFailed.delete(key);
-  // "No triage" (ticket with-no-triage-on-a-project-shows-no): the triage pane of the project closes
-  // when the switch goes on, also in the middle of an answer (user decision 1). The agent view stays.
-  if (record.noTriage) void closeTriagePanes(key);
-}
-
-/** Closes the open triage panes of the project with the key `key`, then shows Focus and the Overview again. */
-async function closeTriagePanes(key: string): Promise<void> {
-  const open = [...panes.values()].map((pane) => ({ id: pane.id, role: pane.role, key: paneKey(pane) }));
-  const ids = triagePanesToClose(open, key);
-  if (ids.length === 0) return;
-  for (const id of ids) {
-    const pane = panes.get(id);
-    if (!pane) continue;
-    await closePane(id);
-  }
-  if (focusOn) renderFocus();
-  if (overviewOn) renderOverview();
 }
 
 /** The last reply of the `task_list` command, for the folder of the focused terminal. */
@@ -3992,9 +3634,7 @@ function taskLeftovers(project: ProjectTasks, info: TaskInfo | null | undefined)
 // a report that needs a permission stay for the user; triage hears of them once.
 // Each project has its own switch, the Night button next to Pause (ticket
 // i-need-per-project-nightmode-option): a click in one window never turns on a project that it
-// does not show. At each start and each new triage chat Dispatch compares the switch of the project
-// with the chat's night file and sends the skill command when the chat is behind. The texts and
-// rules are in src/night.ts.
+// does not show. The texts and rules are in src/night.ts.
 
 /**
  * Night mode of each project, by backend: the path keys of the projects that are on, from the
@@ -4195,26 +3835,6 @@ function setProjectNight(ref: ProjectRef, on: boolean): void {
   }
   showNightButtons();
   if (on) approvePlans();
-}
-
-/**
- * Brings the triage chat of one project in step with the switch: reads `on` of the chat's
- * `night-mode.json` and sends the skill command and the Dispatch line when the chat is behind.
- * Dispatch never writes that file. A failed read sends nothing.
- */
-async function syncNight(host: HostId, root: string): Promise<void> {
-  // Only the window that drives the host brings its triage chats in step (remote-shared-state).
-  if (!driverOf(host)) return;
-  try {
-    const file = await call<boolean | null>(host, "night_state", { root });
-    const project = projectKey(host, root);
-    // The start check and the new-chat check can meet: a line that already waits is not queued twice.
-    const lines = nightSyncLines(nightOf(host, root), file ?? null);
-    if (lines.every((text) => triageQueue.some((line) => line.project === project && line.text === text))) return;
-    for (const line of lines) tellTriage(project, line);
-  } catch (error) {
-    console.warn("night state read failed", root, error);
-  }
 }
 
 /** The workers of each project key, made from the worker list `projectWorkersOf`. */
@@ -4562,9 +4182,8 @@ function initRemoveProject(): void {
     if (ref && key !== null) {
       if (removeKind === "rail") {
         forgetProject(ref);
-        // Its triage chat and its agent view end, as the × above the workspace of Details did (ticket no-details-mode).
-        const { triage, agents } = workspacePanes(ref);
-        const tabId = (triage ?? agents)?.tabId;
+        // Its agent view ends, as the × above the workspace of Details did (ticket no-details-mode).
+        const tabId = workspacePanes(ref).agents?.tabId;
         if (tabId) void closeTab(tabId);
       } else removeFocusProject(ref);
     }
@@ -15725,14 +15344,6 @@ interface ProjectRoot {
   root: string;
   /** The folder is in a git repository. */
   git: boolean;
-  /** The project has the file with the triage role. The Setup pipeline button makes it. */
-  triagePrompt: boolean;
-  /** A mark of the text of that file. An empty text means no file. */
-  triageStamp: string;
-  /** A setting of the project: a new triage chat gets the name "Triage". */
-  triageName: boolean;
-  /** A setting of the project: no triage runs, the workspace opens without a triage chat (ticket no-triage-a-project-switch-no-triage-in). Absent from an older host. */
-  noTriage?: boolean;
 }
 
 /** The project of each terminal folder that the `project_root` command gave. The key is the folder key, with the host. */
@@ -15750,7 +15361,7 @@ function projectFor(host: HostId, cwd: string | null | undefined): string {
     // Ask one time for each folder, and show the chats again when the reply comes.
     projectRoots.set(folder, "pending");
     call<ProjectRoot>(host, "project_root", { cwd })
-      .catch((): ProjectRoot => ({ root: cwd, git: false, triagePrompt: false, triageStamp: "", triageName: false }))
+      .catch((): ProjectRoot => ({ root: cwd, git: false }))
       .then((project) => {
         projectRoots.set(folder, project);
         renderChats();
@@ -16224,12 +15835,11 @@ function commandPanes(host: HostId, project: string): Pane[] {
 }
 
 /**
- * Runs commands from the triage chat in a Commands terminal of the project, below the triage
+ * Runs commands from a chat in a Commands terminal of the project, below its Workers
  * pane, one after the other: each line goes in at the prompt after the line before. A terminal
  * where a program still runs keeps it; the commands then get a new terminal. A command without
  * `enter` waits in the terminal for the user to finish it, and the lines after it do not run. With
- * `fresh` the lines always go into a new terminal. A project with no triage pane gets it below
- * its Workers pane.
+ * `fresh` the lines always go into a new terminal.
  */
 async function runCommands(host: HostId, project: string, lines: RunLine[], fresh = false): Promise<Pane | undefined> {
   if (!project || lines.length === 0) return;
@@ -16243,9 +15853,9 @@ async function runCommands(host: HostId, project: string, lines: RunLine[], fres
     }
   }
   if (!target) {
-    const { triage, agents } = workspacePanes({ host, root: project });
+    const { agents } = workspacePanes({ host, root: project });
     const last = commandPanes(host, project).slice(-1)[0] as Pane | undefined;
-    const source = last ?? triage ?? agents;
+    const source = last ?? agents;
     if (!source) return;
     target = await splitPane(source, last ? "row" : "column", { id: crypto.randomUUID(), shell: "powershell", cwd: project, runs: project, host });
   }
@@ -16593,7 +16203,7 @@ function createPane(tabId: string, saved: SavedPane): Pane {
     // The view is on top of the terminal. The terminal keeps its size behind it.
     termEl.append(pane.chat.el);
   }
-  if (pane.role) fillPaneBar(pane);
+  if (pane.role === "agents") fillPaneBar(pane);
   if (pane.runs) fillCommandsBar(pane);
   panes.set(pane.id, pane);
   return pane;
@@ -16799,7 +16409,6 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     await joinTerminal(pane);
     return;
   }
-  if (start?.note) term.write(`\x1b[0;2m${start.note}\x1b[0m\r\n`);
   pane.spawnArgs = { id, shell, cwd: pane.cwd, ...start };
   try {
     const sent: HostSize = { cols: term.cols, rows: term.rows };
@@ -16952,8 +16561,7 @@ async function reattachShown(host: HostId, alive: string[], restartAfterMs: numb
 
 /**
  * Shows the terminal of another window in a joined pane (`pty_join`): the host sends its size and
- * its last output, then each output. A terminal that does not run closes the pane, so the project
- * shows Start triage (user decision 2).
+ * its last output, then each output. A terminal that does not run closes the pane.
  */
 async function joinTerminal(pane: Pane): Promise<void> {
   try {
@@ -16961,10 +16569,9 @@ async function joinTerminal(pane: Pane): Promise<void> {
     // A joined terminal is live on the host until the next list: the list goes again.
     shownSent.delete(pane.host);
     pane.ptySize = size;
-    pane.goneSince = 0;
     fitPane(pane);
   } catch (error) {
-    console.warn("the triage terminal of the other window is gone", error);
+    console.warn("the terminal of the other window is gone", error);
     if (panes.get(pane.id) !== pane) return;
     await closePane(pane.id);
     renderFocus();
@@ -17104,12 +16711,12 @@ interface FocusColumn {
   sideHandle: HTMLElement;
   /**
    * The Chats switch beside the tabs (ticket tasks-column-on-the-left-is-redundant): on shows the left
-   * panel with the triage chat and the chats, off hides it. Off at first; kept per project.
+   * panel with the chats, off hides it. Off at first; kept per project.
    */
   chatsButton: HTMLButtonElement;
   /**
-   * The tabs above the work area (ticket title-project-rail-focus-as-the-only): Triage (only with a
-   * triage chat), Tickets, Queue and Workers, each a button; all but Triage carry a count.
+   * The tabs above the work area (ticket title-project-rail-focus-as-the-only): Tickets,
+   * Queue and Workers, each a button with a count.
    */
   tabButtons: Record<ColumnTab, HTMLButtonElement>;
   ticketsCountEl: HTMLElement;
@@ -17117,7 +16724,6 @@ interface FocusColumn {
   workersCountEl: HTMLElement;
   /** The tab that the user chose last; the shown tab is this one when the column has it, else the first. */
   tab: ColumnTab | undefined;
-  triageEl: HTMLElement;
   /**
    * The tickets board of the project, in the Tickets tab (ticket in-focus-mode-i-want-to-se-ticket-board,
    * title-project-rail-focus-as-the-only): a head line with the note of a project with
@@ -17161,15 +16767,14 @@ interface FocusColumn {
   /** The button in the head of the terminal that puts it below the board or back beside it. */
   termSplitEl: HTMLButtonElement;
   /**
-   * The Details switches above the Triage, Workers and terminal panes (tickets no-details-mode,
+   * The Details switches above the Workers and terminal panes (tickets no-details-mode,
    * issues-with-details-button): on, the pane of that switch shows its side panels (Environment,
    * Context, Outputs). Off at each start of the app; not stored (user decision 2 of
    * title-project-rail-focus-as-the-only).
    */
   detailsEls: Record<DetailPanel, HTMLButtonElement>;
   detailsOn: Record<DetailPanel, boolean>;
-  /** The head lines with the Details switch above the Triage and Workers slots; shown only with their pane. */
-  triageHeadEl: HTMLElement;
+  /** The head line with the Details switch above the Workers slot; shown only with its pane. */
   agentsHeadEl: HTMLElement;
   /** The search box of the Chats section (ticket no-details-mode): each word must stand in the title or the folder of a chat. */
   chatSearchEl: HTMLInputElement;
@@ -17284,21 +16889,19 @@ function saveFocus(): void {
   }
 }
 
-/** The triage pane and the Workers pane of the workspace of a project. */
-function workspacePanes(ref: ProjectRef): { triage?: Pane; agents?: Pane } {
+/** The Workers pane of the workspace of a project. */
+function workspacePanes(ref: ProjectRef): { agents?: Pane } {
   const key = refKey(ref);
-  const mine = [...panes.values()].filter((pane) => pane.role && paneKey(pane) === key);
-  return { triage: mine.find((pane) => pane.role === "triage"), agents: mine.find((pane) => pane.role === "agents") };
+  return { agents: [...panes.values()].find((pane) => pane.role === "agents" && paneKey(pane) === key) };
 }
 
-/** The panes that the window shows: the columns of focus mode, the triage chats of the Overview, or the active tab. */
+/** The panes that the window shows: the columns of focus mode, or the active tab. In the Overview, the hidden triage panes: the lines that wait for a chat need its reads. */
 function shownPanes(): Pane[] {
-  // The Overview shows the Chat view of each triage pane: its state, its question and its box need the reads.
-  if (overviewOn) return overviewProjects().flatMap((root) => workspacePanes(root).triage ?? []);
+  if (overviewOn) return overviewProjects().flatMap((ref) => triagePane(refKey(ref)) ?? []);
   if (!focusOn) return tabPanes(activeId ?? "");
   return focusProjects.flatMap((ref) => {
-    const { triage, agents } = workspacePanes(ref);
-    return [triage, agents, ...commandPanes(ref.host, ref.root)].filter((pane): pane is Pane => pane !== undefined);
+    const { agents } = workspacePanes(ref);
+    return [agents, ...commandPanes(ref.host, ref.root)].filter((pane): pane is Pane => pane !== undefined);
   });
 }
 
@@ -17902,8 +17505,6 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   sideEl.className = "focus-side";
   const main = document.createElement("div");
   main.className = "focus-main";
-  const triageEl = document.createElement("div");
-  triageEl.className = "focus-triage";
   const agentsEl = document.createElement("div");
   agentsEl.className = "focus-agents";
   agentsEl.hidden = true;
@@ -17928,7 +17529,6 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   const queueCountEl = mapElement("span", "focus-tab-count");
   const workersCountEl = mapElement("span", "focus-tab-count");
   const tabButtons: Record<ColumnTab, HTMLButtonElement> = {
-    triage: tabButton("triage", "Triage", "The triage chat of this project"),
     tickets: tabButton("tickets", "Tickets", "The tickets board of this project; the number counts the tickets in Backlog, Scheduled, Planning, Waiting for answer and Working", ticketsCountEl),
     queue: tabButton("queue", "Queue", "What uses the work folders now, and the order of the tasks that wait; the number counts the tasks that wait for their turn", queueCountEl),
     workers: tabButton("workers", "Workers", "The agent view of Claude Code with the workers of this project; the number counts the workers that work or wait for you", workersCountEl),
@@ -17949,7 +17549,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
     renderFocus();
   });
   // The Chats switch before the Terminal switch (ticket tasks-column-on-the-left-is-redundant): on shows
-  // the left panel with the triage chat and the chats; off at first; kept per project.
+  // the left panel with the chats; off at first; kept per project.
   const chats = stripSwitch("focus-terminal-details focus-chats-switch");
   chats.querySelector(".auto-switch-label")!.textContent = "Chats";
   chats.addEventListener("click", () => {
@@ -17993,7 +17593,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   autoNight.dataset.host = ref.host;
   autoNight.dataset.root = ref.root;
   autoEl.append(autoButton, autoNight);
-  tabRowEl.append(tabButtons.triage, tabButtons.tickets, tabButtons.queue, tabButtons.workers, chats, terminal, autoEl);
+  tabRowEl.append(tabButtons.tickets, tabButtons.queue, tabButtons.workers, chats, terminal, autoEl);
   const boardColumnsEl = mapElement("div", "tickets-columns");
   boardEl.append(boardHead, boardColumnsEl);
   // The Queue view (ticket a-queue-view-shows-the-order-of-all), in the Queue tab.
@@ -18008,8 +17608,8 @@ function focusColumn(ref: ProjectRef): FocusColumn {
     button.title = DETAILS_OFF_TITLE[panel];
     return button;
   };
-  const detailsEls: Record<DetailPanel, HTMLButtonElement> = { triage: detailsSwitch("triage"), agents: detailsSwitch("agents"), terminal: detailsSwitch("terminal") };
-  // The head lines stand before their slots: `moveInto` and the Start triage button replace the children of a slot.
+  const detailsEls: Record<DetailPanel, HTMLButtonElement> = { agents: detailsSwitch("agents"), terminal: detailsSwitch("terminal") };
+  // The head lines stand before their slots: `moveInto` replaces the children of a slot.
   const paneHead = (panel: DetailPanel): HTMLElement => {
     const line = mapElement("div", "focus-terminal-head focus-pane-head");
     line.hidden = true;
@@ -18018,10 +17618,9 @@ function focusColumn(ref: ProjectRef): FocusColumn {
     line.append(spacer, detailsEls[panel]);
     return line;
   };
-  const triageHeadEl = paneHead("triage");
   const agentsHeadEl = paneHead("agents");
   // The shown tab fills the area; the Commands terminals stay below it in every tab.
-  main.append(triageHeadEl, triageEl, boardEl, queueEl, agentsHeadEl, agentsEl, commandsEl);
+  main.append(boardEl, queueEl, agentsHeadEl, agentsEl, commandsEl);
   // Drag handles: the left panel against the chat, and this column against the next one.
   const sideHandle = resizeHandle("side-resize", "Drag to make the left panel wider or narrower; double-click for the usual width");
   // The terminal of Open terminal, between the tasks and the board (ticket when-terminal-is-open-in-focus-mode-it).
@@ -18067,7 +17666,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   dragTerm(termHandle, key, termEl, workEl);
   dragColumns(colHandle, key, el);
   const tab = focusSizes()[key]?.tab;
-  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, queueCountEl, workersCountEl, tab, triageEl, queueEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { triage: false, agents: false, terminal: false }, triageHeadEl, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
+  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, queueCountEl, workersCountEl, tab, queueEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { agents: false, terminal: false }, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
   // A click anywhere on a strip brings the column back; a button or a drag edge keeps its own action.
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
@@ -18090,7 +17689,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   // drag edge) or the keyboard arriving in it.
   watchArea(el, key, setFocusCurrent);
   // The terminals follow the size of their slot.
-  for (const slot of [triageEl, commandsEl, termSlotEl, agentsEl]) {
+  for (const slot of [commandsEl, termSlotEl, agentsEl]) {
     new ResizeObserver(() => {
       for (const child of slot.children) {
         const pane = panes.get((child as HTMLElement).dataset.pane ?? "");
@@ -18149,17 +17748,13 @@ function focusBadge(state: { waits: number; working: number; paused?: boolean })
  */
 function showColumnTab(column: FocusColumn): ColumnTab {
   const key = projectKey(column.host, column.root);
-  // No Triage tab while the project loads (ticket when-projects-are-loading-i-see-triage).
-  const hasTriage = showTriage(projectLoad(key), projectNoTriage(key), workspacePanes(column).triage !== undefined);
-  const tabs = columnTabs(hasTriage);
+  const tabs = columnTabs();
   const shown = parseTab(column.tab, tabs);
-  column.triageEl.hidden = shown !== "triage";
   column.boardEl.hidden = shown !== "tickets";
   column.queueEl.hidden = shown !== "queue";
   column.agentsEl.hidden = shown !== "workers";
   // A Details switch shows only above a shown pane (ticket issues-with-details-button).
-  const { triage, agents } = workspacePanes(column);
-  column.triageHeadEl.hidden = shown !== "triage" || !triage;
+  const { agents } = workspacePanes(column);
   column.agentsHeadEl.hidden = shown !== "workers" || !agents;
   for (const [name, button] of Object.entries(column.tabButtons) as [ColumnTab, HTMLButtonElement][]) {
     button.hidden = !tabs.includes(name);
@@ -18183,8 +17778,7 @@ function setColumnTab(column: FocusColumn, tab: ColumnTab): void {
   column.tab = tab;
   saveFocusSize(projectKey(column.host, column.root), { tab });
   const shown = showColumnTab(column);
-  const { triage, agents } = workspacePanes(column);
-  const pane = shown === "workers" ? agents : shown === "triage" ? triage : undefined;
+  const pane = shown === "workers" ? workspacePanes(column).agents : undefined;
   if (pane) requestAnimationFrame(() => fitPane(pane));
   renderFocus();
 }
@@ -18419,10 +18013,9 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
 }
 
 /** A panel of a Focus column with its own Details switch (ticket issues-with-details-button). */
-type DetailPanel = "triage" | "agents" | "terminal";
+type DetailPanel = "agents" | "terminal";
 
 const DETAILS_OFF_TITLE: Record<DetailPanel, string> = {
-  triage: "Show the side panels of the triage chat: Environment, Context and Outputs",
   agents: "Show the side panels of the Workers: Environment, Context and Outputs",
   terminal: "Show the side panels of the terminal: Environment, Context and Outputs",
 };
@@ -18582,14 +18175,13 @@ function showTerminalPanel(column: FocusColumn, key: string): void {
 
 /** The slot of a panel that carries the class `details`. */
 function detailSlot(column: FocusColumn, panel: DetailPanel): HTMLElement {
-  return panel === "triage" ? column.triageEl : panel === "agents" ? column.agentsEl : column.termEl;
+  return panel === "agents" ? column.agentsEl : column.termEl;
 }
 
 /** The panes of a panel of a column that stand in its slot of the column; the terminal panel can hold several. */
 function columnDetailPanes(column: FocusColumn, panel: DetailPanel): Pane[] {
-  const { triage, agents } = workspacePanes(column);
-  const shown = panel === "triage" ? [triage] : panel === "agents" ? [agents] : projectTerminalPanes(column);
-  const slot = panel === "triage" ? column.triageEl : panel === "agents" ? column.agentsEl : column.termSlotEl;
+  const shown = panel === "agents" ? [workspacePanes(column).agents] : projectTerminalPanes(column);
+  const slot = panel === "agents" ? column.agentsEl : column.termSlotEl;
   return shown.filter((pane): pane is Pane => pane !== undefined && pane.el.parentElement === slot);
 }
 
@@ -18618,7 +18210,7 @@ function focusTerminalPanes(): Pane[] {
 /** The panes of the columns of Focus whose own Details switch is on: `pollSide` reads their data. */
 function focusDetailPanes(): Pane[] {
   if (!focusOn) return [];
-  const panels: DetailPanel[] = ["triage", "agents", "terminal"];
+  const panels: DetailPanel[] = ["agents", "terminal"];
   return [...focusColumns.values()].flatMap((column) =>
     column.el.isConnected ? panels.flatMap((panel) => (column.detailsOn[panel] ? columnDetailPanes(column, panel) : [])) : [],
   );
@@ -18687,26 +18279,12 @@ function renderFocus(): void {
     column.stateEl.textContent = badge.text;
     column.stateEl.className = `focus-state ${badge.kind}`;
 
-    const { triage, agents } = workspacePanes(column);
+    const { agents } = workspacePanes(column);
     // The tabs (ticket title-project-rail-focus-as-the-only): only the slot of the shown tab is visible.
     const shownTab = showColumnTab(column);
     const queue = projectQueue(projectTasks.get(key));
     column.queueCountEl.textContent = queue && queue.count > 0 ? String(queue.count) : "";
     if (shownTab === "queue") renderFocusQueue(column, queue);
-    if (triage) moveInto(triage, column.triageEl);
-    else if (!showTriage(projectLoad(key), projectNoTriage(key), false)) {
-      // "No triage", or a project that loads or could not be read: the column has no Triage tab and its slot stays empty.
-      column.triageEl.replaceChildren();
-    } else {
-      const start = document.createElement("button");
-      start.className = "focus-start";
-      start.textContent = "Start triage";
-      start.title = "Open the workspace of this project: triage and the agent view";
-      start.addEventListener("click", () => void ensureWorkspace(column).then(renderFocus));
-      column.triageEl.replaceChildren(start);
-      // The chat runs in a program outside the host: a click checks again and starts no second chat.
-      if (triageNotes.has(key)) column.triageEl.append(mapElement("p", "map-muted", OUTSIDE_NOTE));
-    }
     // The tickets board of every project, in the Tickets tab (ticket
     // in-focus-mode-i-want-to-se-ticket-board); the note "No triage" shows only in such a project.
     column.boardNoteEl.hidden = !projectNoTriage(key);
@@ -18737,45 +18315,11 @@ function renderFocus(): void {
     column.chatsButton.title = sideShown ? "Hide the left panel with the triage chat and the other chats" : "Show the left panel with the triage chat and the other chats";
     if (!sideShown) continue;
 
-    // The left column: the triage chat, then the chats. The task cards stand in the In progress column of the board.
+    // The left column: the chats. The task cards stand in the In progress column of the board.
     const items: HTMLElement[] = [];
-    const heading = (text: string) => {
-      const element = document.createElement("h2");
-      element.textContent = text;
-      return element;
-    };
-    let remembered: string | null = null;
-    try {
-      remembered = rememberedTriage(column.host, column.root);
-    } catch {
-      // Without the storage the triage row shows without a time.
-    }
-    // A project with No triage shows no Triage card (ticket why-is-there-triage-section-on-top-of),
-    // and a project that loads or could not be read shows none without its triage pane (ticket
-    // when-projects-are-loading-i-see-triage).
+    // The old triage chat of the project stays out of the list (ticket why-is-there-triage-section-on-top-of, user decision 1).
+    const remembered = rememberedTriage(column.host, column.root);
     const load = projectLoad(key);
-    const card = triageCard(remembered, !showTriage(load, projectNoTriage(key), triage !== undefined));
-    if (card.show) {
-      const chat = chatList.find((chat) => chat.id === remembered && chat.host === column.host);
-      const triageRow = document.createElement("button");
-      triageRow.className = "chat focus-triage-row";
-      triageRow.title = "The triage chat of this project";
-      const triageName = document.createElement("span");
-      triageName.className = "name";
-      triageName.textContent = "Triage";
-      const triageWhen = document.createElement("span");
-      triageWhen.className = "when";
-      triageWhen.textContent = chat ? chatTime(chat.modified) : triage ? "starting" : "not running";
-      triageRow.append(triageName, triageWhen);
-      triageRow.addEventListener("click", () => {
-        setFocusCurrent(key);
-        // The triage chat stands in the Triage tab (ticket title-project-rail-focus-as-the-only).
-        if (column.triageEl.hidden) setColumnTab(column, "triage");
-        triage?.term.focus();
-        if (triage?.chat?.visible()) triage.chat.focus();
-      });
-      items.push(heading("Triage"), triageRow);
-    }
     // The Chats section (focus-tickets-chats): a fold heading, the 5 newest items and an
     // Older group. Each fold is a part of the record `focus-folds` of the project.
     const fold = (part: FoldPart, text: string, count: number, section: boolean) => {
@@ -18802,10 +18346,10 @@ function renderFocus(): void {
     };
     // Until the project is read, one loading line stands before the Chats section.
     if (load !== "loaded") items.push(projectLoadLine(load, "chat-note"));
-    // The chats of the project, newest first, without the workers and the triage chat of the Triage card.
+    // The chats of the project, newest first, without the workers and the old triage chat.
     const workerChats = new Set(workerList.map((worker) => `${worker.host}|${worker.sessionId}`));
     const chats = chatList
-      .filter((chat) => inProject(chat, key) && !workerChats.has(`${chat.host}|${chat.id}`) && chat.id !== card.chatId)
+      .filter((chat) => inProject(chat, key) && !workerChats.has(`${chat.host}|${chat.id}`) && chat.id !== remembered)
       .sort((a, b) => b.modified - a.modified);
     // The search box (ticket no-details-mode, user decision 2): each word in the title or the folder.
     const words = column.chatSearchEl.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -19013,7 +18557,6 @@ function railGo(key: string): void {
     if (columnStates(keys, choices)[key] === "min") setColumnSize(key, openAction(keys, choices, key));
     focusColumns.get(key)?.el.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
     setFocusCurrent(key);
-    workspacePanes(ref).triage?.term.focus();
   } else if (mapOn) {
     setFocusCurrent(key);
     mapEl.querySelector<HTMLElement>(`.map-project[data-project="${CSS.escape(key)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -19195,11 +18738,13 @@ function showProjectAttention(): void {
   showWatchSigns();
 }
 
-/** Opens the workspace of a project when it has none: triage and the agent view start. */
+/**
+ * Opens the workspace of a project when it has none: the agent view starts. Before the first read
+ * of the project, `openWorkspace` also starts an idle agent view again.
+ */
 async function ensureWorkspace(ref: ProjectRef): Promise<void> {
-  const { triage, agents } = workspacePanes(ref);
-  // A project with "No triage" has only the agent view (ticket no-triage-a-project-switch-no-triage-in).
-  if (triage || (agents && projectNoTriage(refKey(ref)))) return;
+  const { agents } = workspacePanes(ref);
+  if (agents && projectNoTriage(refKey(ref))) return;
   const back = activeId;
   await openWorkspace(ref.host, ref.root);
   // The new tab hides behind focus mode; the tab that was active stays active.
@@ -19413,8 +18958,8 @@ function removeFocusProject(ref: ProjectRef): void {
   focusProjects = focusProjects.filter((known) => refKey(known) !== key);
   // The project stays below the line of the rail (ticket project-rail-at-the-left-edge-of-the).
   rememberProject(ref);
-  const { triage, agents } = workspacePanes(ref);
-  for (const pane of [triage, agents, ...projectTerminalPanes(ref), ...commandPanes(ref.host, ref.root)]) if (pane) moveBack(pane);
+  const { agents } = workspacePanes(ref);
+  for (const pane of [agents, ...projectTerminalPanes(ref), ...commandPanes(ref.host, ref.root)]) if (pane) moveBack(pane);
   focusColumns.get(key)?.el.remove();
   focusColumns.delete(key);
   saveFocus();
@@ -19703,19 +19248,16 @@ function mapSection(ref: ProjectRef): HTMLElement {
   const atTop = rows >= MAP_TOP_ROWS;
   if (atTop) you.classList.add("top");
 
-  const { triage } = workspacePanes(ref);
-  const choice = triageChoice(key);
   const triageCard = mapElement("button", "map-node triage");
   triageCard.title = "Go to the triage chat of this project in focus mode";
-  const idle = projectNoTriage(key) ? NO_TRIAGE_NOTE : triageNotes.has(key) ? "runs in another program" : "not running · click to start";
   // While the project loads, the box shows the spinner without the word Triage, and a click does
   // nothing (ticket when-projects-are-loading-i-see-triage, user decision 1).
   const load = projectLoad(key);
-  const loading = load !== "loaded" && !triage;
+  const loading = load !== "loaded";
   if (loading) {
     triageCard.title = "";
     triageCard.append(projectLoadLine(load, "map-line", "span"));
-  } else triageCard.append(mapElement("b", "", "Triage"), mapElement("span", "map-line", triage ? [choice.model || "default model", choice.effort || "default effort"].join(" · ") : idle));
+  } else triageCard.append(mapElement("b", "", "Triage"), mapElement("span", "map-line", NO_TRIAGE_NOTE));
   triageCard.style.gridRow = `1 / span ${rows}`;
   triageCard.style.gridColumn = "2";
   if (atTop) triageCard.classList.add("top");
@@ -19870,11 +19412,8 @@ function openMapFlow(task: Task, worker: Worker, run: "plan" | "work" | "worker"
 }
 
 // ---------------------------------------------------------------------------------------------
-// The Overview (overview-mode): one card per project with only its tasks in work and the message
-// box of its triage chat, without the chat history. The box is the Chat view of the project's
-// triage pane itself: it moves into the card while the Overview shows and back into its pane after
-// (`chatPlacer`). The pane and its terminal stay in their hidden tab, as on the Map, so triage keeps
-// running and its terminal keeps its size. The style rules hide every message but an open question.
+// The Overview (overview-mode): one card per project with its tasks in work, its finished tasks and
+// its tickets, and a button that opens a plain chat of the project.
 
 const overviewEl = document.querySelector<HTMLElement>("#overview")!;
 /** The Overview is on. The choice is in localStorage `view-mode`. */
@@ -19894,13 +19433,10 @@ interface OverviewCard {
   /** Extends the card or gives it its usual size back (overview-card-expand). */
   expandEl: HTMLButtonElement;
   tasksEl: HTMLElement;
-  /** Starts the workspace of a project whose card has no triage chat. */
+  /** Says "No triage in this project" and opens a plain chat of the project. */
   startEl: HTMLButtonElement;
-  /** The place of the Chat view of the triage pane. A render never empties it. */
-  chatEl: HTMLElement;
 }
 const overviewCards = new Map<string, OverviewCard>();
-const overviewChats = chatPlacer<HTMLElement>();
 /**
  * The places of the cards on the canvas (overview-drag-cards), in localStorage `overview-places`. The
  * last key lies on top. A project that is not open keeps its place for the next time it opens.
@@ -20095,13 +19631,13 @@ function overviewCard(ref: ProjectRef): OverviewCard {
   markSetupButton(setupEl, key, projectName(ref));
   setupEl.hidden = !setupStates.get(key)?.stamp;
   const tasksEl = mapElement("div", "overview-tasks");
-  const startEl = mapElement("button", "focus-start", "Start triage");
-  startEl.title = "Open the workspace of this project: triage and the agent view";
+  // "No triage" (ticket no-triage-a-project-switch-no-triage-in, user decision 2): the note and a Chat button.
+  const startEl = mapElement("button", "focus-start", `${NO_TRIAGE_NOTE} · Chat`);
+  startEl.title = "A plain chat of this project for a question; it starts no task";
   startEl.hidden = true;
-  startEl.addEventListener("click", () => void (projectNoTriage(key) ? openProjectChat(ref) : ensureWorkspace(ref).then(renderOverview)));
-  const chatEl = mapElement("div", "overview-chat");
-  el.append(head, tasksEl, startEl, chatEl);
-  const card: OverviewCard = { host, root, el, headEl: head, dotEl, countEl, foldEl, expandEl, tasksEl, startEl, chatEl };
+  startEl.addEventListener("click", () => void openProjectChat(ref));
+  el.append(head, tasksEl, startEl);
+  const card: OverviewCard = { host, root, el, headEl: head, dotEl, countEl, foldEl, expandEl, tasksEl, startEl };
   expandEl.addEventListener("click", () => toggleCardSize(card));
   foldEl.addEventListener("click", () => toggleCardFold(card));
   head.title = "Drag to move this card; it snaps to the grid";
@@ -20110,11 +19646,11 @@ function overviewCard(ref: ProjectRef): OverviewCard {
   return card;
 }
 
-/** Draws the cards from the task and worker lists, and puts each triage chat into its card. */
+/** Draws the cards from the task and worker lists. */
 function renderOverview(): void {
   if (!overviewOn || ticketDragging || cardDragging) return;
   // A render replaces the task cards. While the user types a reason to reject, it waits for the
-  // blur. The message box is not in the task place, so typing there needs no wait.
+  // blur.
   const active = document.activeElement;
   if ((active instanceof HTMLTextAreaElement || workListOpen(active)) && active.closest(".overview-tasks")) {
     renderSkipped = true;
@@ -20169,29 +19705,8 @@ function renderOverview(): void {
       ...decisionLine(key, record),
     );
   }
-  const chats = [...panes.values()].flatMap((pane) => {
-    const chat = pane.role === "triage" ? pane.chat : undefined;
-    if (!chat) return [];
-    return [{ key: paneKey(pane), home: pane.termEl, el: chat.el, visible: () => chat.visible(), setVisible: (visible: boolean) => chat.setVisible(visible) }];
-  });
-  const without = overviewChats.place(
-    cards.map((card) => ({ key: projectKey(card.host, card.root), slot: card.chatEl })),
-    chats,
-  );
-  for (const card of cards) {
-    const key = projectKey(card.host, card.root);
-    // No Start triage while the project loads or could not be read (ticket when-projects-are-loading-i-see-triage).
-    card.startEl.hidden = !without.includes(key) || projectLoad(key) !== "loaded";
-    // The chat runs in a program outside the host: a click checks again and starts no second chat.
-    const elsewhere = triageNotes.has(key);
-    card.startEl.textContent = elsewhere ? "Triage runs in another program · check again" : "Start triage";
-    card.startEl.title = elsewhere ? OUTSIDE_NOTE : "Open the workspace of this project: triage and the agent view";
-    // "No triage" (user decision 2): the note and a Chat button.
-    if (projectNoTriage(key)) {
-      card.startEl.textContent = `${NO_TRIAGE_NOTE} · Chat`;
-      card.startEl.title = "A plain chat of this project for a question; it starts no task";
-    }
-  }
+  // No Chat button while the project loads or could not be read (ticket when-projects-are-loading-i-see-triage).
+  for (const card of cards) card.startEl.hidden = projectLoad(projectKey(card.host, card.root)) !== "loaded";
   placeCards(cards);
   // The badges of the project rail follow each draw.
   renderRail();
@@ -20282,13 +19797,12 @@ function ticketsLine(host: HostId, root: string, tickets: readonly Ticket[]): HT
   return line;
 }
 
-/** Shows or hides the Overview. Hiding it puts each Chat view back into its pane. */
+/** Shows or hides the Overview. */
 function showOverview(on: boolean): void {
   overviewOn = on;
   document.body.classList.toggle("overview-mode", on);
   overviewEl.hidden = !on;
   if (!on) {
-    overviewChats.restore();
     // The chat that shows again goes to its newest message, as after a switch of the view.
     for (const pane of panes.values()) pane.chat?.toEnd();
     return;
@@ -23542,7 +23056,7 @@ function parseFocusProjects(saved: unknown, waiting: WaitingProject[]): ProjectR
 }
 
 /** The prefixes of the browser store whose rest is a project key. */
-const PROJECT_KEY_PREFIXES = ["triage:", "triage-role:", "triage-choice:", "triage-earlier:", "board-column-widths:"];
+const PROJECT_KEY_PREFIXES = ["triage:", "triage-role:", "triage-earlier:", "board-column-widths:"];
 /** The records of the browser store that map project keys to a value. */
 const PROJECT_KEY_MAPS = ["overview-places", "overview-sizes", "overview-folded", "focus-sizes"];
 
@@ -23880,7 +23394,6 @@ async function start(): Promise<void> {
       for (const state of setupStates.values()) state.checkedAt = 0;
       void refreshSetupStates(focusOn ? focusProjects : mapProjects());
     },
-    recordTriageRole,
   );
   initRules(focusedFolder, () => focusedPane()?.term.focus());
   initHelp(() => focusedPane()?.term.focus());
@@ -23997,7 +23510,6 @@ async function start(): Promise<void> {
     },
     true,
   );
-  void pollTriage();
   void pollChatViews();
   // The Listen button of Options says one sample line in the chosen voice; its click allows the sound.
   document.getElementById("voice-listen")?.addEventListener("click", () => {
@@ -24051,27 +23563,19 @@ async function start(): Promise<void> {
   for (const [host, state] of shared) if (state) takeBoard(host, state.board, boardWrites.get(host) ?? 0);
   for (const saved of loaded?.tabs ?? []) {
     const tab = "layout" in saved ? saved : { id: saved.id, layout: saved, focus: saved.id };
-    // A workspace runs again: triage resumes its chat, and the agent view starts.
+    // A workspace runs again: its agent view starts.
     const { layout, starts } = await restoredStarts(tab.layout);
-    // "No triage" (ticket with-no-triage-on-a-project-shows-no): a tab with only a triage pane does not open.
+    // A tab with only a triage pane does not open (ticket with-no-triage-on-a-project-shows-no).
     // openTab gives the focus to the first pane when the focused pane was the triage pane.
     if (!layout) continue;
     await openTab({ ...tab, layout }, true, starts);
-    for (const [id, start] of starts ?? []) {
-      const pane = panes.get(id);
-      if (pane?.role === "triage") pane.startedWith = choiceFlags({ model: start.model ?? "", effort: start.effort ?? "" });
-    }
   }
   // Focus needs no tab: a start without tabs opens none (ticket no-details-mode).
   if (loaded?.active && tabs.has(loaded.active)) activate(loaded.active);
   await saveState();
-  // A window of hosts asks each host for its lease before the night check: only the driver sends its lines.
+  // A window of hosts asks each host for its lease: only the driver sends the lines of Dispatch.
   if (usesHosts()) {
     await Promise.all(leaseHosts().map((host) => reportDriver(host, false).catch((error) => console.warn("report for the lease failed", backendName(host), error))));
-  }
-  // The resumed triage chats follow the switch of their project: each gets the skill command when its night file differs.
-  for (const ref of workspaceRefs()) {
-    if ([...panes.values()].some((pane) => pane.role === "triage" && paneKey(pane) === refKey(ref))) void syncNight(ref.host, ref.root);
   }
   setInterval(() => void saveScreens(), SCREEN_SAVE_INTERVAL_MS);
   setInterval(tickRunTimes, RUN_TICK_MS);

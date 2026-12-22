@@ -1,8 +1,8 @@
 // Night mode (ticket nightmode-switch-sync): the switch of Dispatch is the one state, and the
 // triage chats follow it. Each project has its own switch, the Night button next to Pause, kept in
 // `shared.json` of the program that does the work (ticket i-need-per-project-nightmode-option).
-// This module holds the texts that Dispatch sends, the look of the button and the rules of the
-// lines of a change. No DOM, no imports: tests/night.test.ts imports it in Node.
+// This module holds the texts that Dispatch sends, the look of the button and the
+// rules of a changed shared file. No DOM, no imports: tests/night.test.ts imports it in Node.
 
 /** What Dispatch tells triage when night mode starts: what it approves and answers by itself. */
 export const NIGHT_ON_LINE =
@@ -18,17 +18,6 @@ export const NIGHT_OFF_LINE = "Dispatch: night mode is off in Dispatch. Plans wa
 /** The lines for the triage chat at a change of the switch: the skill command, then the Dispatch line. */
 export function nightLines(on: boolean): string[] {
   return on ? ["/nightmode start", NIGHT_ON_LINE] : ["/nightmode end", NIGHT_OFF_LINE];
-}
-
-/**
- * The lines for a triage chat at a start or a new chat. `file` is `on` of the chat's
- * `night-mode.json`, or null without a readable file. Equal states give no line, and so does a
- * switch that is off when the chat has no file; else the lines of a change toward the switch.
- */
-export function nightSyncLines(switchOn: boolean, file: boolean | null): string[] {
-  if (file === switchOn) return [];
-  if (!switchOn && file === null) return [];
-  return nightLines(switchOn);
 }
 
 /** The text and the tooltip of the Night button of a project. */

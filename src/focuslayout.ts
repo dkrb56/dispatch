@@ -54,14 +54,14 @@ export function toggleTermSplit(split: TermSplit): TermSplit {
 }
 
 /**
- * A tab of the work area of a column (ticket title-project-rail-focus-as-the-only): the triage chat,
- * the tickets board, or the agent view with the workers of the project.
+ * A tab of the work area of a column (ticket title-project-rail-focus-as-the-only): the
+ * tickets board, the queue, or the agent view with the workers of the project.
  */
-export type ColumnTab = "triage" | "tickets" | "queue" | "workers";
+export type ColumnTab = "tickets" | "queue" | "workers";
 
-/** The tabs of a column, in their order: Triage only for a project with a triage chat. */
-export function columnTabs(hasTriage: boolean): ColumnTab[] {
-  return hasTriage ? ["triage", "tickets", "queue", "workers"] : ["tickets", "queue", "workers"];
+/** The tabs of a column, in their order. */
+export function columnTabs(): ColumnTab[] {
+  return ["tickets", "queue", "workers"];
 }
 
 /** The tab that a column shows for a stored value: a value that is not in `tabs` gives the first tab. */

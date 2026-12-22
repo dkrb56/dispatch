@@ -264,7 +264,7 @@ test("keepEndedRuns: an ended run stays ended against an older running copy of t
 });
 
 test("main.ts: each stored task list draws the open Actions panel of its project, and the poll reads that project", () => {
-  const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("async function closeTriagePanes("));
+  const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
   assert.match(store, /record = \{ \.\.\.record, actions: keepEndedRuns\(before\?\.actions, record\.actions\) \};\n  projectTasks\.set\(key, record\);/);
   assert.match(store, /if \(actionsDialog\.open && actionsRef && refKey\(actionsRef\) === key\) renderActions\(\);/);
   const poll = MAIN.slice(MAIN.indexOf("async function refreshFocusTasks("), MAIN.indexOf("approvePlans();", MAIN.indexOf("async function refreshFocusTasks(")));
@@ -297,7 +297,7 @@ test("main.ts, index.html and styles.css: the editor offers Show, the step opens
   // The window that clicked Run or Run from step N opens the viewer once per step (user decision 2).
   assert.match(MAIN, /watchedRuns\.add\(`\$\{project\}\\n\$\{result\.id\}`\)/);
   assert.match(MAIN, /if \(answer\.run\) watchedRuns\.add/);
-  const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("async function closeTriagePanes("));
+  const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
   assert.match(store, /openNewShown\(key, record\);/);
   const opens = MAIN.slice(MAIN.indexOf("function openNewShown("), MAIN.indexOf("function shownTitle("));
   assert.match(opens, /step\.from \|\| shownSteps\.has\(mark\)/);

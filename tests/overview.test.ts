@@ -1,94 +1,16 @@
 // Tests of the Overview (src/overview.ts, its style rules and its place in the page, ticket
-// overview-mode): which tasks a card lists, which triage chat stands in which card, and that no
-// message of the chat history shows, and that the dotted grid of the canvas stands on the slots of
-// the snap (overview-dot-grid). The places and elements are small stand-ins; the style rules
-// are read from src/styles.css as text. The test does not draw the view. Run: node --test tests/
+// overview-mode): which tasks a card lists, and that the dotted grid of the canvas stands on the
+// slots of the snap (overview-dot-grid). The style rules are read from src/styles.css as text. The
+// test does not draw the view. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { cardLayout, chatPlacer, type DecisionCounts, decisionCountText, decisionCountTitle, doneTasks, freePlace, idleRun, inWork, isCardFolded, limitStop, parseCardFolds, toggledCardFold, listedTasks, type LostFacts, type LostWorker, movedPlaces, OVERVIEW_CARD_WIDTH, OVERVIEW_DONE_SHOWN, OVERVIEW_EXTENDED_DONE, OVERVIEW_EXTENDED_WIDTH, OVERVIEW_GRID, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost, type PlanLostFacts, parsePlaces, parseSizes, type RunFacts, runStarting, savedView, sizeOf, snapPlace, toggledSize, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "../src/overview.ts";
+import { cardLayout, type DecisionCounts, decisionCountText, decisionCountTitle, doneTasks, freePlace, idleRun, inWork, isCardFolded, limitStop, parseCardFolds, toggledCardFold, listedTasks, type LostFacts, type LostWorker, movedPlaces, OVERVIEW_CARD_WIDTH, OVERVIEW_DONE_SHOWN, OVERVIEW_EXTENDED_DONE, OVERVIEW_EXTENDED_WIDTH, OVERVIEW_GRID, type OverviewTask, PLAN_ERROR_TEXT, PLAN_LIMIT_TEXT, planLost, type PlanLostFacts, parsePlaces, parseSizes, type RunFacts, runStarting, savedView, sizeOf, snapPlace, toggledSize, WORK_ERROR_TEXT, WORK_LIMIT_TEXT, WORK_LOST_TEXT, workLost } from "../src/overview.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const CSS = read("../src/styles.css");
 const HTML = read("../index.html");
 const MAIN = read("../src/main.ts");
-
-// ---- Stand-ins ---------------------------------------------------------------------------------
-
-/** An element that knows its parent and its children, as far as the Overview moves elements. */
-class Node {
-  parentElement: Node | null = null;
-  readonly children: Node[] = [];
-  readonly name: string;
-
-  constructor(name: string) {
-    this.name = name;
-  }
-
-  append(child: Node): void {
-    child.remove();
-    child.parentElement = this;
-    this.children.push(child);
-  }
-
-  remove(): void {
-    const parent = this.parentElement;
-    if (!parent) return;
-    parent.children.splice(parent.children.indexOf(this), 1);
-    this.parentElement = null;
-  }
-}
-
-/** What the terminals got: the id of the pane and the text. */
-type Sent = { pane: string; text: string };
-
-/**
- * A triage pane with its Chat view. Its box sends to the terminal of its own pane, as the real one
- * does (`write` and `paste` of `createChatView` in main.ts use `pane.id`).
- */
-class Pane {
-  readonly id: string;
-  readonly key: string;
-  readonly home: Node;
-  readonly el: Node;
-  shown: boolean;
-  private readonly terminals: Sent[];
-
-  constructor(id: string, key: string, terminals: Sent[], shown = true) {
-    this.id = id;
-    this.key = key;
-    this.terminals = terminals;
-    this.home = new Node(`term of ${id}`);
-    this.el = new Node(`chat of ${id}`);
-    this.home.append(this.el);
-    this.shown = shown;
-  }
-
-  /** The box of the Chat view: Enter sends the text to the terminal of this pane. */
-  send(text: string): void {
-    this.terminals.push({ pane: this.id, text });
-  }
-
-  chat() {
-    return {
-      key: this.key,
-      home: this.home,
-      el: this.el,
-      visible: () => this.shown,
-      setVisible: (visible: boolean) => (this.shown = visible),
-    };
-  }
-}
-
-/** A card of the Overview: the key of its project and its place for the chat. */
-function card(key: string) {
-  return { key, slot: new Node(`card of ${key}`) };
-}
-
-/** The pane whose Chat view stands in a place, found by its element. */
-function owner(place: Node, all: Pane[]): Pane | undefined {
-  return all.find((pane) => place.children.includes(pane.el));
-}
 
 function task(name: string, kind: OverviewTask["kind"], extra: Partial<OverviewTask> = {}): OverviewTask & { name: string } {
   return { name, kind, queued: false, starting: false, ...extra };
@@ -365,76 +287,7 @@ test("the Map decides open with the rule of the Overview, not with the state fil
   assert.match(MAIN, /starting: runStarting\(/);
 });
 
-// ---- The triage chat in its card -----------------------------------------------------------------
-
-test("each card holds the Chat view of its own project, and a message goes to that triage only", () => {
-  const sent: Sent[] = [];
-  const panes = [new Pane("pane-a", "e:\\one", sent), new Pane("pane-b", "e:\\two", sent)];
-  const cards = [card("e:\\one"), card("e:\\two")];
-  const placer = chatPlacer<Node>();
-  assert.deepEqual(placer.place(cards, panes.map((pane) => pane.chat())), []);
-  assert.equal(owner(cards[0].slot, panes)?.id, "pane-a");
-  assert.equal(owner(cards[1].slot, panes)?.id, "pane-b");
-  assert.equal(cards[0].slot.children.length, 1);
-  assert.equal(cards[1].slot.children.length, 1);
-  owner(cards[0].slot, panes)!.send("first");
-  assert.deepEqual(sent, [{ pane: "pane-a", text: "first" }]);
-  owner(cards[1].slot, panes)!.send("second");
-  assert.deepEqual(sent, [
-    { pane: "pane-a", text: "first" },
-    { pane: "pane-b", text: "second" },
-  ]);
-});
-
-test("a second placing moves nothing; a closed pane leaves its card, and no other chat takes it", () => {
-  const panes = [new Pane("pane-a", "a", []), new Pane("pane-b", "b", [])];
-  const cards = [card("a"), card("b")];
-  const placer = chatPlacer<Node>();
-  placer.place(cards, panes.map((pane) => pane.chat()));
-  // A stand-in that counts the moves: a second placing must not take the element out of its card.
-  let moves = 0;
-  for (const one of cards) {
-    const append = one.slot.append.bind(one.slot);
-    one.slot.append = (node: Node) => {
-      moves++;
-      append(node);
-    };
-  }
-  placer.place(cards, panes.map((pane) => pane.chat()));
-  assert.equal(moves, 0);
-  assert.equal(owner(cards[0].slot, panes)?.id, "pane-a");
-  // The pane of b closes.
-  assert.deepEqual(placer.place(cards, [panes[0].chat()]), ["b"]);
-  assert.equal(cards[1].slot.children.length, 0);
-  assert.equal(owner(cards[0].slot, panes)?.id, "pane-a");
-  assert.equal(moves, 0);
-});
-
-test("a project without a triage pane has a card without a chat", () => {
-  const panes = [new Pane("pane-a", "a", [])];
-  const cards = [card("a"), card("no-triage")];
-  assert.deepEqual(chatPlacer<Node>().place(cards, panes.map((pane) => pane.chat())), ["no-triage"]);
-  assert.equal(cards[1].slot.children.length, 0);
-});
-
-test("a pane that showed its terminal shows the chat in the Overview, and its terminal again after", () => {
-  const terminalPane = new Pane("pane-t", "t", [], false);
-  const chatPane = new Pane("pane-c", "c", [], true);
-  const cards = [card("t"), card("c")];
-  const placer = chatPlacer<Node>();
-  placer.place(cards, [terminalPane.chat(), chatPane.chat()]);
-  assert.equal(terminalPane.shown, true);
-  assert.equal(chatPane.shown, true);
-  assert.equal(terminalPane.el.parentElement, cards[0].slot);
-  placer.restore();
-  assert.equal(terminalPane.el.parentElement, terminalPane.home);
-  assert.equal(chatPane.el.parentElement, chatPane.home);
-  assert.equal(terminalPane.shown, false);
-  assert.equal(chatPane.shown, true);
-  assert.equal(cards[0].slot.children.length + cards[1].slot.children.length, 0);
-});
-
-// ---- No chat history: the style rules ----------------------------------------------------------
+// ---- The style rules -----------------------------------------------------------------------------
 
 interface Rule {
   selectors: string[];
@@ -490,35 +343,6 @@ function rules(css: string): Rule[] {
   return found;
 }
 
-test("no chat history: inside the Overview only the open question of the chat shows", () => {
-  const all = rules(CSS);
-  const inOverview = all.filter((rule) => rule.selectors.some((selector) => selector.startsWith("#overview ")));
-  assert.ok(inOverview.length > 0, "src/styles.css has rules for #overview");
-  for (const rule of inOverview) assert.equal(rule.condition, "", `${rule.selectors.join(", ")} stands outside every @ block`);
-  const get = (selector: string, property: string) =>
-    inOverview
-      .filter((rule) => rule.selectors.includes(selector))
-      .flatMap((rule) => rule.declarations.filter(([name]) => name === property).map(([, value]) => value))
-      .pop();
-  // Every child of a task frame is off the page, and so is anything in the list outside a frame.
-  assert.equal(get("#overview .chat-section > *", "display"), "none");
-  assert.equal(get("#overview .chat-messages > :not(.chat-section)", "display"), "none");
-  // Only the open question comes back.
-  const shown = inOverview.filter((rule) =>
-    rule.selectors.some((selector) => /^#overview .*(chat-section|chat-messages|\.msg)/.test(selector)) &&
-    rule.declarations.some(([name, value]) => name === "display" && value !== "none"),
-  );
-  assert.deepEqual(
-    shown.flatMap((rule) => rule.selectors),
-    ["#overview .chat-section > .msg.question.open"],
-  );
-  // The frame itself shows no border, no space and its full strength; "No messages yet." has no text.
-  assert.equal(get("#overview .chat-section", "border"), "0");
-  assert.equal(get("#overview .chat-section", "padding"), "0");
-  assert.equal(get("#overview .chat-section", "opacity"), "1");
-  assert.equal(get("#overview .chat-messages:empty::before", "content"), "none");
-});
-
 // ---- The page ------------------------------------------------------------------------------------
 
 test("the Overview meets the page", () => {
@@ -531,9 +355,10 @@ test("the Overview meets the page", () => {
   assert.ok(block.length < MAIN.length, "src/main.ts has the block of the Overview");
   assert.match(block, /taskElement\(/);
   assert.match(block, /listedTasks\(/);
-  assert.match(block, /\.place\(/);
-  assert.match(block, /\.restore\(\)/);
-  // Each Chat view still writes to the terminal of its own pane, on the pane's host (remote-multi-host).
+  // The cards hold no place for a triage chat (ticket the-window-starts-and-shows-no-triage).
+  assert.doesNotMatch(MAIN, /overview-chat|overviewChats|chatPlacer/);
+  assert.doesNotMatch(CSS, /#overview \.chat-/);
+  // The Chat view of a triage pane writes to the terminal of its own pane, on the pane's host (remote-multi-host).
   // The paste marks itself as no key of the user (typing-sent-by-line).
   assert.match(MAIN, /paste: \(text\) => \{\s*pane\.pasting = true;\s*try \{\s*term\.paste\(text\);/);
   assert.match(MAIN, /write: \(data\) => call\(pane\.host, "pty_write", \{ id: pane\.id, data \}\),/);

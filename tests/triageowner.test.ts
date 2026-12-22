@@ -1,50 +1,11 @@
-// Tests of the rules for one triage chat per project (src/triageowner.ts, ticket
-// why-are-there-two-chats): a second window with a running chat joins it and starts no chat; a chat
-// outside the host gives the note; a ticket goes to one chat only, also when the lease moves; one
-// window alone starts, resumes and sends as before.
+// Tests of the rules of a terminal (src/triageowner.ts): what a joined window sends to it (ticket
+// why-are-there-two-chats), the redraw after an attach, the record of a terminal, the output of a
+// Windows host, and the terminals that show.
 // Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import xterm from "@xterm/xterm";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, JOINED_GONE_MS, leaveJoined, liveTerminals, repaintSizes, type Trail, triagePlace, triageStart } from "../src/triageowner.ts";
-
-const CHAT = "5ab0c0de-7e57-4a11-9b0b-000000000001";
-const mine = (...ids: string[]) => (id: string) => ids.includes(id);
-
-test("one window alone: no chat runs, so it resumes the remembered chat or starts a new one", () => {
-  const stopped = { running: false, pane: null };
-  assert.deepEqual(triageStart(CHAT, triagePlace(stopped, mine())), { kind: "resume", chat: CHAT });
-  assert.deepEqual(triageStart(null, triagePlace(stopped, mine())), { kind: "new" });
-  assert.deepEqual(triageStart(null, triagePlace(undefined, mine())), { kind: "new" });
-  // The chat runs in a pane of this window: the window shows that pane.
-  const own = { running: true, pane: "pane-a" };
-  assert.deepEqual(triagePlace(own, mine("pane-a")), { kind: "own", pane: "pane-a" });
-  assert.deepEqual(triageStart(CHAT, triagePlace(own, mine("pane-a"))), { kind: "show", pane: "pane-a" });
-});
-
-test("a second window with a running chat joins its terminal and starts no chat", () => {
-  // The host gives the terminal of the other window as foreignPane and no pane.
-  const other = { running: true, pane: null, foreignPane: "term-a" };
-  const place = triagePlace(other, mine("pane-b"));
-  assert.deepEqual(place, { kind: "joinable", terminal: "term-a" });
-  const start = triageStart(CHAT, place);
-  assert.deepEqual(start, { kind: "join", terminal: "term-a" });
-  assert.notEqual(start.kind, "resume");
-  assert.notEqual(start.kind, "new");
-  // After the join the window has a pane with the id of that terminal: it shows it.
-  assert.deepEqual(triageStart(CHAT, triagePlace(other, mine("term-a"))), { kind: "show", pane: "term-a" });
-});
-
-test("a chat that runs outside the host gives the note, never a second chat", () => {
-  // The host does not know the terminal: the window of "This PC does the work" holds it.
-  const outside = { running: true, pane: null, foreignPane: null };
-  assert.deepEqual(triagePlace(outside, mine()), { kind: "outside" });
-  assert.deepEqual(triageStart(CHAT, triagePlace(outside, mine())), { kind: "note" });
-  // The app of this PC names a terminal that the window does not have.
-  assert.deepEqual(triageStart(CHAT, triagePlace({ running: true, pane: "gone" }, mine())), { kind: "note" });
-  // An older host without the field.
-  assert.deepEqual(triageStart(CHAT, triagePlace({ running: true, pane: null }, mine())), { kind: "note" });
-});
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "../src/triageowner.ts";
 
 test("a joined window sends keys but no answers to the queries of the program", () => {
   // Found in the proof: both windows answered the cursor query, and the chat got "[1;1R" as text.
@@ -54,13 +15,6 @@ test("a joined window sends keys but no answers to the queries of the program", 
   for (const key of ["a", "typed in B", "\r", "\x1b", "\x1b[A", "\x1b[B", "\x1b[Z", "\x1b[3~", "\x1b[15~", "\x1bOP", "\x1b[200~text\x1b[201~", "\x03"]) {
     assert.equal(isTerminalReport(key), false, JSON.stringify(key));
   }
-});
-
-test("a joined window leaves the terminal only after the chat stayed away", () => {
-  const now = 1_000_000;
-  assert.equal(leaveJoined(0, now), false, "a session shows");
-  assert.equal(leaveJoined(now - JOINED_GONE_MS + 1, now), false, "a new chat can start within this time");
-  assert.equal(leaveJoined(now - JOINED_GONE_MS, now), true);
 });
 
 test("a window that starts again on a running terminal of the same size asks for a full redraw (typing-is-still-broken)", () => {

@@ -152,20 +152,18 @@ test("terminal drag: the two shares keep their sum and each terminal keeps its s
 
 // ---- The page ---------------------------------------------------------------------------------
 
-test("the tabs of a column: Triage first only with a triage chat, then Tickets, Queue and Workers", () => {
-  assert.deepEqual(columnTabs(true), ["triage", "tickets", "queue", "workers"]);
-  assert.deepEqual(columnTabs(false), ["tickets", "queue", "workers"]);
+test("the tabs of a column: Tickets, Queue and Workers", () => {
+  assert.deepEqual(columnTabs(), ["tickets", "queue", "workers"]);
 });
 
-test("the stored tab: a known tab stays, a missing, unknown or unavailable one gives the first tab", () => {
-  assert.equal(parseTab("workers", columnTabs(true)), "workers");
-  assert.equal(parseTab("tickets", columnTabs(false)), "tickets");
-  assert.equal(parseTab(undefined, columnTabs(true)), "triage");
-  assert.equal(parseTab(undefined, columnTabs(false)), "tickets");
-  assert.equal(parseTab("chat", columnTabs(true)), "triage");
-  assert.equal(parseTab(3, columnTabs(false)), "tickets");
-  // A project without a triage chat has no Triage tab: the stored Triage gives Tickets.
-  assert.equal(parseTab("triage", columnTabs(false)), "tickets");
+test("the stored tab: a known tab stays, a missing or unknown one gives the first tab", () => {
+  assert.equal(parseTab("workers", columnTabs()), "workers");
+  assert.equal(parseTab("tickets", columnTabs()), "tickets");
+  assert.equal(parseTab(undefined, columnTabs()), "tickets");
+  assert.equal(parseTab("chat", columnTabs()), "tickets");
+  assert.equal(parseTab(3, columnTabs()), "tickets");
+  // An older version stored the Triage tab, which is gone: it gives Tickets.
+  assert.equal(parseTab("triage", columnTabs()), "tickets");
 });
 
 test("a click on the project name: strip, restore, or nothing", () => {
@@ -295,15 +293,15 @@ test("the page: the column tabs and the Details switch of the column have their 
   const css = read("../src/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\.focus-tabs\s*\{[^}]*display:\s*flex/);
   assert.match(css, /\.focus-tab\.active\s*\{/);
-  assert.match(css, /\.focus-triage\[hidden\],\s*\.focus-board\[hidden\]/);
-  // The side panel is a slim band above the terminal: a grid of two columns, placed first. The Triage
-  // and Workers panes take the same band (ticket no-details-mode, user decision 4).
-  const band = ":is\\(\\.focus-terminal, \\.focus-triage, \\.focus-agents\\)\\.details";
+  assert.match(css, /\.focus-board\[hidden\],\s*\.focus-queue\[hidden\]/);
+  // The side panel is a slim band above the terminal: a grid of two columns, placed first. The
+  // Workers pane takes the same band (ticket no-details-mode, user decision 4).
+  const band = ":is\\(\\.focus-terminal, \\.focus-agents\\)\\.details";
   assert.match(css, new RegExp(`${band} \\.side\\s*\\{[^}]*display:\\s*grid[^}]*grid-template-columns:\\s*1fr 1fr[^}]*order:\\s*-1`));
   assert.match(css, new RegExp(`${band} \\.side\\s*\\{[^}]*flex:\\s*0 0 auto[^}]*max-height:\\s*33%`));
   assert.doesNotMatch(css, /flex:\s*0 0 33%/);
   assert.match(css, new RegExp(`${band} \\.pane\\s*\\{[^}]*flex-direction:\\s*column`));
-  assert.match(css, /\.focus-triage \.side,\s*\.focus-agents \.side\s*\{\s*display:\s*none/);
+  assert.match(css, /\}\s*\.focus-agents \.side\s*\{\s*display:\s*none/);
   assert.match(css, /@container focus-term \(max-width: 360px\)\s*\{\s*\.focus-terminal\.details \.side\s*\{[^}]*grid-template-columns:\s*1fr;/);
   assert.doesNotMatch(css, /flex:\s*0 0 45%/);
   assert.doesNotMatch(css, /workers-hide/);
@@ -313,17 +311,16 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.match(main, /setColumnTab\(column, "workers"\);/);
   assert.match(main, /saveFocusSize\(projectKey\(column\.host, column\.root\), \{ tab \}\);/);
   // The switch is off at the start and not stored (user decision 2); the poll reaches its pane.
-  assert.match(main, /detailsOn: \{ triage: false, agents: false, terminal: false \}/);
+  assert.match(main, /detailsOn: \{ agents: false, terminal: false \}/);
   assert.doesNotMatch(main, /saveFocusSize\([^)]*detailsOn/);
   assert.match(main, /\.\.\.tabPanes\(activeId \?\? ""\), \.\.\.focusDetailPanes\(\)/);
   // Ticket issues-with-details-button: one switch per pane, in a head line above it, shown only with its
   // pane; each turns on the band of its own pane only.
-  assert.match(main, /main\.append\(triageHeadEl, triageEl, boardEl, queueEl, agentsHeadEl, agentsEl, commandsEl\);/);
+  assert.match(main, /main\.append\(boardEl, queueEl, agentsHeadEl, agentsEl, commandsEl\);/);
   // Ticket when-i-click-on-chats-or-terminal-these: the bar stands between the head and the body.
   assert.match(main, /el\.append\(head, tabRowEl, body, colHandle\);/);
   assert.match(css, /\.focus-col\.min\s*>\s*\.focus-tabs\s*,[^{]*\{[^}]*display:\s*none/);
   assert.match(main, /termHead\.append\(mapElement\("span", "", "Terminal"\), termAddEl, termSpacer, detailsEls\.terminal, termSplitEl\);/);
-  assert.match(main, /column\.triageHeadEl\.hidden = shown !== "triage" \|\| !triage;/);
   assert.match(main, /column\.agentsHeadEl\.hidden = shown !== "workers" \|\| !agents;/);
   assert.match(main, /detailSlot\(column, panel\)\.classList\.toggle\("details", on\);/);
   assert.doesNotMatch(main, /tabSpacer|detailsEl\b/);
