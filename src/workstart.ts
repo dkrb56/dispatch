@@ -85,6 +85,11 @@ export interface BusyFacts {
   slots?: number;
   /** The task of the start lease, or null. */
   leased: string | null;
+  /**
+   * "Merge folder" is on (ticket a-work-folder-that-only-merges): a merge takes no work folder, so the
+   * work runs do not hold it. Absent or false: a merge needs a free work folder, as before.
+   */
+  mergeFolder?: boolean;
 }
 
 /** The number of work runs that can run in the project at the same time: 1 at least. */
@@ -509,10 +514,12 @@ export interface MergeFacts extends BusyFacts {
  * merge at a time: ticket the-page-lets-more-than-one-work-run)
  * whose branch waits for Merge and that has no earlier try for that report. With the switch on, a held task is
  * skipped and keeps its try. The merge runs the gate first, so a check that fails merges nothing and
- * the branch waits for the user.
+ * the branch waits for the user. With "Merge folder" on (ticket a-work-folder-that-only-merges) the merge
+ * takes no work folder, so the work runs do not hold it: only another merge or a start in flight does.
  */
 export function chooseNightMerge(facts: MergeFacts): string | null {
-  if ((!facts.night && !facts.auto) || !facts.gate || projectBusy(facts) || facts.tasks.some((task) => task.busy)) return null;
+  const busy = facts.mergeFolder ? facts.merging !== null || facts.leased !== null : projectBusy(facts);
+  if ((!facts.night && !facts.auto) || !facts.gate || busy || facts.tasks.some((task) => task.busy)) return null;
   // The order of the done reports (ticket auto-merge-keep-finish-order-and-re-gate): the oldest report first,
   // a task without a report time last. A tried task was refused and waits for the user; a held task (with the
   // switch on) waits for the user too, and the next task merges meanwhile.
@@ -653,8 +660,8 @@ export type Step = { kind: "merge"; task: string } | { kind: "reply"; task: stri
  * that follow (`takeOrder`), so both have one rule (ticket a-queue-view-shows-the-order-of-all).
  */
 export function nextStep(facts: StepFacts): Step | null {
-  const { merging, runs, slots, leased, night, checkout, pipeline } = facts;
-  const busy: BusyFacts = { merging, runs, slots, leased };
+  const { merging, runs, slots, leased, mergeFolder, night, checkout, pipeline } = facts;
+  const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder };
   const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
   if (merge !== null) return { kind: "merge", task: merge };
   // The first approval with no hold. While the project is busy no approval can start, so none holds a reply.

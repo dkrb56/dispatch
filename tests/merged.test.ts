@@ -72,6 +72,22 @@ test("folderRefusal reads the refusals of several work folders: (task X) and (ta
   assert.equal(folderRefusal(""), null);
 });
 
+// Ticket a-work-folder-that-only-merges: the refusals of a merge with "Merge folder" on.
+const MERGE_FOLDER = "refused: the merge folder of this project is in use (task t-1); the merge starts when it is free";
+const TASK_FOLDER = "refused: the work folder 2 of this project is in use (task t-8); the merge starts when it is free";
+const MERGE_BLOCKED = "refused: the merge folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\5, then delete index.lock";
+
+test("the refusals of a merge in the merge folder: a wait names the task, and each goes at the merge", () => {
+  assert.deepEqual(folderRefusal(MERGE_FOLDER), ["t-1"]);
+  assert.deepEqual(folderRefusal(TASK_FOLDER), ["t-8"]);
+  assert.equal(folderRefusal(MERGE_BLOCKED), null, "a blocked merge folder waits for the user, not for a task");
+  for (const error of [MERGE_FOLDER, TASK_FOLDER, MERGE_BLOCKED]) {
+    assert.equal(isMergeRefusal(error), true, error);
+    assert.equal(refusalGoes(error, { merged: false, dirty: [] }), false, error);
+    assert.equal(refusalGoes(error, { merged: true, dirty: [] }), true, error);
+  }
+});
+
 test("the refusal of all work folders is a merge refusal: it stays while the branch is unmerged, and goes at the merge", () => {
   assert.equal(refusalGoes(ALL_FOLDERS, { merged: false, dirty: [] }), false);
   assert.equal(refusalGoes(ALL_FOLDERS, { merged: true, dirty: [] }), true);
@@ -201,6 +217,15 @@ test("autoMergeNote: all work folders in use names the tasks, before the one-fol
   assert.match(autoMergeNote({ ...AUTO, held: true, folder: "t-1", folders: [] }, "main"), /waits for the work folder, which t-1 uses/, "an empty list changes nothing");
   assert.match(autoMergeNote({ ...AUTO, tried: true, folders: ["t-1", "t-2"] }, "main"), /did not go through/, "a try comes first");
   assert.match(autoMergeNote({ ...AUTO, folders: [] }, "main"), /starts when no other work runs/);
+});
+
+test("autoMergeNote: with the merge folder the note names it, and no work run holds the merge", () => {
+  const own = { ...AUTO, mergeFolder: true };
+  assert.equal(autoMergeNote(own, "main"), "Auto-merge starts in the merge folder when no other merge runs in this project.");
+  assert.equal(autoMergeNote({ ...own, held: true, folder: "t-8" }, "main"), "Auto-merge waits for a folder that t-8 uses, and tries again when it is free.");
+  assert.match(autoMergeNote({ ...own, tried: true }, "main"), /did not go through/);
+  assert.match(autoMergeNote({ ...own, held: true }, "main"), /checkout is on main/);
+  assert.equal(autoMergeNote({ ...AUTO, mergeFolder: false }, "main"), autoMergeNote(AUTO, "main"));
 });
 
 test("main.ts: a refusal for the work folder is no try of auto-merge", () => {

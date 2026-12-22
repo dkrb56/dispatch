@@ -2,7 +2,7 @@
 // size text, the row text, which rows the clean takes and the text after a clean. Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type BuildRow, cleanable, cleanText, rowCells, rowText, sizeText, workSizeText } from "../src/builds.ts";
+import { type BuildRow, cleanable, cleanText, mergeFolderText, rowCells, rowText, sizeText, workSizeText } from "../src/builds.ts";
 
 const row = (name: string, kind: BuildRow["kind"], bytes: number): BuildRow => ({ target: "D:\p\target", name, kind, bytes });
 
@@ -21,6 +21,12 @@ test("the work folder line names the size, the cost of more folders and a missin
   const none = workSizeText(null);
   assert.ok(none.includes("does not exist yet"), none);
   assert.ok(none.includes("one first build"), none);
+});
+
+test("the merge folder line names the cost of one more folder, also without work folder 1", () => {
+  const size = mergeFolderText(5.4 * 1024 ** 3);
+  assert.equal(size, `It takes about as much as work folder 1 (${sizeText(5.4 * 1024 ** 3)}), and one first build. Dispatch makes it at the first merge.`);
+  assert.equal(mergeFolderText(null), "It takes about as much as your build output, and one first build. Dispatch makes it at the first merge.");
 });
 
 test("a row names its folder, size and kind", () => {

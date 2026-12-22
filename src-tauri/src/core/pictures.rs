@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::core::archive::proof_files;
 use crate::core::info::{file_entry, FileEntry, NoWindow};
-use crate::core::pipeline::{check_ticket, read_branch_file, Project};
+use crate::core::pipeline::{check_ticket, read_branch_file, Project, MAX_WORK_FOLDERS};
 use crate::core::{gitfiles, Core};
 
 /// The most pictures that one report gives.
@@ -306,7 +306,8 @@ fn label(place: &Place) -> String {
     }
 }
 
-/// The work folders of the project, `.dispatch/work/<n>`, by number.
+/// The work folders of the project, `.dispatch/work/<n>`, by number. The merge folder has a higher number:
+/// no run works there, so no picture comes from it (ticket a-work-folder-that-only-merges).
 fn work_folders(project: &Project) -> Vec<(u8, PathBuf)> {
     let mut list: Vec<(u8, PathBuf)> = fs::read_dir(project.work_dir())
         .into_iter()
@@ -314,6 +315,7 @@ fn work_folders(project: &Project) -> Vec<(u8, PathBuf)> {
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| Some((entry.file_name().to_str()?.parse::<u8>().ok()?, entry.path())))
+        .filter(|(number, _)| *number <= MAX_WORK_FOLDERS)
         .collect();
     list.sort();
     list
@@ -653,6 +655,9 @@ mod tests {
         fs::create_dir_all(work.join("1").join("logs")).unwrap();
         fs::write(work.join("1.record"), "ticket: t1\n").unwrap();
         fs::write(work.join("1").join("logs").join("work.png"), b"work bytes").unwrap();
+        // The merge folder is no work folder: a picture there stays missing.
+        fs::create_dir_all(work.join("5").join("gone")).unwrap();
+        fs::write(work.join("5").join("gone").join("none.png"), b"merge bytes").unwrap();
         let copies = root.join("copies");
         fs::create_dir_all(&copies).unwrap();
         fs::write(copies.join("old.png"), b"old").unwrap();

@@ -2679,6 +2679,8 @@ interface TaskListReply {
   pipelineFolders?: number;
   /** The task that the record of each work folder 1 to `workFolderCount` names, or null; a record can be stale. Absent from an older host. */
   workFolderUsers?: (string | null)[];
+  /** "Merge folder" works: each merge runs in `.dispatch/work/5`, which no task uses (ticket a-work-folder-that-only-merges). Absent from an older host. */
+  mergeFolder?: boolean;
   /** The gate command of the merge step; empty without one. Absent from an older host. */
   gate?: string;
   /** The actions of the Actions panel and their last runs (ticket project-actions). Absent from an older host. */
@@ -2745,6 +2747,8 @@ interface ProjectTasks {
   pipelineFolders: number;
   /** The task that the record of each work folder names, from folder 1, or null; a record can be stale. */
   workFolderUsers: (string | null)[];
+  /** "Merge folder" works: a merge takes no work folder (ticket a-work-folder-that-only-merges). */
+  mergeFolder: boolean;
   /** The gate command of the merge step; empty without one. */
   gate: string;
   /** The actions of the Actions panel and their last runs (ticket project-actions). */
@@ -2786,6 +2790,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     workFolderUser: reply.workFolderUser ?? null,
     workFolderCount: reply.workFolderCount ?? 1,
     workFolderUsers: reply.workFolderUsers ?? [],
+    mergeFolder: reply.mergeFolder ?? false,
     pipelineFolders: reply.pipelineFolders ?? 0,
     gate: reply.gate ?? "",
     actions: reply.actions ?? EMPTY_ACTIONS,
@@ -3718,6 +3723,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts): StepF
   const named = (key: string) => (key.slice(0, key.lastIndexOf("\n")) === folder ? tasks.find((task) => task.name === key.slice(key.lastIndexOf("\n") + 1)) : undefined);
   return {
     ...busy,
+    mergeFolder: project.mergeFolder,
     night,
     auto: project.autoApprove,
     plain: project.startPlain,
@@ -6446,7 +6452,8 @@ function answerFolderOf(task: Task): { number: number; task: string } | null {
   return answerFolderNote({
     slots: slotsOf(project),
     runs: workRuns(tasks).map((run) => run.name),
-    merging: project.merging ?? null,
+    // A merge in the merge folder uses no work folder (ticket a-work-folder-that-only-merges).
+    merging: project.mergeFolder ? null : (project.merging ?? null),
     users: project.workFolderUsers,
     waiting,
     task: task.name,
@@ -6455,11 +6462,17 @@ function answerFolderOf(task: Task): { number: number; task: string } | null {
 
 /**
  * The label "Folder N" of a ticket card while the work run or the merge of its task runs in work
- * folder N, else null (ticket show-the-work-folder-of-a-ticket-on-its).
+ * folder N, else null (ticket show-the-work-folder-of-a-ticket-on-its). A merge in the merge folder has
+ * the label "Merge folder" (ticket a-work-folder-that-only-merges).
  */
 function folderLabel(task: Task | undefined): HTMLElement | null {
   const project = task?.project;
   if (!task || !project) return null;
+  if (project.mergeFolder && project.merging === task.name) {
+    const merges = mapElement("span", "ticket-folder", "Merge folder");
+    merges.title = "This ticket merges in the merge folder, which no other task uses";
+    return merges;
+  }
   const running = workRuns(projectTaskList(project, false)).some((run) => run.name === task.name);
   const number = ticketFolder({
     workFolders: !!project.workFolders,
@@ -6504,7 +6517,7 @@ function showFolderUse(): void {
       workFolders: !!project.workFolders,
       slots: slotsOf(project),
       runs: workRuns(projectTaskList(project, false)).map((task) => task.name),
-      merging: project.merging ?? null,
+      merging: project.mergeFolder ? null : (project.merging ?? null),
     });
     const { label, title } = folderUseLabel(!!project.workFolders, use);
     const fill = bar.querySelector<HTMLElement>(".focus-folders-fill");
@@ -9566,15 +9579,22 @@ function folderHolders(task: Task, runs?: readonly WorkRun[]): string[] {
       if (others.length >= slots) return others;
     }
   }
+  return refusedHolders(task);
+}
+
+/** The tasks of a folder refusal of the last 60 s, or an empty list. */
+function refusedHolders(task: Task): string[] {
   const wait = folderWaits.get(task.name);
   return wait && Date.now() - wait.at < 60_000 ? wait.holders : [];
 }
 
 /**
  * The task cannot merge yet: the checkout is on its branch, its files have uncommitted changes, or
- * other tasks use the work folders.
+ * other tasks use the work folders. With "Merge folder" on (ticket a-work-folder-that-only-merges) the
+ * merge takes no work folder, so only a refusal of the script holds it.
  */
 function mergeHeld(task: Task): boolean {
+  if (task.project?.mergeFolder) return mergeStuck(task) || refusedHolders(task).length > 0;
   return mergeStuck(task) || folderHolders(task).length > 0;
 }
 
@@ -9586,7 +9606,7 @@ function mergeStuck(task: Task): boolean {
 
 /** What the card and the alert know about "Auto-merge finished tasks" for this task. */
 function autoMergeFacts(task: Task): AutoMergeFacts {
-  const holders = folderHolders(task).map((name) => labelIn(task.project, name));
+  const holders = (task.project?.mergeFolder ? refusedHolders(task) : folderHolders(task)).map((name) => labelIn(task.project, name));
   return {
     on: task.project ? task.project.autoMerge : autoMerge,
     gate: (task.project ? task.project.gate : gateCommand).trim() !== "",
@@ -9595,6 +9615,7 @@ function autoMergeFacts(task: Task): AutoMergeFacts {
     held: mergeHeld(task),
     folder: holders.length === 1 ? holders[0] : null,
     folders: holders.length > 1 ? holders : [],
+    mergeFolder: !!task.project?.mergeFolder,
     conflict: conflictState(task),
   };
 }
@@ -9860,7 +9881,7 @@ function mergeCard(task: Task): HTMLElement {
   const title = document.createElement("div");
   title.className = "card-title";
   title.textContent = running
-    ? `Branch ${branch.name} · merging${started ? ` since ${chatTime(started)}` : ""}`
+    ? `Branch ${branch.name} · ${task.project?.mergeFolder ? "merging in the merge folder" : "merging"}${started ? ` since ${chatTime(started)}` : ""}`
     : `Branch ${branch.name} · waits for Merge`;
   const text = document.createElement("div");
   text.className = "card-question";
@@ -17958,6 +17979,8 @@ function folderUseOf(task: Task, runs: readonly WorkRun[]): QueueTask["use"] {
   else if (starting || startHolder(project.host, project.cwd) === task.name || claimedReplies.has(queueKey(task))) work = "start";
   else if (taskPickState(task) === "running") work = "checks";
   else return null;
+  // The number of the merge folder (ticket a-work-folder-that-only-merges): the merge takes no line of a work folder.
+  if (merging && project.mergeFolder) return { folder: 5, work };
   const known = ticketFolder({
     workFolders: !!project.workFolders,
     running: run !== undefined,

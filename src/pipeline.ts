@@ -1,6 +1,6 @@
 import { ARCHIVE_AGE_DEFAULT, type ArchiveRun, archiveAge, lastRunLine } from "./archive";
 import { call, type HostId } from "./backend";
-import { type BuildFolders, cleanable, type CleanResult, cleanText, rowCells, workSizeText } from "./builds";
+import { type BuildFolders, cleanable, type CleanResult, cleanText, mergeFolderText, rowCells, workSizeText } from "./builds";
 import { type FullRunInfo, fullRunLines, timeMinutes, timeText } from "./checks";
 import { initDialogTabs } from "./dialogtabs";
 import { type FileEntry, openViewer, statFile } from "./files";
@@ -66,6 +66,8 @@ interface Options {
   workFolderCount?: number;
   /** How many work folders the work runs of pipeline tickets use at one time, 0 to 4; 0 is no limit (ticket pipeline-tickets-use-at-most-a-set). Absent from an older host. */
   pipelineFolders?: number;
+  /** Each merge and its checks run in the merge folder `.dispatch/work/5`, which no task uses; needs Work folder (ticket a-work-folder-that-only-merges). Off at the start; absent from an older host. */
+  mergeFolder?: boolean;
   /** The context size in tokens at which a work run compacts, 100000 to 1000000 (ticket context-limit-for-work-runs). Absent from an older host: 250000. */
   workContextLimit?: number;
   /** A finished task moves to the archive this many days after its last change, 0 to 365; 0 turns the archive off (ticket the-archive-runs-by-itself-with-the). Absent from an older host: 14. */
@@ -118,7 +120,7 @@ const countEl = document.querySelector<HTMLElement>("#setup-steps-count")!;
 const barEl = document.querySelector<HTMLElement>("#setup-steps-bar > span")!;
 /** The dot before the footer message: the wait colour while a step is to do, the work colour when all are done. */
 const dotEl = document.querySelector<HTMLElement>("#setup-dot")!;
-/** The rows that need another switch: `data-under` names it, `taskBranches`. The row is dimmed while that does not hold. */
+/** The rows that need other switches: `data-under` names them, for example `taskBranches`. The row is dimmed while that does not hold. */
 const underEls = [...dialog.querySelectorAll<HTMLElement>("label[data-under]")];
 /** The section of the rules check; its `data-state` is checking, ok, found or failed. */
 const checkEl = document.querySelector<HTMLElement>("#setup-rules-check")!;
@@ -157,6 +159,8 @@ const levelEls = ["simple", "medium", "hard"].map((level) => {
 });
 /** The line under that number: what work folder 1 takes (ticket setup-pipeline-shows-the-cost-of-a). */
 const workSizeEl = document.querySelector<HTMLElement>("#setup-work-size")!;
+/** The line in the row "Merge folder": the cost of one more folder, from the same size (ticket a-work-folder-that-only-merges). */
+const mergeSizeEl = document.querySelector<HTMLElement>("#setup-merge-size")!;
 /** True once the dialog has asked for the size in this open: one walk per open. */
 let sizeAsked = false;
 /** The box with the checks of the project (ticket task-checks). It has no switch: an empty list is off. */
@@ -294,13 +298,14 @@ async function showBuilds(host: HostId, target: string, note = ""): Promise<void
   }
 }
 
-/** Measures work folder 1 and fills the line under the number. The dialog does not wait for the walk; a reply of an older open is dropped. */
+/** Measures work folder 1 and fills the line under the number and the one of the merge folder. The dialog does not wait for the walk; a reply of an older open is dropped. */
 async function showWorkSize(host: HostId, target: string): Promise<void> {
   const run = checkRun;
   workSizeEl.textContent = "Measuring work folder 1…";
   try {
     const bytes = await call<number | null>(host, "work_folder_size", { cwd: target });
     if (run === checkRun) workSizeEl.textContent = workSizeText(bytes);
+    if (run === checkRun) mergeSizeEl.textContent = mergeFolderText(bytes);
   } catch (error) {
     if (run === checkRun) workSizeEl.textContent = `The size of work folder 1 could not be read: ${error}`;
   }
@@ -360,8 +365,8 @@ function stepElement(step: Step, root: string): HTMLElement {
 /** Dims the rows that need another switch: the gate rows need Task branches. */
 function showUnder(options: Options): void {
   for (const row of underEls) {
-    const under = row.dataset.under ?? "";
-    const holds = Boolean(options[under as keyof Options]);
+    const under = (row.dataset.under ?? "").split(" ");
+    const holds = under.every((name) => Boolean(options[name as keyof Options]));
     row.classList.toggle("dim", !holds);
   }
 }
@@ -449,6 +454,7 @@ function show(plan: Plan): void {
   pipelineFoldersEl.disabled = workCountEl.disabled || plan.options.pipelineFolders === undefined;
   // The size line shows only with both switches on; the walk starts once per open, in the background.
   workSizeEl.hidden = workCountEl.disabled;
+  mergeSizeEl.hidden = workCountEl.disabled;
   if (!workCountEl.disabled && !sizeAsked && folder) {
     sizeAsked = true;
     void showWorkSize(folderHost, folder);
@@ -684,6 +690,7 @@ function open(host: HostId, target: string | null): void {
   archiveLastEl.replaceChildren();
   for (const el of levelEls) el.model.disabled = el.effort.disabled = true;
   workSizeEl.textContent = "";
+  mergeSizeEl.textContent = "";
   workSizeEl.hidden = true;
   sizeAsked = false;
   checksEl.value = "";

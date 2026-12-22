@@ -327,6 +327,16 @@ test("the Help and the README explain more than one work folder (ticket setup-pi
   assert.ok(readme.includes("1 to 4"));
 });
 
+test("the window, the Help and the README have the merge folder (ticket a-work-folder-that-only-merges)", () => {
+  assert.match(HTML, /<label class="switch-row" data-under="taskBranches workFolders">\s*<input type="checkbox" data-option="mergeFolder" \/>\s*<span><b>Merge folder<\/b>/);
+  const at = HTML.indexOf('data-option="mergeFolder"');
+  assert.ok(HTML.indexOf('id="setup-work-count"') < at, "the switch stands below the number of work folders");
+  assert.ok(HTML.slice(at, HTML.indexOf("</label>", at)).includes('id="setup-merge-size"'), "the cost stands in the row of the switch");
+  const help = HTML.slice(HTML.indexOf("<h3>Project settings</h3>"), HTML.indexOf("<h3>The workspace</h3>"));
+  assert.ok(help.includes('With the switch "Merge folder"'));
+  assert.ok(read("../README.md").includes('"Merge folder"'));
+});
+
 test("the limit of pipeline work runs: the card names the pipeline tasks, after all folders and before one folder (ticket pipeline-tickets-use-at-most-a-set)", () => {
   const pipeline = { tasks: ["A"], limit: 1 };
   const reason = waitReason({ editing: null, dirty: [], pipeline });

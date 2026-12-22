@@ -55,7 +55,10 @@ const WORK_IGNORE: &str = "work/";
 /// The time limit of the set-up command of the work folder in seconds, when its file names none.
 const SETUP_LIMIT: u32 = 3600;
 /// The highest number of work folders of a project (ticket up-to-4-work-folders-more-than-one-task).
-const MAX_WORK_FOLDERS: u8 = 4;
+pub(super) const MAX_WORK_FOLDERS: u8 = 4;
+/// The number of the merge folder (ticket a-work-folder-that-only-merges): `.dispatch/work/5`, above
+/// `MAX_WORK_FOLDERS`, so no loop over the work folders sees it and no start of a run can take it.
+const MERGE_FOLDER: u8 = MAX_WORK_FOLDERS + 1;
 /// The time limit of the gate command in seconds, when its file names none.
 const GATE_LIMIT: u32 = 14400;
 /// The prefix of a task branch: the branch of ticket `t-1` is `task/t-1`.
@@ -221,6 +224,10 @@ pub struct Options {
     /// run, and other tasks start in the free folders. 0 to `MAX_WORK_FOLDERS`; 0 is no limit, at the
     /// start and in a settings file without the field (the default of the struct).
     pipeline_folders: u8,
+    /// Merges and their checks run in a folder of their own, `.dispatch/work/5`, with "Work folder" on
+    /// (ticket a-work-folder-that-only-merges): no run of a task takes it, and no merge takes a work
+    /// folder. Off at the start and in a settings file without the field (the default of the struct).
+    merge_folder: bool,
     /// The context size in tokens at which a work run compacts its context (ticket
     /// context-limit-for-work-runs): `work-flags.txt` gets `--autocompact <tokens>`, so approve, reply
     /// and resume use it. `WORK_CONTEXT_MIN` to `WORK_CONTEXT_MAX`; 250000 at the start, and a settings
@@ -237,7 +244,7 @@ pub struct Options {
 // field it does not know, so such a file reads without an error.
 impl Default for Options {
     fn default() -> Self {
-        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
+        Options { short_reports: true, triage_name: true, auto_approve: false, measure_before_plan: false, task_branches: false, ignore_tasks: false, notes_in_git: false, paused: false, start_plain_plans: false, checks_at_gate: false, pick_checks: false, full_checks_nightly: false, full_checks_at: 0, full_checks_after: 0, push_after_merge: false, auto_merge: false, tickets_start_plans: false, no_triage: true, confirm_results: false, work_folders: false, work_folder_count: 1, pipeline_folders: 0, merge_folder: false, work_context_limit: WORK_CONTEXT_DEFAULT, archive_age_days: ARCHIVE_AGE_DEFAULT_DAYS }
     }
 }
 
@@ -1071,6 +1078,12 @@ impl Project {
     /// `work_folders_on` with the options that the caller has read (ticket the-task-list-reads-only-the-task-files).
     fn work_folders_with(&self, options: &Options) -> bool {
         self.in_git && options.task_branches && options.work_folders
+    }
+
+    /// The merges of the project run in the merge folder (ticket a-work-folder-that-only-merges): "Work
+    /// folder" works and the switch "Merge folder" is on.
+    fn merge_folder_with(&self, options: &Options) -> bool {
+        self.work_folders_with(options) && options.merge_folder
     }
 
     /// The number of work folders of the project (ticket up-to-4-work-folders-more-than-one-task): the
@@ -1930,6 +1943,11 @@ Tasks whose plans name the same file work at the same time. The refusals:
 starts when one is free") and "the work folder <k> of this project, where the session of this task runs, is in use (task x);
 the run starts when it is free".
 With one folder the texts name "the work folder of this project", as before. A folder above the number stays on the disk.
+With mergeFolder in options.json, merge <ticket-id> uses the merge folder work\5 (5.record, 5-setup.log) and no work folder;
+no other verb takes it, and work-setup.txt runs once in a new one. It first commits what the run left in the work folder that
+has the task branch checked out, and detaches that folder. The refusals: "the merge folder of this project is in use (task x);
+the merge starts when it is free", "the merge folder of this project is blocked: ...", and for the work folder of the task
+"the work folder <k> of this project is in use (task x); the merge starts when it is free".
 A free folder with index.lock that a stopped git command left: while a git process older than the lock runs, the start waits
 ("a git command still runs in the work folder ..."); when each changed file is in a commit, the start removes the lock and
 cleans the folder; else no start takes the folder, and "the work folder ... is blocked: ..." names the file, the folder and the lock.
@@ -3203,6 +3221,12 @@ function Folder-Count {
   try { $count = [int]((Get-Content -LiteralPath $file -Raw) | ConvertFrom-Json).workFolderCount } catch { return 1 }
   [Math]::Max(1, [Math]::Min(4, $count))
 }
+# The merge folder of the project (ticket a-work-folder-that-only-merges): with the field mergeFolder of
+# options.json, each merge and its checks run in work\5, a git worktree like the work folders with its own
+# record 5.record. The number lies above every loop over the work folders, and Folder-Number gives 0 for
+# it, so no work run, answer, check run or plan run takes it.
+$MergeFolderNo = 5
+function Merge-Folder-On { (Folders-On) -and (Option-On 'mergeFolder') }
 # The work folders of the project, git worktrees, and their records: work\1 to work\4. $N is the
 # number of a folder; without it, the folder of this run, which Enter-WorkFolder picks. Not $Folder:
 # the verbs approve and check have a $folder of their own, and PowerShell names ignore case.
@@ -3297,32 +3321,37 @@ function Session-Folder($Worker) {
   Folder-Number "$($Worker.cwd)"
 }
 
-# The work folders of the project with their holders: each folder 1 to $Count, and a folder above it
-# that is still on the disk or has a record (the user lowered the number while a task worked there).
-# One object per folder: N, Holder (the ticket, or $null when the folder is free) and Made (the
-# worktree exists). A free made folder whose git folder holds index.lock (ticket
+# One work folder with its holder: N, Holder (the ticket, or $null when the folder is free) and Made
+# (the worktree exists). A free made folder whose git folder holds index.lock (ticket
 # a-stopped-task-leaves-its-work-folder): Blocked is git while a git command may still hold the lock,
 # the reason when a cut git command left changes that no commit holds, else '' with Cut true (the lock
 # is stale and a reset loses nothing). The lock stays on an unsafe folder: it marks the folder.
+function Folder-Entry([int]$N) {
+  $made = Test-Path -LiteralPath (Join-Path (Work-Folder $N) '.git')
+  $holder = Record-Holder $N
+  $blocked = ''
+  $cut = $false
+  $gitDir = if ($made -and -not $holder) { Git-Dir (Work-Folder $N) } else { '' }
+  if ($gitDir -and (Test-Path -LiteralPath (Join-Path $gitDir 'index.lock'))) {
+    $lock = Join-Path $gitDir 'index.lock'
+    if (Lock-Live $lock) { $blocked = 'git' }
+    else {
+      $unsaved = @(Cut-Unsaved (Work-Folder $N) (Cut-Revs $N))
+      if ($unsaved.Count -eq 0) { $cut = $true }
+      elseif ($unsaved.Count -eq 1) { $blocked = "a stopped git command left 1 changed file there that git does not hold ($($unsaved[0])); keep or undo it in $(Work-Folder $N), then delete $lock" }
+      else { $blocked = "a stopped git command left $($unsaved.Count) changed files there that git does not hold (first: $($unsaved[0])); keep or undo them in $(Work-Folder $N), then delete $lock" }
+    }
+  }
+  [pscustomobject]@{ N = $N; Holder = $holder; Made = $made; Blocked = $blocked; Cut = $cut }
+}
+
+# The work folders of the project with their holders, one object of Folder-Entry each: each folder 1 to
+# $Count, and a folder above it that is still on the disk or has a record (the user lowered the number
+# while a task worked there).
 function Folder-Holders([int]$Count) {
   for ($n = 1; $n -le 4; $n++) {
-    $made = Test-Path -LiteralPath (Join-Path (Work-Folder $n) '.git')
-    if ($n -gt $Count -and -not $made -and -not (Test-Path -LiteralPath (Work-Record $n))) { continue }
-    $holder = Record-Holder $n
-    $blocked = ''
-    $cut = $false
-    $gitDir = if ($made -and -not $holder) { Git-Dir (Work-Folder $n) } else { '' }
-    if ($gitDir -and (Test-Path -LiteralPath (Join-Path $gitDir 'index.lock'))) {
-      $lock = Join-Path $gitDir 'index.lock'
-      if (Lock-Live $lock) { $blocked = 'git' }
-      else {
-        $unsaved = @(Cut-Unsaved (Work-Folder $n) (Cut-Revs $n))
-        if ($unsaved.Count -eq 0) { $cut = $true }
-        elseif ($unsaved.Count -eq 1) { $blocked = "a stopped git command left 1 changed file there that git does not hold ($($unsaved[0])); keep or undo it in $(Work-Folder $n), then delete $lock" }
-        else { $blocked = "a stopped git command left $($unsaved.Count) changed files there that git does not hold (first: $($unsaved[0])); keep or undo them in $(Work-Folder $n), then delete $lock" }
-      }
-    }
-    [pscustomobject]@{ N = $n; Holder = $holder; Made = $made; Blocked = $blocked; Cut = $cut }
+    if ($n -gt $Count -and -not (Test-Path -LiteralPath (Join-Path (Work-Folder $n) '.git')) -and -not (Test-Path -LiteralPath (Work-Record $n))) { continue }
+    Folder-Entry $n
   }
 }
 
@@ -3421,6 +3450,46 @@ function Refuse-Blocked($Entry, [string]$Name, [string]$What) {
   Refuse "$Name is blocked: $($Entry.Blocked)"
 }
 
+# Cleans the work folder $At before its next use. $Cut: a git command that a stop cut left the lock of
+# the index and changes that its commits hold (ticket a-stopped-task-leaves-its-work-folder): the lock
+# goes, and the half switch is undone, not committed as work of the stopped task. $Name and $What are
+# those of Refuse-Blocked. Then an open merge is undone, and a change that a run left is committed on its
+# task branch as WIP, or dropped on any other checkout. Only Dispatch and its workers write in the
+# folder, so it is cleaned without a question.
+function Clean-WorkFolder([string]$At, [bool]$Cut, [string]$Name, [string]$What) {
+  if ($Cut) {
+    $lock = Join-Path (Git-Dir $At) 'index.lock'
+    if (Lock-Live $lock) { Refuse-Blocked ([pscustomobject]@{ Blocked = 'git' }) $Name $What }
+    Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
+    if (Merge-Open $At) { Invoke-GitAt $At @('merge', '--abort') | Out-Null }
+    $reset = Invoke-GitAt $At @('reset', '-q', '--hard')
+    if ($reset.Code -ne 0) { Refuse "git could not clean the work folder $At after a stopped git command: $($reset.Text)" }
+    Invoke-GitAt $At @('clean', '-fdq') | Out-Null
+  }
+  if (Merge-Open $At) { Invoke-GitAt $At @('merge', '--abort') | Out-Null }
+  $left = @((Invoke-GitAt $At @('status', '--porcelain')).Lines | Where-Object { $_ })
+  if ($left.Count -gt 0) {
+    $on = Head-Branch $At
+    if (-not $Cut -and $on.StartsWith('task/')) {
+      Invoke-GitAt $At @('add', '-A', '--', '.', ':(exclude).claude/settings.json', ':(exclude).claude/settings.local.json') | Out-Null
+      $staged = (Invoke-GitAt $At @('diff', '--cached', '--quiet')).Code -ne 0
+      if ($staged) {
+        $wip = Invoke-GitAt $At @('commit', '-q', '-m', "$($on.Substring(5)) WIP (Dispatch: files of the work run)")
+        if ($wip.Code -ne 0) { Refuse "git could not commit the files that a run left in the work folder on ${on}: $($wip.Text)" }
+      }
+    }
+    Invoke-GitAt $At @('reset', '-q', '--hard') | Out-Null
+    Invoke-GitAt $At @('clean', '-fdq') | Out-Null
+  }
+}
+
+# The seconds that a merge waits for a work folder: 60, or DISPATCH_FOLDER_WAIT for the tests.
+function Folder-Wait {
+  $seconds = 0
+  if ([int]::TryParse("$env:DISPATCH_FOLDER_WAIT", [ref]$seconds) -and $seconds -ge 0) { return $seconds }
+  60
+}
+
 # Takes the work folder for the task (ticket work-run-in-the-work-folder) and gives the note for the
 # prompt, or ''. $Use is work (approve, reply, resume) or check (check <ticket-id>). The folder is made
 # once: a git worktree of the base, without .dispatch when the project tracks it, then the set-up
@@ -3435,8 +3504,13 @@ function Refuse-Blocked($Entry, [string]$Name, [string]$What) {
 # above the number of work folders, and wait while it is held (user decision 1); approve, a merge and
 # a session without such a folder take Pick-Folder. Tasks whose plans name the same file work at the
 # same time (ticket two-tasks-on-the-same-files-run-together). $script:FolderNo is the folder then.
+# With Merge folder on (ticket a-work-folder-that-only-merges), a merge takes the merge folder: it looks
+# at no work folder and waits for none. A merge folder that cannot be used refuses the merge, which then
+# takes no work folder in its place (user decision 3).
 function Enter-WorkFolder([string]$Use, $Worker) {
   $count = Folder-Count
+  $own = $Use -eq 'merge' -and (Merge-Folder-On)
+  $called = if ($own) { 'merge folder' } else { 'work folder' }
   # The pick and the claim happen under one lock (ticket bug-two-tasks-got-the-same-work-folder): the
   # claim, a record with the use start, holds the folder while this script prepares it, so a second
   # start in the same moment sees it as held. A refusal (exit 2) releases the lock in the finally.
@@ -3445,8 +3519,13 @@ function Enter-WorkFolder([string]$Use, $Worker) {
     Enter-Lock $pick 60 'work folder pick' 250
     $session = 0
     if ($Use -eq 'check' -or ($Use -eq 'work' -and $null -ne $Worker)) { $session = Session-Folder $Worker }
-    $holders = @(Folder-Holders $count)
-    if ($session -gt 0) {
+    $holders = @(if ($own) { Folder-Entry $MergeFolderNo } else { Folder-Holders $count })
+    if ($own) {
+      # One merge at a time: the merge lock is held, so normally nothing holds this folder.
+      $number = $MergeFolderNo
+      if ($holders[0].Holder) { Refuse-Wait "the merge folder of this project is in use (task $($holders[0].Holder)); the merge starts when it is free" }
+      if ($holders[0].Blocked) { Refuse-Blocked $holders[0] 'the merge folder of this project' 'merge' }
+    } elseif ($session -gt 0) {
       $number = $session
       $holder = Record-Holder $session
       if ($holder -and $count -eq 1 -and $session -eq 1) { Refuse-Wait "the work folder of this project is in use (task $holder); the run starts when it is free" }
@@ -3456,10 +3535,7 @@ function Enter-WorkFolder([string]$Use, $Worker) {
     } else {
       $number = Pick-Folder $holders $count
       if ($number -eq 0 -and $Use -eq 'merge') {
-        $wait = 60
-        $seconds = 0
-        if ([int]::TryParse("$env:DISPATCH_FOLDER_WAIT", [ref]$seconds) -and $seconds -ge 0) { $wait = $seconds }
-        $deadline = (Get-Date).AddSeconds($wait)
+        $deadline = (Get-Date).AddSeconds((Folder-Wait))
         while ($number -eq 0 -and (Get-Date) -lt $deadline) {
           # The wait does not hold the lock: each poll takes it again.
           Exit-Lock $pick
@@ -3499,7 +3575,7 @@ function Enter-WorkFolder([string]$Use, $Worker) {
   # The error of an earlier failed set-up of this task goes with a new start (ticket
   # approve-in-the-decisions-window-stays-on); a failure below writes it again.
   $setupError = Join-Path $Reports "work\$Id.setup-error"
-  if ($Use -ne 'merge' -and (Test-Path -LiteralPath $setupError)) { Remove-Item -LiteralPath $setupError -Force -ErrorAction SilentlyContinue }
+  if (($Use -ne 'merge' -or $own) -and (Test-Path -LiteralPath $setupError)) { Remove-Item -LiteralPath $setupError -Force -ErrorAction SilentlyContinue }
   $folder = Work-Folder
   $info = if ($Use -eq 'merge') { Read-BranchFile $Id } else { Ensure-BranchFile }
   # A task of the old path (ticket moving-a-project): git checks out a branch in one folder only, and
@@ -3515,17 +3591,17 @@ function Enter-WorkFolder([string]$Use, $Worker) {
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
     # --detach: the base is checked out in the project folder, and git checks out a branch in one folder only.
     $made = Invoke-Git @('worktree', 'add', '--detach', $folder, $info.base)
-    if ($made.Code -ne 0) { Refuse "git could not make the work folder $folder (exit code $($made.Code)): $($made.Text)" }
+    if ($made.Code -ne 0) { Refuse "git could not make the $called $folder (exit code $($made.Code)): $($made.Text)" }
     $failed = ''
     if (Tracks-Tasks (Tree-Tasks 'HEAD')) {
       $sparse = Invoke-GitAt $folder @('sparse-checkout', 'set', '--no-cone', '/*', '!/.dispatch/')
-      if ($sparse.Code -ne 0) { $failed = "git could not leave .dispatch out of the work folder: $($sparse.Text)" }
+      if ($sparse.Code -ne 0) { $failed = "git could not leave .dispatch out of the ${called}: $($sparse.Text)" }
     }
     $setup = "$(@(Command-Lines 'work-setup.txt') | Select-Object -First 1)"
     if (-not $failed -and $setup) {
       $log = Join-Path $Reports "work\$number-setup.log"
       $code = Run-Measured $setup $log (Command-Limit 'work-setup.txt' 3600) $folder
-      if ($code -ne 0) { $failed = "the set-up command of the work folder failed with exit code $code ($setup; the log is $log)" }
+      if ($code -ne 0) { $failed = "the set-up command of the $called failed with exit code $code ($setup; the log is $log)" }
     }
     if ($failed) {
       Invoke-Git @('worktree', 'remove', '--force', $folder) | Out-Null
@@ -3533,43 +3609,16 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       Invoke-Git @('worktree', 'prune') | Out-Null
       # The task card shows the error also after the window closed or Dispatch restarted.
       try { [IO.File]::WriteAllText($setupError, "${failed} ($((Get-Date).ToString('o')))") } catch { }
-      Refuse "${failed}; Dispatch removed the work folder, and the next start makes it again"
+      Refuse "${failed}; Dispatch removed the $called, and the next $(if ($own) { 'merge' } else { 'start' }) makes it again"
     }
   }
-  # A git command that a stop cut left the lock of the index and changes that its commits hold
-  # (ticket a-stopped-task-leaves-its-work-folder): the lock goes, and the half switch is undone, not
-  # committed as work of the stopped task.
-  if ($cut) {
-    $lock = Join-Path (Git-Dir $folder) 'index.lock'
-    if (Lock-Live $lock) { Refuse-Blocked ([pscustomobject]@{ Blocked = 'git' }) $(if ($count -eq 1 -and $number -eq 1) { 'the work folder of this project' } else { "the work folder $number of this project" }) $(if ($Use -eq 'merge') { 'merge' } else { 'run' }) }
-    Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
-    if (Merge-Open $folder) { Invoke-GitAt $folder @('merge', '--abort') | Out-Null }
-    $reset = Invoke-GitAt $folder @('reset', '-q', '--hard')
-    if ($reset.Code -ne 0) { Refuse "git could not clean the work folder $folder after a stopped git command: $($reset.Text)" }
-    Invoke-GitAt $folder @('clean', '-fdq') | Out-Null
-  }
-  # Only Dispatch and its workers write in the work folder, so it is cleaned without a question.
-  if (Merge-Open $folder) { Invoke-GitAt $folder @('merge', '--abort') | Out-Null }
-  $left = @((Invoke-GitAt $folder @('status', '--porcelain')).Lines | Where-Object { $_ })
-  if ($left.Count -gt 0) {
-    $on = Head-Branch $folder
-    if (-not $cut -and $on.StartsWith('task/')) {
-      Invoke-GitAt $folder @('add', '-A', '--', '.', ':(exclude).claude/settings.json', ':(exclude).claude/settings.local.json') | Out-Null
-      $staged = (Invoke-GitAt $folder @('diff', '--cached', '--quiet')).Code -ne 0
-      if ($staged) {
-        $wip = Invoke-GitAt $folder @('commit', '-q', '-m', "$($on.Substring(5)) WIP (Dispatch: files of the work run)")
-        if ($wip.Code -ne 0) { Refuse "git could not commit the files that a run left in the work folder on ${on}: $($wip.Text)" }
-      }
-    }
-    Invoke-GitAt $folder @('reset', '-q', '--hard') | Out-Null
-    Invoke-GitAt $folder @('clean', '-fdq') | Out-Null
-  }
+  Clean-WorkFolder $folder $cut $(if ($own) { 'the merge folder of this project' } elseif ($count -eq 1 -and $number -eq 1) { 'the work folder of this project' } else { "the work folder $number of this project" }) $(if ($Use -eq 'merge') { 'merge' } else { 'run' })
   $note = ''
   if ($Use -eq 'merge') {
     # Step 1 of the section Merge of docs/work-folders.md: the tip of the base, detached.
     $baseTip = Ref-Hash $Project "refs/heads/$($info.base)"
     $out = Invoke-GitAt $folder @('checkout', '-q', '-f', '--detach', $baseTip)
-    if ($out.Code -ne 0) { Refuse "git could not check out $($info.base) in the work folder: $($out.Text)" }
+    if ($out.Code -ne 0) { Refuse "git could not check out $($info.base) in the ${called}: $($out.Text)" }
   } elseif (Ref-Hash $Project "refs/heads/$($info.branch)") {
     # A branch that holds its base, with the folder on it already, stays as it is (ticket
     # the-worker-script-asks-git-each-fact): the detach, the sync and the checkout would change nothing.
@@ -4204,6 +4253,49 @@ function Gated-Target([string]$Merge, [string]$BranchTip, [string]$MergeParent) 
   Head-Hash $work
 }
 
+# With Merge folder on (ticket a-work-folder-that-only-merges), the merge looks at no work folder, but
+# the one that has the task branch checked out can still hold files that the run left, and git deletes
+# no branch that a worktree has checked out. So these files go on the branch as WIP, as before a merge
+# in that folder, and the folder lets go of the branch. While a task uses the folder, the merge waits up
+# to 60 s for it, then refuses. The folder is claimed only for this moment: then its old record is back,
+# so the merge holds no work folder.
+function Release-TaskBranch([string]$Branch) {
+  $entry = @(Worktree-Entries $Project | Where-Object { -not $_.Stale -and $_.Branch -eq $Branch -and (Folder-Number $_.Folder) -gt 0 }) | Select-Object -First 1
+  if ($null -eq $entry) { return }
+  $number = Folder-Number $entry.Folder
+  $name = if ((Folder-Count) -eq 1 -and $number -eq 1) { 'the work folder of this project' } else { "the work folder $number of this project" }
+  $record = Work-Record $number
+  $pick = Pick-Lock
+  try {
+    Enter-Lock $pick 60 'work folder pick' 250
+    $held = Folder-Entry $number
+    $deadline = (Get-Date).AddSeconds((Folder-Wait))
+    while ($held.Holder -and (Get-Date) -lt $deadline) {
+      # The wait does not hold the lock, and each poll looks at the sessions again.
+      Exit-Lock $pick
+      Start-Sleep -Seconds 2
+      Enter-Lock $pick 60 'work folder pick' 250
+      $script:ListedOk = $false
+      $held = Folder-Entry $number
+    }
+    if ($held.Holder) { Refuse-Wait "$name is in use (task $($held.Holder)); the merge starts when it is free" }
+    if ($held.Blocked) { Refuse-Blocked $held $name 'merge' }
+    $before = if (Test-Path -LiteralPath $record) { [IO.File]::ReadAllBytes($record) } else { $null }
+    Write-Record 'start' '-' $number
+  } finally {
+    Exit-Lock $pick
+  }
+  try {
+    $at = Work-Folder $number
+    Clean-WorkFolder $at $held.Cut $name 'merge'
+    $detach = Invoke-GitAt $at @('checkout', '-q', '--detach')
+    if ($detach.Code -ne 0) { Refuse "git could not detach the work folder: $($detach.Text)" }
+  } finally {
+    if ($null -ne $before) { [IO.File]::WriteAllBytes($record, $before) }
+    else { Remove-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue }
+  }
+}
+
 # The merge with Work folder on (ticket merge-in-the-work-folder, steps 1 to 7 of the section Merge of
 # docs/work-folders.md): the work folder on the tip of the base, the merge as a finished commit
 # (Build-Merge), the checks and the gate there on an open merge of the base tip and the branch tip with
@@ -4215,6 +4307,7 @@ function Gated-Target([string]$Merge, [string]$BranchTip, [string]$MergeParent) 
 function Merge-InWorkFolder($Info, [string]$Gate, [int]$Limit) {
   $branch = $Info.branch
   $base = $Info.base
+  if (Merge-Folder-On) { Release-TaskBranch $branch }
   Enter-WorkFolder 'merge' | Out-Null
   $gated = Join-Path $Reports "merge\$Id.gated"
   $branchTip = Ref-Hash $Project "refs/heads/$branch"
@@ -5981,7 +6074,8 @@ fn branches_step(project: &Project, on: bool) -> Step {
 
 /// The step "Work folder" (ticket work-run-in-the-work-folder). Off (or without task branches), it is
 /// done and changes nothing. On, it is done when git ignores the folder of the work folders; Apply
-/// adds the ignore line.
+/// adds the ignore line. With "Merge folder" on (ticket a-work-folder-that-only-merges), one more
+/// sentence names the merge folder and its cost.
 fn work_folders_step(project: &Project, on: bool) -> Step {
     let target = project.work_setup_file().to_string_lossy().into_owned();
     if !on {
@@ -6000,6 +6094,11 @@ fn work_folders_step(project: &Project, on: bool) -> Step {
     // More than one work folder (ticket up-to-4-work-folders-more-than-one-task): the step names each
     // and what one more costs; with one, the text of the version before.
     let count = project.work_folder_count();
+    let merge_folder = if project.merge_folder_with(&project.options()) {
+        format!(" Merge folder is on, so a merge takes no work folder: each merge and its checks run in {reports}/work/{MERGE_FOLDER}, which no task uses. Dispatch makes it at the first merge, with the same set-up command; it costs the disk space of one more folder and one first build.")
+    } else {
+        String::new()
+    };
     if count > 1 {
         let setup = if setup.is_empty() {
             format!("No set-up command runs there: the box under the switch sets one, with a time limit of {limit} s unless a first line \"# limit <seconds>\" changes it.")
@@ -6011,7 +6110,7 @@ fn work_folders_step(project: &Project, on: bool) -> Step {
             target,
             done: project.ignores(WORK_IGNORE),
             detail: format!(
-                "The work run of a task works in one of the {count} work folders {reports}/work/1 to {reports}/work/{count}, git worktrees of the project that Dispatch makes when a task first needs one and keeps. Up to {count} tasks are in their work run at the same time, one per folder; a further task waits until a folder is free. Each folder holds its own build output, so each costs disk space and one first build. {setup} Approve, a reply, a resume and Run checks check out the task branch in a folder; a reply, a resume and Run checks go into the folder where the session of the task runs and wait for it. Tasks whose plans name the same file work at the same time; the later one joins the changes of the base itself. The project folder stays on the base. The record {reports}/work/<n>.record names the task that uses folder <n>. A folder above the number stays on the disk and still serves the task whose session runs there. Apply adds the line {WORK_IGNORE} to {reports}/.gitignore. The section in CLAUDE.md says so. Merge builds the merge commit in a free folder, runs the checks and the gate there, and moves the base in one step; one merge at a time. A task that started before the switch keeps its branch: Dispatch switches the project folder back to the base when its run has ended, an answer to its worker starts a new worker in a work folder that reads the brief, the plan and the report, and its Merge works as for a new task."
+                "The work run of a task works in one of the {count} work folders {reports}/work/1 to {reports}/work/{count}, git worktrees of the project that Dispatch makes when a task first needs one and keeps. Up to {count} tasks are in their work run at the same time, one per folder; a further task waits until a folder is free. Each folder holds its own build output, so each costs disk space and one first build. {setup} Approve, a reply, a resume and Run checks check out the task branch in a folder; a reply, a resume and Run checks go into the folder where the session of the task runs and wait for it. Tasks whose plans name the same file work at the same time; the later one joins the changes of the base itself. The project folder stays on the base. The record {reports}/work/<n>.record names the task that uses folder <n>. A folder above the number stays on the disk and still serves the task whose session runs there. Apply adds the line {WORK_IGNORE} to {reports}/.gitignore. The section in CLAUDE.md says so. Merge builds the merge commit in a free folder, runs the checks and the gate there, and moves the base in one step; one merge at a time. A task that started before the switch keeps its branch: Dispatch switches the project folder back to the base when its run has ended, an answer to its worker starts a new worker in a work folder that reads the brief, the plan and the report, and its Merge works as for a new task.{merge_folder}"
             ),
             rules: None,
             blocked: None,
@@ -6027,7 +6126,7 @@ fn work_folders_step(project: &Project, on: bool) -> Step {
         target,
         done: project.ignores(WORK_IGNORE),
         detail: format!(
-            "The work run of a task works in the work folder {reports}/work/1, a git worktree of the project that Dispatch makes at the first Approve and keeps. {setup} Approve, a reply, a resume and Run checks check out the task branch there; the project folder stays on the base. The record {reports}/work/1.record names the task that uses the folder; a second task waits. Apply adds the line {WORK_IGNORE} to {reports}/.gitignore. The section in CLAUDE.md says so. Merge builds the merge commit there, runs the checks and the gate there, and moves the base in one step. A task that started before the switch keeps its branch: Dispatch switches the project folder back to the base when its run has ended, an answer to its worker starts a new worker in the work folder that reads the brief, the plan and the report, and its Merge works as for a new task."
+            "The work run of a task works in the work folder {reports}/work/1, a git worktree of the project that Dispatch makes at the first Approve and keeps. {setup} Approve, a reply, a resume and Run checks check out the task branch there; the project folder stays on the base. The record {reports}/work/1.record names the task that uses the folder; a second task waits. Apply adds the line {WORK_IGNORE} to {reports}/.gitignore. The section in CLAUDE.md says so. Merge builds the merge commit there, runs the checks and the gate there, and moves the base in one step. A task that started before the switch keeps its branch: Dispatch switches the project folder back to the base when its run has ended, an answer to its worker starts a new worker in the work folder that reads the brief, the plan and the report, and its Merge works as for a new task.{merge_folder}"
         ),
         rules: None,
         blocked: None,
@@ -9963,6 +10062,9 @@ pub struct TaskList {
     /// The ticket of the record of each work folder 1 to `work_folder_count`, in that order; none for
     /// a folder without a record. A record can be stale, as for `work_folder_user`.
     work_folder_users: Vec<Option<String>>,
+    /// The merges run in a folder of their own (ticket a-work-folder-that-only-merges,
+    /// `Project::merge_folder_with`): the page lets a merge start while every work folder is in use.
+    merge_folder: bool,
     /// The gate command of the merge step, for the Merge card; empty without one.
     gate: String,
     /// The actions of the Actions panel and their last runs (ticket project-actions).
@@ -12174,6 +12276,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             work_folder_count: work_folder_count_of(&options),
             pipeline_folders: options.pipeline_folders.min(MAX_WORK_FOLDERS),
             work_folder_users: records[..usize::from(work_folder_count_of(&options))].iter().map(|text| text.as_deref().and_then(record_ticket)).collect(),
+            merge_folder: project.merge_folder_with(&options),
             gate,
             actions,
             head_damaged: head_damaged(project),
@@ -23555,13 +23658,13 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         use super::*;
 
         /// Sets the number of work folders in the settings file, as the box in Setup pipeline does.
-        fn set_work_folder_count(project: &Project, count: u8) {
+        pub(super) fn set_work_folder_count(project: &Project, count: u8) {
             let options = Options { work_folder_count: count, ..project.options() };
             write_file(&project.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
         }
 
         /// The plan run of a scratch ticket through the script, with the fake worker; no Approve.
-        fn plan_only(project: &Project, fake: &Path, ticket: &str) {
+        pub(super) fn plan_only(project: &Project, fake: &Path, ticket: &str) {
             write_file(&project.briefs().join(format!("{ticket}.md")), &format!("# {ticket}: a scratch task\n")).unwrap();
             write_file(&project.reports.join("fake-name.txt"), ticket).unwrap();
             let (code, out) = run_script(project, fake, "done", &["plan", ticket]);
@@ -23569,7 +23672,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         }
 
         /// A record of a work folder whose script `pid` is given: the test process lives, `NO_PROCESS` does not.
-        fn write_folder_record(project: &Project, n: u8, ticket: &str, using: &str, pid: u32) {
+        pub(super) fn write_folder_record(project: &Project, n: u8, ticket: &str, using: &str, pid: u32) {
             write_file(&project.folder_record(n), &format!("ticket: {ticket}\nuse: {using}\npid: {pid}\njob: -\nsince: {}\n", now_iso())).unwrap();
         }
 
@@ -23591,7 +23694,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         }
 
         /// The branch that a work folder has checked out.
-        fn folder_branch(folder: &Path) -> String {
+        pub(super) fn folder_branch(folder: &Path) -> String {
             run_git(folder, &["symbolic-ref", "--short", "HEAD"]).unwrap_or_default().trim().to_string()
         }
 
@@ -24336,7 +24439,7 @@ the line of t-2");
         }
 
         /// The lock of the index of a work folder: `index.lock` in its git folder.
-        fn index_lock(folder: &Path) -> PathBuf {
+        pub(super) fn index_lock(folder: &Path) -> PathBuf {
             PathBuf::from(run_git(folder, &["rev-parse", "--absolute-git-dir"]).unwrap().trim()).join("index.lock")
         }
 
@@ -24419,6 +24522,307 @@ the line of t-2");
             assert_eq!(read(&project.reports.join("t-3.state")).trim(), "planning");
             assert!(lock.exists(), "{}", lock.display());
             assert_eq!(read(&one.join("f01.hold")), "a change that no commit holds\n");
+            clean(&project);
+        }
+    }
+
+    /// Ticket a-work-folder-that-only-merges: with "Merge folder" on, each merge and its checks run in
+    /// `.dispatch/work/5`, which no run takes.
+    mod merge_folder {
+        use super::work_folder_count::{folder_branch, index_lock, plan_only, set_work_folder_count, write_folder_record};
+        use super::*;
+
+        /// `work_project` with `count` work folders and "Merge folder" on.
+        fn merge_project(name: &str, count: u8) -> (Project, PathBuf, String) {
+            let (project, fake, base) = work_project(name);
+            set_work_folder_count(&project, count);
+            set_merge_folder(&project, true);
+            (project, fake, base)
+        }
+
+        fn set_merge_folder(project: &Project, on: bool) {
+            let options = Options { merge_folder: on, ..project.options() };
+            write_file(&project.options_file(), &format!("{}\n", serde_json::to_string_pretty(&options).unwrap())).unwrap();
+        }
+
+        /// A gate that writes its folder into the log.
+        fn set_gate_that_names_its_folder(project: &Project) {
+            set_merge_gate(project.root.to_string_lossy().into_owned(), shell("cd\n", "pwd\n").to_string()).unwrap();
+        }
+
+        /// The gate of the merge of `ticket` ran in the folder.
+        fn gate_ran_in(project: &Project, ticket: &str, folder: &Path) -> bool {
+            read(&project.merge_dir().join(format!("{ticket}.log"))).lines().any(|line| same_folder(line, folder))
+        }
+
+        fn in_base(project: &Project, base: &str, file: &str) -> bool {
+            git(&project.root, &["cat-file", "-e", &format!("{base}:{file}")]).is_some()
+        }
+
+        /// The work runs of t-1 and t-2 run in the two work folders. The merge of t-3 does not wait: it
+        /// runs in the merge folder, and both work folders stay as they are.
+        #[test]
+        fn a_merge_starts_while_every_work_folder_is_in_use() {
+            let (project, fake, base) = merge_project("merge-folder-busy", 2);
+            let (one, two, five) = (project.work_folder_at(1), project.work_folder_at(2), project.work_folder_at(MERGE_FOLDER));
+            plan_and_approve(&project, &fake, "t-3");
+            write_report(&project, "t-3");
+            plan_and_approve(&project, &fake, "t-1");
+            plan_only(&project, &fake, "t-2");
+            let (code, out) = run_script_env(&project, &fake, "working", &["approve", "t-2"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
+            assert!(!five.exists(), "a work run made the merge folder");
+            set_gate_that_names_its_folder(&project);
+            let records = (read(&project.folder_record(1)), read(&project.folder_record(2)));
+
+            write_file(&fake.join("agents.json"), r#"[{"id":"bg-1","name":"t-1 [work]","sessionId":"s-1","startedAt":1,"state":"working"},{"id":"bg-2","name":"t-2 [work]","sessionId":"s-2","startedAt":1,"state":"working"}]"#).unwrap();
+            let (code, out) = run_script_env(&project, &fake, "working", &["merge", "t-3"], &[("DISPATCH_FOLDER_WAIT", "0")]);
+            assert_eq!(code, 0, "{out}");
+            assert!(in_base(&project, &base, "work-t-3.txt"));
+            assert!(gate_ran_in(&project, "t-3", &five), "{}", read(&project.merge_dir().join("t-3.log")));
+            assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
+            assert_eq!((read(&project.folder_record(1)), read(&project.folder_record(2))), records);
+            assert!(!project.folder_record(MERGE_FOLDER).exists(), "the merge left its record");
+            assert_eq!(git_out(&project, &["branch", "--list", "task/t-3"]), "");
+            assert_no_merge_left(&project);
+            // The page asks the same list: two work folders, and neither user is the merge folder.
+            let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+            assert!(list.merge_folder);
+            assert_eq!(list.work_folder_users, vec![Some("t-1".to_string()), Some("t-2".to_string())]);
+            clean(&project);
+        }
+
+        /// The merge folder is made and free, and other tasks hold both work folders: Approve, an answer
+        /// and a check run are refused, and a plan run starts in the project folder.
+        #[test]
+        fn no_run_takes_the_free_merge_folder() {
+            let (project, fake, _base) = merge_project("merge-folder-free", 2);
+            let cwd = project.root.to_string_lossy().into_owned();
+            let (two, five) = (project.work_folder_at(2), project.work_folder_at(MERGE_FOLDER));
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            plan_only(&project, &fake, "t-2");
+            let (code, out) = run_script_env(&project, &fake, "working", &["approve", "t-2"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+            write_report(&project, "t-2");
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(five.join(".git").exists());
+            let head = run_git(&five, &["rev-parse", "HEAD"]).unwrap();
+            write_folder_record(&project, 1, "t-8", "work", std::process::id());
+            write_folder_record(&project, 2, "t-9", "check", std::process::id());
+
+            plan_only(&project, &fake, "t-3");
+            assert!(same_folder(&read(&fake.join("cwd.txt")), &project.root), "{}", read(&fake.join("cwd.txt")));
+            let (code, out) = run_script(&project, &fake, "done", &["approve", "t-3"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("all 2 work folders of this project are in use (tasks t-8, t-9); the run starts when one is free"), "{out}");
+
+            // The check run first: a reply removes the chosen checks of the task before it starts.
+            set_pick(&project, true);
+            set_checks(cwd.clone(), shell("where | cd\n", "where | pwd\n").to_string()).unwrap();
+            task_pick_choice(cwd, "t-2".into(), vec!["where".into()]).unwrap();
+            ignore_line(&project, CHECKS_IGNORE).unwrap();
+            let two_text = two.to_string_lossy().into_owned();
+            let session = [("FAKE_NAME", "t-2 [work]"), ("FAKE_CWD", two_text.as_str())];
+            for args in [vec!["check", "t-2"], vec!["reply", "t-2", "go on"]] {
+                let (code, out) = run_script_env(&project, &fake, "done", &args, &session);
+                assert_eq!(code, 2, "{args:?}: {out}");
+                assert!(out.contains("the work folder 2 of this project, where the session of this task runs, is in use (task t-9)"), "{args:?}: {out}");
+            }
+            // Also an answer whose session folder nobody knows.
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-2", "go on"], &[("FAKE_NAME", "t-2 [work]")]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("all 2 work folders of this project are in use"), "{out}");
+            assert_eq!(run_git(&five, &["rev-parse", "HEAD"]).unwrap(), head);
+            assert!(!project.folder_record(MERGE_FOLDER).exists());
+            clean(&project);
+        }
+
+        /// The run of t-1 left a new file and a changed file uncommitted in its work folder. Today the
+        /// merge takes that folder and commits them first; the merge in the merge folder has them too.
+        #[test]
+        fn files_that_the_run_left_uncommitted_are_in_the_base_after_the_merge() {
+            let (project, fake, base) = merge_project("merge-folder-left", 1);
+            let one = project.work_folder_at(1);
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            write_file(&one.join("left.txt"), "left by the run\n").unwrap();
+            write_file(&one.join("work-t-1.txt"), "changed after the commit\n").unwrap();
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(in_base(&project, &base, "left.txt"), "the merge lost the file that the run left");
+            assert_eq!(git_out(&project, &["show", &format!("{base}:work-t-1.txt")]), "changed after the commit");
+            assert_no_merge_left(&project);
+            clean(&project);
+        }
+
+        /// git deletes no branch that a worktree has checked out: the merge lets the work folder go of the
+        /// merged branch, and leaves the record of that folder as it was.
+        #[test]
+        fn the_merged_branch_goes_from_its_work_folder() {
+            let (project, fake, base) = merge_project("merge-folder-branch", 2);
+            let (one, five) = (project.work_folder_at(1), project.work_folder_at(MERGE_FOLDER));
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            assert_eq!(folder_branch(&one), "task/t-1");
+            set_gate_that_names_its_folder(&project);
+            let record = read(&project.folder_record(1));
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(gate_ran_in(&project, "t-1", &five));
+            assert!(in_base(&project, &base, "work-t-1.txt"));
+            assert_eq!(git_out(&project, &["branch", "--list", "task/t-1"]), "", "the merged branch stayed");
+            assert_eq!(folder_branch(&one), "", "the work folder still has the merged branch");
+            assert_eq!(read(&project.folder_record(1)), record);
+            // The next task takes that work folder as before.
+            plan_and_approve(&project, &fake, "t-2");
+            assert_eq!(folder_branch(&one), "task/t-2");
+            clean(&project);
+        }
+
+        /// Another task holds the work folder that has the task branch checked out: the merge waits, then
+        /// names that folder and that task, and changes nothing. When the folder is free, it goes through.
+        #[test]
+        fn a_merge_waits_for_a_held_work_folder_with_the_branch_of_its_task() {
+            let (project, fake, base) = merge_project("merge-folder-held", 2);
+            let (one, five) = (project.work_folder_at(1), project.work_folder_at(MERGE_FOLDER));
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            write_file(&one.join("left.txt"), "left by the run\n").unwrap();
+            write_folder_record(&project, 1, "t-8", "check", std::process::id());
+            let record = read(&project.folder_record(1));
+            let (head, tip) = (git_out(&project, &["rev-parse", &base]), git_out(&project, &["rev-parse", "task/t-1"]));
+            let (code, out) = run_script_env(&project, &fake, "done", &["merge", "t-1"], &[("DISPATCH_FOLDER_WAIT", "2")]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the work folder 1 of this project is in use (task t-8); the merge starts when it is free"), "{out}");
+            assert_eq!((git_out(&project, &["rev-parse", &base]), git_out(&project, &["rev-parse", "task/t-1"])), (head, tip));
+            assert_eq!(folder_branch(&one), "task/t-1");
+            assert_eq!(read(&project.folder_record(1)), record);
+            assert!(one.join("left.txt").exists() && !five.exists());
+            assert!(!project.merge_dir().join("lock").exists() && !project.merge_dir().join("open").exists());
+
+            write_folder_record(&project, 1, "t-8", "check", NO_PROCESS);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(in_base(&project, &base, "left.txt"));
+            clean(&project);
+        }
+
+        /// One merge at a time stays the rule: while the merge lock is held (here by the test process), a
+        /// second merge waits its 60 s, is refused with the task of the lock, and makes no folder.
+        #[test]
+        fn a_second_merge_is_refused_while_a_merge_runs() {
+            let (project, fake, base) = merge_project("merge-folder-lock", 2);
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            let lock = project.merge_dir().join("lock");
+            write_file(&lock, &format!("{}\tt-9\t{}\n", std::process::id(), now_iso())).unwrap();
+            let head = git_out(&project, &["rev-parse", &base]);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("another merge of this project runs (task t-9)"), "{out}");
+            assert_eq!(git_out(&project, &["rev-parse", &base]), head);
+            assert!(!project.work_folder_at(MERGE_FOLDER).exists());
+            assert_eq!(folder_branch(&project.work_folder_at(1)), "task/t-1");
+            clean(&project);
+        }
+
+        /// User decision 3: a merge folder that cannot be used stops the merge, the text names the merge
+        /// folder, and the merge takes no work folder in its place: first a failed set-up command, then a
+        /// lock that a stopped git command left with a change that no commit holds.
+        #[test]
+        fn a_merge_folder_that_cannot_be_used_stops_the_merge() {
+            let (project, fake, base) = merge_project("merge-folder-broken", 2);
+            let five = project.work_folder_at(MERGE_FOLDER);
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            set_gate_that_names_its_folder(&project);
+            let head = git_out(&project, &["rev-parse", &base]);
+            write_file(&project.work_setup_file(), shell("cmd /c exit 3\n", "exit 3\n")).unwrap();
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the set-up command of the merge folder failed with exit code 3") && out.contains("Dispatch removed the merge folder, and the next merge makes it again"), "{out}");
+            assert!(!five.exists() && !project.work_folder_at(2).exists());
+            assert_eq!(git_out(&project, &["rev-parse", &base]), head);
+            let setup_error = project.work_dir().join("t-1.setup-error");
+            assert!(read(&setup_error).contains("the set-up command of the merge folder failed"), "{}", read(&setup_error));
+
+            // The next merge makes the folder with its own set-up log and takes the old error away.
+            write_file(&project.work_setup_file(), shell("cd\n", "pwd\n")).unwrap();
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(gate_ran_in(&project, "t-1", &five) && !setup_error.exists());
+            assert!(same_folder(&read(&project.work_dir().join("5-setup.log")), &five));
+
+            plan_and_approve(&project, &fake, "t-2");
+            write_report(&project, "t-2");
+            let lock = index_lock(&five);
+            write_file(&lock, "").unwrap();
+            // Older than any git process that could still hold it.
+            fs::File::options().write(true).open(&lock).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+            write_file(&five.join("work-t-1.txt"), "a change that no commit holds\n").unwrap();
+            let head = git_out(&project, &["rev-parse", &base]);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the merge folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (work-t-1.txt)"), "{out}");
+            assert_eq!(git_out(&project, &["rev-parse", &base]), head);
+            assert!(lock.exists() && !project.work_folder_at(2).exists());
+            assert_eq!(read(&five.join("work-t-1.txt")), "a change that no commit holds\n");
+            clean(&project);
+        }
+
+        /// With the switch off, the merge takes a work folder as before, the merge folder is never made,
+        /// and the text of the step is the one before the switch.
+        #[test]
+        fn without_the_switch_a_merge_takes_a_work_folder() {
+            let (project, fake, base) = merge_project("merge-folder-off", 2);
+            let step = |project: &Project| plan(project).unwrap().steps.into_iter().find(|step| step.title == "Work folder").unwrap().detail;
+            for count in [1, 2] {
+                set_work_folder_count(&project, count);
+                set_merge_folder(&project, true);
+                let on = step(&project);
+                set_merge_folder(&project, false);
+                let off = step(&project);
+                assert!(off.ends_with("and its Merge works as for a new task.") && !off.contains("erge folder"), "{off}");
+                let more = on.strip_prefix(off.as_str()).expect("the switch changes the text before its own sentence");
+                assert!(more.starts_with(" Merge folder is on") && more.contains(".dispatch/work/5") && more.contains("the disk space of one more folder and one first build"), "{more}");
+            }
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            set_gate_that_names_its_folder(&project);
+            let (code, out) = run_script(&project, &fake, "done", &["merge", "t-1"]);
+            assert_eq!(code, 0, "{out}");
+            assert!(in_base(&project, &base, "work-t-1.txt"));
+            assert!(gate_ran_in(&project, "t-1", &project.work_folder_at(1)));
+            assert!(!project.work_folder_at(MERGE_FOLDER).exists() && !project.folder_record(MERGE_FOLDER).exists());
+            clean(&project);
+        }
+
+        /// The switch goes through the settings file and the task list; a settings file without the field
+        /// is off. The page gets it on only while "Work folder" works.
+        #[test]
+        fn the_merge_folder_switch_goes_through_the_settings_file_and_the_task_list() {
+            let project = git_scratch("merge-folder-options");
+            let cwd = project.root.to_string_lossy().into_owned();
+            apply(&project, &[]).unwrap();
+            write_file(&project.options_file(), "{\n  \"shortReports\": true,\n  \"taskBranches\": true,\n  \"noTriage\": true,\n  \"workFolders\": true,\n  \"workFolderCount\": 3\n}\n").unwrap();
+            assert!(!project.options().merge_folder && !Options::default().merge_folder);
+            let value = serde_json::to_value(&task_list(cwd.clone()).unwrap()).unwrap();
+            assert_eq!(value["mergeFolder"], json!(false));
+
+            set_project_options(cwd.clone(), Options { merge_folder: true, ..project.options() }).unwrap();
+            assert!(read(&project.options_file()).contains("\"mergeFolder\": true"));
+            let shown = serde_json::to_value(&plan(&project).unwrap().options).unwrap();
+            assert_eq!(shown["mergeFolder"], json!(true));
+            let value = serde_json::to_value(&task_list(cwd.clone()).unwrap()).unwrap();
+            assert_eq!((&value["mergeFolder"], &value["workFolderCount"]), (&json!(true), &json!(3)));
+
+            set_project_options(cwd.clone(), Options { work_folders: false, ..project.options() }).unwrap();
+            assert!(project.options().merge_folder, "the setting went with Work folder");
+            let value = serde_json::to_value(&task_list(cwd).unwrap()).unwrap();
+            assert_eq!(value["mergeFolder"], json!(false));
             clean(&project);
         }
     }

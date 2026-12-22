@@ -272,6 +272,20 @@ test("auto-merge: a busy project does not merge", () => {
   assert.equal(chooseNightMerge(autoDay([waiting("a"), { ...waiting("b"), waits: false, busy: true }])), null, "a click of another task runs");
 });
 
+// Ticket a-work-folder-that-only-merges: with "Merge folder" on, no work run holds the merge.
+test("auto-merge: with the merge folder a merge starts while tasks use every work folder, one merge at a time", () => {
+  const full = { slots: 2, runs: [{ task: "b" }, { task: "c" }] };
+  for (const day of [autoDay, mergeNight]) {
+    assert.equal(chooseNightMerge(day([waiting("a")], full)), null, "without the merge folder it waits for a folder");
+    assert.equal(chooseNightMerge(day([waiting("a")], { ...full, mergeFolder: false })), null);
+    assert.equal(chooseNightMerge(day([waiting("a")], { ...full, mergeFolder: true })), "a");
+    assert.equal(chooseNightMerge(day([waiting("a")], { ...full, mergeFolder: true, merging: "d" })), null, "one merge at a time");
+    assert.equal(chooseNightMerge(day([waiting("a")], { ...full, mergeFolder: true, leased: "d" })), null, "a start in flight");
+    assert.equal(chooseNightMerge(day([waiting("a"), { ...waiting("d"), waits: false, busy: true }], { ...full, mergeFolder: true })), null, "a click of another task runs");
+  }
+  assert.equal(chooseNightMerge(autoDay([waiting("a")], { mergeFolder: true, gate: false })), null, "the gate rule stays");
+});
+
 test("auto-merge: only a done report merges, with one try per report", () => {
   for (const state of ["failed", "needs-decision", "working", null]) {
     assert.equal(chooseNightMerge(autoDay([waiting("a", { state })])), null, String(state));
@@ -1081,6 +1095,26 @@ test("nextStep: a merge goes first, then a reply, then a start", () => {
   assert.deepEqual(nextStep({ ...facts, autoMerge: false }), { kind: "reply", task: "r" });
   assert.deepEqual(nextStep({ ...facts, autoMerge: false, replies: [] }), { kind: "start", task: "a", start: "queued" });
   assert.equal(nextStep(stepFacts()), null);
+});
+
+// Ticket a-work-folder-that-only-merges: the fact goes through nextStep, and a merge still holds each start.
+test("nextStep: with the merge folder a merge goes while every work folder is in use, and starts wait for it as before", () => {
+  const facts = stepFacts({ slots: 2, runs: [runOf("a"), runOf("b")], autoMerge: true, merges: [waiting("m")], approvals: [approved("s", 1)] });
+  assert.equal(nextStep(facts), null);
+  assert.deepEqual(nextStep({ ...facts, mergeFolder: true }), { kind: "merge", task: "m" });
+  assert.equal(nextStep({ ...facts, mergeFolder: true, merging: "m", runs: [], merges: [] }), null, "a running merge holds a start");
+  assert.equal(projectBusy({ merging: null, leased: null, slots: 2, runs: [runOf("a"), runOf("b")], mergeFolder: true }), true, "no work run starts in the merge folder");
+});
+
+test("main.ts: the facts and the texts of a merge know the merge folder", () => {
+  const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(MAIN, /mergeFolder: reply\.mergeFolder \?\? false,/, "an older host has none");
+  assert.match(body("stepFacts"), /mergeFolder: project\.mergeFolder,/);
+  assert.match(body("folderLabel"), /project\.mergeFolder && project\.merging === task\.name[^]*"Merge folder"/);
+  for (const name of ["showFolderUse", "answerFolderOf"]) assert.match(body(name), /merging: project\.mergeFolder \? null : \(?project\.merging/, name);
+  assert.match(body("mergeCard"), /merging in the merge folder/);
+  assert.match(body("mergeHeld"), /project\?\.mergeFolder\) return mergeStuck\(task\) \|\| refusedHolders\(task\)\.length > 0;/);
+  assert.match(body("autoMergeFacts"), /mergeFolder: !!task\.project\?\.mergeFolder,/);
 });
 
 test("nextStep: the first approval with no hold counts, in the order of the queue and not of the clicks", () => {

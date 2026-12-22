@@ -52,6 +52,13 @@ export function workSizeText(bytes: number | null): string {
   return `Work folder 1 takes ${sizeText(bytes)}. Each further folder takes about as much, and one first build.`;
 }
 
+/** The line of Setup pipeline under the switch "Merge folder" (ticket a-work-folder-that-only-merges):
+ * the cost of one more folder, from the size of work folder 1 (none: it does not exist yet). */
+export function mergeFolderText(bytes: number | null): string {
+  const takes = bytes === null ? "It takes about as much as your build output" : `It takes about as much as work folder 1 (${sizeText(bytes)})`;
+  return `${takes}, and one first build. Dispatch makes it at the first merge.`;
+}
+
 /** One row in words: the name, the size and the kind. */
 export function rowText(row: BuildRow): string {
   return `${row.name} · ${sizeText(row.bytes)} · ${KIND_TEXT[row.kind]}`;

@@ -63,6 +63,11 @@ export interface AutoMergeFacts {
    */
   folders?: readonly string[];
   /**
+   * "Merge folder" is on (ticket a-work-folder-that-only-merges): the merge runs in the merge folder,
+   * and `folder` holds only a task of a refusal; absent or false without it.
+   */
+  mergeFolder?: boolean;
+  /**
    * The last merge stopped on a conflict in a file (ticket a-finished-task-whose-merge-has-a):
    * `joining` when Dispatch sent the follow-up for this report, `again` when the follow-up for the
    * same commits went out for an earlier report; absent without a conflict.
@@ -88,8 +93,10 @@ export function autoMergeNote(facts: AutoMergeFacts, base: string): string {
   if (facts.tried && facts.conflict === "again") return `The merge still has a conflict after the task joined ${base}. Answer the task with a follow-up, or join the branch yourself.`;
   if (facts.tried) return "The automatic merge did not go through. Fix the cause, or click Merge.";
   if (facts.folders && facts.folders.length > 0) return `Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
+  if (facts.mergeFolder && facts.folder) return `Auto-merge waits for a folder that ${facts.folder} uses, and tries again when it is free.`;
   if (facts.folder) return `Auto-merge waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;
   if (facts.held) return `Auto-merge waits until the checkout is on ${base} and the files of this task have no uncommitted changes.`;
+  if (facts.mergeFolder) return "Auto-merge starts in the merge folder when no other merge runs in this project.";
   return "Auto-merge starts when no other work runs in this project.";
 }
 
@@ -128,6 +135,8 @@ const MERGE_REFUSALS = [
   /the checkout has an unfinished merge/,
   /does not exist; the task had no work run/,
   /the work folder of this project is in use/,
+  /the work folder \d+ of this project is in use/,
+  /the merge folder of this project is (?:in use|blocked)/,
   /all \d+ work folders of this project are in use/,
   /would be overwritten by the merge; commit, stash or undo/,
 ];
@@ -145,10 +154,11 @@ export function isMergeRefusal(error: string): boolean {
  * (tickets merge-in-the-work-folder and the-page-lets-more-than-one-work-run): the error text holds
  * `the work folder of this project is in use (task <name>)`, `the work folder <n> of this project,
  * where the session of this task runs, is in use (task <name>)` or `all <n> work folders of this
- * project are in use (tasks <a>, <b>)`. Else null.
+ * project are in use (tasks <a>, <b>)`. With "Merge folder" on (ticket a-work-folder-that-only-merges)
+ * a merge can also name `the merge folder of this project`. Else null.
  */
 export function folderRefusal(text: string): string[] | null {
-  const one = /the work folder (?:\d+ )?of this project(?:, where the session of this task runs,)? is in use \(task ([^)]+)\)/.exec(text);
+  const one = /the (?:work folder (?:\d+ )?|merge folder )of this project(?:, where the session of this task runs,)? is in use \(task ([^)]+)\)/.exec(text);
   if (one) return [one[1]];
   const all = /all \d+ work folders of this project are in use \(tasks ([^)]*)\)/.exec(text);
   return all ? all[1].split(", ").map((name) => name.trim()).filter(Boolean) : null;
