@@ -7,7 +7,6 @@ import { test } from "node:test";
 import { statusLine, triageFree } from "../src/pending.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
-const MAIN = read("../src/main.ts");
 const CHAT = read("../src/chatview.ts");
 const HTML = read("../index.html");
 
@@ -37,8 +36,7 @@ test("the line above the message box says nothing for shell; busy and a prompt k
   assert.equal(statusLine("waiting"), "Triage waits for you in the terminal (waiting).");
 });
 
-test("the rule meets the page: the chat view, the switch and the Help", () => {
-  assert.match(MAIN, /"Triage runs a command in the background; the new chat starts after it ends\."/);
+test("the rule meets the page: the chat view and the Help", () => {
   assert.match(CHAT, /statusLine\(reply\.status\)/);
   assert.match(CHAT, /triageFree\(reply\.status\)/);
   const queue = HTML.slice(HTML.indexOf("<b>The queue.</b>"));

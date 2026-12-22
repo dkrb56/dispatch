@@ -120,11 +120,6 @@ export interface ChatView {
    * that the user does not type in the terminal of the pane.
    */
   deliver(message: string): Promise<void>;
-  /**
-   * The view is quiet: its message box is empty, it holds no image, no message is on its way and
-   * no question is open. A new triage chat may then take the place of the chat it shows.
-   */
-  quiet(): boolean;
   /** The status of the session from the last read, for example `idle` or `busy`; null without one. */
   status(): string | null;
 }
@@ -1092,7 +1087,6 @@ export function createChatView(options: ChatViewOptions): ChatView {
       keeper.toEnd();
     },
     refresh,
-    quiet: () => inputEl.value.trim() === "" && images.length === 0 && !sending && pending === null && question === null,
     status: () => status,
     async deliver(message) {
       // The draft of the user in the box stays.

@@ -66,14 +66,6 @@ export const OUTSIDE_NOTE =
   "Triage of this project runs in another program on this computer, so Dispatch starts no second chat. Show it in the window that runs it.";
 
 /**
- * Whether this window runs the context switch and the compaction of a triage chat. Two windows can
- * show one chat; only the window that drives the host types `/exit` or `/compact` into it.
- */
-export function mayDriveChat(driver: boolean): boolean {
-  return driver;
-}
-
-/**
  * A report of the terminal: the answer of xterm.js to a query of the program (cursor position,
  * device attributes, status, mode, window size, colours) or a focus report. The owner window
  * answers each query; a joined window does not send these, else the program gets each answer twice
@@ -158,13 +150,13 @@ export function addToTrail(trail: Trail, entry: TrailEntry, limit = TRAIL_CHARS)
   trail.entries.splice(0, drop);
 }
 
-/** How long a joined chat may show no session before the window leaves the terminal: a switch to a new chat takes a few seconds. */
+/** How long a joined chat may show no session before the window leaves the terminal: a new chat in it takes a few seconds to start. */
 export const JOINED_GONE_MS = 25_000;
 
 /**
  * Whether a window leaves a joined terminal whose chat stopped (user decision 2: it then shows
  * Start triage). `goneSince` is the first poll without a session, 0 while a session shows.
  */
-export function leaveJoined(goneSince: number, switching: boolean, now: number): boolean {
-  return goneSince > 0 && !switching && now - goneSince >= JOINED_GONE_MS;
+export function leaveJoined(goneSince: number, now: number): boolean {
+  return goneSince > 0 && now - goneSince >= JOINED_GONE_MS;
 }

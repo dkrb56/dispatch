@@ -10482,39 +10482,6 @@ body.resizing:has(#focus.rows .col-resize.dragging) {
   color: var(--muted);
 }
 
-/* The context of the triage chat on its card: a thin bar, the numbers, and a note when a new chat is due. */
-.focus-side .focus-triage-row .triage-context {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: calc(11px * var(--text-scale));
-}
-
-.triage-context-bar {
-  flex: 0 0 56px;
-  height: 4px;
-  overflow: hidden;
-  border-radius: 2px;
-  background: var(--card);
-}
-
-.triage-context-bar span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-
-.triage-context.due .triage-context-bar span {
-  background: var(--wait);
-}
-
-.focus-side .focus-triage-row .triage-context.switching,
-.triage-context-note {
-  color: var(--wait);
-}
-
 /* The Night button of a project with night mode on (ticket i-need-per-project-nightmode-option):
    pressed, in the green of a switch that is on. */
 .project-tool.project-night[aria-pressed="true"] {

@@ -190,7 +190,7 @@ import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, 
 import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
@@ -232,8 +232,7 @@ import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
 import { afterTime, checksAgain, nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
 import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "./stuck";
-import { alertOptions, compactOn, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
-import { blankFaint, type CheckTrace, COMPACT_TEXT, compactEnded, compactHold, compactLateLine, type CompactSend, newTrace, promptEmpty, taskEnds, type TaskShape, traceCheck, traceLines } from "./compact";
+import { alertOptions, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
 import { GIT_STATE_SIZE_KEY, ageText, commitFilesLabel, commitHeadText, diffRows, headLine, refChips, statusLetter, statusWord, uncommittedText } from "./gitstate";
 import { initRules, openRules } from "./rules";
@@ -390,8 +389,6 @@ interface PaneInfo {
     status: string | null;
     model: string | null;
     contextTokens: number | null;
-    /** The count of compact summaries in the transcript. Absent from an older host. */
-    compactions?: number;
     remoteControl: boolean;
     /** The MCP servers of the session. `state` is `connected`, `pending` or `failed`. */
     connectors: { name: string; state: string }[];
@@ -588,14 +585,6 @@ const RC_MENU_MOVES = 5;
 const PATH_PATTERN = /[A-Za-z0-9_.\-~\\/:@+]+\.[A-Za-z0-9]{1,8}(?::\d+)?/g;
 const MAX_PATHS_PER_LINE = 8;
 const CHATS_REFRESH_MS = 10_000;
-/** The context of a triage chat at which Dispatch starts a new one, unless the project chose another limit. */
-const TRIAGE_LIMIT_DEFAULT = 200_000;
-/** The values of the list "new chat at" above Triage, in tokens. 0 turns the new chat off. */
-const TRIAGE_LIMITS = [100_000, 150_000, 200_000, 300_000, 400_000, 0];
-/** The triage chat must be quiet this long, and the user must not use Dispatch, before the switch. */
-const TRIAGE_QUIET_MS = 2 * 60_000;
-/** After `/exit`, Claude Code must end within this time, or the switch stops and the chat stays. */
-const TRIAGE_EXIT_WAIT_MS = 30_000;
 /** A new message in the chat view of a triage pane must show quickly. */
 const CHAT_VIEW_REFRESH_MS = 1000;
 /** A worker that waits for the user must show quickly. */
@@ -1359,16 +1348,9 @@ async function triageChat(host: HostId, project: string, stamp: string): Promise
   });
   const record = triageRecords.get(projectKey(host, project));
   const remembered = record?.chat ?? null;
-  try {
-    // A chat keeps the role with which it started. After a change of the role file, a new chat starts.
-    const role = record?.role ?? null;
-    if (role !== null && role !== stamp) return undefined;
-    // Dispatch closed this chat to start a new one (context rollover). Also after a restart in the
-    // middle of that switch, the new chat starts and the closed one is not continued.
-    if (remembered !== null && localStorage.getItem(switchKey(projectKey(host, project))) === remembered) return undefined;
-  } catch {
-    // The workspace then starts a new triage session.
-  }
+  // A chat keeps the role with which it started. After a change of the role file, a new chat starts.
+  const role = record?.role ?? null;
+  if (role !== null && role !== stamp) return undefined;
   const found = chats.find((chat) => chat.id === remembered);
   return found ? { ...found, host } : undefined;
 }
@@ -1421,21 +1403,6 @@ function triageChoice(key: string): Choice {
   } catch {
     return { model: "", effort: "" };
   }
-}
-
-/** The context at which Dispatch gives a project (by its project key) a new triage chat, in tokens; 0 is off. */
-function triageLimit(key: string): number {
-  try {
-    const saved = localStorage.getItem(`triage-limit:${key}`);
-    return saved !== null && TRIAGE_LIMITS.includes(Number(saved)) ? Number(saved) : TRIAGE_LIMIT_DEFAULT;
-  } catch {
-    return TRIAGE_LIMIT_DEFAULT;
-  }
-}
-
-/** The text of a limit in the list above Triage. */
-function limitText(limit: number): string {
-  return limit === 0 ? "no new chat" : `new chat at ${limit / 1000}k`;
 }
 
 type TriageView = "chat" | "terminal";
@@ -1550,23 +1517,6 @@ function fillPaneBar(pane: Pane): void {
     };
     model.addEventListener("change", changed);
     effort.addEventListener("change", changed);
-    // At this context Dispatch closes the chat at a quiet moment and starts a new one with a hand-off.
-    const limit = document.createElement("select");
-    limit.className = "triage-limit";
-    limit.title =
-      "When the triage chat has this much context, Dispatch starts a new triage chat at a quiet moment, with a short hand-off of the open tasks. The old chat stays in the chat list.";
-    for (const value of TRIAGE_LIMITS) limit.add(new Option(limitText(value), String(value)));
-    limit.value = String(triageLimit(key));
-    limit.addEventListener("change", () => {
-      try {
-        localStorage.setItem(`triage-limit:${key}`, limit.value);
-      } catch {
-        // Without the storage the usual limit stays.
-      }
-      pane.term.focus();
-      renderFocus();
-    });
-    effort.after(limit);
     return;
   }
 
@@ -1939,44 +1889,33 @@ async function replaceTriagePane(old: Pane, saved: SavedPane, start: StartComman
   await saveState();
 }
 
-/** Remembers the chat that runs in each triage pane, and watches its context. It runs again and again. */
+/** Remembers the chat that runs in each triage pane. It runs again and again. */
 async function pollTriage(): Promise<void> {
   for (const pane of panes.values()) {
     if (pane.role !== "triage" || !pane.project) continue;
     try {
-      // The trace of the check shows on the Triage card which step stopped (triage-compact-trace-2).
-      await traceCheck(triageTrace(paneKey(pane)), Date.now, async (step) => {
-        if (!pane.project) return;
-        step("pane_info");
-        const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd });
-        if (pane.joined) {
-          // The shared chat stopped: this window leaves the terminal and shows Start triage (user decision 2).
-          pane.goneSince = info.session ? 0 : pane.goneSince || Date.now();
-          if (leaveJoined(pane.goneSince, switchRuns(paneKey(pane)), Date.now())) {
-            await closePane(pane.id);
-            renderFocus();
-            renderOverview();
-            renderMap();
-            return;
-          }
+      const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd });
+      if (pane.joined) {
+        // The shared chat stopped: this window leaves the terminal and shows Start triage (user decision 2).
+        pane.goneSince = info.session ? 0 : pane.goneSince || Date.now();
+        if (leaveJoined(pane.goneSince, Date.now())) {
+          await closePane(pane.id);
+          renderFocus();
+          renderOverview();
+          renderMap();
+          continue;
         }
-        const remembered = rememberedTriage(pane.host, pane.project);
-        if (info.session && remembered !== info.session.id) {
-          // A new chat started. Record the role that it got.
-          step("project_root");
-          const { triageStamp } = await call<ProjectRoot>(pane.host, "project_root", { cwd: pane.project });
-          rememberTriage(pane.host, pane.project, { chat: info.session.id, role: triageStamp });
-          // The chat before it stays in the chat list, marked as an earlier triage chat. A switch ends here.
-          if (remembered) addEarlierTriage(paneKey(pane), remembered);
-          localStorage.removeItem(switchKey(paneKey(pane)));
-          // A new triage chat follows the Nightmode switch too.
-          void syncNight(pane.host, pane.project);
-        }
-        step("watchContext");
-        watchContext(pane, info);
-        step("checkCompact");
-        await checkCompact(pane, info, step);
-      });
+      }
+      const remembered = rememberedTriage(pane.host, pane.project);
+      if (info.session && remembered !== info.session.id) {
+        // A new chat started. Record the role that it got.
+        const { triageStamp } = await call<ProjectRoot>(pane.host, "project_root", { cwd: pane.project });
+        rememberTriage(pane.host, pane.project, { chat: info.session.id, role: triageStamp });
+        // The chat before it stays in the chat list, marked as an earlier triage chat.
+        if (remembered) addEarlierTriage(paneKey(pane), remembered);
+        // A new triage chat follows the Nightmode switch too.
+        void syncNight(pane.host, pane.project);
+      }
     } catch (error) {
       console.error("triage chat check failed", error);
     }
@@ -1985,168 +1924,12 @@ async function pollTriage(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The context of the triage chats (triage-context-rollover). The Triage card in focus mode shows
-// how full the chat is. At the limit of the project, Dispatch waits for a quiet moment, closes
-// Claude Code in the triage pane with `/exit` and starts a new triage chat there; its first message
-// is a hand-off of the open tasks. The old chat is kept and shows as "earlier triage". After each
-// task end, Dispatch also sends `/compact` at a quiet moment (triage-compact-after-task, src/compact.ts).
+// The earlier triage chats of each project: they stay in the Chats list with the mark "earlier triage".
 
-/** What Dispatch knows of the context of the triage chat of a project, and of its switch. */
-interface TriageContext {
-  session: string;
-  /** The context of the last reply of the chat. */
-  tokens: number | null;
-  /** The size of the context window, from `/context`. */
-  window: number | null;
-  /** The chat is at or over the limit. */
-  due: boolean;
-  /** Why the switch waits, for the card; empty when nothing holds it. */
-  waits: string;
-  /** Since when the chat is quiet with `quietTokens` tokens; 0 while it is not. */
-  quietSince: number;
-  quietTokens: number | null;
-  /** The switch runs now. */
-  switching: boolean;
-  /** The tokens of the chat at a switch that failed: the next try waits for a new turn. */
-  failedTokens: number | null;
-}
-
-/** The context of the triage chat of each project, by project key. */
-const triageContexts = new Map<string, TriageContext>();
 /** The last key press or pointer press of the user anywhere in Dispatch. */
 let lastInput = 0;
 /** The earlier triage chats of all projects. In localStorage `triage-earlier:<project>`, one list per project. */
 const earlierTriage = new Set<string>();
-
-/** The key under which a switch to a new triage chat records the id of the chat that it closes; by project key. */
-function switchKey(key: string): string {
-  return `triage-switch:${key}`;
-}
-
-/** A switch to a new triage chat runs for the project (by its key): its lines wait. */
-function switchRuns(key: string): boolean {
-  try {
-    return localStorage.getItem(switchKey(key)) !== null;
-  } catch {
-    return false;
-  }
-}
-
-/** The compaction of the triage chat of a project after a task (triage-compact-after-task). In memory only. */
-interface CompactState {
-  /** The time of the task end that marked the chat; 0 without a mark. */
-  marked: number;
-  /** Since when the session is idle; 0 while it is not. */
-  idleSince: number;
-  /** The compaction that Dispatch sent and that did not end yet. */
-  send: CompactSend | null;
-  /** Why the compaction waits, for the tooltip of the Triage card. */
-  waits: string;
-  /** The time of the last send that showed no summary within the limit; 0 after the next send. */
-  late: number;
-}
-
-/** The compaction of the triage chat of each project, by project key. A restart loses a mark; the next task end makes a new one. */
-const triageCompacts = new Map<string, CompactState>();
-
-/** The trace of the checks of the triage chat of each project, by project key (triage-compact-trace-2). In memory only. */
-const triageTraces = new Map<string, CheckTrace>();
-
-/** The trace of the project (by its key); a new one when none exists. */
-function triageTrace(key: string): CheckTrace {
-  let trace = triageTraces.get(key);
-  if (!trace) {
-    trace = newTrace();
-    triageTraces.set(key, trace);
-  }
-  return trace;
-}
-
-/** The tooltip lines of the trace of the project (by its key), with the clock times of now. */
-function triageTraceTips(key: string): string[] {
-  return traceLines(triageTraces.get(key), Date.now(), (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
-}
-
-/** Marks the triage chat of a project (by its key) for a compaction after a task end, when the switch is on. */
-function markCompact(key: string): void {
-  // The trace keeps the last task end that reached the project, also with the switch off.
-  if (key) triageTrace(key).marked = Date.now();
-  if (!key || !compactOn()) return;
-  let state = triageCompacts.get(key);
-  if (!state) {
-    state = { marked: 0, idleSince: 0, send: null, waits: "", late: 0 };
-    triageCompacts.set(key, state);
-  }
-  if (!state.marked) state.marked = Date.now();
-}
-
-/** A compaction runs in the triage chat of the project (by its key): its lines and tickets wait. */
-function compactRuns(key: string): boolean {
-  return Boolean(triageCompacts.get(key)?.send);
-}
-
-/**
- * Ends a sent compaction when its summary shows or its time ran out, else sends `/compact` to a marked
- * triage chat at a quiet moment (the rule is `compactHold`). It runs in each poll of a triage pane.
- */
-async function checkCompact(pane: Pane, info: PaneInfo, step: (name: string) => void): Promise<void> {
-  const key = paneKey(pane);
-  const state = triageCompacts.get(key);
-  if (!state) return;
-  const session = info.session;
-  const now = Date.now();
-  const status = session?.status ?? null;
-  state.idleSince = status === "idle" ? state.idleSince || now : 0;
-  const waits = state.waits;
-  if (state.send) {
-    const end = compactEnded(state.send, session?.compactions, now);
-    if (end === "late") {
-      console.warn("the compaction of the triage chat did not end within the limit", key);
-      // The Triage card keeps a trace of it until the next send.
-      state.late = state.send.at;
-    }
-    if (end) {
-      state.send = null;
-      renderFocus();
-    }
-    return;
-  }
-  const context = triageContexts.get(key);
-  const reason = compactHold({
-    on: compactOn(),
-    driver: mayDriveChat(driverOf(pane.host)),
-    marked: state.marked > 0,
-    status,
-    menu: parseMenu(menuLines(pane.term)) !== null,
-    switchDue: Boolean(context?.due || context?.switching) || switchRuns(key),
-    queued: triageQueue.some((line) => line.project === key),
-    view: pane.chat?.visible() ? "chat" : "terminal",
-    boxQuiet: pane.chat?.quiet() ?? false,
-    typing: userTypes(pane),
-    promptEmpty: promptEmpty(promptRows(pane.term)),
-    idleSince: state.idleSince,
-    lastInput,
-    now,
-  });
-  state.waits = state.marked ? reason : "";
-  if (reason || !pane.chat || !session) {
-    if (state.waits !== waits) renderFocus();
-    return;
-  }
-  state.send = { at: now, count: session.compactions ?? 0 };
-  state.marked = 0;
-  state.waits = "";
-  state.late = 0;
-  renderFocus();
-  try {
-    step("send /compact");
-    await pane.chat.say(COMPACT_TEXT);
-  } catch (error) {
-    state.send = null;
-    console.warn("the compaction of the triage chat was not sent", error);
-    renderFocus();
-  }
-}
 
 function loadEarlierTriage(): void {
   try {
@@ -2172,206 +1955,6 @@ function addEarlierTriage(project: string, id: string): void {
   } catch {
     // The mark then holds until the app closes.
   }
-}
-
-/** Keeps the context of the triage chat of a pane for its card, and starts the switch when it is due. */
-function watchContext(pane: Pane, info: PaneInfo): void {
-  const key = paneKey(pane);
-  const before = JSON.stringify(triageContexts.get(key) ?? null);
-  const session = info.session;
-  let state = triageContexts.get(key);
-  if (!session) {
-    // Between `/exit` and the new chat the pane has no session: the card says that the switch runs.
-    if (state && !state.switching) triageContexts.delete(key);
-  } else {
-    if (!state || state.session !== session.id) {
-      state = { session: session.id, tokens: null, window: null, due: false, waits: "", quietSince: 0, quietTokens: null, switching: false, failedTokens: null };
-      triageContexts.set(key, state);
-    }
-    state.tokens = session.contextTokens;
-    // The size of the window comes only from `/context`: ask once per session.
-    pane.info = info;
-    const context = pane.context?.session === session.id ? pane.context : undefined;
-    if (!context || (!context.usage && !context.loading && !context.error)) refreshContext(pane);
-    state.window = pane.context?.session === session.id ? pane.context.usage?.window || null : null;
-    checkSwitch(pane, session, state);
-  }
-  if (JSON.stringify(triageContexts.get(key) ?? null) !== before) renderFocus();
-}
-
-/**
- * Starts the switch when it is safe: the chat is at the limit, triage is idle, no menu is on its
- * screen, the Chat view shows with an empty box, no line of Dispatch waits for it, night mode is
- * off, and all this held for `TRIAGE_QUIET_MS` without a turn and without an input of the user.
- * Else `waits` says what holds it.
- */
-function checkSwitch(pane: Pane, session: NonNullable<PaneInfo["session"]>, state: TriageContext): void {
-  if (state.switching) return;
-  const key = paneKey(pane);
-  const limit = triageLimit(key);
-  const tokens = session.contextTokens;
-  state.due = limit > 0 && tokens !== null && tokens >= limit;
-  const hold = (reason: string) => {
-    state.waits = reason;
-    state.quietSince = 0;
-  };
-  if (!state.due) return hold("");
-  // Two windows can show one chat: only the window that drives the host closes it (why-are-there-two-chats).
-  if (!mayDriveChat(driverOf(pane.host))) return hold("Another Dispatch window drives this host; it starts the new chat.");
-  if (state.failedTokens === tokens) return hold("The last try did not close the chat; the next try comes after the next turn of triage.");
-  const reason = nightOf(pane.host, pane.project)
-    ? "Night mode is on; the new chat starts after it ends."
-    : compactRuns(key)
-      ? "A compaction of the chat runs."
-    : session.status === "busy"
-      ? "Triage works."
-      : session.status === "shell"
-        // `/exit` of the switch would end the command that triage runs in the background.
-        ? "Triage runs a command in the background; the new chat starts after it ends."
-        : session.status !== "idle"
-          ? "Triage waits for you in the terminal."
-          : parseMenu(menuLines(pane.term)) !== null
-            ? "A question or a prompt of triage is open."
-            : !pane.chat?.visible()
-              ? "The pane shows the Terminal view; Dispatch cannot see what you type there."
-              : !pane.chat.quiet()
-                ? "Your message box holds text, or a message or a question is open."
-                : triageQueue.some((line) => line.project === key)
-                  ? "A line of Dispatch waits for triage."
-                  : "";
-  if (reason) return hold(reason);
-  if (state.quietSince === 0 || state.quietTokens !== tokens) {
-    state.quietSince = Date.now();
-    state.quietTokens = tokens;
-  }
-  const quietFrom = Math.max(state.quietSince, lastInput);
-  if (Date.now() - quietFrom < TRIAGE_QUIET_MS) {
-    state.waits = "It waits for 2 quiet minutes: no turn of triage and no key or click in Dispatch.";
-    return;
-  }
-  void switchTriage(pane, state);
-}
-
-/** Waits until no program runs in the shell of a pane, at most `ms`. Gives whether it ended. */
-async function programEnded(pane: Pane, ms: number): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    await new Promise((done) => setTimeout(done, 500));
-    if (!(await call<boolean>(pane.host, "pane_busy", { id: pane.id }))) return true;
-  }
-  return false;
-}
-
-/**
- * Closes the triage chat of a pane and starts a new one in the same pane. The hand-off waits at the
- * front of the queue of the project until the new chat can take it. When Claude Code does not end,
- * the old chat stays the triage chat and the hand-off is taken back.
- */
-async function switchTriage(pane: Pane, state: TriageContext): Promise<void> {
-  if (!mayDriveChat(driverOf(pane.host))) return;
-  const project = pane.project ?? "";
-  const key = paneKey(pane);
-  state.switching = true;
-  state.waits = "";
-  renderFocus();
-  let handoff: TriageLine | null = null;
-  const stop = (error: unknown) => {
-    console.error("triage switch failed", error);
-    if (handoff && triageQueue.includes(handoff)) {
-      triageQueue.splice(triageQueue.indexOf(handoff), 1);
-      saveTriageQueue();
-    }
-    try {
-      localStorage.removeItem(switchKey(key));
-    } catch {
-      // The mark goes with the next new chat.
-    }
-    state.switching = false;
-    state.failedTokens = state.tokens;
-    state.waits = "The last try did not close the chat; the next try comes after the next turn of triage.";
-    renderFocus();
-  };
-  try {
-    // From here on the lines of Dispatch for this project wait, also across a restart.
-    localStorage.setItem(switchKey(key), state.session);
-    const live = workerList
-      .filter((worker) => inProject(worker, key) && (worker.state === "working" || worker.state === "blocked"))
-      .map(workerTask);
-    const queued = queuedNamesOf(key);
-    const text = await call<string>(pane.host, "triage_handoff", { cwd: project, live, queued, tokens: state.tokens ?? 0 });
-    handoff = { project: key, text, since: Date.now() };
-    triageQueue.unshift(handoff);
-    saveTriageQueue();
-    if (!pane.chat) throw new Error("the triage pane has no chat view");
-    await pane.chat.say("/exit");
-    if (!(await programEnded(pane, TRIAGE_EXIT_WAIT_MS))) throw new Error("Claude Code did not end after /exit");
-    // The remembered chat is marked as closed: the start command makes a new chat.
-    const { info, flags, chat } = await workspaceStart(pane.host, project);
-    await call(pane.host, "pty_write", { id: pane.id, data: `${triageCommand(info, flags, chat)}\r` });
-    pane.startedWith = flags;
-    const hint = pane.barEl.querySelector(".hint");
-    if (hint) hint.textContent = "";
-    // `pollTriage` ends the switch when the new chat shows in the pane: it removes the mark, and the
-    // hand-off goes out as the first line.
-  } catch (error) {
-    stop(error);
-  }
-}
-
-/** The line of the Triage card in focus mode about the context of the chat, or null without a chat. */
-function triageContextLine(key: string): HTMLElement | null {
-  const state = triageContexts.get(key);
-  if (!state) return null;
-  const line = document.createElement("span");
-  line.className = "triage-context";
-  // The tooltip reads the state at each call: a render runs only on a change, and the check times move.
-  const tips = (): string => {
-    const current = triageContexts.get(key) ?? state;
-    const limit = triageLimit(key);
-    const tips: string[] = [];
-    if (current.switching) {
-      tips.push("Dispatch closes this triage chat and starts a new one with a hand-off of the open tasks. The old chat stays in the chat list.");
-    } else if (current.tokens !== null) {
-      tips.push(`Context of the triage chat: ${current.tokens.toLocaleString()} tokens${current.window ? ` of ${current.window.toLocaleString()}` : ""}.`);
-    }
-    tips.push(limit ? `A new chat starts at ${tokenText(limit)} (the list above Triage).` : "No new chat: the list above Triage is off.");
-    if (current.waits) tips.push(current.waits);
-    const compact = triageCompacts.get(key);
-    if (compact?.send) tips.push("Claude Code compacts the chat.");
-    else if (compact?.marked && compact.waits) tips.push(`A compaction waits: ${compact.waits}`);
-    const late = compactLateLine(compact?.late ? new Date(compact.late).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "");
-    if (late) tips.push(late);
-    tips.push(...triageTraceTips(key));
-    return tips.join("\n");
-  };
-  if (state.switching) {
-    line.classList.add("switching");
-    line.textContent = "starting a new chat…";
-  } else if (state.tokens !== null) {
-    const share = state.window ? Math.round((state.tokens / state.window) * 100) : null;
-    const text = document.createElement("span");
-    text.textContent = state.window ? `${tokenText(state.tokens)} / ${tokenText(state.window)} · ${share}%` : `${tokenText(state.tokens)} tokens`;
-    const bar = document.createElement("span");
-    bar.className = "triage-context-bar";
-    const fill = document.createElement("span");
-    fill.style.width = `${Math.min(100, share ?? 0)}%`;
-    bar.append(fill);
-    line.append(bar, text);
-    if (state.due) {
-      const note = document.createElement("span");
-      note.className = "triage-context-note";
-      note.textContent = state.failedTokens === state.tokens ? "new chat did not start" : "new chat when quiet";
-      line.append(note);
-      line.classList.add("due");
-    }
-  } else {
-    return null;
-  }
-  line.title = tips();
-  line.addEventListener("pointerenter", () => {
-    line.title = tips();
-  });
-  return line;
 }
 
 /** The last reply of the `worker_list` command. */
@@ -2888,8 +2471,6 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
     const line = old && !old.branch?.merge ? outsideLine(info.name, branch) : null;
     if (line) tellTriage(projectFor(record.host, record.cwd), line);
   }
-  // A task end marks the triage chat of the project for a compaction (triage-compact-after-task).
-  if (before && taskEnds(taskShape(before), taskShape(record)).length > 0) markCompact(projectFor(record.host, record.cwd));
   // An older reply that came after a newer one keeps the end of a run (ticket actions-panel-stays-on-running-after-a).
   record = { ...record, actions: keepEndedRuns(before?.actions, record.actions) };
   projectTasks.set(key, record);
@@ -2919,14 +2500,6 @@ async function closeTriagePanes(key: string): Promise<void> {
   }
   if (focusOn) renderFocus();
   if (overviewOn) renderOverview();
-}
-
-/** The tasks and tickets of a project record in the shape of the task-end rule of src/compact.ts. */
-function taskShape(record: ProjectTasks): TaskShape {
-  return {
-    tasks: record.infos.map((info) => ({ name: info.name, state: info.header?.state ?? null })),
-    tickets: record.tickets.map((ticket) => ({ id: ticket.id, status: ticket.status })),
-  };
 }
 
 /** The last reply of the `task_list` command, for the folder of the focused terminal. */
@@ -5642,29 +5215,6 @@ function terminalLines(term: Terminal): string[] {
   return joinRows(terminalRows(term).rows, term.cols);
 }
 
-/**
- * The rows of the screen of a terminal for the prompt check of the compaction, unjoined, with each
- * faint character after the prompt mark as a space (`blankFaint`, ticket compact-prompt-hold).
- */
-function promptRows(term: Terminal): string[] {
-  const buffer = term.buffer.active;
-  const cell = buffer.getNullCell();
-  const rows: string[] = [];
-  for (let row = buffer.baseY; row < buffer.baseY + term.rows; row++) {
-    const line = buffer.getLine(row);
-    const chars: string[] = [];
-    const faint: boolean[] = [];
-    for (let column = 0; line && column < line.length; column++) {
-      // The second cell of a wide character has width 0 and no text of its own.
-      if (!line.getCell(column, cell) || cell.getWidth() === 0) continue;
-      chars.push(cell.getChars() || " ");
-      faint.push(cell.isDim() !== 0);
-    }
-    rows.push(blankFaint(chars, faint));
-  }
-  return rows;
-}
-
 /** The rows of the screen of a terminal with the wrap mark of each, unjoined, and its width: the record of the menu reads keeps them. */
 function terminalRows(term: Terminal): { cols: number; rows: ScreenRow[] } {
   const baseY = term.buffer.active.baseY;
@@ -6085,16 +5635,12 @@ async function flushTriageQueue(): Promise<void> {
       }
       // The lines for a host that this window does not drive wait in its queue (remote-shared-state).
       if (!driverOf(keyHost(line.project, firstBackend()))) continue;
-      // While Dispatch switches the project to a new triage chat, its lines wait for the new chat.
-      // During a compaction of the chat they wait for its end.
-      if (switchRuns(line.project) || compactRuns(line.project)) continue;
       const pane = triagePane(line.project);
       if (!pane?.chat) continue;
       try {
         if (!(await triageReady(pane))) continue;
         // The user types in the terminal of triage: the line waits for the next poll.
         if (userTypes(pane)) continue;
-        if (switchRuns(line.project) || compactRuns(line.project)) continue;
         await pane.chat.say(lineText(line));
         triageQueue.splice(triageQueue.indexOf(line), 1);
         saveTriageQueue();
@@ -6204,8 +5750,6 @@ function announceWorkerChanges(workers: Worker[]): void {
     const project = projectFor(worker.host, worker.cwd);
     if (!lines.has(project)) lines.set(project, []);
     lines.get(project)!.push(line);
-    // A worker that ended marks the triage chat of its project for a compaction (triage-compact-after-task).
-    if (now === "done" || now === "failed") markCompact(project);
   }
   for (const [project, text] of lines) tellTriage(project, text.join(" "));
   // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 3): a done work run and a
@@ -19223,17 +18767,6 @@ function renderFocus(): void {
       triageWhen.className = "when";
       triageWhen.textContent = chat ? chatTime(chat.modified) : triage ? "starting" : "not running";
       triageRow.append(triageName, triageWhen);
-      // How full the triage chat is, and whether a new chat is due.
-      const contextLine = triage ? triageContextLine(key) : null;
-      if (contextLine) triageRow.append(contextLine);
-      else if (triage) {
-        // Without a context line the row shows the trace of the checks (triage-compact-trace-2).
-        const rowTips = () => ["The triage chat of this project", ...triageTraceTips(key)].join("\n");
-        triageRow.title = rowTips();
-        triageRow.addEventListener("pointerenter", () => {
-          triageRow.title = rowTips();
-        });
-      }
       triageRow.addEventListener("click", () => {
         setFocusCurrent(key);
         // The triage chat stands in the Triage tab (ticket title-project-rail-focus-as-the-only).
@@ -24009,7 +23542,7 @@ function parseFocusProjects(saved: unknown, waiting: WaitingProject[]): ProjectR
 }
 
 /** The prefixes of the browser store whose rest is a project key. */
-const PROJECT_KEY_PREFIXES = ["triage:", "triage-role:", "triage-choice:", "triage-limit:", "triage-earlier:", "board-column-widths:"];
+const PROJECT_KEY_PREFIXES = ["triage:", "triage-role:", "triage-choice:", "triage-earlier:", "board-column-widths:"];
 /** The records of the browser store that map project keys to a value. */
 const PROJECT_KEY_MAPS = ["overview-places", "overview-sizes", "overview-folded", "focus-sizes"];
 
@@ -24428,7 +23961,7 @@ async function start(): Promise<void> {
   loadTriageQueue();
   askLostQuestions();
   loadEarlierTriage();
-  // A new triage chat waits until the user has not used Dispatch for a while.
+  // The time of the last input: the reads of the hosts and the redraws while the user types go by it.
   for (const type of ["keydown", "pointerdown"]) {
     document.addEventListener(
       type,
