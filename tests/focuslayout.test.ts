@@ -339,6 +339,28 @@ test("the page: the column tabs and the Details switch of the column have their 
   assert.doesNotMatch(html, /<b>Workers<\/b> in the head of a column/);
 });
 
+test("the page: the Queue tab has aligned columns, a width limit and two blocks on a very wide window", () => {
+  const css = read("../src/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.match(css, /\.focus-queue\s*\{[^}]*container:\s*focus-queue \/ inline-size/);
+  assert.match(css, /\.queue-blocks\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:\s*minmax\(0, calc\(1100px \* var\(--text-scale\)\)\)/);
+  assert.match(css, /@container focus-queue \(min-width: 125em\)\s*\{\s*\.queue-blocks\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, calc\(1100px \* var\(--text-scale\)\)\)\)/);
+  assert.match(css, /\.queue-block\s*\{[^}]*container:\s*queue-block \/ inline-size/);
+  // Four fixed columns: a line without a number or a time keeps the empty cell, so the texts stay aligned.
+  assert.match(css, /\.queue-line\s*\{[^}]*display:\s*grid[^}]*grid-template-columns:/);
+  for (const [part, column] of [["number", 1], ["main", 2], ["wait", 3], ["time", 4]]) {
+    assert.match(css, new RegExp(`\\.queue-${part}\\s*\\{[^}]*grid-column:\\s*${column};`));
+  }
+  assert.match(css, /@container queue-block \(max-width: 58em\)\s*\{[\s\S]*?\.queue-wait,\s*\.queue-time\s*\{[^}]*grid-column:\s*2/);
+  // "Do this first" always shows, in a quiet look without a border (user decision 2).
+  assert.match(css, /\.queue-row > \.first-button\s*\{[^}]*border:\s*0[^}]*color:\s*var\(--muted\)/);
+  assert.doesNotMatch(css, /\.queue-row[^{]*\.first-button[^{]*\{[^}]*opacity/);
+  const main = read("../src/main.ts");
+  const body = main.slice(main.indexOf("function renderFocusQueue("), main.indexOf("column.queueEl.replaceChildren(...(view.notice"));
+  assert.match(body, /"queue-main"/);
+  assert.match(body, /group\.id !== "waits"/);
+  assert.match(main, /"queue-blocks"/);
+});
+
 test("a narrow column keeps room for its board: panel and terminal shrink first, then the row scrolls", () => {
   const css = read("../src/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(css, /\n\.focus-side\s*\{[^}]*flex:\s*0 1 auto[^}]*min-width:\s*180px/);

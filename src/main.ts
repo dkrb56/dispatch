@@ -18067,30 +18067,38 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
     for (const { place, number, task: name, title, wait, time, full, first, drag } of group.lines) {
       const line: HTMLElement = mapElement(name === null ? "div" : "button", "queue-line");
       if (number !== null) line.append(mapElement("span", "queue-number", String(number)));
-      if (first) line.append(mapElement("span", "queue-first", "First"));
-      if (place) line.append(mapElement("span", "queue-place", place));
-      line.append(mapElement("span", "queue-title", title), mapElement("span", "queue-wait", wait));
-      if (time) line.append(mapElement("span", "queue-time", time));
-      if (name === null) line.classList.add("free");
-      else {
+      const main = mapElement("span", "queue-main");
+      main.append(mapElement("span", "queue-title", title));
+      if (place) main.append(mapElement("span", "queue-place", place));
+      if (first) main.append(mapElement("span", "queue-first", "First"));
+      line.append(main, mapElement("span", "queue-wait", wait));
+      // The title of the group "Waits for you" says it already; the tooltip keeps it.
+      if (time && group.id !== "waits") line.append(mapElement("span", "queue-time", time));
+      if (name !== null) {
         line.dataset.task = name;
         line.title = [title, full, time && `${time[0].toUpperCase()}${time.slice(1)}`, number === null ? "" : `Place ${number} in the order in which the tasks go into main`, "Click to open the card of this task", drag ? "Drag to change the order" : ""].filter(Boolean).join("\n");
         line.addEventListener("click", () => openTaskCard(key, name));
         line.classList.toggle("draggable", drag);
         if (drag) line.addEventListener("pointerdown", (event) => startQueueDrag(event, line, part, key, name));
       }
-      if (name === null) {
-        part.append(line);
-        continue;
-      }
-      // The line is a button, so "Do this first" stands beside it.
-      const row = mapElement("div", first ? "queue-row first" : "queue-row");
-      row.append(line, firstButton(`${key}\n${name}`, first));
+      // The row draws the frame. The line is a button, so "Do this first" stands beside it.
+      const row = mapElement("div", name === null ? "queue-row free" : first ? "queue-row first" : "queue-row");
+      row.append(line);
+      if (name !== null) row.append(firstButton(`${key}\n${name}`, first));
       part.append(row);
     }
     return part;
   });
-  column.queueEl.replaceChildren(...(view.notice ? [mapElement("p", "queue-notice", view.notice)] : []), ...groups);
+  // Two blocks: a very wide window shows them side by side.
+  const blocks = mapElement("div", "queue-blocks");
+  for (const ids of [["folders", "order"], ["waits", "plans"]]) {
+    const parts = groups.filter((part) => ids.includes(part.dataset.group ?? ""));
+    if (parts.length === 0) continue;
+    const block = mapElement("div", "queue-block");
+    block.append(...parts);
+    blocks.append(block);
+  }
+  column.queueEl.replaceChildren(...(view.notice ? [mapElement("p", "queue-notice", view.notice)] : []), blocks);
 }
 
 /** A panel of a Focus column with its own Details switch (ticket issues-with-details-button). */

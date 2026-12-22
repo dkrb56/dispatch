@@ -9100,8 +9100,9 @@ body.chats-sized .focus-side {
 }
 
 /* The Queue view of a column (ticket a-queue-view-shows-the-order-of-all): groups of lines, each line the
-   folder or the place, the ticket title and what the task waits for. */
+   merge number, the ticket title with its tags, what the task waits for and the time. */
 .focus-queue {
+  container: focus-queue / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -9111,6 +9112,30 @@ body.chats-sized .focus-side {
   padding: 4px 2px 12px;
   overflow-y: auto;
   font-size: calc(12px * var(--text-scale));
+}
+
+/* The two blocks of groups (ticket make-this-nicer): side by side in a very wide tab, 1500 px at the normal text
+   size. The limits are in em, so they grow with the text size. */
+.queue-blocks {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, calc(1100px * var(--text-scale)));
+  gap: 16px 28px;
+  align-items: start;
+}
+
+@container focus-queue (min-width: 125em) {
+  .queue-blocks {
+    grid-template-columns: repeat(2, minmax(0, calc(1100px * var(--text-scale))));
+  }
+}
+
+.queue-block {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  container: queue-block / inline-size;
 }
 
 .queue-group {
@@ -9146,15 +9171,17 @@ body.chats-sized .focus-side {
   color: var(--text);
 }
 
+/* Every part has its fixed column: a line without a number or a time keeps the empty cell, so the texts of all
+   lines start at the same places. */
 .queue-line {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
+  display: grid;
+  grid-template-columns: 2.4em minmax(0, 5fr) minmax(0, 5fr) minmax(0, 4fr);
+  gap: 2px 12px;
   align-items: baseline;
   padding: 7px 10px;
-  border: 1px solid var(--hairline);
+  border: 0;
   border-radius: 6px;
-  background: var(--card);
+  background: none;
   color: var(--text);
   font: inherit;
   text-align: left;
@@ -9164,11 +9191,6 @@ button.queue-line {
   cursor: pointer;
 }
 
-button.queue-line:hover,
-button.queue-line:focus-visible {
-  border-color: var(--accent-line);
-}
-
 /* A line that the user can drag to another place (ticket the-user-sets-the-order-of-the-queue-by). */
 .queue-line.draggable {
   cursor: grab;
@@ -9176,11 +9198,11 @@ button.queue-line:focus-visible {
 }
 
 /* Where the line lands: above the line under the pointer, or below the last one. */
-.queue-line.drag-over {
+.queue-row:has(> .drag-over) {
   box-shadow: 0 -2px 0 var(--accent);
 }
 
-.queue-line.drag-after {
+.queue-row:has(> .drag-after) {
   box-shadow: 0 2px 0 var(--accent);
 }
 
@@ -9193,32 +9215,44 @@ button.queue-line:focus-visible {
 .queue-drag-copy {
   position: fixed;
   z-index: 1000;
+  grid-template-columns: 2.4em minmax(0, 1fr);
   margin: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--accent-line);
+  background: var(--card);
+  font-size: calc(12px * var(--text-scale));
   pointer-events: none;
   opacity: 0.9;
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
 }
 
-.queue-line.free {
-  background: none;
-  color: var(--muted);
+.queue-drag-copy > .queue-wait,
+.queue-drag-copy > .queue-time {
+  display: none;
+}
+
+/* The title, then the folder and the mark "First" as small tags. */
+.queue-main {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  gap: 2px 8px;
+  align-items: baseline;
+  min-width: 0;
 }
 
 .queue-place {
   flex: none;
-  min-width: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.queue-group[data-group="folders"] .queue-place {
-  min-width: 60px;
+  font-size: calc(11px * var(--text-scale));
 }
 
 /* The merge number of a line, as on the card of the task (ticket a-big-number-on-each-ticket-card-shows). */
 .queue-number {
-  flex: none;
-  min-width: 24px;
+  grid-column: 1;
   font-size: calc(20px * var(--text-scale));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -9226,33 +9260,50 @@ button.queue-line:focus-visible {
 }
 
 .queue-title {
-  flex: 1 1 200px;
   min-width: 0;
   font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 .queue-wait {
-  flex: 1 1 260px;
+  grid-column: 3;
   min-width: 0;
   color: var(--text-2);
 }
 
 /* About when the run of the task ends or starts (ticket each-line-of-the-queue-shows-about-when). */
 .queue-time {
-  flex: 1 1 200px;
+  grid-column: 4;
   min-width: 0;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
-/* A task line with its button "Do this first" beside it (ticket a-button-do-this-first-moves-a-task-to). */
+/* A narrow block: the wait text and the time stand below the title; an empty wait text takes no room. */
+@container queue-block (max-width: 58em) {
+  .queue-line {
+    grid-template-columns: 2.4em minmax(0, 1fr);
+  }
+
+  .queue-wait,
+  .queue-time {
+    grid-column: 2;
+  }
+
+  .queue-wait:empty {
+    display: none;
+  }
+}
+
+/* The frame of a line, with its button "Do this first" at the right (ticket a-button-do-this-first-moves-a-task-to). */
 .queue-row {
   display: flex;
   flex: none;
-  gap: 6px;
   align-items: center;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--card);
 }
 
 .queue-row > .queue-line {
@@ -9260,28 +9311,50 @@ button.queue-line:focus-visible {
   min-width: 0;
 }
 
-.queue-row.first > .queue-line {
+.queue-row.free {
+  background: none;
+}
+
+.queue-row.free > .queue-line {
+  color: var(--muted);
+}
+
+/* The coloured edge is a shadow, so it moves no text. */
+.queue-group[data-group="folders"] .queue-row:not(.free) {
+  box-shadow: inset 3px 0 0 var(--state-working);
+}
+
+.queue-group[data-group="waits"] .queue-row {
+  box-shadow: inset 3px 0 0 var(--state-waits);
+}
+
+.queue-row:not(.free):hover {
+  border-color: var(--accent-line);
+}
+
+.queue-row.first,
+.queue-row.first:hover {
   border-color: var(--accent);
 }
 
+/* On every line, so in a quiet look: muted text without a border. */
 .queue-row > .first-button {
   flex: none;
+  margin-right: 4px;
   padding: 4px 8px;
-  border: 1px solid var(--line);
+  border: 0;
   border-radius: 6px;
   background: none;
-  color: var(--text-2);
+  color: var(--muted);
   font: inherit;
   cursor: pointer;
 }
 
 .queue-row > .first-button:hover {
-  border-color: var(--accent-line);
   color: var(--text);
 }
 
 .queue-row > .first-button[aria-pressed="true"] {
-  border-color: var(--accent);
   color: var(--accent);
 }
 
