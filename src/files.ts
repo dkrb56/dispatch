@@ -5,6 +5,7 @@ import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { isPictureName, linkBase, linkPath, previewOf, reportFiles, reportOf, steps, videoType, viewKind } from "./filelinks";
+import { isBareName, missingPictureLine, type PictureSearchReply, searchPictures } from "./picturesearch";
 
 /** A file as the backend gives it (`file_stat`, `pane_info`, `night_morning`). */
 export interface FileInfo {
@@ -501,6 +502,38 @@ async function followViewerLink(href: string): Promise<void> {
   if (target) await openViewer(target);
 }
 
+/** The count of searches that a click on a picture name started: a newer one ends the search before it. */
+let linkSearches = 0;
+
+/**
+ * Looks for a picture name without a folder in the whole project while the viewer shows the report
+ * `entry` (ticket why-is-image-not-found-starminer-project). The note says that Dispatch looks; a
+ * found picture opens, else the link gets its mark with the reason.
+ */
+async function searchLinkPicture(link: HTMLElement, entry: FileEntry, report: { cwd: string; id: string }, name: string): Promise<void> {
+  const own = ++linkSearches;
+  const search = crypto.randomUUID();
+  let opened = false;
+  viewerNoteEl.textContent = missingPictureLine(name, "looking");
+  await searchPictures<FileInfo>({
+    ask: (stop) => call<PictureSearchReply<FileInfo>>(entry.host, "picture_search", { cwd: report.cwd, id: report.id, search, names: [name], details: false, stop }),
+    isOpen: () => viewerEntry === entry && own === linkSearches && !opened,
+    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    onChange: (reply, state) => {
+      const found = reply?.found[0];
+      if (found) {
+        opened = true;
+        void openViewer({ ...found.file, host: entry.host });
+        return;
+      }
+      if (state === "looking") return;
+      viewerNoteEl.textContent = "";
+      link.classList.add("missing");
+      link.title = reply && reply.unavailable.length > 0 ? `LFS picture not available: ${name}` : missingPictureLine(name, state);
+    },
+  });
+}
+
 /**
  * Opens the file of a path link (a code span or the files row). A relative path counts from the
  * project for a task file. A path that is not there marks the link, and the view stays.
@@ -524,7 +557,7 @@ async function followPathLink(link: HTMLElement): Promise<void> {
   // a-picture-name-in-a-report-opens-its).
   const report = reportOf(entry.path);
   if (report && isPictureName(path)) {
-    let reply: { found: { file: FileInfo }[]; unavailable: string[] };
+    let reply: { found: { file: FileInfo }[]; missing: string[]; unavailable: string[] };
     try {
       reply = await call(entry.host, "find_picture", { cwd: report.cwd, id: report.id, name: path });
     } catch (error) {
@@ -540,6 +573,12 @@ async function followPathLink(link: HTMLElement): Promise<void> {
     if (reply.unavailable.length > 0) {
       link.classList.add("missing");
       link.title = `LFS picture not available: ${path}`;
+      return;
+    }
+    // The host gives the name back without a leading `./`.
+    const name = reply.missing[0] ?? path;
+    if (isBareName(name)) {
+      await searchLinkPicture(link, entry, report, name);
       return;
     }
   }

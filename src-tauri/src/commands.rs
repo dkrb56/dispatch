@@ -26,7 +26,7 @@ use crate::core::update::{self, Update};
 use crate::core::voice;
 use crate::core::hostrun::{self, HostRun};
 use crate::core::plandescriptions::{self, PlanDescriptions};
-use crate::core::pictures::{self, PicturesReply, TaskPicturesReply};
+use crate::core::pictures::{self, PictureSearchReply, PicturesReply, TaskPicturesReply};
 use crate::core::plangroups::{self, PlanGroup, PlanGroups};
 use crate::core::{pty, store, Core};
 
@@ -468,6 +468,13 @@ pub fn task_pictures(core: State<Core>, cwd: String, id: String) -> Result<TaskP
 #[tauri::command(async)]
 pub fn find_picture(core: State<Core>, cwd: String, id: String, name: String) -> Result<PicturesReply, String> {
     pictures::find_picture_call(&core, cwd, id, name)
+}
+
+/// The search for bare picture names in the whole project while a window is open (ticket
+/// why-is-image-not-found-starminer-project).
+#[tauri::command(async)]
+pub fn picture_search(core: State<Core>, cwd: String, id: String, search: String, names: Vec<String>, details: bool, stop: bool) -> Result<PictureSearchReply, String> {
+    pictures::picture_search_call(&core, cwd, id, search, names, details, stop)
 }
 
 /// Opens a ticket in In progress for a running task without one (ticket board-in-progress).

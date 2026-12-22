@@ -110,6 +110,7 @@ pub fn run() {
             commands::report_pictures,
             commands::task_pictures,
             commands::find_picture,
+            commands::picture_search,
             commands::ticket_plan,
             commands::task_work,
             commands::task_run_choice,

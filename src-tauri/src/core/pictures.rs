@@ -3,10 +3,12 @@
 //! the project folder, in a work folder or on the task branch, and copies a picture from outside the
 //! project folder into the data folder of Dispatch, where the viewer reads it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
@@ -32,7 +34,7 @@ pub(crate) struct ReportPictures {
 
 /// A picture that Dispatch found: the name of the report, where it came from (`project`,
 /// `work folder <n>` or `branch <branch>`) and the file that the viewer reads.
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 pub struct FoundPicture {
     name: String,
     from: String,
@@ -298,6 +300,102 @@ fn walk(dir: &Path, rel: &str, name: &str, depth: usize, found: &mut Vec<String>
     }
 }
 
+/// The folders that the wide search skips by their name: they hold no picture of a worker.
+const WIDE_SKIP: [&str; 4] = [".git", "node_modules", "target", "EBWebView"];
+
+/// The files below `base` whose names are in `names` (lower case), level by level with no depth
+/// limit: for each name the relative paths, the newest first. The folder `skip` and the folders of
+/// `WIDE_SKIP` stay out, and a link is not followed. None when `stopped` says so before a folder.
+fn wide_walk(base: &Path, skip: &Path, names: &HashSet<String>, stopped: &dyn Fn() -> bool) -> Option<HashMap<String, Vec<String>>> {
+    let mut hits: HashMap<String, Vec<(SystemTime, String)>> = HashMap::new();
+    let mut folders = VecDeque::from([(base.to_path_buf(), String::new())]);
+    while let Some((dir, rel)) = folders.pop_front() {
+        if stopped() {
+            return None;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.filter_map(Result::ok) {
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = if rel.is_empty() { file_name.clone() } else { format!("{rel}/{file_name}") };
+            if kind.is_file() {
+                let key = file_name.to_ascii_lowercase();
+                if names.contains(&key) {
+                    let modified = entry.metadata().and_then(|meta| meta.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+                    hits.entry(key).or_default().push((modified, path));
+                }
+            } else if kind.is_dir() && !WIDE_SKIP.iter().any(|name| file_name.eq_ignore_ascii_case(name)) && entry.path() != skip {
+                folders.push_back((entry.path(), path));
+            }
+        }
+    }
+    let newest_first = |mut list: Vec<(SystemTime, String)>| {
+        list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        list.into_iter().map(|(_, path)| path).collect()
+    };
+    Some(hits.into_iter().map(|(name, list)| (name, newest_first(list))).collect())
+}
+
+/// The files of a branch whose names are in `names` (lower case), in the order of git.
+fn branch_files(root: &Path, branch: &str, names: &HashSet<String>) -> HashMap<String, Vec<String>> {
+    let mut hits: HashMap<String, Vec<String>> = HashMap::new();
+    let list = git_bytes(root, &["ls-tree", "-r", "-z", "--name-only", branch]).unwrap_or_default();
+    for path in String::from_utf8_lossy(&list).split('\0') {
+        let key = last_part(path).to_ascii_lowercase();
+        if names.contains(&key) {
+            hits.entry(key).or_default().push(path.to_string());
+        }
+    }
+    hits
+}
+
+/// Looks for bare names in each folder of the places of the task, one place after the other. The
+/// newest file of the first place with a match wins (user decision 2 of ticket
+/// why-is-image-not-found-starminer-project). `found` gets each picture when its place is read.
+/// Gives the names of which only a Git LFS pointer without its object is there, or none when
+/// `stopped` ended the search.
+fn wide_search(project: &Project, ticket: &str, copies: &Path, names: &[String], stopped: &dyn Fn() -> bool, found: &dyn Fn(FoundPicture)) -> Option<HashSet<String>> {
+    let (places, _) = places_of(project, ticket);
+    let search = search_in(project, copies);
+    let work_dir = project.work_dir();
+    let mut open = names.to_vec();
+    let mut not_local: HashSet<String> = HashSet::new();
+    for place in &places {
+        if open.is_empty() {
+            break;
+        }
+        if stopped() {
+            return None;
+        }
+        let wanted: HashSet<String> = open.iter().map(|name| name.to_ascii_lowercase()).collect();
+        let hits = match place {
+            Place::Folder(folder, _) => wide_walk(folder, &work_dir, &wanted, stopped)?,
+            Place::Branch(branch) => branch_files(&project.root, branch, &wanted),
+        };
+        open.retain(|name| {
+            for rel in hits.get(&name.to_ascii_lowercase()).into_iter().flatten() {
+                match search.at(place, rel) {
+                    At::Found(file) => {
+                        let from = match rel.rsplit_once('/') {
+                            Some((folder, _)) => format!("{} · {folder}", label(place)),
+                            None => label(place),
+                        };
+                        not_local.remove(name);
+                        found(FoundPicture { name: name.clone(), from, file });
+                        return false;
+                    }
+                    At::NotLocal => {
+                        not_local.insert(name.clone());
+                    }
+                    At::Absent => {}
+                }
+            }
+            true
+        });
+    }
+    Some(not_local)
+}
+
 /// The label of a place for the page.
 fn label(place: &Place) -> String {
     match place {
@@ -561,6 +659,122 @@ fn find_picture(project: &Project, ticket: &str, report: &str, name: &str, copie
     let (places, _) = places_of(project, ticket);
     let mut search = search_in(project, copies);
     search_names(&mut search, &places, project, data_dir, &pictures)
+}
+
+/// The reply of `picture_search`: the state of the search now. `missing` holds the names that the
+/// search did not find so far; they are nowhere only when `done` is true.
+#[derive(Serialize, Clone)]
+pub struct PictureSearchReply {
+    found: Vec<FoundPicture>,
+    missing: Vec<String>,
+    /// Names whose Git LFS object is not in the local LFS store.
+    unavailable: Vec<String>,
+    done: bool,
+}
+
+/// The time without a call after which a search ends: its window crashed or lost its host. It is
+/// longer than a minute, because the web view can slow the timers of a minimized window to one call
+/// per minute.
+const SEARCH_WAIT: Duration = Duration::from_secs(90);
+
+struct SearchState {
+    reply: PictureSearchReply,
+    stop: bool,
+    last_call: Instant,
+}
+
+/// One search that a window started.
+struct RunningSearch {
+    state: Mutex<SearchState>,
+    wait: Duration,
+}
+
+impl RunningSearch {
+    /// True when the window stopped the search or did not call for the wait time. A search that
+    /// ended this way does not start again.
+    fn stopped(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.stop = state.stop || state.last_call.elapsed() >= self.wait;
+        state.stop
+    }
+
+    /// Looks for the names and keeps the state for the calls of the window. A stopped search leaves
+    /// the list here, a done one with its last reply.
+    fn run(self: &Arc<Self>, key: &str, project: &Project, ticket: &str, copies: &Path, names: &[String]) {
+        let found = |picture: FoundPicture| {
+            let mut state = self.state.lock().unwrap();
+            state.reply.missing.retain(|name| *name != picture.name);
+            state.reply.found.push(picture);
+        };
+        if let Some(not_local) = wide_search(project, ticket, copies, names, &|| self.stopped(), &found) {
+            let mut state = self.state.lock().unwrap();
+            let (unavailable, missing) = std::mem::take(&mut state.reply.missing).into_iter().partition(|name| not_local.contains(name));
+            state.reply.unavailable = unavailable;
+            state.reply.missing = missing;
+            state.reply.done = true;
+            return;
+        }
+        let mut list = searches().lock().unwrap();
+        if list.get(key).is_some_and(|one| Arc::ptr_eq(one, self)) {
+            list.remove(key);
+        }
+    }
+}
+
+/// The searches of the open windows by the key that the page gave them.
+fn searches() -> &'static Mutex<HashMap<String, Arc<RunningSearch>>> {
+    static SEARCHES: OnceLock<Mutex<HashMap<String, Arc<RunningSearch>>>> = OnceLock::new();
+    SEARCHES.get_or_init(Mutex::default)
+}
+
+/// One call of a window for its search `key`: the first call starts the search and returns at once,
+/// a later one gives the state so far, and `stop` ends it. Only bare picture names count, at most
+/// `MAX_PICTURES`.
+fn picture_search(project: Project, ticket: &str, key: &str, names: Vec<String>, copies: PathBuf, stop: bool, wait: Duration) -> Result<PictureSearchReply, String> {
+    let mut list = searches().lock().unwrap();
+    if stop {
+        let stopped = list.remove(key);
+        drop(list);
+        let reply = stopped.map(|search| {
+            let mut state = search.state.lock().unwrap();
+            state.stop = true;
+            state.reply.clone()
+        });
+        return Ok(reply.unwrap_or(PictureSearchReply { found: Vec::new(), missing: names, unavailable: Vec::new(), done: false }));
+    }
+    // A done search whose window never asked again goes here; a running one ends itself.
+    list.retain(|_, search| !search.stopped());
+    if let Some(search) = list.get(key).cloned() {
+        let mut state = search.state.lock().unwrap();
+        state.last_call = Instant::now();
+        if state.reply.done {
+            list.remove(key);
+        }
+        return Ok(state.reply.clone());
+    }
+    let names: Vec<String> = names.into_iter().filter(|name| !name.contains(['/', '\\']) && has_picture_extension(name)).take(MAX_PICTURES).collect();
+    let reply = PictureSearchReply { found: Vec::new(), missing: names.clone(), unavailable: Vec::new(), done: false };
+    let search = Arc::new(RunningSearch { state: Mutex::new(SearchState { reply: reply.clone(), stop: false, last_call: Instant::now() }), wait });
+    let (own, own_key, ticket) = (search.clone(), key.to_string(), ticket.to_string());
+    std::thread::Builder::new()
+        .name("picture-search".to_string())
+        .spawn(move || own.run(&own_key, &project, &ticket, &copies, &names))
+        .map_err(|error| format!("the picture search did not start: {error}"))?;
+    list.insert(key.to_string(), search);
+    Ok(reply)
+}
+
+/// The search for bare picture names in the whole project, its work folders and the task branch
+/// (ticket why-is-image-not-found-starminer-project). It has no time limit: it runs in its own
+/// thread until it has read each folder, the window sends `stop`, or no call came for
+/// `SEARCH_WAIT`. A copy goes into the copy folder of `task_pictures_call` with `details`, else
+/// into that of `report_pictures_call`; the folder is not emptied.
+pub fn picture_search_call(core: &Core, cwd: String, id: String, search: String, names: Vec<String>, details: bool, stop: bool) -> Result<PictureSearchReply, String> {
+    check_ticket(&id)?;
+    let project = Project::find(&cwd)?;
+    let folder_name = project.root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "project".to_string());
+    let copies = core.data_dir()?.join(if details { "task-pictures" } else { "report-pictures" }).join(format!("{folder_name}-{id}"));
+    picture_search(project, &id, &search, names, copies, stop, SEARCH_WAIT)
 }
 
 /// One picture name that the report of a ticket names as a link, found as the Pictures window finds
@@ -855,6 +1069,135 @@ mod tests {
         assert!(reply.found.is_empty());
         assert_eq!(reply.missing, vec!["notes.md"]);
         assert!(copies.join("old.png").exists(), "the call does not empty the copy folder");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A scratch project in a git repository with one commit.
+    fn scratch_repo(tag: &str) -> Project {
+        let root = scratch(tag);
+        git(&root, &["init", "-q"]);
+        let config = root.join(".git").join("config");
+        let mut text = fs::read_to_string(&config).unwrap();
+        text.push_str("[user]\n\tname = Dispatch test\n\temail = test@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\texcludesFile = no-such-ignore-file\n");
+        fs::write(&config, text).unwrap();
+        fs::write(root.join("readme.txt"), "x").unwrap();
+        git(&root, &["add", "readme.txt"]);
+        git(&root, &["commit", "-q", "-m", "base"]);
+        let project = Project::scratch(root.clone(), root.join(".dispatch"));
+        fs::create_dir_all(&project.reports).unwrap();
+        project
+    }
+
+    /// Writes a file with its folders.
+    fn put(path: PathBuf, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn pictures_find_a_bare_name_in_the_whole_project() {
+        let project = scratch_repo("wide");
+        let root = project.root.clone();
+        put(root.join("Saved/Auto/Run/Deep/Shots/smoke.png"), b"deep bytes");
+        // Two files with one name: the newest wins, also when its path is the later one.
+        put(root.join("Saved/A/twice.png"), b"old bytes");
+        put(root.join("Saved/B/twice.png"), b"new bytes");
+        let old = fs::File::options().write(true).open(root.join("Saved/A/twice.png")).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        drop(old);
+        // One only in the work folder of the task, one only on the task branch.
+        let work = root.join(".dispatch").join("work");
+        put(work.join("1/logs/a/b/c/d/work.png"), b"work bytes");
+        fs::write(work.join("1.record"), "ticket: t1\n").unwrap();
+        git(&root, &["checkout", "-q", "-b", "task/t1"]);
+        put(root.join("shots/a/b/c/d/Branch.png"), b"branch bytes");
+        git(&root, &["add", "shots/a/b/c/d/Branch.png"]);
+        git(&root, &["commit", "-q", "-m", "shots"]);
+        git(&root, &["checkout", "-q", "-"]);
+        fs::write(project.branch_file("t1"), "branch: task/t1\nbase: master\n").unwrap();
+        // No picture comes from the merge folder and from a folder of a tool.
+        put(work.join("5/gone.png"), b"merge bytes");
+        put(root.join("node_modules/pack/gone.png"), b"pack bytes");
+        let copies = root.join("copies");
+        let text = "Shots: smoke.png, twice.png, work.png, branch.png and gone.png.";
+        let usual = resolve(&project, "t1", text, &copies, None).unwrap();
+        assert!(usual.found.is_empty(), "the usual folders have none of them");
+        let mut names = usual.missing;
+        assert_eq!(names.len(), 5);
+        names.extend(["shots/path.png".to_string(), "notes.md".to_string()]);
+        let ask = || picture_search(project.clone(), "t1", "wide-key", names.clone(), copies.clone(), false, SEARCH_WAIT).unwrap();
+        let mut reply = ask();
+        assert!(!reply.done && reply.found.is_empty(), "the first call returns at once");
+        assert_eq!(reply.missing.len(), 5, "only bare picture names count");
+        let start = Instant::now();
+        while !reply.done {
+            assert!(start.elapsed() < Duration::from_secs(60), "the search did not end");
+            std::thread::sleep(Duration::from_millis(20));
+            reply = ask();
+        }
+        let got: Vec<(&str, &str)> = reply.found.iter().map(|found| (found.name.as_str(), found.from.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("smoke.png", "project · Saved/Auto/Run/Deep/Shots"),
+                ("twice.png", "project · Saved/B"),
+                ("work.png", "work folder 1 · logs/a/b/c/d"),
+                ("branch.png", "branch task/t1 · shots/a/b/c/d"),
+            ]
+        );
+        assert_eq!(reply.missing, vec!["gone.png"]);
+        assert!(reply.unavailable.is_empty());
+        assert_eq!(path_of(&reply.found[0].file), root.join("Saved/Auto/Run/Deep/Shots/smoke.png"));
+        assert_eq!(fs::read(path_of(&reply.found[1].file)).unwrap(), b"new bytes");
+        assert_eq!(path_of(&reply.found[2].file), copies.join("logs/a/b/c/d/work.png"));
+        assert_eq!(fs::read(path_of(&reply.found[3].file)).unwrap(), b"branch bytes");
+        assert!(!searches().lock().unwrap().contains_key("wide-key"), "a done search leaves the list with its last reply");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pictures_wide_search_stops_with_its_window() {
+        let project = scratch_repo("stop");
+        let root = project.root.clone();
+        put(root.join("a/b/c/d/deep.png"), b"deep bytes");
+        let names = HashSet::from(["deep.png".to_string()]);
+        // The stop ends the walk before the next folder.
+        let asked = std::cell::Cell::new(0);
+        let stop_at = |last: usize| {
+            asked.set(0);
+            wide_walk(&root, &project.work_dir(), &names, &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > last
+            })
+        };
+        assert!(stop_at(2).is_none());
+        assert_eq!(asked.get(), 3, "no folder is read after the stop");
+        assert_eq!(stop_at(usize::MAX).unwrap()["deep.png"], vec!["a/b/c/d/deep.png"]);
+
+        let copies = root.join("copies");
+        let search = |key: &str, stop: bool| picture_search(project.clone(), "t1", key, vec!["deep.png".to_string()], copies.clone(), stop, SEARCH_WAIT).unwrap();
+        let listed = |key: &str| searches().lock().unwrap().get(key).cloned();
+        // The stop call of the window marks the search and takes it out of the list.
+        search("stop-key", false);
+        let running = listed("stop-key").expect("the search is in the list");
+        search("stop-key", true);
+        assert!(running.stopped());
+        assert!(listed("stop-key").is_none());
+        // A stop without a search does nothing.
+        assert!(!search("stop-key", true).done);
+
+        // A search with no call for its wait time ends without a result and leaves the list.
+        let reply = PictureSearchReply { found: Vec::new(), missing: vec!["deep.png".to_string()], unavailable: Vec::new(), done: false };
+        let state = SearchState { reply, stop: false, last_call: Instant::now() };
+        let late = Arc::new(RunningSearch { state: Mutex::new(state), wait: Duration::from_millis(500) });
+        assert!(!late.stopped(), "it runs while the window calls");
+        searches().lock().unwrap().insert("late-key".to_string(), late.clone());
+        std::thread::sleep(Duration::from_millis(600));
+        late.run("late-key", &project, "t1", &copies, &["deep.png".to_string()]);
+        let state = late.state.lock().unwrap();
+        assert!(state.stop && !state.reply.done && state.reply.found.is_empty());
+        drop(state);
+        assert!(listed("late-key").is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -294,6 +294,7 @@ pub fn run(
         "report_pictures" => json(pictures::report_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
         "task_pictures" => json(pictures::task_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
         "find_picture" => json(pictures::find_picture_call(core, a.req("cwd")?, a.req("id")?, a.req("name")?)?),
+        "picture_search" => json(pictures::picture_search_call(core, a.req("cwd")?, a.req("id")?, a.req("search")?, a.req("names")?, a.req("details")?, a.req("stop")?)?),
         "ticket_plan" => json(pipeline::ticket_plan(a.req("cwd")?, a.req("id")?, a.opt::<bool>("hand")?.unwrap_or(false))?),
         "task_work" => json(pipeline::task_work(a.req("cwd")?, a.req("id")?, a.req("model")?, a.req("effort")?)?),
         "task_run_choice" => json(pipeline::task_run_choice(a.req("cwd")?, a.req("id")?, a.req("run")?, a.req("model")?, a.req("effort")?)?),

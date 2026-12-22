@@ -49,6 +49,7 @@ import { Terminal } from "@xterm/xterm";
 import { onReturn } from "./chatend";
 import { barHost, markedProject, showMark, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
+import { isBareName, missingPictureLine, type PictureSearchReply, searchPictures, type SearchState, withFound } from "./picturesearch";
 import { type ColumnAction, type ColumnChoice, type ColumnTab, type FocusSplit, type TermSplit, applyAction, columnGrow, columnStates, columnTabs, dragPartner, dragShares, hiddenKeys, liftShares, mayMinimize, openAction, paneShares, parseChoice, parseSplit, parseTab, parseTermSplit, shareField, titleAction, toggleSplit, toggleTermSplit } from "./focuslayout";
 import { chatSlotStep, type FoldPart, type Folds, foldOpen, parseFolds, setFold, splitNewest } from "./focuslists";
 import {
@@ -169,7 +170,7 @@ import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./ag
 import { getVersion } from "@tauri-apps/api/app";
 import { agentViewLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
-import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME, type TaskPicturesReply } from "./archive";
+import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, PLAN_RUN, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME, type TaskPicturesReply, WORK_RUN } from "./archive";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
@@ -8232,6 +8233,21 @@ let picturesGallery: HTMLElement | null = null;
 /** The count of opens: a reply of an older open does not fill the window. */
 let picturesOpens = 0;
 
+/**
+ * Looks for bare picture names of a task in the whole project while `isOpen` says so (ticket
+ * why-is-image-not-found-starminer-project). `details` is true for Ticket details, which has its
+ * own copy folder.
+ */
+function searchTaskPictures(task: Task, names: string[], details: boolean, isOpen: () => boolean, onChange: (reply: PictureSearchReply<FileInfo> | null, state: SearchState) => void): Promise<void> {
+  const search = crypto.randomUUID();
+  return searchPictures<FileInfo>({
+    ask: (stop) => call(taskHost(task), "picture_search", { cwd: taskCwd(task), id: task.name, search, names, details, stop }),
+    isOpen,
+    wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    onChange,
+  });
+}
+
 /** Opens the Pictures window of a task: Dispatch finds the pictures of the report, then shows a thumbnail of each. */
 async function openPictures(task: Task): Promise<void> {
   const host = taskHost(task);
@@ -8253,7 +8269,21 @@ async function openPictures(task: Task): Promise<void> {
     note.textContent = `Dispatch could not read the pictures: ${String(error)}`;
     return;
   }
-  if (open !== picturesOpens || !picturesDialog.open) return;
+  const isOpen = () => open === picturesOpens && picturesDialog.open;
+  if (!isOpen()) return;
+  const names = reply.missing.filter(isBareName);
+  drawPictures(host, reply, names.length > 0 ? "looking" : "done");
+  if (names.length === 0) return;
+  let shown = reply;
+  await searchTaskPictures(task, names, false, isOpen, (found, state) => {
+    if (found) shown = withFound(reply, found);
+    drawPictures(host, shown, state);
+  });
+}
+
+/** Draws the pictures of a reply in the Pictures window; `state` is the search for its missing names. */
+function drawPictures(host: HostId, reply: ReportPicturesReply, state: SearchState): void {
+  clearPictures();
   const seen = new Set<string>();
   const found = reply.found.filter((item) => !seen.has(item.file.path) && Boolean(seen.add(item.file.path)));
   const nodes: HTMLElement[] = [];
@@ -8272,7 +8302,7 @@ From ${item.from}`;
   for (const name of reply.missing) {
     const line = document.createElement("p");
     line.className = "pictures-line";
-    line.textContent = `Not found: ${name}`;
+    line.textContent = missingPictureLine(name, state);
     nodes.push(line);
   }
   for (const name of reply.unavailable ?? []) {
@@ -8283,10 +8313,12 @@ From ${item.from}`;
     nodes.push(line);
   }
   if (nodes.length === 0) {
+    const note = document.createElement("p");
+    note.className = "pictures-line";
     note.textContent = "The report names no picture.";
     nodes.push(note);
   }
-  body.replaceChildren(...nodes);
+  document.querySelector<HTMLElement>("#pictures-body")!.replaceChildren(...nodes);
 }
 
 /** Empties the thumbnails of the Pictures window, so their image URLs go. */
@@ -11729,23 +11761,57 @@ async function taskPictures(task: Task | undefined): Promise<{ reply: TaskPictur
 /**
  * Fills the section Pictures of Ticket details: one group per run of the ticket and one per part,
  * each a gallery of thumbnails, then the names that did not show. A reply for a window that shows
- * another ticket now goes. The section goes when no group has a picture or a name.
+ * another ticket now goes. The section goes when no group has a picture or a name. Then Dispatch
+ * looks for the missing bare names of one task after the other, and draws the section again.
  */
 async function fillTicketPictures(section: HTMLElement, shown: typeof ticketDetails, task: Task | undefined, parts: { title: string; task: Task | undefined }[], goalPaths: string[]): Promise<void> {
   const [own, ...partReplies] = await Promise.all([taskPictures(task), ...parts.map((part) => taskPictures(part.task))]);
   if (ticketDetails !== shown) return;
-  const groups = pictureGroups(own.reply, parts.map((part, at) => ({ title: part.title, reply: partReplies[at].reply })), goalPaths);
   const errors = [own, ...partReplies].flatMap((one) => (one.error ? [one.error] : []));
+  const runs = [{ task, reply: own.reply }, ...parts.map((part, at) => ({ task: part.task, reply: partReplies[at].reply }))].map((one) => {
+    const names = [...(one.reply?.plan.missing ?? []), ...(one.reply?.work.missing ?? [])].filter(isBareName);
+    return { ...one, names: [...new Set(names)], state: (name: string): SearchState => (names.includes(name) ? "looking" : "done") };
+  });
+  let galleries: HTMLElement[] = [];
+  const draw = (): void => {
+    for (const gallery of galleries) showGallery(gallery, [], () => undefined);
+    ticketDetailsGalleries = ticketDetailsGalleries.filter((gallery) => !galleries.includes(gallery));
+    galleries = drawTicketPictures(section, runs, parts, goalPaths, errors);
+    ticketDetailsGalleries.push(...galleries);
+  };
+  draw();
+  for (const run of runs) {
+    const { task: runTask, reply: first, names } = run;
+    if (!runTask || !first || names.length === 0) continue;
+    const host = taskHost(runTask);
+    await searchTaskPictures(runTask, names, true, () => ticketDetails === shown, (reply, state) => {
+      if (reply) {
+        const found = { ...reply, found: reply.found.map((item) => ({ ...item, file: onHost(host, [item.file])[0] })) };
+        run.reply = { plan: withFound(first.plan, found), work: withFound(first.work, found) };
+      }
+      // The host takes a limited number of names: a name that it does not give back was not searched.
+      run.state = (name) => (state === "done" && !reply?.missing.includes(name) ? "unknown" : state);
+      draw();
+    });
+  }
+}
+
+/** Draws the section Pictures of Ticket details and gives its galleries. `runs` has the ticket first, then its parts. */
+function drawTicketPictures(section: HTMLElement, runs: { reply: TaskPicturesReply<FileEntry> | null; state: (name: string) => SearchState }[], parts: { title: string }[], goalPaths: string[], errors: string[]): HTMLElement[] {
+  const groups = pictureGroups(runs[0].reply, parts.map((part, at) => ({ title: part.title, reply: runs[at + 1].reply })), goalPaths);
+  const galleries: HTMLElement[] = [];
   if (groups.length === 0 && errors.length === 0) {
     section.remove();
-    return;
+    return galleries;
   }
   const nodes: HTMLElement[] = [mapElement("div", "ticket-details-label", "Pictures")];
   for (const group of groups) {
+    // The title of a part group is "Part N · <title>" (`pictureGroups`).
+    const part = group.title === PLAN_RUN || group.title === WORK_RUN ? 0 : Number(/^Part (\d+)/.exec(group.title)?.[1] ?? 0);
     nodes.push(mapElement("div", "ticket-details-pictures-title", group.title));
     if (group.pictures.length > 0) {
       const gallery = mapElement("div", "thumbs");
-      ticketDetailsGalleries.push(gallery);
+      galleries.push(gallery);
       showGallery(gallery, group.pictures.map((picture) => picture.file), (entry, list) => void openViewer(entry, list));
       group.pictures.forEach((picture, at) => {
         const card = gallery.children[at] as HTMLElement | undefined;
@@ -11754,7 +11820,7 @@ ${picture.run} · from ${picture.from}`;
       });
       nodes.push(gallery);
     }
-    for (const name of group.missing) nodes.push(mapElement("p", "pictures-line", `Not found: ${name}`));
+    for (const name of group.missing) nodes.push(mapElement("p", "pictures-line", missingPictureLine(name, runs[part].state(name))));
     for (const name of group.unavailable) {
       const line = mapElement("p", "pictures-line", `LFS picture not available: ${name}`);
       line.title = "The project keeps this picture in Git LFS, and this PC does not have it. Run git lfs pull in the project.";
@@ -11763,6 +11829,7 @@ ${picture.run} · from ${picture.from}`;
   }
   for (const error of errors) nodes.push(mapElement("p", "pictures-line error", `Dispatch could not read the pictures: ${error}`));
   section.replaceChildren(...nodes);
+  return galleries;
 }
 
 /** Connects the close of the Ticket details window: ×, Esc and a click beside it. */
