@@ -314,8 +314,16 @@ body {
 }
 
 .status {
+  flex: 1 1 12em;
+  min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* What the user must do, the second sentence of the status line (ticket the-phone-page-shows-the-same-status). */
+.line-action {
+  font-weight: 700;
 }
 
 .status.waits {
@@ -610,10 +618,6 @@ input {
   color: var(--danger);
 }
 
-.task .answer-sent {
-  color: var(--work);
-}
-
 /* The plan block of a plan that waits for Approve (ticket approve-or-reject-a-plan-from-the-phone). */
 .plan-summary {
   display: flex;
@@ -875,10 +879,12 @@ body.screen-open #app > :not(.screen) {
   color: var(--danger);
 }
 
+/* On a narrow page the mark "waits for you" goes below the line, so the line keeps its width. */
 .tile-head {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
   min-width: 0;
 }
 
@@ -910,18 +916,22 @@ body.screen-open #app > :not(.screen) {
   gap: 4px 8px;
 }
 
+/* At the middle of the first row of the line. */
 .tile-dot {
   flex: none;
   width: 8px;
   height: 8px;
+  margin-top: 6px;
   border-radius: 50%;
   background: currentColor;
 }
 
 .tile-line {
+  flex: 1 1 12em;
   min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .tile-title {

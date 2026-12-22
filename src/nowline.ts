@@ -193,6 +193,77 @@ export function nowLine(facts: NowFacts): NowLine {
   }
 }
 
+/**
+ * The line on the phone page (ticket the-phone-page-shows-the-same-status): the first sentence of the
+ * card, then an action that the phone offers, or one on the computer. `continues`: the row has Continue.
+ */
+export function phoneLine(facts: NowFacts, continues: boolean): NowLine {
+  const card = nowLine(facts);
+  return card.action === NOTHING ? card : { ...card, action: phoneAction(facts, continues) };
+}
+
+function phoneAction(facts: NowFacts, continues: boolean): string {
+  switch (facts.state) {
+    case "plan-ready":
+    case "plan-night":
+      return facts.hold ? "Read it and choose, then tap Approve." : "Read it, then tap Approve or Reject.";
+    case "approval-waits":
+      return facts.step !== null ? `Do the step of decision ${facts.step} on the computer.` : "Commit or undo these files on the computer, then it starts.";
+    case "stuck":
+      return "Stop the command or the run on the computer.";
+    case "prompt":
+      return "Answer it on the computer.";
+    case "question":
+      return "Tap to answer.";
+    case "check-result":
+      return "Tap to confirm, or write what to change.";
+    case "permission":
+      return "Change the rule and continue it on the computer.";
+    case "no-question":
+      return "Tap to write a reply.";
+    case "repeated":
+      return "Continue it, send the answer again or stop it on the computer.";
+    case "merge-wait":
+      return "Go on or stop it on the computer.";
+    case "limit":
+      return continues ? "Tap Continue when the limit is over." : "Continue it on the computer when the limit is over.";
+    case "ended":
+      if (facts.button === "Plan again") return "Plan it again on the computer.";
+      return continues ? "Tap Continue." : "Continue it on the computer.";
+    case "connection":
+      return continues ? "Tap Continue." : "Continue it on the computer.";
+    case "merge":
+      if (facts.step === "failed") return "Read the reason and merge it again on the computer.";
+      return facts.step === "blocked" ? "Read the reason on the computer." : "Merge it on the computer.";
+    case "checks-picked":
+      return "Run them on the computer.";
+    case "checks-failed":
+      return "Read the result on the computer.";
+    case "away":
+      return "Get its result from there.";
+    case "unverified":
+      return "Read it and take it as done on the computer.";
+    case "stopped":
+      if (!facts.resume) return "Merge it on the computer.";
+      return facts.merge ? "Resume it or merge it on the computer." : "Resume it on the computer.";
+    case "failed":
+      return facts.report ? "Read the report on the computer." : "Open the run on the computer and read why.";
+    // The states in which the card never asks for anything.
+    case "plan-starts":
+    case "work-starts":
+    case "reply-sending":
+    case "reply-waits":
+    case "answered":
+    case "checks-pick":
+    case "checks-run":
+    case "run":
+    case "quiet":
+    case "merge-runs":
+    case "done":
+      return NOTHING;
+  }
+}
+
 /** The whole line as one text, for the tooltip and the tests. */
 export function nowText(shown: NowLine, now: number): string {
   return `${shown.before}${shown.since === null ? "" : durationText(now - shown.since)}${shown.after} ${shown.action}`;

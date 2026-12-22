@@ -31,6 +31,24 @@ export interface PhoneWorker {
    * daemon of Claude Code found the session dead (ticket a-failed-plan-run-or-work-run-gives-a). Absent from an older host.
    */
   reapedAt?: string | null;
+  /** The kind of the error; `rate_limit` for a usage limit. This field and the next ones are absent from an older host. */
+  errorKind?: string | null;
+  /** When the run ended (ISO). */
+  endedAt?: string | null;
+  /** The turn of a `working` run ended without its result, with nothing in flight. */
+  idle?: boolean | null;
+  /** The background command on which the run waits: one that still works, and one that hangs. */
+  quiet?: PhoneCommandWait | null;
+  stuck?: PhoneCommandWait | null;
+}
+
+/** A background command (`StuckWait` of stuck.ts). */
+export interface PhoneCommandWait {
+  task: string;
+  description?: string | null;
+  command: string;
+  output: string | null;
+  since: number;
 }
 
 export interface PhoneFile {
@@ -50,7 +68,7 @@ export interface PhoneTaskInfo {
   checkResult?: string[];
   about: string;
   did: string;
-  branch?: { exists: boolean; merge: string } | null;
+  branch?: { exists: boolean; merge: string; base?: string } | null;
   unverified?: string[];
   taken?: unknown;
   elsewhere?: boolean;
@@ -64,7 +82,76 @@ export interface PhoneTaskInfo {
   workChoice?: PhoneWork | null;
   /** The plan time of an approval of the phone that waits for the computer; null else. */
   approved?: number | null;
+  /** The time of that approval. This field and the next ones are absent from an older host. */
+  approvedAt?: number | null;
+  /** The computer starts the work run of this task now. */
+  starting?: unknown;
+  /** The tasks under `## Waits for` of a report with `needs: merge`. */
+  waitsFor?: string[];
+  /** The picked checks of the done report did not all pass yet, with their pick and their run. */
+  checksOpen?: boolean;
+  picked?: { report: number } | null;
+  checked?: PhoneCheckRun | null;
 }
+
+/** The run of the picked checks (`CheckRunInfo` of checks.ts). */
+export interface PhoneCheckRun {
+  started: string;
+  ended: string | null;
+  results: { name: string; exit: number }[];
+}
+
+/** The status line in parts (`NowLine` of nowline.ts): the running time from `since` stands between `before` and `after`. */
+export interface PhoneLine {
+  before: string;
+  since: number | null;
+  after: string;
+  action: string;
+}
+
+type PhoneRun = "plan" | "work" | null;
+
+/** The facts of the status line for the states that the phone can see (`NowFacts` of nowline.ts). */
+export type PhoneFacts =
+  | { state: "plan-starts" | "work-starts" | "answered" | "checks-pick" }
+  | { state: "run"; run: PhoneRun; since: number | null }
+  | { state: "plan-ready"; at: string; approve: string; hold: boolean }
+  | { state: "approval-waits"; at: string; waits: string; files: false; step: null }
+  | { state: "quiet" | "stuck"; name: string; since: number }
+  | { state: "prompt" | "limit"; run: PhoneRun }
+  | { state: "question"; at: string; count: number }
+  | { state: "check-result" | "permission" | "no-question" | "done"; at: string }
+  | { state: "reply-waits"; at: string; reply: "answer"; waits: string }
+  | { state: "merge-wait"; at: string; titles: readonly string[]; wait: "waits" | "ready" | "problem" }
+  | { state: "ended"; run: PhoneRun; button: "Continue" | "Plan again" }
+  | { state: "merge"; at: string; base: string; step: "click" }
+  | { state: "merge-runs"; base: string; since: null }
+  | { state: "checks-run"; since: number | null }
+  | { state: "checks-picked"; button: true }
+  | { state: "checks-failed"; names: readonly string[] }
+  | { state: "away"; approve: null }
+  | { state: "unverified"; reason: string }
+  | { state: "stopped"; at: string; resume: boolean; merge: string | null }
+  | { state: "failed"; at: string; report: boolean };
+
+/** The name of a state of `phoneStatus`; `phoneNow` alone gives `check-result`, `reply-waits` and the states of a check run. */
+export type PhoneState = PhoneFacts["state"];
+
+/** A task as the wait for a merge sees it (`WaitTask` of mergewait.ts). */
+export interface PhoneWaitTask {
+  name: string;
+  title: string;
+  exists: boolean;
+  merged: boolean;
+  closed: "failed" | "stopped" | "canceled" | null;
+  live: boolean;
+  done: boolean;
+  planning: boolean;
+  waitsFor: readonly string[];
+}
+
+/** The result of that wait (`MergeWait` of mergewait.ts). */
+export type PhoneMergeWait = { kind: "ready" } | { kind: "waits"; pending: PhoneWaitTask[] } | { kind: "problem"; problems: { task: PhoneWaitTask }[] };
 
 /** A decision of a plan, as `task_list` gives it (`Decision` in pipeline.rs). */
 export interface PhoneDecision {
@@ -219,6 +306,18 @@ export interface PhoneTools {
   confirmChoice(question: PhoneQuestion, changes: string): string;
   /** The checks that start checked (`defaultChoice` of checks.ts). */
   defaultChoice(checks: readonly PhoneCheck[]): Set<string>;
+  /** The status line with the action of the phone (`phoneLine` of nowline.ts); `continues`: the row has Continue. */
+  phoneLine(facts: PhoneFacts, continues: boolean): PhoneLine;
+  /** A time as the text of a clock. */
+  clock(time: number): string;
+  /** The name of a background command (`waitName` of stuck.ts). */
+  waitName(wait: PhoneCommandWait): string;
+  /** The wait for the merge of other tasks, and whether a task counts as merged (mergewait.ts). */
+  mergeWait(self: string, ids: readonly string[], others: readonly PhoneWaitTask[]): PhoneMergeWait;
+  countsMerged(facts: { branchMerge: string | null; reportState: string | null; live: boolean }): boolean;
+  /** Where the picked checks of a report stand, and the names of the failed ones (checks.ts). */
+  pickState(pick: { report: number } | null | undefined, run: PhoneCheckRun | null | undefined, reportTime: number): "picking" | "picked" | "running" | "failed" | "passed";
+  failedChecks(run: PhoneCheckRun | null | undefined): string[];
 }
 
 /** How the rules of overview.ts see a task. */
@@ -268,7 +367,8 @@ export interface PhoneRow {
   /** The title of the ticket of the task; empty without one. */
   title: string;
   kind: StatusKind;
-  status: string;
+  /** What happens now, since when, and what the user must do. */
+  line: PhoneLine;
   about: string;
   now: string;
   /** The answer block of a task whose report waits; null else. */
@@ -757,28 +857,177 @@ function unverifiedStatus(missing: readonly string[]): string {
   return `${missing.length} chosen check${missing.length === 1 ? "" : "s"} did not run`;
 }
 
-/** The state of a task in one word group. `merging` is the task whose branch merges now. */
-export function phoneStatus(task: PhoneTask, merging?: string | null): { kind: StatusKind; text: string } {
-  if (approvalQueued(task)) return { kind: "done", text: "approved · starts when the project is free" };
-  if (planReady(task)) return { kind: "waits", text: "plan ready · waits for you" };
-  if (reportWaits(task)) return { kind: "waits", text: permissionWaits(task) ? "needs a permission" : emptyDecisionWaits(task) ? "waits for you · asks no question" : "has a question for you" };
+/** The report waits for the merge of other tasks. */
+const waitsForMerge = (task: PhoneTask) => Boolean(task.info?.report) && task.info?.header?.needs === "merge";
+
+/** The worker whose turn ended without its result, or null: the rule `idleRun` of src/overview.ts. */
+function idleWorker(task: PhoneTask): PhoneWorker | null {
+  if (task.workers.some((worker) => (worker.state === "working" && !worker.idle) || worker.state === "blocked")) return null;
+  return newestWorker({ ...task, workers: task.workers.filter((worker) => worker.state === "working" && worker.idle === true) });
+}
+
+/** The first working worker that waits on a background command: a hung one, or one that still works. */
+const commandWait = (task: PhoneTask, kind: "stuck" | "quiet") => task.workers.find((worker) => worker.state === "working" && worker[kind])?.[kind] ?? null;
+
+/** The state of a task with a worker that works or waits at a prompt, in the order of `taskStatus` of main.ts. */
+function liveState(task: PhoneTask, worker: PhoneWorker): PhoneState {
+  const idle = idleWorker(task);
+  if (idle) return idle.errorKind === "rate_limit" && task.info?.state !== "stopped" ? "limit" : "ended";
+  if (commandWait(task, "stuck")) return "stuck";
+  if (commandWait(task, "quiet")) return "quiet";
+  return worker.state === "blocked" ? "prompt" : "run";
+}
+
+/** The state of a branch that is not merged: only a done report without open work, or a stopped task, has a Merge. */
+function branchState(task: PhoneTask, merging: string | null | undefined): PhoneState {
+  if (merging === task.name) return "merge-runs";
+  if (task.info?.state === "stopped") return "stopped";
+  if (waitsForMerge(task)) return "merge-wait";
+  if (reportUnverified(task)) return "unverified";
+  const state = task.info?.header?.state ?? "done";
+  if (state !== "done") return /fail|stop/.test(state) ? "failed" : "answered";
+  return "merge";
+}
+
+/** The kind of a task, for its colour and its place, and the name of its state. `merging` is the task whose branch merges now. */
+export function phoneStatus(task: PhoneTask, merging?: string | null): { kind: StatusKind; state: PhoneState } {
+  if (approvalQueued(task)) return { kind: "done", state: "approval-waits" };
+  if (planReady(task)) return { kind: "waits", state: "plan-ready" };
+  if (reportWaits(task)) return { kind: "waits", state: permissionWaits(task) ? "permission" : emptyDecisionWaits(task) ? "no-question" : "question" };
   const worker = live(task);
-  if (worker) {
-    const run = workerRun(task, worker);
-    const name = run === "plan" ? "Plan run" : run === "work" ? "Work run" : "Worker";
-    return worker.state === "blocked" ? { kind: "waits", text: `${name} waits at a prompt` } : { kind: "working", text: `${name} working` };
-  }
-  if (mergeWaits(task)) return { kind: "waits", text: merging === task.name ? "merging its branch" : "branch waits for Merge" };
-  if (awayRun(task)) return { kind: "waits", text: "ran on another computer · no worker here" };
-  if (planLost(task)) return { kind: "failed", text: lostError(task) ? "failed · the plan run stopped at an error" : "failed · the plan run ended without a plan" };
-  if (workLost(task)) return { kind: "failed", text: lostError(task) ? "failed · the work run stopped at an error" : "failed · the work run ended without a report" };
+  if (worker) return { kind: worker.state === "blocked" ? "waits" : "working", state: liveState(task, worker) };
+  if (mergeWaits(task)) return { kind: "waits", state: branchState(task, merging) };
+  if (awayRun(task)) return { kind: "waits", state: "away" };
+  if (planLost(task) || workLost(task)) return { kind: "failed", state: newestWorker(task)?.errorKind === "rate_limit" ? "limit" : "ended" };
   const info = task.info;
-  if (info?.state === "stopped") return { kind: "failed", text: "stopped" };
-  if (!info?.report && task.workers.some((one) => one.state === "failed")) return { kind: "failed", text: "failed" };
-  if (reportUnverified(task)) return { kind: "waits", text: `report not verified · ${unverifiedStatus(info?.unverified ?? [])}` };
-  if (info?.taken) return { kind: "done", text: "done · taken as done" };
+  if (info?.state === "stopped") return { kind: "failed", state: "stopped" };
+  if (!info?.report && task.workers.some((one) => one.state === "failed")) return { kind: "failed", state: "failed" };
+  if (reportUnverified(task)) return { kind: "waits", state: "unverified" };
+  if (info?.taken) return { kind: "done", state: "done" };
   const state = info?.header?.state ?? (info?.report ? "done" : info?.plan ? `plan ${info.state || "written"}` : (task.workers[0]?.state ?? ""));
-  return { kind: /fail|stop/.test(state) ? "failed" : "done", text: state || "done" };
+  if (/fail|stop/.test(state)) return { kind: "failed", state: "failed" };
+  if (waitsForMerge(task)) return { kind: "done", state: "merge-wait" };
+  if (info?.report) return { kind: "done", state: state === "done" ? "done" : "answered" };
+  return { kind: "done", state: info?.state === "planning" ? "plan-starts" : info?.state === "approved" || info?.state === "working" ? "work-starts" : "done" };
+}
+
+/** The wait of a task for the merge of others, with the task list of `mergeWaitOf` of main.ts. */
+function mergeWaitFacts(task: PhoneTask, tasks: readonly PhoneTask[], tickets: readonly PhoneTicket[], tools: PhoneTools): { titles: string[]; wait: PhoneMergeWait["kind"] } {
+  const others = new Map<string, PhoneWaitTask>();
+  for (const ticket of tickets) {
+    const name = ticket.task || ticket.id;
+    // A done ticket without its task files here counts as merged.
+    others.set(name, { name, title: ticket.title || name, exists: true, merged: ticket.status === "done", closed: ticket.status === "canceled" ? "canceled" : null, live: false, done: false, planning: false, waitsFor: [] });
+  }
+  for (const other of tasks) {
+    const known = others.get(other.name);
+    const own = other.info;
+    const works = Boolean(live(other));
+    const reportState = own?.report ? (own.header?.state ?? null) : null;
+    const merged = tools.countsMerged({ branchMerge: own?.branch ? own.branch.merge : null, reportState, live: works });
+    const failed = reportState === "failed" || (!own?.report && other.workers.some((worker) => worker.state === "failed"));
+    const closed = own?.state === "stopped" ? "stopped" : failed ? "failed" : (known?.closed ?? null);
+    others.set(other.name, {
+      name: other.name,
+      title: known?.title || own?.about || other.name,
+      exists: true,
+      merged,
+      closed: merged ? null : closed,
+      live: works,
+      done: reportState === "done",
+      planning: own?.state === "planning",
+      waitsFor: own?.header?.needs === "merge" ? (own.waitsFor ?? []) : [],
+    });
+  }
+  const wait = tools.mergeWait(task.name, task.info?.waitsFor ?? [], [...others.values()]);
+  const named = wait.kind === "problem" ? wait.problems.map((problem) => problem.task) : wait.kind === "waits" ? wait.pending : [];
+  // A task that does not exist has no title, only its id.
+  return { titles: named.filter((one) => one.exists).map((one) => one.title), wait: wait.kind };
+}
+
+/**
+ * The facts of the status line of a task (ticket the-phone-page-shows-the-same-status), as `taskNow` of
+ * main.ts collects them for the card. A send from this phone wins over the state until the task changes.
+ */
+function phoneNow(
+  task: PhoneTask,
+  state: PhoneState,
+  row: Pick<PhoneRow, "answer" | "plan" | "lost">,
+  tasks: readonly PhoneTask[],
+  tickets: readonly PhoneTicket[],
+  tools: PhoneTools,
+): PhoneFacts {
+  if (row.plan?.state === "sent" || row.answer?.sent || row.lost?.sent) return { state: "reply-waits", at: "", reply: "answer", waits: "the computer" };
+  const info = task.info;
+  const newest = newestWorker(task);
+  const clock = (time: number | null | undefined): string => (time ? tools.clock(time) : "");
+  const report = clock(info?.report?.modified);
+  const ended = clock(Date.parse(newest?.reapedAt ?? newest?.endedAt ?? ""));
+  const base = info?.branch?.base ?? "";
+  const worker = live(task);
+  const run = worker ? (workerRun(task, worker) ?? null) : null;
+  const working: PhoneFacts = { state: "run", run, since: worker?.startedAt ?? null };
+  switch (state) {
+    case "approval-waits":
+      return info?.starting ? { state: "work-starts" } : { state, at: clock(info?.approvedAt), waits: "the computer", files: false, step: null };
+    case "plan-ready":
+      return info?.starting ? { state: "work-starts" } : { state, at: clock(info?.plan?.modified), approve: "Approve", hold: (info?.decisions ?? []).some((decision) => decision.hold) };
+    case "question":
+      if (row.answer?.kind === "confirm") return { state: "check-result", at: report };
+      return { state, at: report, count: (info?.questions ?? []).filter((question) => question.options.length > 0).length };
+    case "stuck":
+    case "quiet": {
+      const wait = commandWait(task, state);
+      return wait ? { state, name: tools.waitName(wait), since: wait.since } : working;
+    }
+    case "run":
+      return working;
+    case "prompt":
+      return { state, run };
+    case "limit": {
+      const stopped = idleWorker(task) ?? newest;
+      return { state, run: stopped && workerRun(task, stopped) === "plan" ? "plan" : "work" };
+    }
+    case "ended": {
+      const idle = idleWorker(task);
+      if (idle) return { state, run: workerRun(task, idle) ?? null, button: "Continue" };
+      if (!planLost(task)) return { state, run: "work", button: "Continue" };
+      return { state, run: "plan", button: row.lost ? "Continue" : "Plan again" };
+    }
+    case "merge-wait":
+      return { state, at: report, ...mergeWaitFacts(task, tasks, tickets, tools) };
+    case "merge":
+    case "done": {
+      const merge: PhoneFacts = state === "merge" ? { state, at: report, base, step: "click" } : { state, at: report || ended };
+      if (!info?.report || !info.checksOpen || info.taken) return merge;
+      const picks = tools.pickState(info.picked, info.checked, info.report.modified);
+      if (picks === "picking") return { state: "checks-pick" };
+      // The Merge of a branch runs the picked checks.
+      if (state === "merge" || picks === "passed") return merge;
+      if (picks === "running") return { state: "checks-run", since: Date.parse(info.checked?.started ?? "") || null };
+      return picks === "picked" ? { state: "checks-picked", button: true } : { state: "checks-failed", names: tools.failedChecks(info.checked) };
+    }
+    case "merge-runs":
+      return { state, base: base || "the main branch", since: null };
+    case "away":
+      return { state, approve: null };
+    case "unverified":
+      return { state, reason: unverifiedStatus(info?.unverified ?? []) };
+    case "stopped":
+      return { state, at: ended, resume: task.workers.length > 0, merge: mergeWaits(task) ? base || "the main branch" : null };
+    case "failed":
+      return { state, at: report || ended, report: Boolean(info?.report) };
+    case "permission":
+    case "no-question":
+      return { state, at: report };
+    case "plan-starts":
+    case "work-starts":
+    case "answered":
+      return { state };
+    default:
+      // `phoneStatus` gives no other state.
+      return working;
+  }
 }
 
 /** Where a task stands, for its two short lines. */
@@ -920,9 +1169,17 @@ function rowTitle(name: string, tickets: readonly PhoneTicket[]): string {
   return tickets.find((ticket) => ticket.id === name || ticket.task === name)?.title?.trim() ?? "";
 }
 
-/** The title, the two short lines, the status and the merge number of a task. `tickets` and `numbers` are those of its project. */
-function taskRow(task: PhoneTask, tickets: readonly PhoneTicket[], merging: string | null | undefined, tools: PhoneTools, sent: ReadonlySet<string>, numbers: PhoneProject["numbers"]): PhoneRow {
-  const status = phoneStatus(task, merging);
+/** The title, the status line, the two short lines and the merge number of a task. `tasks`, `tickets` and `numbers` are those of its project. */
+function taskRow(
+  task: PhoneTask,
+  tasks: readonly PhoneTask[],
+  tickets: readonly PhoneTicket[],
+  merging: string | null | undefined,
+  tools: PhoneTools,
+  sent: ReadonlySet<string>,
+  numbers: PhoneProject["numbers"],
+): PhoneRow {
+  const { kind, state } = phoneStatus(task, merging);
   const worker = live(task);
   const { about, now } = tools.taskTldr({
     phase: phonePhase(task),
@@ -933,7 +1190,9 @@ function taskRow(task: PhoneTask, tickets: readonly PhoneTicket[], merging: stri
     run: worker ? (workerRun(task, worker) ?? (task.info?.state === "planning" ? "plan" : "work")) : undefined,
     hasPlan: Boolean(task.info?.plan),
   });
-  return { name: task.name, title: rowTitle(task.name, tickets), kind: status.kind, status: status.text, about, now, answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent), place: numbers?.get(task.name) ?? null };
+  const blocks = { answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent) };
+  const line = tools.phoneLine(phoneNow(task, state, blocks, tasks, tickets, tools), blocks.lost !== null);
+  return { name: task.name, title: rowTitle(task.name, tickets), kind, line, about, now, ...blocks, place: numbers?.get(task.name) ?? null };
 }
 
 /** The count of the head of a project: what waits for the user, what works, or paused. */
@@ -964,7 +1223,7 @@ export function phoneCards(projects: readonly PhoneProject[], tools: PhoneTools,
         workerStates: task.workers.map((worker) => worker.state),
       }),
     });
-    const row = (task: PhoneTask): PhoneRow => taskRow(task, list?.tickets ?? [], merging, tools, sent, numbers);
+    const row = (task: PhoneTask): PhoneRow => taskRow(task, tasks, list?.tickets ?? [], merging, tools, sent, numbers);
     return {
       root,
       host,
@@ -1080,7 +1339,7 @@ export function phoneBoards(
         open: open.includes(status),
         tickets: shown.map((ticket) => {
           const task = ticket.status === "in-progress" ? ticketTask(ticket, tasks) : null;
-          return { ticket, row: task ? taskRow(task, tickets, merging, tools, sent, numbers) : null };
+          return { ticket, row: task ? taskRow(task, tasks, tickets, merging, tools, sent, numbers) : null };
         }),
         hidden,
       };
@@ -1096,70 +1355,42 @@ export function showAllKey(project: string, status: string): string {
 
 /**
  * What a task row shows under its two lines (ticket the-phone-page-follows-the-new-mobile): a button
- * that opens the Plan or the Question screen, the Cancel approval row of a queued approval, or a note
- * after a send. Null for a row without a plan and without an answer.
+ * that opens the Plan or the Question screen, Cancel approval of a queued approval, or Continue. Null
+ * for a row without them and after a send: the status line says it.
  */
 export type PhoneRowAction =
   | { kind: "plan"; label: string }
   | { kind: "answer"; label: string }
-  | { kind: "cancel"; label: string; note: string }
-  | { kind: "continue"; label: "Continue" }
-  | { kind: "note"; text: string };
-
-export const APPROVED_NOTE = "Approved. The work run starts when the computer is free.";
-export const REJECTED_NOTE = "Sent back to the planner. A new plan comes.";
-export const ANSWERED_NOTE = "Your answer went to the worker. It goes on when the computer starts it.";
-export const CONTINUED_NOTE = "Continue went to the worker. It goes on when the computer starts it.";
+  | { kind: "cancel"; label: string }
+  | { kind: "continue"; label: "Continue" };
 
 export function rowAction(row: Pick<PhoneRow, "answer" | "plan" | "lost">): PhoneRowAction | null {
   if (row.plan) {
     if (row.plan.state === "ready") return { kind: "plan", label: "Review plan" };
-    if (row.plan.state === "approved") return { kind: "cancel", label: "Cancel approval", note: APPROVED_NOTE };
-    return { kind: "note", text: REJECTED_NOTE };
+    return row.plan.state === "approved" ? { kind: "cancel", label: "Cancel approval" } : null;
   }
-  if (row.answer) {
-    if (row.answer.sent) return { kind: "note", text: ANSWERED_NOTE };
-    return { kind: "answer", label: row.answer.kind === "confirm" ? "Confirm" : "Answer" };
-  }
+  if (row.answer) return row.answer.sent ? null : { kind: "answer", label: row.answer.kind === "confirm" ? "Confirm" : "Answer" };
   // A run that ended without its result or stopped at an error (ticket a-run-that-stopped-at-a-login-or-limit).
-  if (row.lost) return row.lost.sent ? { kind: "note", text: CONTINUED_NOTE } : { kind: "continue", label: "Continue" };
-  return null;
+  return row.lost && !row.lost.sent ? { kind: "continue", label: "Continue" } : null;
 }
 
 /**
  * The tile of a task in the In work list of the Cards view (ticket phone-page-a-task-row-is-one-coloured):
- * its colour from the kind of the row, one short line, and the screen that a tap opens (a ready plan
+ * its colour from the kind of the row, its status line, and the screen that a tap opens (a ready plan
  * or an unsent answer; null else).
  */
 export interface PhoneTile {
   tone: "wait" | "work" | "fail" | "plain";
-  line: string;
+  line: PhoneLine;
   opens: { kind: "plan" | "answer"; mark: string } | null;
 }
 
 const TILE_TONES: Record<StatusKind, PhoneTile["tone"]> = { waits: "wait", working: "work", failed: "fail", done: "plain" };
 
-export function rowTile(row: Pick<PhoneRow, "kind" | "status" | "answer" | "plan" | "lost">): PhoneTile {
-  const tone = TILE_TONES[row.kind];
-  if (row.plan) {
-    if (row.plan.state === "ready") {
-      const count = row.plan.decisions.length;
-      const decisions = count === 0 ? "" : ` · ${count} decision${count === 1 ? "" : "s"}`;
-      return { tone, line: `Plan ready${decisions} · tap to review`, opens: { kind: "plan", mark: row.plan.mark } };
-    }
-    if (row.plan.state === "approved") return { tone, line: "Approved · starts when the computer is free", opens: null };
-    return { tone, line: "Sent back · a new plan comes", opens: null };
-  }
-  if (row.answer) {
-    if (row.answer.sent) return { tone, line: "Answer sent · it goes on when the computer starts it", opens: null };
-    const line = row.answer.kind === "confirm" ? "Check result · tap to confirm" : "Question · tap to answer";
-    return { tone, line, opens: { kind: "answer", mark: row.answer.mark } };
-  }
-  if (row.lost?.sent) return { tone, line: "Continue sent · it goes on when the computer starts it", opens: null };
-  const status = row.status.trim();
-  if (status === "Plan run working") return { tone, line: "Planning", opens: null };
-  if (status === "Work run working" || status === "Worker working") return { tone, line: "Working", opens: null };
-  return { tone, line: status.charAt(0).toUpperCase() + status.slice(1), opens: null };
+export function rowTile(row: Pick<PhoneRow, "kind" | "line" | "answer" | "plan" | "lost">): PhoneTile {
+  const tile = { tone: TILE_TONES[row.kind], line: row.line };
+  if (row.plan) return { ...tile, opens: row.plan.state === "ready" ? { kind: "plan", mark: row.plan.mark } : null };
+  return { ...tile, opens: row.answer && !row.answer.sent ? { kind: "answer", mark: row.answer.mark } : null };
 }
 
 /** Every task row of the cards or of the boards: the rows in work and done, or the row of each ticket. */

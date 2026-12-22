@@ -38,8 +38,11 @@ import "@xterm/xterm/css/xterm.css";
 import { Terminal } from "@xterm/xterm";
 import "./phone.css";
 import { replyText } from "../answers";
-import { defaultChoice } from "../checks";
+import { defaultChoice, failedChecks, pickState } from "../checks";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TITLE, confirmChoice, confirmQuestion } from "../confirm";
+import { durationText } from "../duration";
+import { countsMerged, mergeWait } from "../mergewait";
+import { phoneLine } from "../nowline";
 import { doneTasks, listedTasks, runStarting } from "../overview";
 import {
   addedKeyText,
@@ -77,6 +80,7 @@ import {
   ticketsLine,
   type PhoneProject,
   phoneReply,
+  type PhoneLine,
   type PhoneRow,
   type PhoneTaskList,
   type PhoneTools,
@@ -99,6 +103,7 @@ import {
   viewFromText,
   viewToText,
 } from "../phonemodel";
+import { waitName } from "../stuck";
 import { boardTickets, COLUMNS, columnCards, countText, endFailed, endWord, LEVELS, levelOf, partPlace, type BoardColumn, type InProgressView, type Ticket, typeName } from "../tickets";
 import { taskTldr } from "../tldr";
 import { isTerminalReport } from "../triageowner";
@@ -131,6 +136,13 @@ const tools: PhoneTools = {
   replyText,
   confirmChoice,
   defaultChoice,
+  phoneLine,
+  clock: shortTime,
+  waitName,
+  mergeWait,
+  countsMerged,
+  pickState,
+  failedChecks,
 };
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
@@ -1185,14 +1197,21 @@ function placeElements(row: PhoneRow | null): { number: HTMLElement[]; mark: HTM
   };
 }
 
+/** The status line of a task: what happens and since when, then what the user must do. The draw at each read moves a running time on. */
+function lineElement(className: string, line: PhoneLine): HTMLElement {
+  const made = element("span", className, `${line.before}${line.since === null ? "" : durationText(Date.now() - line.since)}${line.after} `);
+  made.append(element("span", "line-action", line.action));
+  return made;
+}
+
 /**
- * A task row: the merge number and the status, the two short lines, and what `rowAction` gives: a button that opens a
- * screen, Cancel approval, Continue, or a note. `inTicket`: the head of its ticket card shows the number.
+ * A task row: the merge number and the status line, the two short lines, and what `rowAction` gives: a button that opens a
+ * screen, Cancel approval or Continue. `inTicket`: the head of its ticket card shows the number.
  */
 function rowElement(row: PhoneRow, link: Link, root: string, inTicket = false): HTMLElement {
   const made = element("article", "task");
   const { number, mark: waits } = placeElements(row);
-  const status = element("span", `status ${row.kind}`, row.status);
+  const status = lineElement(`status ${row.kind}`, row.line);
   if (number.length > 0 && !inTicket) {
     const top = element("div", "task-head");
     top.append(...number, status, ...waits);
@@ -1205,10 +1224,8 @@ function rowElement(row: PhoneRow, link: Link, root: string, inTicket = false): 
   const action = rowAction(row);
   if (row.lost) made.append(...continueElements(row.lost, row.name, link, root, action?.kind === "continue"));
   if (!action || action.kind === "continue") return made;
-  if (action.kind === "note") {
-    made.append(element("p", "answer-sent", action.text));
-  } else if (action.kind === "cancel") {
-    made.append(element("p", "answer-sent", action.note), ...cancelButton(row.plan!, link, root));
+  if (action.kind === "cancel") {
+    made.append(...cancelButton(row.plan!, link, root));
   } else {
     const open = element("button", "row-open");
     open.type = "button";
@@ -1224,7 +1241,7 @@ function rowElement(row: PhoneRow, link: Link, root: string, inTicket = false): 
 
 /**
  * A task of the In work list (ticket phone-page-a-task-row-is-one-coloured): one tile in the colour of
- * its kind, with a dot, the short line of `rowTile` and the title. A tile that opens a screen is one
+ * its kind, with a dot, its status line and the title. A tile that opens a screen is one
  * button; else an article, with Cancel approval below its lines for a queued approval.
  */
 function tileElement(row: PhoneRow, link: Link, root: string): HTMLElement {
@@ -1235,7 +1252,7 @@ function tileElement(row: PhoneRow, link: Link, root: string): HTMLElement {
   const dot = element("span", "tile-dot");
   dot.setAttribute("aria-hidden", "true");
   const { number, mark } = placeElements(row);
-  head.append(...number, dot, element("span", "tile-line", tile.line), ...mark);
+  head.append(...number, dot, lineElement("tile-line", tile.line), ...mark);
   made.append(head, element("span", "tile-title", row.title || row.about || row.name));
   if (opens) {
     (made as HTMLButtonElement).type = "button";

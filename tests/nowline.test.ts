@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { NOTHING, type NowFacts, nowLine, nowText, type NowState, waitsFor } from "../src/nowline.ts";
+import { NOTHING, type NowFacts, nowLine, nowText, type NowState, phoneLine, waitsFor } from "../src/nowline.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -120,6 +120,53 @@ test("each state has a case, two sentences, and an action or no need to act at t
     assert.equal(text.split(/(?<=\.) (?=[A-Z])/).length, 2, text);
     assert.ok(text.endsWith(`. ${action}`), text);
     assert.ok(action === NOTHING || /^(Read|Click|Commit|Do|Open|Answer|Change|Get)\b/.test(action), action);
+  }
+});
+
+// Ticket the-phone-page-shows-the-same-status: the second sentence of the phone, with Continue on the row and without it.
+const PHONE_ACTIONS: [NowFacts, string, string?][] = [
+  [{ state: "plan-ready", at, approve: "Approve all", hold: false }, "Read it, then tap Approve or Reject."],
+  [{ state: "plan-ready", at, approve: "Approve all", hold: true }, "Read it and choose, then tap Approve."],
+  [{ state: "question", at, count: 2 }, "Tap to answer."],
+  [{ state: "check-result", at }, "Tap to confirm, or write what to change."],
+  [{ state: "no-question", at }, "Tap to write a reply."],
+  [{ state: "permission", at }, "Change the rule and continue it on the computer."],
+  [{ state: "prompt", run: "work" }, "Answer it on the computer."],
+  [{ state: "stuck", name: "", since }, "Stop the command or the run on the computer."],
+  [{ state: "limit", run: "work" }, "Continue it on the computer when the limit is over.", "Tap Continue when the limit is over."],
+  [{ state: "ended", run: "work", button: "Continue" }, "Continue it on the computer.", "Tap Continue."],
+  [{ state: "ended", run: "plan", button: "Plan again" }, "Plan it again on the computer."],
+  [{ state: "connection", at, next: null }, "Continue it on the computer.", "Tap Continue."],
+  [{ state: "merge", at, base: "main", step: "click" }, "Merge it on the computer."],
+  [{ state: "unverified", reason: "the work run ran no command" }, "Read it and take it as done on the computer."],
+  [{ state: "stopped", at, resume: true, merge: null }, "Resume it on the computer."],
+  [{ state: "stopped", at, resume: true, merge: "main" }, "Resume it or merge it on the computer."],
+  [{ state: "stopped", at, resume: false, merge: "main" }, "Merge it on the computer."],
+  [{ state: "failed", at, report: true }, "Read the report on the computer."],
+  [{ state: "failed", at, report: false }, "Open the run on the computer and read why."],
+  [{ state: "merge-wait", at, titles: [], wait: "problem" }, "Go on or stop it on the computer."],
+  [{ state: "away", approve: "Approve" }, "Get its result from there."],
+  [{ state: "checks-picked", button: true }, "Run them on the computer."],
+  [{ state: "checks-failed", names: ["tests"] }, "Read the result on the computer."],
+];
+
+test("the phone: the action of each state that needs the user", () => {
+  for (const [facts, action, tapped] of PHONE_ACTIONS) {
+    assert.equal(phoneLine(facts, false).action, action);
+    assert.equal(phoneLine(facts, true).action, tapped ?? action, "with Continue on the row");
+  }
+});
+
+test("the phone: each case has the same first sentence, and an action of the phone or no need to act", () => {
+  for (const [facts, text] of CASES) {
+    const card = nowLine(facts);
+    for (const continues of [false, true]) {
+      const phone = phoneLine(facts, continues);
+      assert.deepEqual({ ...phone, action: "" }, { ...card, action: "" }, text);
+      assert.equal(phone.action === NOTHING, card.action === NOTHING, text);
+      assert.doesNotMatch(phone.action, /click|below/i, text);
+      assert.ok(phone.action === NOTHING || /\b[Tt]ap\b|on the computer|^Get its result from there\.$/.test(phone.action), phone.action);
+    }
   }
 });
 

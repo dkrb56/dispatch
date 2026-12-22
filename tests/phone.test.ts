@@ -8,7 +8,10 @@ import { doneTasks, listedTasks, runStarting } from "../src/overview.ts";
 import { phoneLink, phonePinOk, phoneSetup } from "../src/phonelink.ts";
 import { replyText } from "../src/answers.ts";
 import { confirmChoice, confirmQuestion } from "../src/confirm.ts";
-import { defaultChoice } from "../src/checks.ts";
+import { defaultChoice, failedChecks, pickState } from "../src/checks.ts";
+import { countsMerged, mergeWait } from "../src/mergewait.ts";
+import { NOTHING, nowText, phoneLine } from "../src/nowline.ts";
+import { waitName } from "../src/stuck.ts";
 import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneApproval, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
 import { boardTickets, type BoardColumn, columnCards, type InProgressView, COLUMNS, countText, type Ticket } from "../src/tickets.ts";
 import { taskTldr } from "../src/tldr.ts";
@@ -35,6 +38,13 @@ const tools: PhoneTools = {
   replyText,
   confirmChoice,
   defaultChoice,
+  phoneLine,
+  clock: (time) => `T${time}`,
+  waitName,
+  mergeWait,
+  countsMerged,
+  pickState,
+  failedChecks,
 };
 
 function info(name: string, fields: Partial<PhoneTaskInfo> = {}): PhoneTaskInfo {
@@ -52,6 +62,15 @@ function project(fields: Pick<PhoneProject, "list" | "error">, workers: PhoneWor
 
 function task(fields: Partial<PhoneTaskInfo> | null, workers: PhoneWorker[] = []): PhoneTask {
   return { name: "t", workers, info: fields ? info("t", fields) : null };
+}
+
+const NOW = 35 * 60_000 + 10;
+/** The status line of a task as one text, 35 minutes after a worker of the tests started; its clock shows `T<ms>`. */
+function lineOf(one: PhoneTask, sent: ReadonlySet<string> = new Set(), merging: string | null = null, others: PhoneTaskInfo[] = [], tickets: PhoneTicket[] = []): string {
+  const workers = one.workers.map((each) => ({ ...each, name: each.name ?? one.name }));
+  const tasks = one.info ? [one.info, ...others] : others;
+  const row = allRows(phoneCards([project({ list: { tasks, tickets, merging }, error: "" }, workers)], tools, sent)).find((each) => each.name === one.name);
+  return nowText(row!.line, NOW);
 }
 
 const FILE = { modified: 5 };
@@ -146,68 +165,121 @@ test("the texts of the PIN screen per host error", () => {
 });
 
 test("each status of a task", () => {
-  const cases: [PhoneTask, string, string, string?][] = [
-    [task({ state: "planning", plan: FILE }), "waits", "plan ready · waits for you", "plan-ready"],
-    [task({ ...REPORT("needs-decision", "decision"), questions: [{ text: "Which?" }] }), "waits", "has a question for you", "question"],
-    [task(REPORT("needs-decision", "permission")), "waits", "needs a permission", "permission"],
-    [task(REPORT("needs-decision", "decision")), "waits", "waits for you · asks no question", "question"],
-    [task({ state: "planning" }, [worker("t [plan]", "working")]), "working", "Plan run working", "planning"],
-    [task({ state: "working" }, [worker("t [work]", "working")]), "working", "Work run working", "working"],
-    [task({ state: "working" }, [worker("t [work]", "blocked")]), "waits", "Work run waits at a prompt", "prompt"],
-    [task(null, [worker("t", "working")]), "working", "Worker working", "none"],
-    [task({ ...REPORT("done", "nothing"), branch: { exists: true, merge: "" } }), "waits", "branch waits for Merge", "merge"],
-    [task({ state: "working", elsewhere: true }), "waits", "ran on another computer · no worker here", "elsewhere"],
-    [task({ state: "stopped" }), "failed", "stopped", "stopped"],
-    [task({ state: "working" }, [worker("t [work]", "failed")]), "failed", "failed · the work run ended without a report", "failed"],
+  const cases: [PhoneTask, string, string, string, string][] = [
+    [task({ state: "planning", plan: FILE }), "waits", "plan-ready", "The plan is ready since T5. Read it, then tap Approve or Reject.", "plan-ready"],
+    [task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Which?", options: ["A"] }] }), "waits", "question", "The worker has a question for you since T5. Tap to answer.", "question"],
+    [task(REPORT("needs-decision", "permission")), "waits", "permission", "The worker may not do a step, since T5. Change the rule and continue it on the computer.", "permission"],
+    [task(REPORT("needs-decision", "decision")), "waits", "no-question", "The worker waits but asks no question, since T5. Tap to write a reply.", "question"],
+    [task({ state: "planning" }, [worker("t [plan]", "working")]), "working", "run", "The plan run writes the plan, 35 min so far. You need to do nothing.", "planning"],
+    [task({ state: "working" }, [worker("t [work]", "working")]), "working", "run", "The work run does the approved plan, 35 min so far. You need to do nothing.", "working"],
+    [task({ state: "working" }, [worker("t [work]", "blocked")]), "waits", "prompt", "The work run waits for your permission. Answer it on the computer.", "prompt"],
+    [task(null, [worker("t", "working")]), "working", "run", "The worker works, 35 min so far. You need to do nothing.", "none"],
+    [task({ ...REPORT("done", "nothing"), branch: { exists: true, merge: "" } }), "waits", "merge", "The work is done since T5. Merge it on the computer.", "merge"],
+    [task({ state: "working", elsewhere: true }), "waits", "away", "This task ran on another computer. Get its result from there.", "elsewhere"],
+    [task({ state: "stopped" }), "failed", "stopped", "This task is stopped. You need to do nothing.", "stopped"],
+    [task({ state: "working" }, [worker("t [work]", "failed")]), "failed", "ended", "The work run stopped before it was done. Tap Continue.", "failed"],
     // A work run that ended without a report (ticket a-work-run-that-ended-without-a-report).
-    [task({ state: "working", plan: FILE }, [worker("t [plan]", "done", { startedAt: 5, result: true }), worker("t [work]", "done", { result: false, finished: true })]), "failed", "failed · the work run ended without a report", "failed"],
+    [task({ state: "working", plan: FILE }, [worker("t [plan]", "done", { startedAt: 5, result: true }), worker("t [work]", "done", { result: false, finished: true })]), "failed", "ended", "The work run stopped before it was done. Tap Continue.", "failed"],
     // The seconds after Approve: only the plan run is listed.
-    [task({ state: "approved", plan: FILE }, [worker("t [plan]", "done", { result: true })]), "done", "plan approved", "starting"],
-    [task({ state: "working", plan: FILE }, [worker("t [work]", "done", { result: false, finished: false })]), "done", "plan working", "starting"],
-    [task({ ...REPORT("working", "nothing"), unverified: [] }), "waits", "report not verified · the work run ran no command", "unverified"],
-    [task({ ...REPORT("working", "nothing"), unverified: ["a", "b"] }), "waits", "report not verified · 2 chosen checks did not run", "unverified"],
-    [task({ ...REPORT("done", "nothing"), taken: { at: 1 } }), "done", "done · taken as done", "done"],
-    [task(REPORT("done", "nothing")), "done", "done", "done"],
-    [task(REPORT("failed", "nothing")), "failed", "failed", "failed"],
+    [task({ state: "approved", plan: FILE }, [worker("t [plan]", "done", { result: true })]), "done", "work-starts", "The plan is approved, and the work run starts now. You need to do nothing.", "starting"],
+    [task({ state: "working", plan: FILE }, [worker("t [work]", "done", { result: false, finished: false })]), "done", "work-starts", "The plan is approved, and the work run starts now. You need to do nothing.", "starting"],
+    [task({ ...REPORT("working", "nothing"), unverified: [] }), "waits", "unverified", "The report is not proved: the work run ran no command. Read it and take it as done on the computer.", "unverified"],
+    [task({ ...REPORT("working", "nothing"), unverified: ["a", "b"] }), "waits", "unverified", "The report is not proved: 2 chosen checks did not run. Read it and take it as done on the computer.", "unverified"],
+    [task({ ...REPORT("done", "nothing"), taken: { at: 1 } }), "done", "done", "The work is done since T5. You need to do nothing.", "done"],
+    [task(REPORT("done", "nothing")), "done", "done", "The work is done since T5. You need to do nothing.", "done"],
+    [task(REPORT("failed", "nothing")), "failed", "failed", "The work failed, T5. Read the report on the computer.", "failed"],
   ];
-  for (const [one, kind, text, phase] of cases) {
-    assert.deepEqual(phoneStatus(one), { kind, text }, text);
+  for (const [one, kind, state, text, phase] of cases) {
+    assert.deepEqual(phoneStatus(one), { kind, state }, text);
+    assert.equal(lineOf(one), text);
     assert.equal(phonePhase(one), phase, text);
   }
   const merging = task({ ...REPORT("done", "nothing"), branch: { exists: true, merge: "" } });
-  assert.equal(phoneStatus(merging, "t").text, "merging its branch");
-  assert.equal(phoneStatus(task({ ...REPORT("needs-decision", "decision"), state: "stopped" })).text, "stopped", "a stopped task asks nothing");
+  assert.deepEqual(phoneStatus(merging, "t"), { kind: "waits", state: "merge-runs" });
+  assert.equal(phoneStatus(task({ ...REPORT("needs-decision", "decision"), state: "stopped" })).state, "stopped", "a stopped task asks nothing");
 });
 
-test("each status text also stands in the status of the desktop window", () => {
-  const main = read("../src/main.ts");
-  const status = main.slice(main.indexOf("function taskStatus("), main.indexOf("function taskAttentionWait("));
-  assert.ok(status.length > 100);
-  for (const text of [
-    "plan ready · waits for you",
-    "needs a permission",
-    "has a question for you",
-    "waits for you · asks no question",
-    "Plan run",
-    "Work run",
-    "Worker",
-    " waits at a prompt",
-    " working",
-    "merging its branch",
-    "branch waits for Merge",
-    "ran on another computer · no worker here",
-    '"stopped"',
-    '"failed"',
-    "report not verified · ",
-    "done · taken as done",
-  ]) {
-    assert.ok(status.includes(text), text);
+// Ticket the-phone-page-shows-the-same-status: the line of the card on the computer, with the action of the phone.
+const WAIT = { task: "b1", description: "Full network test", command: "npm test\nsecond line", output: null, since: 10 };
+const DONE = REPORT("done", "nothing");
+const BRANCH = { exists: true, merge: "", base: "main" };
+const RUN = (state: string, fields: Partial<PhoneWorker> = {}) => worker("t [work]", state, fields);
+
+/** The states with a time, a name or a count that the older cases do not have: the task, its line, and its kind (unchanged by the ticket). */
+const LINES: [PhoneTask, string, string][] = [
+  [task({ state: "working" }, [RUN("working", { quiet: WAIT })]), "“Full network test” is running, 35 min so far. You need to do nothing.", "working"],
+  [task({ state: "working" }, [RUN("working", { stuck: WAIT })]), "“Full network test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
+  [task({ state: "working" }, [RUN("working", { stuck: { ...WAIT, description: null } })]), "“npm test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
+  [task({ state: "working" }, [RUN("working", { idle: true })]), "The work run stopped before it was done. Continue it on the computer.", "working"],
+  [task({ state: "planning" }, [worker("t [plan]", "working", { idle: true })]), "The plan run stopped before it was done. Continue it on the computer.", "working"],
+  [task({ state: "working" }, [RUN("working", { idle: true, error: "Limit", errorKind: "rate_limit" })]), "The usage limit of Claude stopped the work run. Continue it on the computer when the limit is over.", "working"],
+  [task({ state: "working" }, [RUN("done", { error: "Limit", errorKind: "rate_limit" })]), "The usage limit of Claude stopped the work run. Tap Continue when the limit is over.", "failed"],
+  [task({ state: "planning" }, [worker("t [plan]", "done", { error: "Limit", errorKind: "rate_limit" })]), "The usage limit of Claude stopped the plan run. Tap Continue when the limit is over.", "failed"],
+  [task({ state: "working" }, [RUN("working", { startedAt: null })]), "The work run does the approved plan. You need to do nothing.", "working"],
+  [task({ state: "planning" }), "The plan run starts now. You need to do nothing.", "done"],
+  [task({ state: "planning", plan: FILE, decisions: [{ number: 1, title: "Which?", hold: true, options: [] }] }), "The plan is ready since T5. Read it and choose, then tap Approve.", "waits"],
+  [task({ state: "planning", plan: FILE, starting: { folder: 1 } }), "The plan is approved, and the work run starts now. You need to do nothing.", "waits"],
+  [task({ state: "planning", plan: FILE, approved: 5, approvedAt: 7 }), "The plan is approved and waits for the computer, since T7. You need to do nothing.", "done"],
+  [task({ state: "planning", plan: FILE, approved: 5 }), "The plan is approved and waits for the computer. You need to do nothing.", "done"],
+  [task({ ...REPORT("needs-decision", "decision"), questions: [1, 2, 3].map((number) => ({ number, text: "Which?", options: ["A", "B"] })) }), "The worker has 3 questions for you since T5. Tap to answer.", "waits"],
+  [task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Agree?", options: ["Keep", "Change"] }], checkResult: ["- a: yes"] }), "A check result waits for you since T5. Tap to confirm, or write what to change.", "waits"],
+  [task({ ...DONE, branch: { ...BRANCH, merge: "done abc 1" } }), "The work is done since T5. You need to do nothing.", "done"],
+  [task({ ...REPORT("failed", "nothing"), branch: BRANCH }), "The work failed, T5. Read the report on the computer.", "waits"],
+  [task({ ...DONE, state: "stopped", branch: BRANCH }), "This task is stopped. Merge it on the computer.", "waits"],
+  [task({ state: "stopped", branch: BRANCH }, [RUN("stopped", { endedAt: "1970-01-01T00:00:09Z" })]), "This task is stopped since T9000. Resume it or merge it on the computer.", "waits"],
+  [task({ state: "stopped" }, [RUN("stopped")]), "This task is stopped. Resume it on the computer.", "failed"],
+  [task({ state: "" }, [RUN("failed")]), "The work failed. Open the run on the computer and read why.", "failed"],
+  [task({ ...DONE, checksOpen: true }), "Dispatch picks the checks for this work now. You need to do nothing.", "done"],
+  [task({ ...DONE, checksOpen: true, branch: BRANCH }), "Dispatch picks the checks for this work now. You need to do nothing.", "waits"],
+  [task({ ...DONE, checksOpen: true, picked: { report: 5 } }), "The checks for this work are picked. Run them on the computer.", "done"],
+  [task({ ...DONE, checksOpen: true, picked: { report: 5 }, checked: { started: "1970-01-01T00:00:00.010Z", ended: null, results: [] } }), "The checks are running, 35 min so far. You need to do nothing.", "done"],
+  [task({ ...DONE, checksOpen: true, picked: { report: 5 }, checked: { started: "", ended: "x", results: [{ name: "build", exit: 1 }, { name: "lint", exit: 0 }] } }), "This check failed: build. Read the result on the computer.", "done"],
+];
+
+test("the phone line of each state with a time, a name or a count, and its kind as before", () => {
+  for (const [one, text, kind] of LINES) {
+    assert.equal(lineOf(one), text);
+    assert.equal(phoneStatus(one).kind, kind, text);
   }
-  // The lost work run: the desktop window takes its text from src/overview.ts.
-  assert.ok(status.includes("WORK_LOST_TEXT"));
-  assert.ok(read("../src/overview.ts").includes('WORK_LOST_TEXT = "failed · the work run ended without a report"'));
-  const rows = read("../src/commandrows.ts");
-  for (const text of ["the work run ran no command", "chosen ${checks} did not run"]) assert.ok(rows.includes(text), text);
+  assert.equal(lineOf(task({ ...DONE, branch: BRANCH }), new Set(), "t"), "The work goes into main now. You need to do nothing.");
+});
+
+test("the phone line of a task that waits for the merge of others", () => {
+  const waiting = (waitsFor: string[], branch = true) => task({ ...REPORT("waiting", "merge"), waitsFor, ...(branch ? { branch: BRANCH } : {}) });
+  const others = [info("a", { state: "working" }), info("b", { state: "working", about: "Red dots" }), info("c", { state: "stopped", about: "Old one" }), info("d", { ...DONE })];
+  const tickets = [ticket("a", "in-progress", { title: "Blue buttons" })];
+  const text = (one: PhoneTask) => lineOf(one, new Set(), null, others, tickets);
+  assert.equal(text(waiting(["a", "b"])), "This task waits for the merge of Blue buttons and Red dots, since T5. You need to do nothing.");
+  assert.equal(text(waiting(["a"], false)), "This task waits for the merge of Blue buttons, since T5. You need to do nothing.");
+  assert.equal(text(waiting(["d"])), "The other tasks are merged, and this task goes on soon. You need to do nothing.");
+  assert.equal(text(waiting(["c"])), "This task waits for Old one, which cannot finish. Go on or stop it on the computer.");
+  assert.equal(text(waiting(["gone"])), "This task waits for a task that cannot finish. Go on or stop it on the computer.");
+  assert.deepEqual(phoneStatus(waiting(["a"])), { kind: "waits", state: "merge-wait" }, "the kind stays");
+});
+
+test("a send from this phone wins over the state", () => {
+  const ask = task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Which?", options: ["A"] }] });
+  const ready = task({ state: "planning", plan: FILE });
+  const text = "Your answer waits for the computer. You need to do nothing.";
+  assert.equal(lineOf(ask, new Set([reportMark(ask)])), text);
+  assert.equal(lineOf(ready, new Set([planMark(ready)])), text, "a Reject");
+});
+
+test("each phone line names no click and no place below, and ends with an action or no need to act", () => {
+  const code = read("../src/phone/main.ts");
+  for (const [one, text] of LINES) {
+    assert.doesNotMatch(text, /click|below/i);
+    assert.match(text, /(\b[Tt]ap [^.]*|on the computer[^.]*|You need to do nothing)\.$/, text);
+    assert.equal(/Tap Continue/.test(text), phoneLost(one, new Set()) !== null, `Continue only with its button: ${text}`);
+  }
+  const fn = (name: string) => code.slice(code.indexOf(`function ${name}(`), code.indexOf("\n}\n", code.indexOf(`function ${name}(`)));
+  for (const name of ["tileElement", "rowElement"]) assert.ok(fn(name).includes("lineElement("), name);
+  const css = read("../src/phone/phone.css");
+  for (const name of ["tile-line", "status"]) {
+    const rule = new RegExp(`\\n\\.${name} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    assert.match(rule, /overflow-wrap: anywhere/, name);
+    assert.doesNotMatch(rule, /nowrap|ellipsis|hidden/, name);
+  }
 });
 
 test("a card lists the tasks in work, 5 finished tasks and the ticket count", () => {
@@ -215,7 +287,7 @@ test("a card lists the tasks in work, 5 finished tasks and the ticket count", ()
   const tasks = [
     info("plan", { state: "planning", plan: { modified: 100 }, summary: ["A summary"], about: "New page" }),
     info("run", { state: "working", about: "Busy" }),
-    info("ask", { ...REPORT("needs-decision", "decision"), questions: [{ text: "Which one?" }] }),
+    info("ask", { ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Which one?", options: [] }] }),
     ...finished,
   ];
   const workers = [worker("run [work]", "working")];
@@ -227,7 +299,7 @@ test("a card lists the tasks in work, 5 finished tasks and the ticket count", ()
   assert.deepEqual(new Set(card.inWork.map((row) => row.name)), new Set(["plan", "ask", "run"]));
   assert.equal(card.inWork.at(-1)?.name, "run", "what waits for the user comes first");
   const plan = card.inWork.find((row) => row.name === "plan")!;
-  assert.deepEqual([plan.status, plan.about, plan.now], ["plan ready · waits for you", "New page", "Plan: A summary"]);
+  assert.deepEqual([nowText(plan.line, NOW), plan.about, plan.now], ["The plan is ready since T100. Read it, then tap Approve or Reject.", "New page", "Plan: A summary"]);
   assert.equal(card.inWork.find((row) => row.name === "ask")?.now, "Asks: Which one?");
   assert.deepEqual(card.done.map((row) => row.name), ["done-6", "done-5", "done-4", "done-3", "done-2"]);
   assert.equal(card.done[0].now, "Done: It works");
@@ -401,8 +473,8 @@ test("an In progress ticket shows its task, joined by its task name or its id; w
   const column = board.columns[4];
   assert.deepEqual(waiting.tickets.map((one) => one.ticket.id), ["ask"], "the question stands in Waiting for answer");
   assert.deepEqual(column.tickets.map((one) => one.ticket.id), ["run", "old", "none"], "working, ended, no task");
-  assert.deepEqual([waiting.tickets[0].row?.status, waiting.tickets[0].row?.answer?.kind], ["has a question for you", "questions"]);
-  assert.deepEqual([column.tickets[0].row?.status, column.tickets[0].row?.answer], ["Work run working", null]);
+  assert.deepEqual([waiting.tickets[0].row?.line.action, waiting.tickets[0].row?.answer?.kind], ["Tap to answer.", "questions"]);
+  assert.deepEqual([column.tickets[0].row?.line.before, column.tickets[0].row?.answer], ["The work run does the approved plan, ", null]);
   assert.deepEqual(inProgressPlace(null, { updated: 4 }), { rank: 3, time: 4 });
 });
 
@@ -527,7 +599,7 @@ test("an approval of the phone waits only for its own plan, and shows as queued"
   assert.ok(!approvalQueued(task({ ...READY, approved: null })));
   assert.ok(!approvalQueued(task(READY)), "an older host sends no marker");
   assert.ok(!approvalQueued(task({ ...READY, approved: 5 }, [worker("t [work]", "working")])), "the work run started");
-  assert.deepEqual(phoneStatus(queued), { kind: "done", text: "approved · starts when the project is free" });
+  assert.deepEqual(phoneStatus(queued), { kind: "done", state: "approval-waits" });
   assert.equal(phonePhase(queued), "queued");
   assert.equal(phonePlan(queued, tools, new Set())?.state, "approved");
   const tasks = [info("q", { ...READY, approved: 5, about: "Queued" }), info("r", { ...READY, about: "Ready" })];
@@ -555,8 +627,9 @@ test("the approval: a tapped option or own words per decision, and the checked c
 });
 
 // Ticket the-phone-page-follows-the-new-mobile: what a row offers, the row of an open screen, the projects of the New ticket screen.
+const LINE = { before: "This is the line.", since: null, after: "", action: NOTHING };
 function row(fields: Partial<PhoneRow>): PhoneRow {
-  return { name: "t", title: "", kind: "waits", status: "", about: "", now: "", answer: null, plan: null, lost: null, place: null, ...fields };
+  return { name: "t", title: "", kind: "waits", line: LINE, about: "", now: "", answer: null, plan: null, lost: null, place: null, ...fields };
 }
 
 // Ticket the-phone-shows-the-merge-number-of-each: the numbers of the computer, in the cards and in the board.
@@ -595,44 +668,40 @@ test("the page reads the numbers per shown project, drops them after a failed re
   for (const name of ["tileElement", "rowElement", "ticketElement"]) assert.ok(fn(name).includes("placeElements(row"), name);
 });
 
-test("a row offers Review plan, Cancel approval, Answer or Confirm, or a note after a send", () => {
+test("a row offers Review plan, Cancel approval, Answer or Confirm, and nothing after a send", () => {
   const ready = phonePlan(task(READY), tools, new Set())!;
   assert.deepEqual(rowAction(row({ plan: ready })), { kind: "plan", label: "Review plan" });
   const approved = phonePlan(task({ ...READY, approved: 5 }), tools, new Set())!;
-  assert.deepEqual(rowAction(row({ plan: approved })), { kind: "cancel", label: "Cancel approval", note: "Approved. The work run starts when the computer is free." });
+  assert.deepEqual(rowAction(row({ plan: approved })), { kind: "cancel", label: "Cancel approval" });
   const rejected = phonePlan(task(READY), tools, new Set([planMark(task(READY))]))!;
-  assert.deepEqual(rowAction(row({ plan: rejected })), { kind: "note", text: "Sent back to the planner. A new plan comes." });
+  assert.equal(rowAction(row({ plan: rejected })), null, "the status line alone says it (user decision 1)");
   const ask = task({ ...REPORT("needs-decision", "decision"), questions: [QUESTION] });
   assert.deepEqual(rowAction(row({ answer: phoneAnswer(ask, tools, new Set()) })), { kind: "answer", label: "Answer" });
-  assert.deepEqual(rowAction(row({ answer: phoneAnswer(ask, tools, new Set([reportMark(ask)])) })), { kind: "note", text: "Your answer went to the worker. It goes on when the computer starts it." });
+  assert.equal(rowAction(row({ answer: phoneAnswer(ask, tools, new Set([reportMark(ask)])) })), null);
   const check = task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Agree?", options: ["Keep", "Change"] }], checkResult: ["- a: yes"] });
   assert.deepEqual(rowAction(row({ answer: phoneAnswer(check, tools, new Set()) })), { kind: "answer", label: "Confirm" });
   assert.equal(rowAction(row({})), null, "a plain row offers nothing");
 });
 
-test("a tile of In work has the colour of its kind, a short line and the screen that a tap opens", () => {
+test("a tile of In work has the colour of its kind, the status line of the row and the screen that a tap opens", () => {
   const ready = phonePlan(task(READY), tools, new Set())!;
   assert.equal(ready.decisions.length, 2);
-  assert.deepEqual(rowTile(row({ plan: ready })), { tone: "wait", line: "Plan ready · 2 decisions · tap to review", opens: { kind: "plan", mark: ready.mark } });
-  assert.equal(rowTile(row({ plan: { ...ready, decisions: ready.decisions.slice(0, 1) } })).line, "Plan ready · 1 decision · tap to review");
-  assert.equal(rowTile(row({ plan: { ...ready, decisions: [] } })).line, "Plan ready · tap to review");
+  assert.deepEqual(rowTile(row({ plan: ready })), { tone: "wait", line: LINE, opens: { kind: "plan", mark: ready.mark } });
   const approved = phonePlan(task({ ...READY, approved: 5 }), tools, new Set())!;
-  assert.deepEqual(rowTile(row({ kind: "done", plan: approved })), { tone: "plain", line: "Approved · starts when the computer is free", opens: null });
+  assert.deepEqual(rowTile(row({ kind: "done", plan: approved })), { tone: "plain", line: LINE, opens: null });
   const rejected = phonePlan(task(READY), tools, new Set([planMark(task(READY))]))!;
-  assert.deepEqual(rowTile(row({ plan: rejected })), { tone: "wait", line: "Sent back · a new plan comes", opens: null });
+  assert.deepEqual(rowTile(row({ plan: rejected })), { tone: "wait", line: LINE, opens: null });
   const ask = task({ ...REPORT("needs-decision", "decision"), questions: [QUESTION] });
   const question = phoneAnswer(ask, tools, new Set())!;
-  assert.deepEqual(rowTile(row({ answer: question })), { tone: "wait", line: "Question · tap to answer", opens: { kind: "answer", mark: question.mark } });
-  assert.deepEqual(rowTile(row({ answer: phoneAnswer(ask, tools, new Set([reportMark(ask)])) })), { tone: "wait", line: "Answer sent · it goes on when the computer starts it", opens: null });
+  assert.deepEqual(rowTile(row({ answer: question })), { tone: "wait", line: LINE, opens: { kind: "answer", mark: question.mark } });
+  assert.deepEqual(rowTile(row({ answer: phoneAnswer(ask, tools, new Set([reportMark(ask)])) })), { tone: "wait", line: LINE, opens: null });
   const check = task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Agree?", options: ["Keep", "Change"] }], checkResult: ["- a: yes"] });
   const confirm = phoneAnswer(check, tools, new Set())!;
-  assert.deepEqual(rowTile(row({ answer: confirm })), { tone: "wait", line: "Check result · tap to confirm", opens: { kind: "answer", mark: confirm.mark } });
-  assert.deepEqual(rowTile(row({ kind: "working", status: "Plan run working" })), { tone: "work", line: "Planning", opens: null });
-  assert.deepEqual(rowTile(row({ kind: "working", status: "Work run working" })), { tone: "work", line: "Working", opens: null });
-  assert.deepEqual(rowTile(row({ kind: "working", status: "Worker working" })), { tone: "work", line: "Working", opens: null });
-  assert.deepEqual(rowTile(row({ status: "needs a permission" })), { tone: "wait", line: "Needs a permission", opens: null });
-  assert.deepEqual(rowTile(row({ kind: "failed", status: "stopped" })), { tone: "fail", line: "Stopped", opens: null });
-  assert.deepEqual(rowTile(row({ kind: "done", status: "done" })), { tone: "plain", line: "Done", opens: null });
+  assert.deepEqual(rowTile(row({ answer: confirm })), { tone: "wait", line: LINE, opens: { kind: "answer", mark: confirm.mark } });
+  assert.deepEqual(rowTile(row({ kind: "working" })), { tone: "work", line: LINE, opens: null });
+  assert.deepEqual(rowTile(row({})), { tone: "wait", line: LINE, opens: null });
+  assert.deepEqual(rowTile(row({ kind: "failed" })), { tone: "fail", line: LINE, opens: null });
+  assert.deepEqual(rowTile(row({ kind: "done" })), { tone: "plain", line: LINE, opens: null });
 });
 
 test("the row of an open screen is found by its plan mark or its report mark, over cards and boards", () => {
@@ -657,31 +726,33 @@ const LOGIN = "Login reached its time limit · Please run /login";
 const PLANNED = worker("t [plan]", "done", { id: "p1", startedAt: 5, result: true });
 
 test("a run that stopped at an error shows its status on the phone, also after its session ended", () => {
-  const cases: [PhoneTask, string, string][] = [
-    [task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "stopped", { error: LOGIN })]), "failed", "failed · the work run stopped at an error"],
-    [task({ state: "approved", plan: FILE }, [PLANNED, worker("t [work]", "done", { result: false, finished: null, error: LOGIN })]), "failed", "failed · the work run stopped at an error"],
-    [task({ state: "planning" }, [worker("t [plan]", "stopped", { error: LOGIN })]), "failed", "failed · the plan run stopped at an error"],
-    [task({ state: "planning" }, [worker("t [plan]", "done", { result: false, finished: true })]), "failed", "failed · the plan run ended without a plan"],
+  const work = "The work run stopped before it was done. Tap Continue.";
+  const cases: [PhoneTask, string][] = [
+    [task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "stopped", { error: LOGIN })]), work],
+    [task({ state: "approved", plan: FILE }, [PLANNED, worker("t [work]", "done", { result: false, finished: null, error: LOGIN })]), work],
+    [task({ state: "planning" }, [worker("t [plan]", "stopped", { error: LOGIN })]), "The plan run stopped before it was done. Tap Continue."],
+    [task({ state: "planning" }, [worker("t [plan]", "done", { result: false, finished: true })]), "The plan run stopped before it was done. Plan it again on the computer."],
   ];
-  for (const [one, kind, text] of cases) {
-    assert.deepEqual(phoneStatus(one), { kind, text }, text);
+  for (const [one, text] of cases) {
+    assert.deepEqual(phoneStatus(one), { kind: "failed", state: "ended" }, text);
+    assert.equal(lineOf(one), text);
     assert.equal(phonePhase(one), "failed", text);
   }
   // Without an error a stopped work run is no lost run; the user's Stop says stopped.
-  assert.equal(phoneStatus(task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "stopped")])).text, "plan working");
-  assert.equal(phoneStatus(task({ state: "stopped", plan: FILE }, [PLANNED, worker("t [work]", "stopped", { error: LOGIN })])).text, "stopped");
+  assert.equal(phoneStatus(task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "stopped")])).state, "work-starts");
+  assert.equal(phoneStatus(task({ state: "stopped", plan: FILE }, [PLANNED, worker("t [work]", "stopped", { error: LOGIN })])).state, "stopped");
 });
 
-test("the row of a run that stopped at an error has the message and Continue, and a note after the send", () => {
+test("the row of a run that stopped at an error has the message and Continue, and no button after the send", () => {
   const work = task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "stopped", { id: "w1", error: LOGIN })]);
   const lost = phoneLost(work, new Set())!;
   assert.deepEqual(lost, { run: "work", message: LOGIN, mark: "t:continue:w1", sent: false });
   assert.deepEqual(rowAction(row({ lost })), { kind: "continue", label: "Continue" });
-  assert.deepEqual(rowTile(row({ kind: "failed", status: "failed · the work run stopped at an error", lost })), { tone: "fail", line: "Failed · the work run stopped at an error", opens: null });
+  assert.deepEqual(rowTile(row({ kind: "failed", lost })), { tone: "fail", line: LINE, opens: null });
   const sent = phoneLost(work, new Set([lost.mark]))!;
   assert.equal(sent.sent, true);
-  assert.deepEqual(rowAction(row({ lost: sent })), { kind: "note", text: "Continue went to the worker. It goes on when the computer starts it." });
-  assert.equal(rowTile(row({ kind: "failed", lost: sent })).line, "Continue sent · it goes on when the computer starts it");
+  assert.equal(rowAction(row({ lost: sent })), null);
+  assert.equal(lineOf(work, new Set([lost.mark])), "Your answer waits for the computer. You need to do nothing.");
   // The plan run that stopped at an error, and a work run that ended without a report with the reason of its state file.
   assert.deepEqual(phoneLost(task({ state: "planning" }, [worker("t [plan]", "stopped", { id: "p2", error: LOGIN })]), new Set()), { run: "plan", message: LOGIN, mark: "t:continue:p2", sent: false });
   const ended = task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "done", { id: "w2", result: false, finished: true, reason: "login required" })]);
@@ -701,12 +772,12 @@ test("the row of a run that stopped at an error has the message and Continue, an
 test("a failed work run or plan run shows its status and Continue on the phone, with the time the session died", () => {
   const reaped = "2026-11-23T07:49:15.671Z";
   const failed = task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "failed", { id: "w3" })]);
-  assert.deepEqual(phoneStatus(failed), { kind: "failed", text: "failed · the work run ended without a report" });
+  assert.deepEqual(phoneStatus(failed), { kind: "failed", state: "ended" });
   assert.equal(phonePhase(failed), "failed");
   assert.deepEqual(phoneLost(failed, new Set()), { run: "work", message: "", mark: "t:continue:w3", sent: false });
   assert.deepEqual(rowAction(row({ lost: phoneLost(failed, new Set()) })), { kind: "continue", label: "Continue" });
   const said = task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "failed", { id: "w4", error: LOGIN })]);
-  assert.deepEqual(phoneStatus(said), { kind: "failed", text: "failed · the work run stopped at an error" });
+  assert.deepEqual(phoneStatus(said), { kind: "failed", state: "ended" });
   assert.deepEqual(phoneLost(said, new Set()), { run: "work", message: LOGIN, mark: "t:continue:w4", sent: false });
   // The daemon found the session dead: the line says when, in local time.
   const died = phoneLost(task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "failed", { id: "w5", reapedAt: reaped })]), new Set())!;
@@ -717,7 +788,7 @@ test("a failed work run or plan run shows its status and Continue on the phone, 
   // An error wins over the time of the death.
   assert.equal(phoneLost(task({ state: "working", plan: FILE }, [PLANNED, worker("t [work]", "failed", { id: "w6", error: LOGIN, reapedAt: reaped })]), new Set())?.died, undefined);
   const plan = task({ state: "planning" }, [worker("t [plan]", "failed", { id: "p3", reapedAt: reaped })]);
-  assert.deepEqual(phoneStatus(plan), { kind: "failed", text: "failed · the plan run ended without a plan" });
+  assert.deepEqual(phoneStatus(plan), { kind: "failed", state: "ended" });
   assert.equal(phoneLost(plan, new Set())?.run, "plan");
   // A report or a stopped task: no Continue.
   assert.equal(phoneLost(task({ state: "working", plan: FILE, ...REPORT("done", "nothing") }, [PLANNED, worker("t [work]", "failed")]), new Set()), null);
@@ -876,8 +947,8 @@ test("the cards and the boards keep the computer of each project", () => {
   assert.deepEqual(cards.map((card) => card.count.text), ["1 working", "idle"], "the worker of this PC does not count on ComputerB");
   const boards = phoneBoards([here, other], tools, ["in-progress"], new Set(), new Set(), true);
   assert.deepEqual(boards.map((board) => [board.host, board.key, board.label]), [[HERE, pathKey(ROOT), "alpha · PC"], [B, other.key, "alpha · ComputerB"]]);
-  assert.equal(boards[0].columns[4].tickets[0].row?.status, "Work run working");
-  assert.notEqual(boards[1].columns[4].tickets[0].row?.status, "Work run working", "no worker of this PC on ComputerB");
+  assert.equal(boards[0].columns[4].tickets[0].row?.line.before, "The work run does the approved plan, ");
+  assert.notEqual(boards[1].columns[4].tickets[0].row?.line.before, "The work run does the approved plan, ", "no worker of this PC on ComputerB");
   // The page: one record per computer, the calls go to the computer of the project.
   const page = read("../src/phone/main.ts");
   assert.ok(page.includes("function call<T>(link: Link, command: string"), "a call names its computer");
