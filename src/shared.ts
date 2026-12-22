@@ -54,6 +54,18 @@ export interface SharedPlace {
   at: number;
 }
 
+/**
+ * A new check run of a finished task after a merge (ticket a-task-that-checks-again-after-a-merge).
+ * `report`: the time of the report whose check was too old. `count`: the number of the check run, so the
+ * first new one has 2. `after`: the names of the tasks merged since the last check. `at`: the time of the write.
+ */
+export interface SharedRecheck {
+  report: number;
+  at: number;
+  count: number;
+  after: string[];
+}
+
 /** The board of one project: for each kind the entries by task name. */
 export interface ProjectBoard {
   answered: Record<string, SharedAnswer>;
@@ -61,6 +73,7 @@ export interface ProjectBoard {
   sent: Record<string, SharedSent>;
   approvals: Record<string, SharedApproval>;
   places: Record<string, SharedPlace>;
+  rechecks: Record<string, SharedRecheck>;
 }
 
 /** The boards of the projects of a backend, by path key (no host). */
@@ -137,6 +150,13 @@ export function readPlace(value: unknown): SharedPlace | null {
   return typeof place === "number" && typeof at === "number" ? { place, at } : null;
 }
 
+/** An entry of the kind `rechecks`, or null when one of its three numbers is missing; a broken task name goes. */
+export function readRecheck(value: unknown): SharedRecheck | null {
+  const { report, at, count, after } = fields(value);
+  if (typeof report !== "number" || typeof at !== "number" || typeof count !== "number") return null;
+  return { report, at, count, after: Array.isArray(after) ? after.filter((name): name is string => typeof name === "string") : [] };
+}
+
 /** Approvals, or places of the user, by key in their order: by place, then by time, then by key, so every window gets the same order. */
 export function approvalOrder<Entry extends SharedPlace>(approvals: Iterable<readonly [string, Entry]>): [string, Entry][] {
   return [...approvals]
@@ -206,8 +226,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent, approvals, places } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace) };
+    const { answered, replies, sent, approvals, places, rechecks } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), rechecks: readKind(rechecks, readRecheck) };
   }
   return board;
 }
@@ -235,7 +255,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent", "approvals", "places"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals", "places", "rechecks"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

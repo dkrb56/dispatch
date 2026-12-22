@@ -40,7 +40,7 @@ test("the board of an older host is null, and a broken board has no entries", ()
   assert.equal(parseShared({ nights: {}, triage: {} }).board, null, "the window keeps these facts itself");
   assert.equal(parseShared({ board: null }).board, null);
   for (const board of [{}, [], "text", 3]) assert.deepEqual(parseShared({ board }).board, {}, JSON.stringify(board));
-  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {} };
+  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, rechecks: {} };
   assert.deepEqual(parseShared({ board: { a: null, b: { sent: [1], replies: "x" } } }).board, { a: none, b: none });
 });
 
@@ -131,11 +131,19 @@ test("the first drop fixes the order that the user saw, a later one writes one p
   assert.deepEqual(Object.fromEntries(queuePlaces(first, ["c", "a"], "z")), {}, "an unknown name changes nothing");
 });
 
+test("the board: a new check run needs its report time, its write time and its count", () => {
+  const full = { report: 7, at: 9, count: 2, after: ["t-2"] };
+  const entries = { full, names: { ...full, after: ["t-2", 3, null] }, "no-names": { ...full, after: "t-2" }, "no-report": { ...full, report: undefined }, "no-at": { ...full, at: "9" }, "no-count": { ...full, count: null }, text: "x", none: null };
+  assert.deepEqual(boardOf("rechecks", entries)?.rechecks, { full, names: full, "no-names": { ...full, after: [] } });
+  const patch: BoardPatch = { "d:\\p": { rechecks: { full: null, next: { ...full, count: 3 } } } };
+  assert.deepEqual(patchedBoard(parseShared({ board: { "d:\\p": { rechecks: { full } } } }).board!, patch)["d:\\p"].rechecks, { next: { ...full, count: 3 } }, "a patch writes the kind");
+});
+
 test("a change that waits for the host stands over a read of the board", () => {
   const sent = (at: number) => ({ modified: 7, at, auto: false });
   const board = parseShared({ board: { a: { sent: { x: sent(1), y: sent(2) } }, b: { sent: { z: sent(3) } } } }).board!;
   const patch: BoardPatch = { a: { sent: { x: null, w: sent(4) } } };
-  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {} } });
+  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, rechecks: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, rechecks: {} } });
   assert.deepEqual(board.a.sent, { x: sent(1), y: sent(2) }, "the read board stays as it is");
 });
 

@@ -1194,6 +1194,16 @@ button.task-head:hover {
   white-space: nowrap;
 }
 
+/* Why a finished task works again (a-task-that-checks-again-after-a-merge): the place of .task-wait, but
+   the text wraps, because the count and the titles stand at its end. */
+.task-recheck {
+  min-width: 0;
+  padding-left: 33px;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+  overflow-wrap: anywhere;
+}
+
 .task.waits .task-status {
   color: var(--wait);
 }

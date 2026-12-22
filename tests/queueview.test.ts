@@ -184,6 +184,23 @@ test("a task at work stands only on its folder; a stopped run that keeps its fol
   assert.equal(view.count, 1);
 });
 
+test("a check after a merge: its line stands in the folder, and before the wait text while the request waits", () => {
+  const recheck = "Main changed after this task was finished. It checks again (2nd time). Merged since then: Task X.";
+  const works = queueView(facts([
+    queued("a", "Task A", { use: { folder: 1, work: "regate" }, recheck }),
+    queued("b", "Task B", { use: { folder: 2, work: "work" }, recheck: null }),
+  ]));
+  assert.deepEqual(group(works, "folders")?.lines.map((line) => line.wait), [recheck, "Its work run works now."]);
+  const asks = (regate: boolean) => queued("a", "Task A", { reply: true, facts: { ...NONE, regate }, recheck });
+  const order: Step[] = [{ kind: "reply", task: "a" }];
+  const wait = (regate: boolean, steps: Step[]) => queueView(facts([asks(regate)], { order: steps })).groups.flatMap((one) => one.lines).find((line) => line.task === "a")!;
+  for (const steps of [order, []]) {
+    assert.ok(wait(true, steps).wait.startsWith(`${recheck} `), "the reason, then the wait text");
+    assert.ok(wait(true, steps).full.startsWith(`${recheck} `));
+    assert.ok(!wait(false, steps).wait.includes(recheck), "an answer of the user has no such line");
+  }
+});
+
 test("the work folders: an unknown folder and a folder above the number", () => {
   const use = (name: string, folder: number | null) => queued(name, `Task ${name}`, { use: { folder, work: "start" } });
   const unknown = queueView(facts([use("a", 2), use("b", null)]));

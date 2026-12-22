@@ -194,6 +194,7 @@ import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
+import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
@@ -236,7 +237,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedPlace, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedPlace, type SharedRecheck, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2951,6 +2952,11 @@ const queuedReplies = loadQueuedReplies();
  * `message`: the words of a message from the Merge card (ticket a-task-card-that-waits-for-merge-has-a).
  */
 const sentReplies = new Map<string, SharedSent>();
+/**
+ * The new check runs of finished tasks after a merge, by `queueKey` (ticket a-task-that-checks-again-after-a-merge),
+ * from the board of the backend (`changeCard`). A record stays until the merge of the task, for the count.
+ */
+const recheckMarks = new Map<string, SharedRecheck>();
 
 function loadQueuedReplies(): Map<string, QueuedReply> {
   try {
@@ -3072,7 +3078,7 @@ const boardWrites = new Map<HostId, number>();
 const repliesSeen = new Map<string, number>();
 
 /** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
-function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null }): void {
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; recheck?: SharedRecheck | null }): void {
   const cut = key.lastIndexOf("\n");
   const task = key.slice(cut + 1);
   const host = keyHost(key, LOCAL);
@@ -3105,6 +3111,11 @@ function changeCard(key: string, change: { answered?: AnsweredReport; reply?: Qu
     if (change.place) queuePlacesOf.set(key, change.place);
     else queuePlacesOf.delete(key);
     facts.places = { [task]: change.place };
+  }
+  if (change.recheck !== undefined) {
+    if (change.recheck) recheckMarks.set(key, change.recheck);
+    else recheckMarks.delete(key);
+    facts.rechecks = { [task]: change.recheck };
   }
   if (!boardHosts.has(host)) return saveOwnFacts();
   boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, { [keyPath(key.slice(0, cut))]: facts }));
@@ -3200,6 +3211,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [key, reply] of [...queuedReplies].filter(mine)) if (!has("replies", key)) changeCard(key, { reply });
     for (const [key, sent] of [...sentReplies].filter(mine)) if (!has("sent", key)) changeCard(key, { sent });
     for (const [key, place] of [...queuePlacesOf].filter(mine)) if (!has("places", key)) changeCard(key, { place });
+    for (const [key, recheck] of [...recheckMarks].filter(mine)) if (!has("rechecks", key)) changeCard(key, { recheck });
     // Out of the queue before the guards below, which would take them for approvals that another window took back.
     for (const [key, approval] of [...queuedApprovals].filter(mine)) {
       if (has("approvals", key)) continue;
@@ -3215,6 +3227,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const sent: [string, SharedSent][] = [];
   const queued: [string, SharedApproval][] = [];
   const placed: [string, SharedPlace][] = [];
+  const rechecks: [string, SharedRecheck][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
     for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
@@ -3222,6 +3235,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [task, one] of Object.entries(kinds.sent)) sent.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.approvals)) queued.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.places)) placed.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.rechecks)) rechecks.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
   const waiting = new Map(replies.map((reply) => [reply.key, reply]));
@@ -3243,7 +3257,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   }
   // A new approval, or one that came back after a refused start, ends the guard.
   for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
-  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed)];
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(recheckMarks, host, rechecks)];
   return changes.includes(true);
 }
 
@@ -9737,6 +9751,29 @@ function regateWaits(task: Task): boolean {
 }
 
 /**
+ * The line of a finished task that checks again after a merge (ticket a-task-that-checks-again-after-a-merge),
+ * or null: from the request for the new gate run until the report of that run.
+ */
+function recheckOf(task: Task): string | null {
+  const base = task.info?.branch?.base;
+  const record = recheckMarks.get(queueKey(task));
+  if (!base || !record) return null;
+  const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
+  const active = live || regateWaits(task) || replySendingOf(task) || (busyTasks.has(task.name) && !mergeRunning(task));
+  return recheckShown(record, task.info?.report?.modified ?? 0, active) ? recheckText(record, base, (name) => labelIn(task.project, name)) : null;
+}
+
+/** The record of the new gate run of a task: its count, and the tasks merged since its report. */
+function recheckRecord(task: Task, base: string): SharedRecheck {
+  // `mergeTask` keeps the task from before its refresh; the merges stand in the read after it.
+  const fresh = currentTask(task);
+  const tasks = (fresh.project ? projectTaskList(fresh.project) : []).map((one) => ({ name: one.name, base: one.info?.branch?.base ?? "", merge: one.info?.branch?.merge ?? "" }));
+  const report = task.info?.report?.modified ?? 0;
+  const after = mergedSince(tasks, { name: task.name, base, report, baseHead: fresh.info?.branch?.baseHead ?? "" });
+  return nextRecheck(recheckMarks.get(queueKey(task)), { report, at: Date.now(), after });
+}
+
+/**
  * Asks the work run of the task for a new gate run after a refusal whose only failed check is
  * `fresh` (ticket auto-merge-keep-finish-order-and-re-gate): once per base commit. The refusal stays
  * on the card as old, with the time of its gate log.
@@ -9757,7 +9794,16 @@ async function regateTask(task: Task, base: string, refusal: GateRefusal, error:
   }
   oldRefusals.set(task.name, { error, logTime, sentAt, choice });
   const line = `Auto-merge: the gate of ${task.name} was older than ${base}; Dispatch asked the work run for a new gate run.`;
-  await taskAction(task, "task_reply", { id: task.name, text: regateText(base) }, line);
+  const card = queueKey(task);
+  const before = recheckMarks.get(card) ?? null;
+  changeCard(card, { recheck: recheckRecord(task, base) });
+  if (await taskAction(task, "task_reply", { id: task.name, text: regateText(base) }, line)) return;
+  // The script keeps a request that finds every folder in use, and the queue sends it later: that is a new check run too.
+  const now = currentTask(task);
+  const kept = now.info?.kept;
+  if (regateWaits(now) || (kept?.report === task.info?.report?.modified && kept?.text === regateText(base))) return;
+  changeCard(card, { recheck: before });
+  renderChats();
 }
 
 /** The key of `conflictSent` in localStorage. */
@@ -9886,6 +9932,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // judge-files-need-the-user-s-click); the refusal names the file on the card.
     const result = await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
     folderWaits.delete(task.name);
+    if (recheckMarks.has(queueKey(task))) changeCard(queueKey(task), { recheck: null });
     // The first line names the merge commit; with "Push after the merge" a second line says what the
     // push did (ticket simpler-process).
     const [first = "", pushed = ""] = result.split(/\r?\n/);
@@ -14968,6 +15015,14 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     wait.prepend(eyeIcon());
     head.append(wait);
   }
+  // A finished task that works again only because another task was merged (ticket a-task-that-checks-again-after-a-merge).
+  const recheck = recheckOf(task);
+  if (recheck) {
+    const line = document.createElement("span");
+    line.className = "task-recheck";
+    line.textContent = recheck;
+    head.append(line);
+  }
   // What the task is about and what it did or does, cut from its brief, plan and report.
   const tldr = tldrElement(taskTldrOf(task), "span", "task-tldr");
   if (tldr) head.append(tldr);
@@ -18126,7 +18181,7 @@ function folderUseOf(task: Task, runs: readonly WorkRun[]): QueueTask["use"] {
   const starting = startingOf(task);
   let work: FolderWork;
   if (merging) work = "merge";
-  else if (run) work = run.held ? "held" : regated.get(regateKey(task))?.head === regateHead(task) ? "regate" : "work";
+  else if (run) work = run.held ? "held" : recheckOf(task) ? "regate" : "work";
   else if (starting || startHolder(project.host, project.cwd) === task.name || claimedReplies.has(queueKey(task))) work = "start";
   else if (taskPickState(task) === "running") work = "checks";
   else return null;
@@ -18186,6 +18241,7 @@ function projectQueue(project: ProjectTasks | undefined): QueueView | null {
         failed: open && status.kind === "failed" && task.info?.state !== "stopped",
         planning: taskPhase(task) === "planning",
         status: open ? status : { kind: "done", text: status.text },
+        recheck: recheckOf(task),
       };
     }),
   });

@@ -31,6 +31,8 @@ export interface QueueTask {
   planning: boolean;
   /** The status of its card: its text, and whether it works, waits for the user or is at its end. */
   status: { kind: "waits" | "working" | "failed" | "done"; text: string };
+  /** The line of a finished task that checks again after a merge (`recheckText`), or null or absent. */
+  recheck?: string | null;
 }
 
 /** All facts of the view of one project. */
@@ -105,7 +107,7 @@ const plain = (text: string): WaitReason => ({ short: text, full: text });
 /** The lines of the work folders: one per folder, free ones too. */
 function folderLines(facts: QueueFacts): QueueLine[] {
   const users = facts.tasks.filter((task) => task.use !== null);
-  const text = (task: QueueTask) => plain(folderWorkText(task.use!.work));
+  const text = (task: QueueTask) => plain(task.use!.work === "regate" && task.recheck ? task.recheck : folderWorkText(task.use!.work));
   if (facts.folders < 1) {
     if (users.length === 0) return [{ place: "Project folder", task: null, title: "Free", wait: "", full: "", drag: false }];
     return users.map((task) => line("Project folder", task, text(task)));
@@ -131,10 +133,15 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   return lines;
 }
 
+/** The wait of a request for a new check after a merge, with the reason for that check before it. */
+function withRecheck(task: QueueTask, reason: WaitReason): WaitReason {
+  return task.recheck && task.facts.regate ? { short: `${task.recheck} ${reason.short}`, full: `${task.recheck} ${reason.full}` } : reason;
+}
+
 /** The wait of a task in the order: what holds it now, else its turn after the task before it. */
 function stepWait(step: Step, task: QueueTask, before: string | null): WaitReason {
   const reason = step.kind === "merge" ? mergeTurnWait(task.facts) : step.kind === "start" ? waitReason(task.facts) : task.merges.length > 0 ? mergesWait(task.merges) : answerWait(task.facts);
-  return reason ?? turnWait(before);
+  return withRecheck(task, reason ?? turnWait(before));
 }
 
 /** The view of one project. */
@@ -161,7 +168,7 @@ export function queueView(facts: QueueFacts): QueueView {
     else if (task.use !== null) continue;
     // No free folder helps these: changed files, an old plan time, or a merge that is not in sight.
     else if (task.approved) later.push(line("", task, waitReason({ editing: null, dirty: task.facts.dirty }) ?? waitReason(task.facts) ?? plain(sentence(task.status.text)), true));
-    else if (task.reply) later.push(line("", task, answerWait(task.facts) ?? plain(sentence(task.status.text)), true));
+    else if (task.reply) later.push(line("", task, withRecheck(task, answerWait(task.facts) ?? plain(sentence(task.status.text))), true));
     else if (task.merges.length > 0) later.push(line("", task, mergesWait(task.merges), true));
     else if (task.failed) waits.push(line("", task, plain("Its run failed. It goes on only after your click.")));
     else if (task.status.kind === "waits") waits.push(line("", task, plain(sentence(task.status.text))));
