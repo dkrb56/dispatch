@@ -9,7 +9,7 @@ import { phoneLink, phonePinOk, phoneSetup } from "../src/phonelink.ts";
 import { replyText } from "../src/answers.ts";
 import { confirmChoice, confirmQuestion } from "../src/confirm.ts";
 import { defaultChoice } from "../src/checks.ts";
-import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneApproval, phoneBoards, phoneCards, phoneLost, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
+import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneApproval, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
 import { boardTickets, type BoardColumn, columnCards, type InProgressView, COLUMNS, countText, type Ticket } from "../src/tickets.ts";
 import { taskTldr } from "../src/tldr.ts";
 import { groupCount } from "../src/topbar.ts";
@@ -556,8 +556,44 @@ test("the approval: a tapped option or own words per decision, and the checked c
 
 // Ticket the-phone-page-follows-the-new-mobile: what a row offers, the row of an open screen, the projects of the New ticket screen.
 function row(fields: Partial<PhoneRow>): PhoneRow {
-  return { name: "t", title: "", kind: "waits", status: "", about: "", now: "", answer: null, plan: null, lost: null, ...fields };
+  return { name: "t", title: "", kind: "waits", status: "", about: "", now: "", answer: null, plan: null, lost: null, place: null, ...fields };
 }
+
+// Ticket the-phone-shows-the-merge-number-of-each: the numbers of the computer, in the cards and in the board.
+test("a task shows its merge number and its mark in Cards and in Board, and a task without a number shows none", () => {
+  const tasks = [info("run", { state: "working" }), info("ask", { ...REPORT("needs-decision", "decision"), questions: [QUESTION] }), info("new", { state: "planning" })];
+  const list = { tasks, tickets: tasks.map(({ name }) => ticket(name, "in-progress")).concat(ticket("idea", "backlog")) };
+  const numbers = phoneNumbers({ run: { number: 1, waits: false, at: 5 }, ask: { number: 2, waits: true, at: 5 } });
+  const places = (fields: Partial<PhoneProject>) => {
+    const one = { ...project({ list, error: "" }, [worker("run [work]", "working")]), ...fields };
+    const [card] = phoneCards([one], tools);
+    const [board] = phoneBoards([one], tools, []);
+    const cards = Object.fromEntries([...card.inWork, ...card.done].map((row) => [row.name, row.place]));
+    const items = board.columns.flatMap((column) => column.tickets);
+    assert.equal(items.find((item) => item.ticket.id === "idea")?.row, null, "a ticket without a started task has no row");
+    assert.deepEqual(Object.fromEntries(items.flatMap((item) => (item.row ? [[item.row.name, item.row.place]] : []))), cards, "the board shows the same as the cards");
+    return cards;
+  };
+  assert.deepEqual(places({ numbers }), { run: { number: 1, waits: false }, ask: { number: 2, waits: true }, new: null });
+  assert.deepEqual(places({}), { run: null, ask: null, new: null }, "an older host gives no numbers");
+});
+
+test("the numbers of the host: a broken entry has no number, and any other reply gives none", () => {
+  const reply = { a: { number: 3, at: 1 }, b: { number: "3", waits: true }, c: null, d: 4, e: { waits: true, at: 1 }, f: { number: 1, waits: "yes" } };
+  assert.deepEqual([...phoneNumbers(reply)], [["a", { number: 3, waits: false }], ["f", { number: 1, waits: false }]]);
+  for (const other of [null, undefined, "x", 3, []]) assert.equal(phoneNumbers(other).size, 0, String(other));
+});
+
+test("the page reads the numbers per shown project, drops them after a failed read and draws them once per task", () => {
+  const code = read("../src/phone/main.ts");
+  const start = code.indexOf("async function round(link: Link)");
+  const body = code.slice(start, code.indexOf("\n}\n", start));
+  assert.equal(body.split('"merge_numbers"').length - 1, 1, "one merge_numbers call");
+  assert.ok(body.indexOf('"merge_numbers"') > body.indexOf('"task_list"'), "after the tasks of the project");
+  assert.equal(body.split("link.numbers.delete(root)").length - 1, 2, "after a failed read, and for a project that no longer shows");
+  const fn = (name: string) => code.slice(code.indexOf(`function ${name}(`), code.indexOf("\n}\n", code.indexOf(`function ${name}(`)));
+  for (const name of ["tileElement", "rowElement", "ticketElement"]) assert.ok(fn(name).includes("placeElements(row"), name);
+});
 
 test("a row offers Review plan, Cancel approval, Answer or Confirm, or a note after a send", () => {
   const ready = phonePlan(task(READY), tools, new Set())!;

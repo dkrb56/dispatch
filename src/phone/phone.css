@@ -882,6 +882,34 @@ body.screen-open #app > :not(.screen) {
   min-width: 0;
 }
 
+/* The merge number and its mark, as `.ticket-merge-number` and `.ticket-merge-waits` of src/styles.css. */
+.merge-number {
+  flex: none;
+  color: var(--text);
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.merge-waits {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--wait);
+  border-radius: 8px;
+  background: var(--wait-bg);
+  color: var(--wait);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.task-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
 .tile-dot {
   flex: none;
   width: 8px;

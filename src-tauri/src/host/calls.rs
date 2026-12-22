@@ -1,7 +1,7 @@
 //! The calls of a window: the command name and the arguments exactly as the page gives them to
 //! `invoke` (`commands.rs` of the app has the same list, without `pty_join`, `pty_leave`,
 //! `pty_find` and `pty_shown`: only a host has terminals of other windows and sends output over a
-//! link, and without `phone_terminal`: only a host serves the phone page). The app gives the page the argument
+//! link, and without `phone_terminal` and `merge_numbers`: only a host serves the phone page). The app gives the page the argument
 //! names in camelCase: `new_text` is `newText`; the other names are one word.
 
 use std::collections::HashMap;
@@ -369,6 +369,8 @@ pub fn run(
         // Night mode of each project, the triage chats and the board that all windows share (remote-shared-state).
         "shared_load" => json(store::shared_load(core)?),
         "shared_set" => json(store::shared_set(core, a.opt("nights")?, a.opt("triage")?, a.opt("board")?)?),
+        // The merge numbers of one project, for the phone page.
+        "merge_numbers" => json(store::merge_numbers(core, &a.req::<String>("cwd")?)?),
         // The open projects of each window: the phone page shows the union of the live windows.
         "workspaces_set" => json(store::workspaces_set(core, window, a.req("roots")?)?),
         "workspaces_get" => json(store::workspaces_get(core, &clients.live_windows())?),

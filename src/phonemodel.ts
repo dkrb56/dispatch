@@ -243,6 +243,25 @@ export interface PhoneAnswer {
   sent: boolean;
 }
 
+/** The place of a task in the merge order, as its card on the computer shows it (ticket the-phone-shows-the-merge-number-of-each). */
+export interface PhonePlace {
+  /** 1 goes into main next. */
+  number: number;
+  /** The mark "waits for you". */
+  waits: boolean;
+}
+
+/** The merge numbers by task name from the reply of `merge_numbers`; an entry without a number drops out, any other reply gives none. */
+export function phoneNumbers(reply: unknown): Map<string, PhonePlace> {
+  const places = new Map<string, PhonePlace>();
+  if (!reply || typeof reply !== "object" || Array.isArray(reply)) return places;
+  for (const [name, entry] of Object.entries(reply)) {
+    const { number, waits } = (entry ?? {}) as { number?: unknown; waits?: unknown };
+    if (typeof number === "number") places.set(name, { number, waits: waits === true });
+  }
+  return places;
+}
+
 /** One line of a card. */
 export interface PhoneRow {
   name: string;
@@ -262,6 +281,8 @@ export interface PhoneRow {
    * `mark` names the task and its newest worker; `sent` is true after the phone sent Continue to it.
    */
   lost: PhoneLost | null;
+  /** The merge number of the computer; null for a task without one and when the host gives none. */
+  place: PhonePlace | null;
 }
 
 /** The Continue block of a row. */
@@ -309,6 +330,8 @@ export interface PhoneProject {
   workers: readonly PhoneWorker[];
   list: PhoneTaskList | null;
   error: string;
+  /** The merge numbers by task name (`phoneNumbers`); absent when the page could not read them. */
+  numbers?: ReadonlyMap<string, PhonePlace>;
 }
 
 const KEY = /[0-9a-f]{64}/i;
@@ -897,8 +920,8 @@ function rowTitle(name: string, tickets: readonly PhoneTicket[]): string {
   return tickets.find((ticket) => ticket.id === name || ticket.task === name)?.title?.trim() ?? "";
 }
 
-/** The title, the two short lines and the status of a task. `tickets` are those of its project. */
-function taskRow(task: PhoneTask, tickets: readonly PhoneTicket[], merging: string | null | undefined, tools: PhoneTools, sent: ReadonlySet<string>): PhoneRow {
+/** The title, the two short lines, the status and the merge number of a task. `tickets` and `numbers` are those of its project. */
+function taskRow(task: PhoneTask, tickets: readonly PhoneTicket[], merging: string | null | undefined, tools: PhoneTools, sent: ReadonlySet<string>, numbers: PhoneProject["numbers"]): PhoneRow {
   const status = phoneStatus(task, merging);
   const worker = live(task);
   const { about, now } = tools.taskTldr({
@@ -910,7 +933,7 @@ function taskRow(task: PhoneTask, tickets: readonly PhoneTicket[], merging: stri
     run: worker ? (workerRun(task, worker) ?? (task.info?.state === "planning" ? "plan" : "work")) : undefined,
     hasPlan: Boolean(task.info?.plan),
   });
-  return { name: task.name, title: rowTitle(task.name, tickets), kind: status.kind, status: status.text, about, now, answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent) };
+  return { name: task.name, title: rowTitle(task.name, tickets), kind: status.kind, status: status.text, about, now, answer: phoneAnswer(task, tools, sent), plan: phonePlan(task, tools, sent), lost: phoneLost(task, sent), place: numbers?.get(task.name) ?? null };
 }
 
 /** The count of the head of a project: what waits for the user, what works, or paused. */
@@ -927,7 +950,7 @@ function projectCount(tasks: readonly PhoneTask[], mine: readonly PhoneWorker[],
  * computer; `many` is true when the page has more than one computer, and the label then names it.
  */
 export function phoneCards(projects: readonly PhoneProject[], tools: PhoneTools, sent: ReadonlySet<string> = new Set(), many = false): PhoneCard[] {
-  return projects.map(({ root, host, hostName, key, workers, list, error }) => {
+  return projects.map(({ root, host, hostName, key, workers, list, error, numbers }) => {
     const mine = workers.filter((worker) => workerInProject(worker, root));
     const tasks = phoneTasks(mine, list?.tasks ?? []);
     const merging = list?.merging;
@@ -941,7 +964,7 @@ export function phoneCards(projects: readonly PhoneProject[], tools: PhoneTools,
         workerStates: task.workers.map((worker) => worker.state),
       }),
     });
-    const row = (task: PhoneTask): PhoneRow => taskRow(task, list?.tickets ?? [], merging, tools, sent);
+    const row = (task: PhoneTask): PhoneRow => taskRow(task, list?.tickets ?? [], merging, tools, sent, numbers);
     return {
       root,
       host,
@@ -1027,7 +1050,7 @@ export function phoneBoards(
   sent: ReadonlySet<string> = new Set(),
   many = false,
 ): PhoneBoard[] {
-  return projects.map(({ root, host, hostName, key, workers, list, error }) => {
+  return projects.map(({ root, host, hostName, key, workers, list, error, numbers }) => {
     const mine = workers.filter((worker) => workerInProject(worker, root));
     const tasks = phoneTasks(mine, list?.tasks ?? []);
     const merging = list?.merging;
@@ -1057,7 +1080,7 @@ export function phoneBoards(
         open: open.includes(status),
         tickets: shown.map((ticket) => {
           const task = ticket.status === "in-progress" ? ticketTask(ticket, tasks) : null;
-          return { ticket, row: task ? taskRow(task, tickets, merging, tools, sent) : null };
+          return { ticket, row: task ? taskRow(task, tickets, merging, tools, sent, numbers) : null };
         }),
         hidden,
       };

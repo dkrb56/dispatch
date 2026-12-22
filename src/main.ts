@@ -240,7 +240,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedFirst, type SharedPlace, type SharedRecheck, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRecheck, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2966,6 +2966,11 @@ const sentReplies = new Map<string, SharedSent>();
  * from the board of the backend (`changeCard`). A record stays until the merge of the task, for the count.
  */
 const recheckMarks = new Map<string, SharedRecheck>();
+/**
+ * The merge numbers on the board of the backends, by `queueKey` (ticket the-phone-shows-the-merge-number-of-each). Only
+ * `shareMergeNumbers` reads them, to write the changed ones: the cards of a window use `mergePlacesOf`.
+ */
+const sharedNumbers = new Map<string, SharedNumber>();
 
 function loadQueuedReplies(): Map<string, QueuedReply> {
   try {
@@ -3203,6 +3208,33 @@ function saveBoard(host: HostId): Promise<void> {
   return save;
 }
 
+/**
+ * Writes the merge numbers of the projects to the board for the phone page (ticket
+ * the-phone-shows-the-merge-number-of-each): only the window that drives a host, and only the entries that changed.
+ * This PC as its own backend serves no phone, so it gets none.
+ */
+function shareMergeNumbers(): void {
+  const patches = new Map<HostId, BoardPatch>();
+  for (const project of projectTasks.values()) {
+    const { host } = project;
+    if (host === LOCAL || !boardHosts.has(host) || !driverOf(host)) continue;
+    const folder = projectKey(host, project.cwd);
+    const stored = [...sharedNumbers].flatMap(([key, one]): [string, SharedNumber][] => (key.startsWith(`${folder}\n`) ? [[key.slice(folder.length + 1), one]] : []));
+    const numbers = numberChanges(stored, mergePlacesOf(project), Date.now());
+    if (Object.keys(numbers).length === 0) continue;
+    // At once, so the next call before the reply of the host writes nothing again.
+    for (const [name, one] of Object.entries(numbers)) {
+      if (one) sharedNumbers.set(`${folder}\n${name}`, one);
+      else sharedNumbers.delete(`${folder}\n${name}`);
+    }
+    patches.set(host, mergePatch(patches.get(host) ?? {}, { [keyPath(folder)]: { numbers } }));
+  }
+  for (const [host, patch] of patches) {
+    boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, patch));
+    void saveBoard(host).catch((error) => console.warn("save of the merge numbers failed", backendName(host), error));
+  }
+}
+
 /** Keeps the facts of the backends without a board in localStorage, for the next start of this window. */
 function saveOwnFacts(): void {
   const own = <Entry>([key]: [string, Entry]): boolean => !boardHosts.has(keyHost(key, LOCAL));
@@ -3271,6 +3303,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const placed: [string, SharedPlace][] = [];
   const firsts: [string, SharedFirst][] = [];
   const rechecks: [string, SharedRecheck][] = [];
+  const numbers: [string, SharedNumber][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
     for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
@@ -3280,6 +3313,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [task, one] of Object.entries(kinds.places)) placed.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.first)) firsts.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.rechecks)) rechecks.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.numbers)) numbers.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
   const waiting = new Map(replies.map((reply) => [reply.key, reply]));
@@ -3302,6 +3336,8 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   // A new approval, or one that came back after a refused start, ends the guard.
   for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
   const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(firstOf, host, firsts), takeFacts(recheckMarks, host, rechecks)];
+  // No card of a window shows them, so they are no change to draw.
+  takeFacts(sharedNumbers, host, numbers);
   return changes.includes(true);
 }
 
@@ -3825,6 +3861,7 @@ function approvePlans(): void {
       }).then((started) => queueRefused(task, started, written));
     }
   }
+  shareMergeNumbers();
   advanceActions();
 }
 

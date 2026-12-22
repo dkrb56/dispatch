@@ -75,6 +75,17 @@ export interface SharedRecheck {
   after: string[];
 }
 
+/**
+ * The merge number of a task for the phone page (ticket the-phone-shows-the-merge-number-of-each), which has not
+ * the facts to work it out: the window that drives the host writes it (`numberChanges`). `waits`: the mark
+ * "waits for you". `at`: the time of the write.
+ */
+export interface SharedNumber {
+  number: number;
+  waits: boolean;
+  at: number;
+}
+
 /** The board of one project: for each kind the entries by task name. */
 export interface ProjectBoard {
   answered: Record<string, SharedAnswer>;
@@ -84,6 +95,7 @@ export interface ProjectBoard {
   places: Record<string, SharedPlace>;
   first: Record<string, SharedFirst>;
   rechecks: Record<string, SharedRecheck>;
+  numbers: Record<string, SharedNumber>;
 }
 
 /** The boards of the projects of a backend, by path key (no host). */
@@ -160,6 +172,12 @@ export function readPlace(value: unknown): SharedPlace | null {
   return typeof place === "number" && typeof at === "number" ? { place, at } : null;
 }
 
+/** An entry of the kind `numbers`, or null when its number or its time is missing; only `waits: true` is the mark. */
+export function readNumber(value: unknown): SharedNumber | null {
+  const { number, waits, at } = fields(value);
+  return typeof number === "number" && typeof at === "number" ? { number, waits: waits === true, at } : null;
+}
+
 /** An entry of the kind `first`, or null when it has no time `at`. */
 export function readFirst(value: unknown): SharedFirst | null {
   const { at } = fields(value);
@@ -197,6 +215,22 @@ export function firstPatch(marks: Iterable<readonly [string, SharedFirst]>, name
   const all = [...marks];
   if (firstTask(all) === name) return Object.fromEntries(all.map(([one]) => [one, null]));
   return { [name]: { at: now }, ...Object.fromEntries(all.filter(([one]) => one !== name).map(([one]) => [one, null])) };
+}
+
+/**
+ * The entries of the kind `numbers` to write at the time `now`, by task name: each task of `places` whose number or
+ * mark differs from `stored`, and null for a stored task without a number. Equal numbers give no entry, so a
+ * poll without a change writes nothing.
+ */
+export function numberChanges(stored: Iterable<readonly [string, SharedNumber]>, places: ReadonlyMap<string, { number: number; waitsForUser: boolean }>, now: number): Record<string, SharedNumber | null> {
+  const old = new Map(stored);
+  const changes: Record<string, SharedNumber | null> = {};
+  for (const [name, { number, waitsForUser }] of places) {
+    const one = old.get(name);
+    if (one?.number !== number || one.waits !== waitsForUser) changes[name] = { number, waits: waitsForUser, at: now };
+  }
+  for (const name of old.keys()) if (!places.has(name)) changes[name] = null;
+  return changes;
 }
 
 /** The place of a new approval: after every one of `approvals`, the approvals of its project. */
@@ -261,8 +295,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent, approvals, places, first, rechecks } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck) };
+    const { answered, replies, sent, approvals, places, first, rechecks, numbers } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck), numbers: readKind(numbers, readNumber) };
   }
   return board;
 }
@@ -290,7 +324,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks", "numbers"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

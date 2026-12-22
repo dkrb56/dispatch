@@ -261,6 +261,22 @@ pub fn shared_load(core: &Core) -> Result<Value, String> {
     Ok(shared)
 }
 
+/// The merge numbers of the project `cwd` on the board (ticket the-phone-shows-the-merge-number-of-each): task
+/// name → entry, or an empty object. The phone gets this and not `shared_load`, which also holds the
+/// triage chats and the answers.
+pub fn merge_numbers(core: &Core, cwd: &str) -> Result<Value, String> {
+    merge_numbers_in(&core.data_dir()?, cwd)
+}
+
+fn merge_numbers_in(dir: &Path, cwd: &str) -> Result<Value, String> {
+    let shared = {
+        let _guard = SHARED_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        load_in(dir)?
+    };
+    let numbers = shared["board"].get(root_key(cwd)).and_then(|kinds| kinds.get("numbers"));
+    Ok(numbers.cloned().unwrap_or_else(|| Value::Object(Map::new())))
+}
+
 /// Changes the shared state and gives it back.
 pub fn shared_set(core: &Core, nights: Option<Map<String, Value>>, triage: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
     let shared = set_in(&core.data_dir()?, nights, triage, board)?;
@@ -501,6 +517,22 @@ mod tests {
         let shared = set_in(&dir, None, None, entry("a", "replies", "t-2", Value::Null)).unwrap();
         assert_eq!(shared["board"], json!({}), "a project without entries goes too");
         assert_eq!(set_in(&dir, None, None, entry("b", "sent", "t-9", Value::Null)).unwrap()["board"], json!({}), "an entry that is not there");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_merge_numbers_are_only_those_of_the_asked_project() {
+        let dir = scratch("merge-numbers");
+        let one = json!({ "number": 1, "waits": true, "at": 5 });
+        let board = json!({
+            "d:\\work\\alpha": { "numbers": { "t-1": one }, "replies": { "t-1": { "text": "secret", "at": 5 } } },
+            "d:\\work\\beta": { "numbers": { "t-2": { "number": 2, "waits": false, "at": 5 } } },
+            "d:\\work\\gamma": { "replies": { "t-3": { "text": "secret", "at": 5 } } },
+        });
+        set_in(&dir, None, None, board.as_object().cloned()).unwrap();
+        assert_eq!(merge_numbers_in(&dir, "D:\\Work\\Alpha\\").unwrap(), json!({ "t-1": one }), "the folder of the call, in any spelling of its key");
+        assert_eq!(merge_numbers_in(&dir, "D:\\Work\\Gamma").unwrap(), json!({}), "a project without numbers");
+        assert_eq!(merge_numbers_in(&dir, "D:\\Work\\Other").unwrap(), json!({}), "a project that is not on the board");
         fs::remove_dir_all(&dir).unwrap();
     }
 

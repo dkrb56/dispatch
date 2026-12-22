@@ -57,6 +57,8 @@ import {
   oldKeyText,
   type PhoneHost,
   phoneLabel,
+  phoneNumbers,
+  type PhonePlace,
   phoneProjectKey,
   startHosts,
   type PhoneAnswer,
@@ -374,6 +376,8 @@ interface Link {
   roots: string[];
   workers: PhoneWorker[];
   lists: Map<string, { list: PhoneTaskList | null; error: string }>;
+  /** The merge numbers by root; a root without an entry shows none (an older host, or a failed read). */
+  numbers: Map<string, Map<string, PhonePlace>>;
   /** The unlock token of this host: a reload within 15 minutes asks no PIN again (user decision 2 of a-pin-unlocks-the-phone-page). */
   unlockToken: string | null;
   /** The host took the PIN or the token of this connection: the calls work. */
@@ -421,6 +425,7 @@ function newLink(address: string, key: string | null, name: string, own: boolean
     roots: [],
     workers: [],
     lists: new Map(),
+    numbers: new Map(),
     unlockToken: null,
     unlocked: false,
     typingOk: false,
@@ -590,6 +595,7 @@ function askForKey(text: string): void {
   clearTimeout(own.roundTimer);
   own.roots = [];
   own.lists.clear();
+  own.numbers.clear();
   own.workers = [];
   closeScreenOf(own);
   keyNote.textContent = text;
@@ -699,6 +705,8 @@ function connect(link: Link): void {
 function lost(link: Link): void {
   link.socket = null;
   link.connected = false;
+  // An old number could name the wrong task as the next one (user decision 2 of the-phone-shows-the-merge-number-of-each).
+  link.numbers.clear();
   clearTimeout(link.roundTimer);
   if (!links.includes(link)) return;
   link.status = { kind: "lost", detail: "" };
@@ -744,10 +752,18 @@ async function round(link: Link): Promise<void> {
         if (!link.connected) throw error;
         link.lists.set(root, { list: link.lists.get(root)?.list ?? null, error: String(error) });
       }
+      try {
+        link.numbers.set(root, phoneNumbers(await call(link, "merge_numbers", { cwd: root })));
+      } catch (error) {
+        // An older host refuses the call: the page then shows no number and no error.
+        link.numbers.delete(root);
+        if (!link.connected) throw error;
+      }
       draw();
     }
     const shown = shownRoots(link.roots, choices, (root) => rootKey(link, root));
     for (const root of [...link.lists.keys()]) if (!shown.includes(root)) link.lists.delete(root);
+    for (const root of [...link.numbers.keys()]) if (!shown.includes(root)) link.numbers.delete(root);
     if (link.status.kind === "error") link.status = { kind: "", detail: "" };
     updatedEl.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   } catch (error) {
@@ -1160,10 +1176,30 @@ function continueElements(lost: PhoneLost, task: string, link: Link, root: strin
   return parts;
 }
 
-/** A task row: the status, the two short lines, and what `rowAction` gives: a button that opens a screen, Cancel approval, Continue, or a note. */
-function rowElement(row: PhoneRow, link: Link, root: string): HTMLElement {
+/** The merge number, for the start of the top line, and the mark "waits for you", as the cards of the computer show them. */
+function placeElements(row: PhoneRow | null): { number: HTMLElement[]; mark: HTMLElement[] } {
+  const place = row?.place;
+  return {
+    number: place ? [element("span", "merge-number", String(place.number))] : [],
+    mark: place?.waits ? [element("span", "merge-waits", "waits for you")] : [],
+  };
+}
+
+/**
+ * A task row: the merge number and the status, the two short lines, and what `rowAction` gives: a button that opens a
+ * screen, Cancel approval, Continue, or a note. `inTicket`: the head of its ticket card shows the number.
+ */
+function rowElement(row: PhoneRow, link: Link, root: string, inTicket = false): HTMLElement {
   const made = element("article", "task");
-  made.append(element("span", `status ${row.kind}`, row.status));
+  const { number, mark: waits } = placeElements(row);
+  const status = element("span", `status ${row.kind}`, row.status);
+  if (number.length > 0 && !inTicket) {
+    const top = element("div", "task-head");
+    top.append(...number, status, ...waits);
+    made.append(top);
+  } else {
+    made.append(status);
+  }
   made.append(element("p", "about", row.title || row.about || row.name));
   if (row.now) made.append(element("p", "", row.now));
   const action = rowAction(row);
@@ -1198,7 +1234,8 @@ function tileElement(row: PhoneRow, link: Link, root: string): HTMLElement {
   const head = element("span", "tile-head");
   const dot = element("span", "tile-dot");
   dot.setAttribute("aria-hidden", "true");
-  head.append(dot, element("span", "tile-line", tile.line));
+  const { number, mark } = placeElements(row);
+  head.append(...number, dot, element("span", "tile-line", tile.line), ...mark);
   made.append(head, element("span", "tile-title", row.title || row.about || row.name));
   if (opens) {
     (made as HTMLButtonElement).type = "button";
@@ -1231,10 +1268,13 @@ function ticketElement(item: PhoneBoardTicket, board: PhoneBoard, link: Link): H
   head.setAttribute("aria-expanded", String(open));
   const level = levelOf(ticket);
   const tags = element("span", "ticket-tags");
+  const { number, mark } = placeElements(row);
   tags.append(
+    ...number,
     element("span", `tag type-${ticket.type}`, typeName(ticket.type)),
     element("span", `tag level-${level}`, LEVELS.find((one) => one.level === level)?.name ?? "Medium"),
     element("span", "ticket-date", shortTime(ticket.created)),
+    ...mark,
   );
   head.append(tags, element("span", "ticket-title", ticket.title || ticket.id));
   made.append(head);
@@ -1255,7 +1295,7 @@ function ticketElement(item: PhoneBoardTicket, board: PhoneBoard, link: Link): H
     words.hidden = !shown;
     head.setAttribute("aria-expanded", String(shown));
   });
-  if (row) made.append(rowElement(row, link, board.root));
+  if (row) made.append(rowElement(row, link, board.root, true));
   return made;
 }
 
@@ -1726,6 +1766,7 @@ function draw(): void {
       workers: link.workers,
       list: link.lists.get(root)?.list ?? null,
       error: link.lists.get(root)?.error ?? "",
+      numbers: link.numbers.get(root),
     }));
     projects.push(...mine.map((one) => ({ link, root: one.root, key: one.key, label: phoneLabel(one.root, one.hostName, many) })));
     if (choices.layout === "board") {

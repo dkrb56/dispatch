@@ -37,16 +37,18 @@ pub const LOCKED: &str = "the phone is locked after 5 wrong PINs: unlock it on t
 /// any text, as the computer sends), and approve or reject a ready plan (ticket
 /// approve-or-reject-a-plan-from-the-phone). Its approval only writes the choices and a marker; the
 /// driver window starts the work run. It starts and stops no work run itself.
+/// It reads the merge numbers of a project with `merge_numbers` (ticket the-phone-shows-the-merge-number-of-each).
 /// It shows the Terminal of a project and types into it (ticket i-need-a-terminal-access-on-mobile):
 /// `phone_terminal` joins that terminal or starts it with fixed arguments, `pty_write` reaches only
 /// a project terminal that the phone shows (`Clients::phone_may_write`), and `pty_leave` ends the view.
 /// It never resizes or ends a terminal and never starts one with its own arguments.
 /// `phone_unlock` (ticket a-pin-unlocks-the-phone-page) enters the PIN; every other call waits for it.
 /// The calls of `FOLDER_CALLS` work only for an open project.
-const PHONE_CALLS: [&str; 12] = [
+const PHONE_CALLS: [&str; 13] = [
     "phone_unlock",
     "workspaces_get",
     "task_list",
+    "merge_numbers",
     "worker_list",
     "ticket_add",
     "task_reply",
@@ -58,7 +60,7 @@ const PHONE_CALLS: [&str; 12] = [
     "pty_leave",
 ];
 /// The phone calls that name a project folder in `cwd`.
-const FOLDER_CALLS: [&str; 7] = ["task_list", "ticket_add", "task_reply", "task_reject", "task_approve_queue", "task_approve_cancel", "phone_terminal"];
+const FOLDER_CALLS: [&str; 8] = ["task_list", "merge_numbers", "ticket_add", "task_reply", "task_reject", "task_approve_queue", "task_approve_cancel", "phone_terminal"];
 
 /// xterm.js of the Terminal view adds `<style>` elements: `style-src` permits inline styles.
 const SECURITY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src ws:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -182,7 +184,7 @@ mod tests {
     fn a_folder_call_reaches_only_an_open_project() {
         let args = |value: Value| value.as_object().cloned().unwrap();
         let open = |folder: &str| (folder.to_lowercase() == "d:\\work\\alpha").then(|| "D:\\Work\\Alpha".to_string());
-        for command in ["task_list", "ticket_add", "task_reply", "task_reject", "task_approve_queue", "task_approve_cancel", "phone_terminal"] {
+        for command in ["task_list", "merge_numbers", "ticket_add", "task_reply", "task_reject", "task_approve_queue", "task_approve_cancel", "phone_terminal"] {
             let mut known = args(serde_json::json!({ "cwd": "d:\\WORK\\alpha", "text": "x" }));
             assert_eq!(limit_to_open(command, &mut known, open), Ok(()), "{command}");
             assert_eq!(known, args(serde_json::json!({ "cwd": "D:\\Work\\Alpha", "text": "x" })), "the saved folder replaces the text of the phone");
@@ -202,14 +204,15 @@ mod tests {
 
     #[test]
     fn the_phone_calls_are_only_the_listed_ones() {
-        let allowed = ["workspaces_get", "task_list", "worker_list", "ticket_add", "task_reply", "task_reject", "task_approve_queue", "task_approve_cancel"];
+        let allowed = ["workspaces_get", "task_list", "merge_numbers", "worker_list", "ticket_add", "task_reply", "task_reject", "task_approve_queue", "task_approve_cancel"];
         for call in allowed.into_iter().chain(["phone_terminal", "pty_write", "pty_leave", "phone_unlock"]) {
             assert!(phone_call(call), "{call}");
         }
         // The phone never starts or stops a work run, and never writes the plan by the desktop calls.
         // It starts no terminal with its own arguments, never resizes or ends one, and reads no file.
         let refused = ["pty_spawn", "pty_join", "pty_resize", "pty_kill", "pty_find", "file_read", "task_approve", "task_decide", "task_checks", "task_work", "task_run_choice", "task_stop", "task_merge"];
-        for call in refused.into_iter().chain(["workspaces_set", "driver_state", "image_save", "dir_list", ""]) {
+        // It reads the merge numbers of one project, never the whole shared state with the triage chats and the answers.
+        for call in refused.into_iter().chain(["shared_load", "shared_set", "workspaces_set", "driver_state", "image_save", "dir_list", ""]) {
             assert!(!phone_call(call), "{call}");
         }
     }

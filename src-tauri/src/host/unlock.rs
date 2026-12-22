@@ -187,7 +187,7 @@ mod tests {
         let pin = file("h", 0);
         assert_eq!(gate_at("phone_unlock", None, &unlocks, Some(&pin), now), Ok(()), "the unlock call itself passes");
         assert_eq!(gate_at("phone_unlock", None, &unlocks, None, now), Ok(()));
-        for command in ["workspaces_get", "task_list", "worker_list", "ticket_add", "task_reply", "task_approve_queue", "phone_terminal", "pty_write", "pty_leave", "other"] {
+        for command in ["workspaces_get", "task_list", "merge_numbers", "worker_list", "ticket_add", "task_reply", "task_approve_queue", "phone_terminal", "pty_write", "pty_leave", "other"] {
             assert_eq!(gate_at(command, None, &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}");
             assert_eq!(gate_at(command, Some("unknown"), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}: an unknown token");
         }
