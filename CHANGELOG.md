@@ -2,6 +2,13 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.27 (2026-12-22)
+- An option that the plan has no steps for shows "needs planning first"; with such a pick a yellow line names the decision and the button says "Approve and add the steps first"; the phone shows the same mark and line.
+- A plan that comes back with new questions shows which decisions the user answered, for example "8 answered, 6 open"; the window and the phone mark and select the earlier answers, open questions stand first in the window; Approve, Approve all and night mode keep the earlier answers; Revise writes a changed answer into the plan first.
+- An option ends at the line break before its reason, also without a full stop; a plan that got the steps for the user's choice counts as approved, and the button shows only the option.
+- The Queue tab has aligned columns and lines of 1100 px at most; on a very wide window "Waits for you" stands beside the work folders and the order; "Do this first" stands inside the line in a quiet look; coloured edges show which tasks work and which wait for the user.
+- A picture that a report names without its folder is looked for in the whole project, the work folders and the task branch while the window is open; the Pictures window, Ticket details and a name in a report say why a picture is not there.
+
 ## 0.2.26 (2026-12-22)
 - Revise sends only the answers that the user clicked or typed, and each send-back message tells the planner to keep every other decision open; a clicked option shows "your answer"; Revise is off without an answer and without text; a plan line "Decided:" without the source ticket shows a warning.
 
