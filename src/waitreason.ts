@@ -16,6 +16,10 @@ export interface WaitFacts {
   dirty: readonly string[];
   /** The task whose branch Dispatch merges now (ticket task-branches), or null. */
   merging?: string | null;
+  /** "Merge folder" is on (ticket new-tasks-and-answers-start-while-a): a merge holds only its own task. */
+  mergeFolder?: boolean;
+  /** With "Merge folder" on: the running merge is the one of this task, and `merging` names it. */
+  ownMerge?: boolean;
   /** The other task whose branch the main checkout is on, with the note why Dispatch did not switch back. */
   checkout?: { task: string; branch: string; base: string; note: string } | null;
   /** The other task that uses the work folder of the project now (ticket work-run-in-the-work-folder), or null. */
@@ -65,6 +69,11 @@ function joinNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/** The merge that holds the work run or the reply of the task, or null: with "Merge folder" on only its own (`mergeHolder` of workstart.ts). */
+export function holdingMerge(facts: WaitFacts): string | null {
+  return !facts.mergeFolder || facts.ownMerge ? (facts.merging ?? null) : null;
+}
+
 /** The reason in two lengths. */
 export interface WaitReason {
   /** One line for the task row, 12 words at most. */
@@ -77,13 +86,15 @@ export interface WaitReason {
  * The reason, or null when nothing holds the work run back. A merge comes first (it holds the main
  * checkout and runs its gate there), then all work folders in use (ticket the-page-lets-more-than-one-work-run), then the limit of
  * pipeline work runs (ticket pipeline-tickets-use-at-most-a-set), then the work folder that
- * another task uses (ticket work-run-in-the-work-folder), then the running work run.
+ * another task uses (ticket work-run-in-the-work-folder), then the running work run. With "Merge folder" on the
+ * merge of another task gives no reason (ticket new-tasks-and-answers-start-while-a).
  */
 export function waitReason(facts: WaitFacts): WaitReason | null {
-  if (facts.merging) {
+  const merge = holdingMerge(facts);
+  if (merge) {
     return {
-      short: `Waits for the merge of ${facts.merging}.`,
-      full: `Its work run starts when the merge of ${facts.merging} ends.`,
+      short: `Waits for the merge of ${merge}.`,
+      full: `Its work run starts when the merge of ${merge} ends.`,
     };
   }
   if (facts.folders && facts.folders.length > 0) {
@@ -137,15 +148,24 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
  * another task. The order of the holds of `approvePlans` and `chooseQueued` (merge, full run of
  * the checks, work folders, work run, checkout, an approval clicked earlier), with texts
  * about the reply. The Continue that Dispatch sends by itself (`autoContinue`) gets texts about Continue. Uncommitted changes hold
- * no reply. Null when nothing holds it: it goes out at the next poll.
+ * no reply. With "Merge folder" on only the merge of this task holds it, and the text names the merge
+ * folder (ticket new-tasks-and-answers-start-while-a). Null when nothing holds it: it goes out at the next poll.
  */
 export function answerWait(facts: WaitFacts): WaitReason | null {
   const waits = facts.regate ? "The check after a merge waits" : facts.autoContinue ? "Continue waits" : "Your answers wait";
   const goes = facts.regate ? "The worker runs its check again" : facts.autoContinue ? "Dispatch sends Continue to the worker" : "Your answers go to the worker";
-  if (facts.merging) {
+  const merge = holdingMerge(facts);
+  if (merge && facts.ownMerge) {
     return {
-      short: `${waits} for the merge of ${facts.merging}.`,
-      full: `${goes} when the merge of ${facts.merging} ends.`,
+      // With the folder in it, the line about the check would have more than 12 words.
+      short: `${waits} for its merge${facts.regate ? "" : " in the merge folder"}.`,
+      full: `${goes} when the merge of this task in the merge folder ends.`,
+    };
+  }
+  if (merge) {
+    return {
+      short: `${waits} for the merge of ${merge}.`,
+      full: `${goes} when the merge of ${merge} ends.`,
     };
   }
   if (facts.fullRun) {
@@ -193,11 +213,13 @@ export function answerWait(facts: WaitFacts): WaitReason | null {
 
 /**
  * Why the merge of a finished task waits (ticket a-queue-view-shows-the-order-of-all): another merge, the full
- * run of the checks, or the work folders. Null when only the turn holds it.
+ * run of the checks, or the work folders. With "Merge folder" on a merge waits for no work folder. Null when
+ * only the turn holds it.
  */
 export function mergeTurnWait(facts: WaitFacts): WaitReason | null {
   if (facts.merging) return { short: `Its merge waits for the merge of ${facts.merging}.`, full: `Dispatch merges one task at a time: this merge starts when the merge of ${facts.merging} ends.` };
   if (facts.fullRun) return { short: "Its merge waits for the full run of all checks.", full: "Its merge starts when the scheduled full run of all checks of the project ends." };
+  if (facts.mergeFolder) return null;
   const users = facts.folders && facts.folders.length > 0 ? facts.folders : facts.folder ? [facts.folder] : facts.editing ? [facts.editing] : [];
   if (users.length === 0) return null;
   const names = joinNames(users);

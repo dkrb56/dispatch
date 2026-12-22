@@ -237,6 +237,14 @@ test("the work folders: an unknown folder and a folder above the number", () => 
   assert.deepEqual(group(above, "folders")?.lines.map((line) => [line.place, line.task]), [["Folder 1", null], ["Folder 3", "a"]]);
 });
 
+test("the merge folder has its own name in the list of the folders (ticket new-tasks-and-answers-start-while-a)", () => {
+  const view = queueView(facts([
+    queued("t-merge", "Fix the slow start", { use: { folder: 5, work: "merge" } }),
+    queued("t-run", "Add the export button", { use: { folder: 1, work: "work" } }),
+  ]));
+  assert.deepEqual(group(view, "folders")?.lines.map((line) => [line.place, line.task]), [["Folder 1", "t-run"], ["Folder 2", null], ["Merge folder", "t-merge"]]);
+});
+
 test("without a work folder the first group shows the project folder", () => {
   assert.deepEqual(short(group(queueView(facts([], { folders: 0 })), "folders")), [["Project folder", null, "Free", ""]]);
   const view = queueView(facts([queued("a", "Task A", { use: { folder: null, work: "work" } })], { folders: 0 }));

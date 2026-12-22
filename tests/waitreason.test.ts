@@ -327,6 +327,8 @@ test("the window, the Help and the README have the merge folder (ticket a-work-f
   assert.ok(HTML.slice(at, HTML.indexOf("</label>", at)).includes('id="setup-merge-size"'), "the cost stands in the row of the switch");
   const help = HTML.slice(HTML.indexOf("<h3>Project settings</h3>"), HTML.indexOf("<h3>The workspace</h3>"));
   assert.ok(help.includes('With the switch "Merge folder"'));
+  assert.ok(help.includes("Other tasks start and get their answers while it runs; only the task that merges waits."));
+  assert.doesNotMatch(HTML, /new tasks still wait while it runs/);
   assert.ok(read("../README.md").includes('"Merge folder"'));
 });
 
@@ -398,6 +400,34 @@ test("mergeTurnWait: a waiting merge names the merge, the full run or the users 
   assert.equal(mergeTurnWait({ ...free, folders: ["B", "C"] })?.short, "Its merge waits for a work folder: B and C use them.");
   assert.equal(mergeTurnWait({ ...free, folder: "B" })?.short, "Its merge waits for a work folder: B uses it.");
   assert.equal(mergeTurnWait({ ...free, editing: "B" })?.short, "Its merge waits for a work folder: B uses it.");
+});
+
+// Ticket new-tasks-and-answers-start-while-a: a merge in the merge folder holds only its own task.
+test("the merge folder: a merge of another task gives no reason, and the answer of the merging task names the folder", () => {
+  const other: WaitFacts = { editing: null, dirty: [], merging: "Fix A", mergeFolder: true };
+  assert.equal(waitReason(other), null);
+  assert.equal(answerWait(other), null);
+  assert.equal(waitReason({ ...other, folders: ["B", "C"] })?.short, "Waits for a work folder: B and C use them.", "the next reason counts");
+  assert.equal(answerWait({ ...other, folders: ["B", "C"] })?.short, "Your answers wait: B and C use all work folders.");
+  const own: WaitFacts = { ...other, ownMerge: true };
+  assert.deepEqual(answerWait(own), {
+    short: "Your answers wait for its merge in the merge folder.",
+    full: "Your answers go to the worker when the merge of this task in the merge folder ends.",
+  });
+  assert.equal(answerWait({ ...own, autoContinue: true })?.short, "Continue waits for its merge in the merge folder.");
+  assert.equal(waitReason(own)?.short, "Waits for the merge of Fix A.");
+  for (const more of [{}, { autoContinue: true }, { regate: true }]) {
+    const reason = answerWait({ ...own, ...more });
+    assert.ok(reason && words(reason.short) <= 12, reason?.short);
+    assert.match(reason.full, /in the merge folder ends\.$/);
+  }
+  for (const off of [{}, { mergeFolder: false }]) {
+    assert.equal(waitReason({ editing: null, dirty: [], merging: "Fix A", ...off })?.short, "Waits for the merge of Fix A.");
+    assert.equal(answerWait({ editing: null, dirty: [], merging: "Fix A", ...off })?.short, "Your answers wait for the merge of Fix A.");
+  }
+  // One merge at a time stays, but a merge waits for no work folder.
+  assert.equal(mergeTurnWait(other)?.short, "Its merge waits for the merge of Fix A.");
+  assert.equal(mergeTurnWait({ ...other, merging: null, folders: ["B", "C"] }), null);
 });
 
 test("turnWait and mergesWait name the tasks that come first", () => {

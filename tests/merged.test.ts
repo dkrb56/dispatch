@@ -331,6 +331,20 @@ test("autoMergeNote: the conflict texts of the merge card say what Dispatch does
   assert.match(autoMergeNote({ ...AUTO, tried: true }, "main"), /did not go through.*click Merge/, "another refusal keeps its text");
 });
 
+// Ticket new-tasks-and-answers-start-while-a: with the merge folder an answer can wait for the merge of its own task.
+test("main.ts: no conflict message and no new check request goes out while an answer of the user waits", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`async function ${name}(`), MAIN.indexOf("\n}\n", MAIN.indexOf(`async function ${name}(`)));
+  const conflict = fn("sendConflictFollowUp");
+  const regate = fn("regateTask");
+  const held = "if (replyComes(fresh)) return;";
+  assert.ok(conflict.includes(held) && conflict.indexOf(held) < conflict.indexOf("conflictSent.set("), "nothing is remembered as sent");
+  assert.ok(regate.includes("if (replyComes(currentTask(task))) return;") && regate.indexOf("replyComes(") < regate.indexOf("regated.set("));
+  const at = MAIN.indexOf("function replyComes(");
+  const body = MAIN.slice(at, MAIN.indexOf("\n}\n", at));
+  assert.match(body, /!!task\.project\?\.mergeFolder && /, "switch off: as before");
+  for (const fact of ["queuedReplyOf(task)", "replySendingOf(task)", "task.info?.kept"]) assert.ok(body.includes(fact), fact);
+});
+
 test("main.ts: mergeTask sends the conflict follow-up after the finally, through the queue, once per pair", () => {
   const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
   assert.match(body, /refused = String\(error\);/);

@@ -183,6 +183,12 @@ test("waitsFor: what holds a task, in the order of waitReason and answerWait", (
   assert.equal(waitsFor({ ...free, dirty: [" M a"] }), "1 changed file of this task");
   assert.equal(waitsFor({ ...free, dirty: [" M a", " M b"] }), "2 changed files of this task");
   assert.equal(waitsFor({ ...free, approval: "A" }, true), "the start of A");
+  // Ticket new-tasks-and-answers-start-while-a: a merge in the merge folder holds only its own task.
+  for (const reply of [false, true]) {
+    assert.equal(waitsFor({ ...free, merging: "B", mergeFolder: true }, reply), null);
+    assert.equal(waitsFor({ ...free, merging: "B", mergeFolder: true, ownMerge: true }, reply), "its merge in the merge folder");
+    assert.equal(waitsFor({ ...free, merging: "B", mergeFolder: false }, reply), "the merge of B");
+  }
 });
 
 test("the card shows the line, and the line wraps", () => {

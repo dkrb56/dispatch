@@ -1952,6 +1952,8 @@ no other verb takes it, and work-setup.txt runs once in a new one. It first comm
 has the task branch checked out, and detaches that folder. The refusals: "the merge folder of this project is in use (task x);
 the merge starts when it is free", "the merge folder of this project is blocked: ...", and for the work folder of the task
 "the work folder <k> of this project is in use (task x); the merge starts when it is free".
+Such a merge holds only its own task: approve and the replies of other tasks go on beside it. A reply, a resume and
+check <ticket-id> of the task that merges are refused: "a merge of this project runs (task x); the run starts when it has ended".
 A free folder with index.lock that a stopped git command left: while a git process older than the lock runs, the start waits
 ("a git command still runs in the work folder ..."); when each changed file is in a commit, the start removes the lock and
 cleans the folder; else no start takes the folder, and "the work folder ... is blocked: ..." names the file, the folder and the lock.
@@ -3248,6 +3250,13 @@ function Folder-Count {
 # it, so no work run, answer, check run or plan run takes it.
 $MergeFolderNo = 5
 function Merge-Folder-On { (Folders-On) -and (Option-On 'mergeFolder') }
+# With "Merge folder" on, a merge runs beside the runs of other tasks and holds only its own task (ticket
+# new-tasks-and-answers-start-while-a): a commit of that task now would miss the merge, and the merge
+# then deletes the branch. Dispatch reads the words "a merge of this project runs (task x)".
+function Refuse-OwnMerge {
+  if (-not (Merge-Folder-On)) { return }
+  if ((Lock-Holder (Merge-Lock)) -ceq $Id) { Refuse-Wait "a merge of this project runs (task $Id); the run starts when it has ended" }
+}
 # The work folders of the project, git worktrees, and their records: work\1 to work\4. $N is the
 # number of a folder; without it, the folder of this run, which Enter-WorkFolder picks. Not $Folder:
 # the verbs approve and check have a $folder of their own, and PowerShell names ignore case.
@@ -3554,6 +3563,8 @@ function Enter-WorkFolder([string]$Use, $Worker) {
   $pick = Pick-Lock
   try {
     Enter-Lock $pick 60 'work folder pick' 250
+    # Under the pick lock: a merge that starts after this look finds the folder that this run claims.
+    if ($Use -ne 'merge') { Refuse-OwnMerge }
     $session = 0
     if ($Use -eq 'check' -or ($Use -eq 'work' -and $null -ne $Worker)) { $session = Session-Folder $Worker }
     $holders = @(if ($own) { Folder-Entry $MergeFolderNo } else { Folder-Holders $count })
@@ -5294,11 +5305,15 @@ switch ($Verb) {
       break
     }
     $worker = Resume-Target $run
+    # A work run that waits for a folder, the files, a branch or its own merge keeps the reply
+    # (Refuse-Wait); a reply that went out leaves no kept copy. The look at the merge comes before the
+    # pick goes: the merge runs these checks.
+    if ($run -eq 'work') {
+      $script:KeepReply = $text
+      Refuse-OwnMerge
+    }
     # A reply of the work run brings a new report: the pick of the old one goes (Pick the checks after the work run).
     if ($run -eq 'work' -and (Option-On 'pickChecks')) { Clear-Picks }
-    # A work run that waits for a folder, the files or a branch keeps the reply (Refuse-Wait); a reply
-    # that went out leaves no kept copy.
-    if ($run -eq 'work') { $script:KeepReply = $text }
     Resume-Run $run $worker $text '' ''
     $keptFile = Join-Path $Reports "$Id.reply"
     if (Test-Path -LiteralPath $keptFile) { Remove-Item -LiteralPath $keptFile -Force }
@@ -24957,6 +24972,86 @@ the line of t-2");
             assert_eq!(git_out(&project, &["rev-parse", &base]), head);
             assert!(!project.work_folder_at(MERGE_FOLDER).exists());
             assert_eq!(folder_branch(&project.work_folder_at(1)), "task/t-1");
+            clean(&project);
+        }
+
+        /// The merge lock names `ticket`, held by this test process.
+        fn hold_merge_lock(project: &Project, ticket: &str) -> PathBuf {
+            let lock = project.merge_dir().join("lock");
+            write_file(&lock, &format!("{}\t{ticket}\t{}\n", std::process::id(), now_iso())).unwrap();
+            lock
+        }
+
+        /// Ticket new-tasks-and-answers-start-while-a: while the merge of t-1 runs, the script refuses an
+        /// answer, a Resume and a check run of t-1, because their commits would miss the merge. The answer is
+        /// kept, the picked checks that the merge runs stay, and no session starts. After the merge it goes.
+        #[test]
+        fn the_task_whose_merge_runs_gets_no_reply_no_resume_and_no_check_run() {
+            let (project, fake, _base) = merge_project("merge-folder-own-reply", 2);
+            let cwd = project.root.to_string_lossy().into_owned();
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            set_pick(&project, true);
+            set_checks(cwd.clone(), shell("where | cd\n", "where | pwd\n").to_string()).unwrap();
+            task_pick_choice(cwd, "t-1".into(), vec!["where".into()]).unwrap();
+            let checks = project.reports.join("t-1.checks");
+            assert!(checks.exists());
+            let one = project.work_folder_at(1).to_string_lossy().into_owned();
+            let env = [("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one.as_str())];
+            let state_file = project.reports.join("t-1.state");
+            let (state, record) = (read(&state_file), read(&project.folder_record(1)));
+            let call = last_call(&fake);
+            let lock = hold_merge_lock(&project, "t-1");
+            let held = "a merge of this project runs (task t-1); the run starts when it has ended";
+
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "go on"], &env);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains(&format!("{held}; Dispatch keeps this reply and sends it then")), "{out}");
+            assert!(read(&project.reply_file("t-1")).contains("go on"));
+            assert!(checks.exists(), "the refused reply removed the picked checks of the merge");
+            let (code, out) = run_script_env(&project, &fake, "done", &["check", "t-1"], &env);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains(held), "{out}");
+            assert_eq!(read(&state_file), state);
+            write_file(&state_file, "stopped\n").unwrap();
+            let (code, out) = run_script_env(&project, &fake, "stopped", &["resume", "t-1"], &env);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains(held) && !out.contains("keeps this reply"), "{out}");
+            assert_eq!(read(&state_file).trim(), "stopped");
+            assert_eq!(last_call(&fake), call, "a session started during the merge");
+            assert_eq!(read(&project.folder_record(1)), record);
+
+            write_file(&state_file, &state).unwrap();
+            fs::remove_file(&lock).unwrap();
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "go on"], &env);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(last_call(&fake)[0], "go on");
+            assert!(!project.reply_file("t-1").exists() && !checks.exists());
+            clean(&project);
+        }
+
+        /// Ticket new-tasks-and-answers-start-while-a: the merge of t-1 holds no other task: the plan of t-3
+        /// starts and the answer to t-2 goes. With the switch off, the new guard refuses nothing.
+        #[test]
+        fn a_running_merge_holds_no_other_task() {
+            let (project, fake, _base) = merge_project("merge-folder-others", 2);
+            plan_and_approve(&project, &fake, "t-1");
+            write_report(&project, "t-1");
+            plan_and_approve(&project, &fake, "t-2");
+            write_report(&project, "t-2");
+            let two = (1..=2).map(|number| project.work_folder_at(number)).find(|folder| folder_branch(folder) == "task/t-2").expect("t-2 has a folder");
+            let two_text = two.to_string_lossy().into_owned();
+            let lock = hold_merge_lock(&project, "t-1");
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-2", "go on"], &[("FAKE_NAME", "t-2 [work]"), ("FAKE_CWD", two_text.as_str())]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(last_call(&fake)[0], "go on");
+            plan_and_approve(&project, &fake, "t-3");
+            assert_eq!(read(&project.reports.join("t-3.state")).trim(), "working");
+            assert!(lock.exists(), "a start removed the lock of the merge");
+
+            set_merge_folder(&project, false);
+            let (code, out) = run_script_env(&project, &fake, "done", &["reply", "t-1", "go on"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
             clean(&project);
         }
 

@@ -8,7 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, mergeHolder, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -748,8 +748,8 @@ const body = (name: string) => {
 test("main.ts: the poll counts the runs against the work folders and holds no task for the same files", () => {
   const poll = body("approvePlans");
   assert.match(poll, /const leased = startHolder\(project\.host, project\.cwd\) \?\? tasks\.find\(\(task\) => startingOf\(task\) \|\| claimedReplies\.has\(queueKey\(task\)\)\)\?\.name \?\? null;/, "a start that prepares a work folder holds the project after a restart");
-  assert.match(poll, /const busy = \{ merging: project\.merging, \.\.\.runFacts\(project, tasks\), leased \};/);
-  assert.match(poll, /startFullRun\(project, projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
+  assert.match(poll, /const busy = \{ merging: project\.merging, mergeFolder: project\.mergeFolder, \.\.\.runFacts\(project, tasks\), leased \};/);
+  assert.match(poll, /startFullRun\(project, busy\.merging !== null \|\| projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
   const step = body("stepFacts");
   assert.doesNotMatch(poll + step, /planFiles/, "no candidate and no reply carries the files of its plan");
   assert.match(step, /\{ task: task\.name, at: reply\.at, folder: replyHolder\(task, busy\.runs\), waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \}/, "the folder of a reply");
@@ -1143,13 +1143,74 @@ test("nextStep: a merge goes first, then a reply, then a start", () => {
   assert.equal(nextStep(stepFacts()), null);
 });
 
-// Ticket a-work-folder-that-only-merges: the fact goes through nextStep, and a merge still holds each start.
-test("nextStep: with the merge folder a merge goes while every work folder is in use, and starts wait for it as before", () => {
+// Tickets a-work-folder-that-only-merges and new-tasks-and-answers-start-while-a: the fact goes through nextStep,
+// and a running merge holds only its own task.
+test("nextStep: with the merge folder a merge goes while every work folder is in use, and a start goes while a merge runs", () => {
   const facts = stepFacts({ slots: 2, runs: [runOf("a"), runOf("b")], autoMerge: true, merges: [waiting("m")], approvals: [approved("s", 1)] });
   assert.equal(nextStep(facts), null);
   assert.deepEqual(nextStep({ ...facts, mergeFolder: true }), { kind: "merge", task: "m" });
-  assert.equal(nextStep({ ...facts, mergeFolder: true, merging: "m", runs: [], merges: [] }), null, "a running merge holds a start");
+  const during = { ...facts, merging: "m", runs: [], merges: [waiting("n")] };
+  assert.deepEqual(nextStep({ ...during, mergeFolder: true }), { kind: "start", task: "s", start: "queued" }, "no second merge, but the plan starts");
+  assert.equal(nextStep(during), null, "switch off: a running merge holds a start");
   assert.equal(projectBusy({ merging: null, leased: null, slots: 2, runs: [runOf("a"), runOf("b")], mergeFolder: true }), true, "no work run starts in the merge folder");
+});
+
+// Ticket new-tasks-and-answers-start-while-a.
+test("a merge in the merge folder holds only its own task: a plan starts and an answer of another task goes", () => {
+  for (const slots of [1, 2]) {
+    const busy = { merging: "m", leased: null, slots, runs: [] };
+    const start: StartFacts = { ...busy, queued: "s", auto: false, night: false, tasks: [] };
+    const reply: QueuedFacts = { ...busy, checkout: null, approval: null, replies: [{ task: "m", at: 1 }, { task: "r", at: 2 }] };
+    const on = { mergeFolder: true };
+    assert.equal(projectBusy({ ...busy, ...on }), false, `${slots}`);
+    assert.deepEqual(chooseStart({ ...start, ...on }), { task: "s", kind: "queued" }, `${slots}`);
+    assert.equal(chooseStart({ ...start, ...on, queued: "m" }), null, "the merging task itself waits");
+    assert.deepEqual(chooseStart({ ...start, ...on, queued: null, night: true, tasks: [candidate("m"), candidate("n")] }), { task: "n", kind: "night" });
+    assert.equal(chooseQueued({ ...reply, ...on }), "r", "the earlier answer of the merging task lets the next one pass");
+    assert.equal(chooseQueued({ ...reply, ...on, replies: [{ task: "m", at: 1 }] }), null, "the answer of the merging task waits");
+    assert.equal(chooseQueued({ ...reply, ...on, runs: [heldRun("m")], replies: [{ task: "m", at: 1 }] }), null, "also its Continue");
+    // What else holds the project still does.
+    assert.equal(chooseStart({ ...start, ...on, leased: "l" }), null);
+    assert.equal(chooseQueued({ ...reply, ...on, leased: "l" }), null);
+    const full = Array.from({ length: slots }, (_, at) => runOf(`run-${at}`));
+    assert.equal(chooseStart({ ...start, ...on, runs: full }), null);
+    assert.equal(chooseQueued({ ...reply, ...on, runs: full, replies: [{ task: "r", at: 2, folder: "run-0" }] }), null);
+    // With the switch off a merge holds every start and every answer.
+    for (const off of [{}, { mergeFolder: false }]) {
+      assert.equal(projectBusy({ ...busy, ...off }), true);
+      assert.equal(chooseStart({ ...start, ...off }), null);
+      assert.equal(chooseQueued({ ...reply, ...off }), null);
+    }
+  }
+  assert.equal(mergeHolder({ merging: "m", mergeFolder: true }, "a"), null);
+  assert.equal(mergeHolder({ merging: "m", mergeFolder: true }, "m"), "m");
+  assert.equal(mergeHolder({ merging: "m" }, "a"), "m");
+  assert.equal(mergeHolder({ merging: null, mergeFolder: true }, "a"), null);
+});
+
+test("takeOrder and an order of the user: the answer of the merging task comes after the steps that go during its merge", () => {
+  const facts = stepFacts({ mergeFolder: true, merging: "m", replies: [{ task: "m", at: 1 }, { task: "r", at: 2 }], approvals: [approved("s", 3)] });
+  assert.deepEqual(names(takeOrder(facts)), ["r", "s", "m"]);
+  assert.equal(nextStep({ ...facts, order: ["m", "s"], first: "m" })?.task, "s", "a place does not bring the merging task before its merge ends");
+  assert.deepEqual(names(takeOrder({ ...facts, mergeFolder: false })), ["m", "r", "s"], "switch off: nothing goes before the merge ends");
+});
+
+test("main.ts: a merge in the merge folder holds only its own task, and the full run waits for every merge", () => {
+  const poll = body("approvePlans");
+  assert.match(poll, /startFullRun\(project, busy\.merging !== null \|\| projectBusy\(busy\)/);
+  assert.match(poll, /startArchiveRun\(project, busy\.merging !== null, /);
+  assert.match(body("earlierApproval"), /projectBusy\(\{ merging: project\.merging, mergeFolder: project\.mergeFolder, /);
+  assert.match(body("nightPlanOf"), /mergeHolder\(project, task\.name\)/);
+  const facts = body("waitFacts");
+  assert.match(facts, /const ownMerge = mergeFolder && mergeRunning\(task\);/);
+  assert.equal(facts.split(/mergeFolder,\s+ownMerge,/).length - 1, 2, "both returns give the two facts");
+  // The answer waits in the queue, before the send and after a refusal of the script.
+  const reply = body("replyOrQueue");
+  assert.ok(reply.indexOf("task.project?.mergeFolder && mergeRunning(task)") > 0 && reply.indexOf("task.project?.mergeFolder && mergeRunning(task)") < reply.indexOf("queueReply("));
+  assert.match(reply, /&& !ownMergeRefusal\(task\)\) return false;/);
+  const send = body("sendQueuedReply");
+  assert.match(send, /\|\| ownMergeRefusal\(task\)\) \{[^}]*changeCard\(reply\.key, \{ reply \}\);/);
+  assert.match(body("ownMergeRefusal"), /if \(!task\.project\?\.mergeFolder \|\| mergeRefusal\(/, "switch off: the refusal stays on the card as before");
 });
 
 test("main.ts: the facts and the texts of a merge know the merge folder", () => {

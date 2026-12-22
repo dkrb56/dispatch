@@ -114,7 +114,10 @@ function line(facts: QueueFacts, place: string, task: QueueTask, reason: WaitRea
 
 const plain = (text: string): WaitReason => ({ short: text, full: text });
 
-/** The lines of the work folders: one per folder, free ones too. */
+/** The number of the merge folder (ticket a-work-folder-that-only-merges): the page numbers the work folders 1 to 4. */
+const MERGE_FOLDER = 5;
+
+/** The lines of the work folders: one per folder, free ones too; the merge folder only while a merge runs there. */
 function folderLines(facts: QueueFacts): QueueLine[] {
   const users = facts.tasks.filter((task) => task.use !== null);
   const text = (task: QueueTask) => plain(task.use!.work === "regate" && task.recheck ? task.recheck : folderWorkText(task.use!.work));
@@ -131,7 +134,7 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   }
   // A task without a known folder does not take the name of a folder that it may not use.
   const lines = Array.from(slots, (task, at): QueueLine | null => {
-    if (task) return line(facts, `Folder ${at + 1}`, task, text(task));
+    if (task) return line(facts, at + 1 === MERGE_FOLDER ? "Merge folder" : `Folder ${at + 1}`, task, text(task));
     return at < facts.folders ? { place: `Folder ${at + 1}`, number: null, task: null, title: "Free", wait: "", full: "", first: false, drag: false } : null;
   }).filter((one) => one !== null);
   // Its record is not read yet: it takes one free folder, but nobody knows which one.

@@ -87,7 +87,9 @@ export interface BusyFacts {
   leased: string | null;
   /**
    * "Merge folder" is on (ticket a-work-folder-that-only-merges): a merge takes no work folder, so the
-   * work runs do not hold it. Absent or false: a merge needs a free work folder, as before.
+   * work runs do not hold it, and it holds only its own task (`mergeHolder`, ticket
+   * new-tasks-and-answers-start-while-a). Absent or false: a merge needs a free work folder and holds
+   * the project, as before.
    */
   mergeFolder?: boolean;
 }
@@ -99,13 +101,22 @@ function slotCount(facts: BusyFacts): number {
 }
 
 /**
+ * The merge that holds a task, or null (ticket new-tasks-and-answers-start-while-a): with "Merge folder" on
+ * a running merge holds only its own task; without it, every task of the project.
+ */
+export function mergeHolder(facts: Pick<BusyFacts, "merging" | "mergeFolder">, task: string): string | null {
+  return !facts.mergeFolder || facts.merging === task ? facts.merging : null;
+}
+
+/**
  * Whether a work run of the project can start now. Run queue off does not hold it: it holds only New
  * tickets (ticket when-project-has-run-queue-disabled-it).
  * A merge or a start in flight holds the project; the running work runs hold it when they use every
- * work folder (ticket the-page-lets-more-than-one-work-run).
+ * work folder (ticket the-page-lets-more-than-one-work-run). With "Merge folder" on a merge does not
+ * count: the choice of a task leaves out the merging one (`mergeHolder`).
  */
 export function projectBusy(facts: BusyFacts): boolean {
-  return facts.merging !== null || facts.leased !== null || facts.runs.length >= slotCount(facts);
+  return (facts.merging !== null && !facts.mergeFolder) || facts.leased !== null || facts.runs.length >= slotCount(facts);
 }
 
 /**
@@ -353,19 +364,21 @@ export type StartKind = "queued" | "night" | "auto" | "plain";
  * kind "plain", also in night mode, so the triage line names why it started. Tasks whose plans name
  * the same file start at the same time (ticket two-tasks-on-the-same-files-run-together). A pipeline
  * task over the limit of pipeline work runs waits, also as the queued approval, and the next task can
- * start (ticket pipeline-tickets-use-at-most-a-set).
+ * start (ticket pipeline-tickets-use-at-most-a-set). While a merge runs in the merge folder, only the
+ * merging task is skipped (ticket new-tasks-and-answers-start-while-a).
  */
 export function chooseStart(facts: StartFacts): { task: string; kind: StartKind } | null {
   if (projectBusy(facts)) return null;
   // The checkout stays on the branch of another task until Dispatch switches it back; the script refuses a start then.
   const held = (name: string) => !!facts.checkout && facts.checkout !== name;
   const capped = (name: string) => pipelineHolders(facts.pipeline, facts.slots, facts.runs, name).length > 0;
-  if (facts.queued && !capped(facts.queued)) return held(facts.queued) ? null : { task: facts.queued, kind: "queued" };
+  const merges = (name: string) => mergeHolder(facts, name) !== null;
+  if (facts.queued && !merges(facts.queued) && !capped(facts.queued)) return held(facts.queued) ? null : { task: facts.queued, kind: "queued" };
   const plain = (task: StartCandidate) => !!facts.plain && !!task.plain;
   // A part without the night box does not start by night mode; the other ways start it as by day (ticket subtickets).
   // Nor a plan with a guessed recommended option; the other ways start it (ticket a-recommended-option-shows-where-it, user decision 2).
   const night = (task: StartCandidate) => facts.night && !task.nightHold && !task.guess;
-  const task = facts.tasks.find((task) => !held(task.name) && task.ready && !task.hold && !task.busy && !task.blocked && !capped(task.name) && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
+  const task = facts.tasks.find((task) => !held(task.name) && !merges(task.name) && task.ready && !task.hold && !task.busy && !task.blocked && !capped(task.name) && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
   if (!task) return null;
   return { task: task.name, kind: plain(task) ? "plain" : night(task) ? "night" : "auto" };
 }
@@ -406,17 +419,19 @@ export interface QueuedFacts extends BusyFacts {
  * With several work folders a reply goes to the folder of its session, or to another free folder while
  * another task uses that one (ticket a-waiting-answer-goes-out-in-any-free). So it waits only for a
  * merge, a start in flight, a free folder while other tasks use all of them (`foldersFull`), or the checkout.
+ * With "Merge folder" on only the reply of the merging task waits for the merge, and the next one goes
+ * (ticket new-tasks-and-answers-start-while-a).
  * The reply of a held task (`WorkRun.held`, ticket a-work-run-that-ends-on-an-api-error) goes before every
  * approval and every other reply, and its own place does not hold it, also with one work folder.
  */
 export function chooseQueued(facts: QueuedFacts): string | null {
   const several = slotCount(facts) >= 2;
-  if (facts.merging !== null || facts.leased !== null) return null;
+  if ((facts.merging !== null && !facts.mergeFolder) || facts.leased !== null) return null;
   const held = (name: string) => !!facts.checkout && facts.checkout !== name;
   const keeps = (name: string) => facts.runs.some((run) => run.held && run.task === name);
   // With one work folder a running work run holds every reply; held runs do not hold each other.
   const full = (name: string) => !several && (keeps(name) ? facts.runs.some((run) => !run.held) : projectBusy(facts));
-  const reply = [...facts.replies].sort((a, b) => Number(keeps(b.task)) - Number(keeps(a.task)) || a.at - b.at).find((reply) => !held(reply.task) && !full(reply.task) && !(several && !!reply.folder && foldersFull(facts, reply.task)));
+  const reply = [...facts.replies].sort((a, b) => Number(keeps(b.task)) - Number(keeps(a.task)) || a.at - b.at).find((reply) => !held(reply.task) && mergeHolder(facts, reply.task) === null && !full(reply.task) && !(several && !!reply.folder && foldersFull(facts, reply.task)));
   if (!reply) return null;
   if (keeps(reply.task)) return reply.task;
   if (facts.approval && !held(facts.approval.task) && facts.approval.at <= reply.at) return null;
@@ -841,7 +856,7 @@ export function takeOrder(facts: StepFacts, waiters: readonly MergeWaiter[] = []
   for (let step = nextStep(now); step; step = nextStep(now)) {
     steps.push(step);
     now = without(now, step.task);
-    // A merge holds the project, a work run its folder.
+    // A merge holds the project, or only its own task with "Merge folder" on; a work run holds its folder.
     now = step.kind === "merge" ? { ...now, merging: step.task } : { ...now, runs: [...now.runs.filter((run) => run.task !== step.task), { task: step.task }] };
   }
   const merged = new Set(steps.filter((step) => step.kind === "merge").map((step) => step.task));

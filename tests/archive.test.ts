@@ -275,7 +275,7 @@ test("the page calls archive_daily from the driver loop, under the rule and with
   assert.match(main, /due: project\.archiveDue, merging, starting, fullRun: fullRuns\.has\(key\), inFlight: archiveRuns\.has\(key\)/);
   // The call stands in `approvePlans`, after the full run, and waits only for a merge and a start.
   const loop = main.slice(main.indexOf("function approvePlans(): void {"));
-  const full = loop.indexOf("startFullRun(project, projectBusy(busy) || busy.runs.length > 0);");
+  const full = loop.indexOf("startFullRun(project, busy.merging !== null || projectBusy(busy) || busy.runs.length > 0);");
   const daily = loop.indexOf("startArchiveRun(project, busy.merging !== null, busy.leased !== null);");
   assert.ok(full > 0 && daily > full, "the call follows the full run");
   assert.ok(loop.indexOf("if (!driverOf(project.host)) continue;") < full, "only the driver window calls");

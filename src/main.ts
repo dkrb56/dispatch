@@ -190,7 +190,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
@@ -3771,18 +3771,20 @@ function approvePlans(): void {
     startPicks(project, tasks);
     if (night && !project.checksAtMerge) nightRunPicks(project, tasks);
     // A merge holds the main checkout and runs its gate there (ticket task-branches). A start in
-    // flight holds the project like a running work run.
+    // flight holds the project like a running work run. With "Merge folder" on a merge holds only its
+    // own task (ticket new-tasks-and-answers-start-while-a).
     // An uncommitted change holds only the task whose files it touches (ticket leftover-files-block-tasks).
     // With several work folders up to that many work runs run at the same time (ticket the-page-lets-more-than-one-work-run).
     // After a restart the lease of a start is gone: a start that prepares a work folder holds the project
     // in its place (ticket approve-in-the-decisions-window-stays-on, user decision 2).
     // A waiting reply that this window takes off the shared board now holds it too (ticket every-window-shows-the-same-cards).
     const leased = startHolder(project.host, project.cwd) ?? tasks.find((task) => startingOf(task) || claimedReplies.has(queueKey(task)))?.name ?? null;
-    const busy = { merging: project.merging, ...runFacts(project, tasks), leased };
+    const busy = { merging: project.merging, mergeFolder: project.mergeFolder, ...runFacts(project, tasks), leased };
     // The scheduled full run of every check waits for a free project, and while it runs no merge and
     // no work run starts there (ticket scheduled-full-run-of-all-checks, user decision 2). With several
     // work folders it still waits until no work run runs (ticket the-page-lets-more-than-one-work-run, user decision 2).
-    startFullRun(project, projectBusy(busy) || busy.runs.length > 0);
+    // It waits for every merge, also for one in the merge folder.
+    startFullRun(project, busy.merging !== null || projectBusy(busy) || busy.runs.length > 0);
     // The daily move into the archive waits only for a merge and for a start of a run (ticket
     // the-archive-runs-by-itself-with-the, user decision 2): a worker that runs does not hold it.
     startArchiveRun(project, busy.merging !== null, busy.leased !== null);
@@ -4107,6 +4109,17 @@ function folderOrFilesRefusal(task: Task): boolean {
 }
 
 /**
+ * With "Merge folder" on, the worker script refused a reply because the merge of its task runs (ticket
+ * new-tasks-and-answers-start-while-a): the error leaves the card, and the reply waits in the queue.
+ * False for any other error, which stays on the card, and with the switch off, as before.
+ */
+function ownMergeRefusal(task: Task): boolean {
+  if (!task.project?.mergeFolder || mergeRefusal(actionErrors.get(task.name) ?? "") === null) return false;
+  actionErrors.delete(task.name);
+  return true;
+}
+
+/**
  * A refusal of the worker script because the running work run of another task changed files of this
  * task (ticket an-approval-waits-while-a-running-work): it goes from the card into `runWaits`, and the
  * approval waits in the queue again. Gives the other task, or null for any other error.
@@ -4309,9 +4322,9 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     mergeDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
-  } else if ((actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task)) {
-    // The checkout or a work folder (ticket
-    // the-page-lets-more-than-one-work-run): the reply waits in its place again.
+  } else if ((actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task) || ownMergeRefusal(task)) {
+    // The checkout, a work folder (ticket
+    // the-page-lets-more-than-one-work-run) or the merge of the task in the merge folder: the reply waits in its place again.
     actionErrors.delete(task.name);
     changeCard(reply.key, { reply });
     sendingReplies.delete(reply.key);
@@ -7536,6 +7549,8 @@ function nightPlanOf(task: Task) {
   // The names go only into the text of the card: each task by its ticket title.
   const label = (name: string) => labelIn(project, name);
   const checkout = otherCheckout(tasks, task.name)?.task;
+  // A merge in the merge folder does not hold this plan (ticket new-tasks-and-answers-start-while-a).
+  const merge = mergeHolder(project, task.name);
   // The changes since the first work run of a running task are its own, also those from before an
   // answer of the user (ticket night-mode-does-not-hold-a-plan-for-the, user decision 2).
   const started = (name: string) => {
@@ -7551,7 +7566,7 @@ function nightPlanOf(task: Task) {
     blocked: taskLeftovers(project, task.info).length > 0,
     blockedBy: several ? null : changesOfRun(task.info?.leftoversSince, runs.map((run) => ({ task: run.task, started: started(run.task) }))),
     tried: autoApproved.get(task.name) === plan.modified,
-    merging: project.merging ? label(project.merging) : null,
+    merging: merge ? label(merge) : null,
     folders: several ? folderHolders(task, runs).map(label) : [],
     pipeline: { tasks: pipelineWait(task, runs).map(label), limit: project.pipelineFolders },
     running: editing && editing !== task.name ? label(editing) : null,
@@ -7588,7 +7603,12 @@ function waitFacts(task: Task): WaitFacts {
   // this function for a task with a waiting reply; a sorted list here never ends (Maximum call stack size exceeded).
   const tasks = task.project ? projectTaskList(task.project, false) : taskList(workerList, taskInfos, undefined, false);
   const leased = startHolder(taskHost(task), taskCwd(task));
-  const merging = task.project ? task.project.merging : mergingTask;
+  // With "Merge folder" on a merge holds only its own task (ticket new-tasks-and-answers-start-while-a),
+  // from its click on, before the next read shows the lock. The merge of another task stays in
+  // `merging`: another merge waits for it, and Commit files too.
+  const mergeFolder = !!task.project?.mergeFolder;
+  const ownMerge = mergeFolder && mergeRunning(task);
+  const merging = ownMerge ? task.name : task.project ? task.project.merging : mergingTask;
   // Only the changes in files of the task hold it (ticket leftover-files-block-tasks); an older host gives the whole project.
   const dirty = task.info?.leftovers ?? task.project?.dirty ?? dirtyLines;
   const checkout = otherCheckout(tasks, task.name);
@@ -7603,7 +7623,7 @@ function waitFacts(task: Task): WaitFacts {
     // user's work run runs; a stale record gives no wait.
     const user = task.project?.workFolders ? task.project.workFolderUser : null;
     const folder = user && user !== task.name && editing === user ? user : null;
-    return { editing: editing && editing !== task.name ? editing : null, folder, dirty, merging, checkout, fullRun, approval };
+    return { editing: editing && editing !== task.name ? editing : null, folder, dirty, merging, mergeFolder, ownMerge, checkout, fullRun, approval };
   }
   // Several work folders (ticket the-page-lets-more-than-one-work-run): a running work run holds the
   // task only when every folder is in use, also an answer (ticket a-waiting-answer-goes-out-in-any-free).
@@ -7619,6 +7639,8 @@ function waitFacts(task: Task): WaitFacts {
     pipeline: pipeline.length > 0 ? { tasks: pipeline, limit: task.project.pipelineFolders } : null,
     dirty,
     merging,
+    mergeFolder,
+    ownMerge,
     checkout,
     fullRun,
     approval,
@@ -7636,7 +7658,7 @@ function earlierApproval(task: Task, tasks: Task[]): string | null {
   // The reply of a held task goes before every approval (`chooseQueued`).
   if (!project || !reply || errorHeld(task)) return null;
   const { runs, slots } = runFacts(project, tasks);
-  if (projectBusy({ merging: project.merging, runs, slots, leased: startHolder(project.host, project.cwd) })) return null;
+  if (projectBusy({ merging: project.merging, mergeFolder: project.mergeFolder, runs, slots, leased: startHolder(project.host, project.cwd) })) return null;
   const queued = nextQueued(project, tasks);
   if (!queued || queued.name === task.name) return null;
   const checkout = otherCheckout(tasks)?.task ?? null;
@@ -8699,7 +8721,8 @@ const OTHER_BRANCH = "the branch of another task";
 async function replyOrQueue(task: Task, record: AnsweredReport, text: string, line: string): Promise<ReplyResult> {
   const tasks = task.project ? projectTaskList(task.project) : taskList(workerList, taskInfos);
   // Work folders that are all in use hold it too (ticket a-waiting-answer-goes-out-in-any-free).
-  if (otherCheckout(tasks, task.name) || (task.project && replyFolderHolder(task) && foldersFull({ merging: null, leased: null, ...runFacts(task.project, tasks) }, task.name))) {
+  // The merge of the task in the merge folder holds it too: a commit of the run now would miss the merge.
+  if ((task.project?.mergeFolder && mergeRunning(task)) || otherCheckout(tasks, task.name) || (task.project && replyFolderHolder(task) && foldersFull({ merging: null, leased: null, ...runFacts(task.project, tasks) }, task.name))) {
     queueReply(task, record, text, line);
     return "queued";
   }
@@ -8713,7 +8736,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
     return "sent";
   }
   sendingReplies.delete(sendKey);
-  if (!(actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) && !folderOrFilesRefusal(task)) return false;
+  if (!(actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) && !folderOrFilesRefusal(task) && !ownMergeRefusal(task)) return false;
   actionErrors.delete(task.name);
   queueReply(task, record, text, line);
   return "queued";
@@ -9865,6 +9888,16 @@ function recheckRecord(task: Task, base: string): SharedRecheck {
 }
 
 /**
+ * With "Merge folder" on, a reply waited while the task merged, or goes out now (ticket
+ * new-tasks-and-answers-start-while-a). Dispatch then sends no message of its own after the merge: it
+ * would take the place of the answer of the user. The run brings a new report, and the next merge
+ * finds the conflict or the old gate again.
+ */
+function replyComes(task: Task): boolean {
+  return !!task.project?.mergeFolder && (!!queuedReplyOf(task) || replySendingOf(task) || !!task.info?.kept);
+}
+
+/**
  * Asks the work run of the task for a new gate run after a refusal whose only failed check is
  * `fresh` (ticket auto-merge-keep-finish-order-and-re-gate): once per base commit. The refusal stays
  * on the card as old, with the time of its gate log.
@@ -9873,6 +9906,7 @@ async function regateTask(task: Task, base: string, refusal: GateRefusal, error:
   const key = regateKey(task);
   const head = regateHead(task);
   if (regated.get(key)?.head === head) return;
+  if (replyComes(currentTask(task))) return;
   const sentAt = Date.now();
   regated.set(key, { head, at: sentAt });
   // Read now: the work run rewrites its report.
@@ -9977,6 +10011,7 @@ async function sendConflictFollowUp(task: Task, error: string): Promise<void> {
   const pair = commitPair(fresh);
   const files = conflictFollowUp(error, pair, conflictSent.get(key));
   if (!files) return;
+  if (replyComes(fresh)) return;
   const modified = fresh.info?.report?.modified ?? 0;
   conflictSent.set(key, { ...pair, modified, at: Date.now() });
   saveConflictSent();

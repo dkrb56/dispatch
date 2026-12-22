@@ -3,7 +3,7 @@
 // facts, because only it knows the workers, the queues and the merges. No access to the page, so a test
 // can load this file with Node (tests/nowline.test.ts).
 import { durationText } from "./duration.ts";
-import type { WaitFacts } from "./waitreason.ts";
+import { holdingMerge, type WaitFacts } from "./waitreason.ts";
 
 export type NowRun = "plan" | "work" | null;
 
@@ -76,10 +76,11 @@ function joinNames(names: readonly string[], word = "and"): string {
 
 /**
  * What a task waits for, in a few words after "waits for", or null when nothing holds it. The order is
- * that of `waitReason`, and with `reply` that of `answerWait`. The facts hold titles (`namedFacts`).
+ * that of `waitReason`, and with `reply` that of `answerWait`, with the same rule for a merge in the merge folder. The facts hold titles (`namedFacts`).
  */
 export function waitsFor(facts: WaitFacts, reply = false): string | null {
-  if (facts.merging) return `the merge of ${facts.merging}`;
+  const merge = holdingMerge(facts);
+  if (merge) return facts.ownMerge ? "its merge in the merge folder" : `the merge of ${merge}`;
   if (reply && facts.fullRun) return "the full run of all checks";
   if (facts.folders && facts.folders.length > 0) return "a free work folder";
   if (!reply && facts.pipeline && facts.pipeline.tasks.length > 0) return `the end of ${joinNames(facts.pipeline.tasks, "or")}`;
