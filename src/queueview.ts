@@ -41,6 +41,8 @@ export interface QueueFacts {
   fullRun: boolean;
   /** The steps that Dispatch takes, from `takeOrder`. */
   order: readonly Step[];
+  /** The names of the tasks with a place in the order of the user, in that order (ticket the-user-sets-the-order-of-the-queue-by). */
+  userOrder: readonly string[];
   /** The tasks of the project in the order of the task list. */
   tasks: readonly QueueTask[];
 }
@@ -55,6 +57,8 @@ export interface QueueLine {
   wait: string;
   /** The full text for the tooltip. */
   full: string;
+  /** The user can drag the line to another place in the order. */
+  drag: boolean;
 }
 
 export interface QueueGroup {
@@ -92,8 +96,8 @@ function sentence(text: string): string {
   return `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
 }
 
-function line(place: string, task: QueueTask, reason: WaitReason): QueueLine {
-  return { place, task: task.name, title: task.title, wait: reason.short, full: reason.full };
+function line(place: string, task: QueueTask, reason: WaitReason, drag = false): QueueLine {
+  return { place, task: task.name, title: task.title, wait: reason.short, full: reason.full, drag };
 }
 
 const plain = (text: string): WaitReason => ({ short: text, full: text });
@@ -103,7 +107,7 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   const users = facts.tasks.filter((task) => task.use !== null);
   const text = (task: QueueTask) => plain(folderWorkText(task.use!.work));
   if (facts.folders < 1) {
-    if (users.length === 0) return [{ place: "Project folder", task: null, title: "Free", wait: "", full: "" }];
+    if (users.length === 0) return [{ place: "Project folder", task: null, title: "Free", wait: "", full: "", drag: false }];
     return users.map((task) => line("Project folder", task, text(task)));
   }
   const slots: (QueueTask | null)[] = Array.from({ length: facts.folders }, () => null);
@@ -116,7 +120,7 @@ function folderLines(facts: QueueFacts): QueueLine[] {
   // A task without a known folder does not take the name of a folder that it may not use.
   const lines = Array.from(slots, (task, at): QueueLine | null => {
     if (task) return line(`Folder ${at + 1}`, task, text(task));
-    return at < facts.folders ? { place: `Folder ${at + 1}`, task: null, title: "Free", wait: "", full: "" } : null;
+    return at < facts.folders ? { place: `Folder ${at + 1}`, task: null, title: "Free", wait: "", full: "", drag: false } : null;
   }).filter((one) => one !== null);
   // Its record is not read yet: it takes one free folder, but nobody knows which one.
   for (const task of rest) {
@@ -142,7 +146,8 @@ export function queueView(facts: QueueFacts): QueueView {
     const task = byName.get(step.task);
     // A task at work has its line already; only a stopped run that keeps its folder waits for its next step too.
     if (!task || (task.use !== null && task.use.work !== "held")) continue;
-    order.push(line(String(order.length + 1), task, stepWait(step, task, before)));
+    // The Continue of a stopped run goes before every place, so a drag of its line would do nothing.
+    order.push(line(String(order.length + 1), task, stepWait(step, task, before), task.use === null));
     before = task.title;
   }
   const taken = new Set(order.map((one) => one.task));
@@ -155,23 +160,33 @@ export function queueView(facts: QueueFacts): QueueView {
     if (task.attention !== null) waits.push(line("", task, plain(USER_WAITS[task.attention])));
     else if (task.use !== null) continue;
     // No free folder helps these: changed files, an old plan time, or a merge that is not in sight.
-    else if (task.approved) later.push(line("", task, waitReason({ editing: null, dirty: task.facts.dirty }) ?? waitReason(task.facts) ?? plain(sentence(task.status.text))));
-    else if (task.reply) later.push(line("", task, answerWait(task.facts) ?? plain(sentence(task.status.text))));
-    else if (task.merges.length > 0) later.push(line("", task, mergesWait(task.merges)));
+    else if (task.approved) later.push(line("", task, waitReason({ editing: null, dirty: task.facts.dirty }) ?? waitReason(task.facts) ?? plain(sentence(task.status.text)), true));
+    else if (task.reply) later.push(line("", task, answerWait(task.facts) ?? plain(sentence(task.status.text)), true));
+    else if (task.merges.length > 0) later.push(line("", task, mergesWait(task.merges), true));
     else if (task.failed) waits.push(line("", task, plain("Its run failed. It goes on only after your click.")));
     else if (task.status.kind === "waits") waits.push(line("", task, plain(sentence(task.status.text))));
     else if (task.planning) plans.push(line("", task, plain("Its plan run works now.")));
     else if (task.status.kind === "working") later.push(line("", task, plain(sentence(task.status.text))));
   }
+  // A line without a number whose task has a place stands where the user put it: before the first line with a
+  // larger place, else after the numbered ones.
+  const placeOf = (one: QueueLine): number => facts.userOrder.indexOf(one.task ?? "");
+  const lines = [...order];
+  for (const one of later.filter((one) => placeOf(one) >= 0).sort((a, b) => placeOf(a) - placeOf(b))) {
+    const next = lines.findIndex((other) => placeOf(other) > placeOf(one));
+    lines.splice(next < 0 ? lines.length : next, 0, one);
+  }
+  lines.push(...later.filter((one) => placeOf(one) < 0));
+  const note = [order.length > 1 ? "The order as if the work folders were free now. It can change." : "", lines.length > 1 && lines.some((one) => one.drag) ? "Drag a line to change the order." : ""];
   const groups: QueueGroup[] = [
     { id: "folders", title: facts.folders < 1 ? "Works now" : "Work folders", note: "", lines: folderLines(facts) },
-    { id: "order", title: "Next, in this order", note: order.length > 1 ? "The order as if the work folders were free now. It can change." : "", lines: [...order, ...later] },
+    { id: "order", title: "Next, in this order", note: note.filter(Boolean).join(" "), lines },
   ];
   if (waits.length > 0) groups.push({ id: "waits", title: "Waits for you", note: "", lines: waits });
   if (plans.length > 0) groups.push({ id: "plans", title: "Plan is being written", note: "", lines: plans });
   return {
     notice: facts.fullRun ? "The scheduled run of all checks works now. No merge and no work run starts before it ends." : "",
     groups,
-    count: order.length + later.length,
+    count: lines.length,
   };
 }

@@ -11,7 +11,7 @@ const NONE: WaitFacts = { editing: null, dirty: [] };
 const queued = (name: string, title: string, more: Partial<QueueTask> = {}): QueueTask => ({
   name, title, use: null, facts: NONE, approved: false, reply: false, merges: [], attention: null, failed: false, planning: false, status: { kind: "done", text: "" }, ...more,
 });
-const facts = (tasks: QueueTask[], more: Partial<QueueFacts> = {}): QueueFacts => ({ folders: 2, fullRun: false, order: [], tasks, ...more });
+const facts = (tasks: QueueTask[], more: Partial<QueueFacts> = {}): QueueFacts => ({ folders: 2, fullRun: false, order: [], userOrder: [], tasks, ...more });
 const start = (task: string): Step => ({ kind: "start", task, start: "queued" });
 const group = (view: { groups: QueueGroup[] }, id: QueueGroup["id"]) => view.groups.find((one) => one.id === id);
 const short = (made: QueueGroup | undefined) => made?.lines.map((line) => [line.place, line.task, line.title, line.wait]);
@@ -41,7 +41,7 @@ test("the case of the ticket: a work run, a merge check, an answer and two appro
     ["2", "t-answer", "Show the user name", "Your answers wait for the merge of Fix the slow start."],
     ["3", "t-plan-b", "Remove the old page", "Waits for the merge of Fix the slow start."],
   ]);
-  assert.equal(group(view, "order")?.note, "The order as if the work folders were free now. It can change.");
+  assert.equal(group(view, "order")?.note, "The order as if the work folders were free now. It can change. Drag a line to change the order.");
   assert.equal(view.count, 3);
   assert.equal(view.notice, "");
 });
@@ -105,6 +105,33 @@ test("a task that a free folder does not help stands after the order, without a 
     ["", "picks", "Task C", "Picking the checks."],
   ]);
   assert.equal(view.count, 4);
+});
+
+// Ticket the-user-sets-the-order-of-the-queue-by: the user drags a line.
+test("a waiting task drags; a stopped run that keeps its folder, a line that only shows a status and the other groups do not", () => {
+  const view = queueView(facts([
+    queued("lost", "Task L", { use: { folder: 1, work: "held" }, reply: true }),
+    queued("a", "Task A", { approved: true }),
+    queued("r", "Task R", { reply: true }),
+    queued("m", "Task M", { attention: "merge" }),
+    queued("dirty", "Task D", { approved: true, facts: { ...NONE, dirty: ["M  a.ts"] } }),
+    queued("far", "Task F", { merges: ["Task P"] }),
+    queued("picks", "Task C", { status: { kind: "working", text: "picking the checks" } }),
+    queued("ask", "Task Q", { attention: "question" }),
+    queued("plan", "Task W", { planning: true }),
+  ], { order: [{ kind: "reply", task: "lost" }, start("a"), { kind: "reply", task: "r" }, { kind: "merge", task: "m" }] }));
+  assert.deepEqual(group(view, "order")?.lines.map((line) => [line.task, line.drag]), [["lost", false], ["a", true], ["r", true], ["m", true], ["dirty", true], ["far", true], ["picks", false]]);
+  for (const id of ["folders", "waits", "plans"] as const) assert.ok(group(view, id)!.lines.every((line) => !line.drag), id);
+  const alone = queueView(facts([queued("a", "Task A", { approved: true })], { order: [start("a")] }));
+  assert.equal(group(alone, "order")?.note, "", "one line has no other place");
+});
+
+test("a line without a number stands at the place that the user gave it", () => {
+  const dirty = (name: string) => queued(name, `Task ${name}`, { approved: true, facts: { ...NONE, dirty: ["M  a.ts"] } });
+  const tasks = [dirty("d-none"), dirty("d-2"), dirty("d-1"), dirty("d-last"), queued("a", "Task A", { approved: true }), queued("b", "Task B", { approved: true })];
+  const view = queueView(facts(tasks, { order: [start("a"), start("b")], userOrder: ["d-1", "d-2", "a", "works", "b", "d-last"] }));
+  assert.deepEqual(group(view, "order")?.lines.map((line) => [line.place, line.task]), [["", "d-1"], ["", "d-2"], ["1", "a"], ["2", "b"], ["", "d-last"], ["", "d-none"]]);
+  assert.equal(view.count, 6);
 });
 
 test("Waits for you: each wait for the user, a failed run, and no task of the order", () => {

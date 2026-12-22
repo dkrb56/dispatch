@@ -45,12 +45,22 @@ export interface SharedApproval {
   place: number;
 }
 
+/**
+ * The place of a task in the order that the user set by a drag (ticket the-user-sets-the-order-of-the-queue-by):
+ * one order per project for its start, its replies and its merge, until the task is done. `at`: the time of the write.
+ */
+export interface SharedPlace {
+  place: number;
+  at: number;
+}
+
 /** The board of one project: for each kind the entries by task name. */
 export interface ProjectBoard {
   answered: Record<string, SharedAnswer>;
   replies: Record<string, SharedReply>;
   sent: Record<string, SharedSent>;
   approvals: Record<string, SharedApproval>;
+  places: Record<string, SharedPlace>;
 }
 
 /** The boards of the projects of a backend, by path key (no host). */
@@ -121,10 +131,16 @@ export function readApproval(value: unknown): SharedApproval | null {
   return typeof planTime === "number" && typeof at === "number" && typeof place === "number" ? { planTime, at, place } : null;
 }
 
-/** Approvals by key in their start order: by place, then by the time of the click, then by key, so every window gets the same order. */
-export function approvalOrder(approvals: Iterable<readonly [string, SharedApproval]>): [string, SharedApproval][] {
+/** An entry of the kind `places`, or null when one of its two numbers is missing. */
+export function readPlace(value: unknown): SharedPlace | null {
+  const { place, at } = fields(value);
+  return typeof place === "number" && typeof at === "number" ? { place, at } : null;
+}
+
+/** Approvals, or places of the user, by key in their order: by place, then by time, then by key, so every window gets the same order. */
+export function approvalOrder<Entry extends SharedPlace>(approvals: Iterable<readonly [string, Entry]>): [string, Entry][] {
   return [...approvals]
-    .map(([key, approval]): [string, SharedApproval] => [key, approval])
+    .map(([key, approval]): [string, Entry] => [key, approval])
     .sort(([a, one], [b, two]) => one.place - two.place || one.at - two.at || (a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -151,6 +167,32 @@ export function droppedPlaces(places: ReadonlyMap<string, number>, order: readon
   return new Map(order.map((key, index): [string, number] => [key, index + 1]).filter(([key, one]) => places.get(key) !== one));
 }
 
+/**
+ * The whole order of a project for a drop: the shown names in their order, with each hidden task that has a
+ * place before the first shown task with a larger place, else at the end. So a drop keeps the places of the
+ * tasks that work or that wait for the user.
+ */
+export function fullOrder(shown: readonly string[], places: ReadonlyMap<string, number>): string[] {
+  const hidden = [...places].filter(([name]) => !shown.includes(name)).sort(([a, one], [b, two]) => one - two || (a < b ? -1 : 1));
+  const order = [...shown];
+  for (const [name, place] of hidden) {
+    const next = shown.find((one) => (places.get(one) ?? -Infinity) > place);
+    order.splice(next === undefined ? order.length : order.indexOf(next), 0, name);
+  }
+  return order;
+}
+
+/**
+ * The places that change when the user drops the task `dropped` at its place in `order`, all names of its
+ * project in their new order. While a task of the order has no place, the whole order gets the places 1..n:
+ * the drop then fixes the order that the user saw. Else `droppedPlaces` gives the changes.
+ */
+export function queuePlaces(places: ReadonlyMap<string, number>, order: readonly string[], dropped: string): Map<string, number> {
+  if (!order.includes(dropped)) return new Map();
+  if (order.every((name) => places.has(name))) return droppedPlaces(places, order, dropped);
+  return new Map(order.map((name, index): [string, number] => [name, index + 1]).filter(([name, place]) => places.get(name) !== place));
+}
+
 /** The entries of one kind that `read` takes. */
 function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null): Record<string, Entry> {
   const entries: Record<string, Entry> = {};
@@ -164,8 +206,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent, approvals } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval) };
+    const { answered, replies, sent, approvals, places } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace) };
   }
   return board;
 }
@@ -193,7 +235,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent", "approvals"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals", "places"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

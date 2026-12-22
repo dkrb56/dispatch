@@ -2,7 +2,7 @@
 // a `shared_load` reply, the board of every window (ticket every-window-shows-the-same-cards) and the times of the driver lease. Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, mergePatch, nextPlace, parseShared, patchedBoard, SHARED_POLL_MS, type SharedApproval, unsavedPatch } from "../src/shared.ts";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, queuePlaces, SHARED_POLL_MS, type SharedApproval, unsavedPatch } from "../src/shared.ts";
 
 test("a full reply keeps the night mode of each project and each triage chat", () => {
   const reply = { nights: { "d:\\p": true as const }, triage: { "d:\\p": { chat: "X", role: "r1" }, "d:\\q": { chat: "Y", role: null } }, board: {} };
@@ -40,7 +40,7 @@ test("the board of an older host is null, and a broken board has no entries", ()
   assert.equal(parseShared({ nights: {}, triage: {} }).board, null, "the window keeps these facts itself");
   assert.equal(parseShared({ board: null }).board, null);
   for (const board of [{}, [], "text", 3]) assert.deepEqual(parseShared({ board }).board, {}, JSON.stringify(board));
-  const none = { answered: {}, replies: {}, sent: {}, approvals: {} };
+  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {} };
   assert.deepEqual(parseShared({ board: { a: null, b: { sent: [1], replies: "x" } } }).board, { a: none, b: none });
 });
 
@@ -99,11 +99,43 @@ test("a drop of a waiting approval changes only its own place", () => {
   assert.deepEqual(Object.fromEntries(droppedPlaces(places, ["a", "b"], "z")), {}, "an unknown key changes nothing");
 });
 
+// Ticket the-user-sets-the-order-of-the-queue-by: one order of the user per project.
+test("the places of the user survive a write and a new read, and every window gets the same order", () => {
+  const patch: BoardPatch = { "d:\\p": { places: { b: { place: 1, at: 5 }, a: { place: 2, at: 5 }, c: { place: 1.5, at: 6 } } } };
+  // The host stores the patch as JSON; after a restart a window reads it from there.
+  const stored = JSON.parse(JSON.stringify(patchedBoard({}, patch)));
+  const other = JSON.parse(JSON.stringify(patchedBoard({}, { "d:\\p": { places: Object.fromEntries(Object.entries(patch["d:\\p"].places!).reverse()) } })));
+  for (const board of [stored, other]) {
+    const places = parseShared({ board }).board!["d:\\p"].places;
+    assert.deepEqual(places, patch["d:\\p"].places);
+    assert.deepEqual(approvalOrder(Object.entries(places)).map(([name]) => name), ["b", "c", "a"]);
+  }
+  assert.deepEqual(approvalOrder([["y", { place: 1, at: 2 }], ["x", { place: 1, at: 2 }], ["z", { place: 1, at: 1 }]]).map(([name]) => name), ["z", "x", "y"], "equal places: the time, then the name");
+  assert.deepEqual(boardOf("places", { a: { place: 1 }, b: { place: "1", at: 2 }, c: null, d: { place: 3, at: 4 } })?.places, { d: { place: 3, at: 4 } }, "a broken entry has no place");
+  const gone = patchedBoard(parseShared({ board: stored }).board!, { "d:\\p": { places: { b: null } } });
+  assert.deepEqual(Object.keys(gone["d:\\p"].places).sort(), ["a", "c"], "the place of a finished task goes away");
+});
+
+test("a drop keeps the places of the hidden tasks", () => {
+  const places = new Map([["a", 1], ["works", 2], ["asks", 2.5], ["b", 3], ["last", 9]]);
+  assert.deepEqual(fullOrder(["a", "b"], places), ["a", "works", "asks", "b", "last"]);
+  assert.deepEqual(fullOrder(["new", "a", "b"], places), ["new", "a", "works", "asks", "b", "last"], "a shown task without a place");
+  assert.deepEqual(fullOrder(["x", "y"], new Map()), ["x", "y"]);
+});
+
+test("the first drop fixes the order that the user saw, a later one writes one place", () => {
+  const first = queuePlaces(new Map(), ["c", "a", "b"], "c");
+  assert.deepEqual(Object.fromEntries(first), { c: 1, a: 2, b: 3 });
+  assert.deepEqual(Object.fromEntries(queuePlaces(first, ["c", "b", "a"], "b")), { b: 1.5 });
+  assert.deepEqual(Object.fromEntries(queuePlaces(first, ["c", "b", "new", "a"], "b")), { b: 2, new: 3, a: 4 }, "a task without a place: the whole order again");
+  assert.deepEqual(Object.fromEntries(queuePlaces(first, ["c", "a"], "z")), {}, "an unknown name changes nothing");
+});
+
 test("a change that waits for the host stands over a read of the board", () => {
   const sent = (at: number) => ({ modified: 7, at, auto: false });
   const board = parseShared({ board: { a: { sent: { x: sent(1), y: sent(2) } }, b: { sent: { z: sent(3) } } } }).board!;
   const patch: BoardPatch = { a: { sent: { x: null, w: sent(4) } } };
-  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {} } });
+  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {} } });
   assert.deepEqual(board.a.sent, { x: sent(1), y: sent(2) }, "the read board stays as it is");
 });
 

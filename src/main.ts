@@ -190,7 +190,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { showTriage, triageCard, triagePanesToClose, withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, leaveJoined, liveTerminals, mayDriveChat, maySendTicket, OUTSIDE_NOTE, repaintSizes, type Trail, type TriageStart, triagePlace, triageStart } from "./triageowner";
 import { ASK_FIRST, type AskDecision, askAbout, askBlocked, questionPending, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, isMergeMessage, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
@@ -236,7 +236,7 @@ import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
 import { nightButton, nightChanges, nightLines, nightSyncLines } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, fullOrder, mergePatch, nextPlace, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedPlace, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2292,7 +2292,7 @@ async function switchTriage(pane: Pane, state: TriageContext): Promise<void> {
     const live = workerList
       .filter((worker) => inProject(worker, key) && (worker.state === "working" || worker.state === "blocked"))
       .map(workerTask);
-    const queued = [...queuedApprovals.keys()].filter((entry) => entry.startsWith(`${key}\n`)).map((entry) => entry.slice(key.length + 1));
+    const queued = queuedNamesOf(key);
     const text = await call<string>(pane.host, "triage_handoff", { cwd: project, live, queued, tokens: state.tokens ?? 0 });
     handoff = { project: key, text, since: Date.now() };
     triageQueue.unshift(handoff);
@@ -2914,11 +2914,17 @@ const autoApproved = new Map<string, number>();
  * edited the project, or it had uncommitted changes), by `queueKey`: the time of the plan file with
  * the decisions written in, the time of the click (0 from an old version), by which a waiting reply takes
  * its place among them (ticket an-answer-waits-in-the-queue-while), and the place. In the start order
- * (`approvalOrder`): the order of the clicks until a drag. They stand on the board of the backend
+ * (`approvalOrder`): the order of the clicks; a drag sets `queuePlacesOf`. They stand on the board of the backend
  * (ticket the-host-keeps-the-approval-queue-and), so every window shows the same order: change them only
  * with `queueApproval` and `changeCard`. A changed plan file drops its approval.
  */
 const queuedApprovals = new Map<string, SharedApproval>();
+/**
+ * The places of the order that the user set by a drag, by `queueKey` (ticket
+ * the-user-sets-the-order-of-the-queue-by): one order per project for the starts, the replies and the merges,
+ * until the task is done. They stand on the board of the backend: change them only with `changeCard`.
+ */
+const queuePlacesOf = new Map<string, SharedPlace>();
 /**
  * The approvals that this window kept in localStorage before the board, by `queueKey`: each waits for a
  * task read of its project (`handOverApprovals`).
@@ -2931,6 +2937,7 @@ const oldApprovals = new Map<string, SharedApproval>();
  */
 const holdPicks = new Map<string, { written: number; picks: Map<number, string> }>();
 const QUEUED_KEY = "queued-approvals";
+const PLACES_KEY = "queue-places";
 /**
  * The replies of the user that wait for the checkout (ticket an-answer-waits-in-the-queue-while):
  * answers, a Confirm or a Continue that came while the checkout was on the branch of another task, by
@@ -2957,6 +2964,18 @@ function queueKey(task: Task): string {
   return `${projectKey(taskHost(task), taskCwd(task))}\n${task.name}`;
 }
 
+/** The tasks of a project (its `projectKey`) with a place in the order of the user, in that order. */
+function placedNames(project: string): string[] {
+  const own = [...queuePlacesOf].filter(([key]) => key.startsWith(`${project}\n`));
+  return approvalOrder(own).map(([key]) => key.slice(project.length + 1));
+}
+
+/** The tasks of a project (its `projectKey`) whose approval waits, in their start order: by the order of the user, then by the clicks. */
+function queuedNamesOf(project: string): string[] {
+  const names = [...queuedApprovals.keys()].filter((key) => key.startsWith(`${project}\n`)).map((key) => key.slice(project.length + 1));
+  return userOrdered(names, placedNames(project));
+}
+
 /** The host of a task: the host of its project, else the host of the focused terminal's task list. */
 function taskHost(task: Task): HostId {
   return task.project?.host ?? tasksHost;
@@ -2981,6 +3000,16 @@ function loadQueued(): void {
     }
   } catch {
     // A broken entry holds no approval.
+  }
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(PLACES_KEY) ?? "[]");
+    if (!Array.isArray(saved)) return;
+    for (const entry of saved) {
+      const place = Array.isArray(entry) && typeof entry[0] === "string" ? readPlace(entry[1]) : null;
+      if (place) queuePlacesOf.set(entry[0], place);
+    }
+  } catch {
+    // A broken entry holds no place.
   }
 }
 
@@ -3043,7 +3072,7 @@ const boardWrites = new Map<HostId, number>();
 const repliesSeen = new Map<string, number>();
 
 /** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
-function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null }): void {
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null }): void {
   const cut = key.lastIndexOf("\n");
   const task = key.slice(cut + 1);
   const host = keyHost(key, LOCAL);
@@ -3071,6 +3100,11 @@ function changeCard(key: string, change: { answered?: AnsweredReport; reply?: Qu
     queuedApprovals.clear();
     for (const [one, approval] of sorted) queuedApprovals.set(one, approval);
     facts.approvals = { [task]: change.approval };
+  }
+  if (change.place !== undefined) {
+    if (change.place) queuePlacesOf.set(key, change.place);
+    else queuePlacesOf.delete(key);
+    facts.places = { [task]: change.place };
   }
   if (!boardHosts.has(host)) return saveOwnFacts();
   boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, { [keyPath(key.slice(0, cut))]: facts }));
@@ -3126,6 +3160,7 @@ function saveOwnFacts(): void {
     localStorage.setItem(QUEUED_REPLIES_KEY, serializeQueuedReplies([...queuedReplies].filter(own).map(([, reply]) => reply)));
     localStorage.setItem(ANSWERED_KEY, serializeAnswered(new Map([...oldAnswered, ...[...answeredReports].filter(own)])));
     localStorage.setItem(QUEUED_KEY, JSON.stringify([...oldApprovals, ...[...queuedApprovals].filter(own)].map(([key, { planTime, at }]) => [key, planTime, at])));
+    localStorage.setItem(PLACES_KEY, JSON.stringify([...queuePlacesOf].filter(own)));
   } catch {
     // The facts stay for this run of the app.
   }
@@ -3164,6 +3199,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [key, answered] of [...answeredReports].filter(mine)) if (!has("answered", key)) changeCard(key, { answered });
     for (const [key, reply] of [...queuedReplies].filter(mine)) if (!has("replies", key)) changeCard(key, { reply });
     for (const [key, sent] of [...sentReplies].filter(mine)) if (!has("sent", key)) changeCard(key, { sent });
+    for (const [key, place] of [...queuePlacesOf].filter(mine)) if (!has("places", key)) changeCard(key, { place });
     // Out of the queue before the guards below, which would take them for approvals that another window took back.
     for (const [key, approval] of [...queuedApprovals].filter(mine)) {
       if (has("approvals", key)) continue;
@@ -3178,12 +3214,14 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const replies: QueuedReply[] = [];
   const sent: [string, SharedSent][] = [];
   const queued: [string, SharedApproval][] = [];
+  const placed: [string, SharedPlace][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
     for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
     for (const [task, reply] of Object.entries(kinds.replies)) replies.push({ key: key(task), ...reply });
     for (const [task, one] of Object.entries(kinds.sent)) sent.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.approvals)) queued.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.places)) placed.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
   const waiting = new Map(replies.map((reply) => [reply.key, reply]));
@@ -3205,7 +3243,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   }
   // A new approval, or one that came back after a refused start, ends the guard.
   for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
-  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals])];
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed)];
   return changes.includes(true);
 }
 
@@ -3611,6 +3649,12 @@ function approvePlans(): void {
   for (const project of projectTasks.values()) {
     // Only the window that drives the project's host approves by itself (remote-shared-state).
     if (!driverOf(project.host)) continue;
+    // A finished task needs no place in the order of the user, and a reopened ticket starts without one.
+    const folderKey = projectKey(project.host, project.cwd);
+    for (const name of placedNames(folderKey)) {
+      const ticket = project.tickets.find((ticket) => (ticket.task || ticket.id) === name);
+      if (ticket?.status === "done" || ticket?.status === "canceled") changeCard(`${folderKey}\n${name}`, { place: null });
+    }
     const night = nightOf(project.host, project.cwd);
     const tasks = projectTaskList(project);
     if (night) nightDefaults(project, tasks);
@@ -3651,6 +3695,7 @@ function approvePlans(): void {
     // an-answer-waits-in-the-queue-while). Its resumed work run then holds the project. With several
     // work folders it waits only while other tasks use all of them (ticket a-waiting-answer-goes-out-in-any-free).
     // Then a plan that the user approved while the project was not free starts, before every other plan.
+    // A place that the user set by a drag goes before these rules (ticket the-user-sets-the-order-of-the-queue-by).
     // `nextStep` is the one rule for this order; the Queue view asks it too (ticket a-queue-view-shows-the-order-of-all).
     const step = nextStep(stepFacts(project, tasks, busy));
     const task = step ? tasks.find((task) => task.name === step.task) : undefined;
@@ -3737,6 +3782,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts): StepF
     gate: project.gate.trim() !== "",
     checkout: otherCheckout(tasks)?.task ?? null,
     pipeline: pipelineCap(project),
+    order: placedNames(folder),
     approvals: [...queuedApprovals].flatMap(([key, approval]) => {
       const task = named(key);
       return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, at: approval.at, ...approvalHolds(project, task, approval.planTime) }] : [];
@@ -4046,9 +4092,9 @@ function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { b
  */
 function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
   const folder = projectKey(project.host, project.cwd);
-  for (const [key, { planTime: modified }] of [...queuedApprovals]) {
-    const [keyFolder, name] = key.split("\n");
-    if (keyFolder !== folder) continue;
+  for (const name of queuedNamesOf(folder)) {
+    const key = `${folder}\n${name}`;
+    const modified = queuedApprovals.get(key)?.planTime ?? 0;
     const task = tasks.find((task) => task.name === name);
     if (!task?.info) continue;
     if (approvalChanged(task, modified)) {
@@ -7490,6 +7536,8 @@ function earlierApproval(task: Task, tasks: Task[]): string | null {
   if (!queued || queued.name === task.name) return null;
   const checkout = otherCheckout(tasks)?.task ?? null;
   if (checkout && checkout !== queued.name) return null;
+  const first = goesBefore(queued.name, task.name, placedNames(projectKey(project.host, project.cwd)));
+  if (first !== null) return first === queued.name ? first : null;
   return (queuedApprovals.get(queueKey(queued))?.at ?? 0) <= reply.at ? queued.name : null;
 }
 
@@ -13739,8 +13787,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
   };
   // Working goes in the order of its work (ticket working-column-tickets-should-be-listed): works now, starts,
   // the approval queue of the host in its order, night mode in the order of the task list, then the rest.
-  const queuedNames = [...queuedApprovals.keys()].filter((entry) => entry.startsWith(`${key}
-`)).map((entry) => entry.slice(key.length + 1));
+  const queuedNames = queuedNamesOf(key);
   const taskOrder = [...taskByName.keys()];
   const workTicketPlace = (ticket: Ticket) => {
     const task = taskByName.get(ticket.task || ticket.id);
@@ -14532,8 +14579,8 @@ ${ticket.id}`) && (ticket.status === "new" || ticket.status === "backlog")) {
  * Planning takes a New or Backlog ticket: the drop starts its plan now (`planTicketNow`, ticket
  * start-the-plan-of-a-scheduled-ticket-by) and saves no move.
  * A waiting approved card of Working (`data-queued`) drops only in Working of its project, between the
- * other queued cards: the drop changes the start order of the approval queue of the host
- * (`queuedDropKeys`, ticket change-the-start-order-of-the-waiting) and saves no move.
+ * other queued cards: the drop changes the order of the user, as a drag in the Queue view does
+ * (`dropInQueue`, ticket change-the-start-order-of-the-waiting), and saves no move.
  */
 function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string, ticket: Ticket): void {
   if (event.button !== 0) return;
@@ -14655,14 +14702,7 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
     const drop = target;
     const before = queueOrder(projectTickets(project)).map((one) => one.id);
     if (queuedName !== undefined) {
-      // The new start order from the queue of this moment: a poll can start or drop an approval during the drag.
-      const old = [...queuedApprovals.keys()];
-      const keys = queuedTarget ? queuedDropKeys(old, project, queuedTarget.names, queuedName, queuedTarget.index) : old;
-      if (keys.some((key, at) => key !== old[at])) {
-        const order = keys.filter((key) => key.startsWith(`${project}\n`));
-        const places = new Map(order.map((key) => [key, queuedApprovals.get(key)!.place]));
-        for (const [key, place] of droppedPlaces(places, order, `${project}\n${queuedName}`)) changeCard(key, { approval: { ...queuedApprovals.get(key)!, place } });
-      }
+      if (queuedTarget) dropInQueue(project, queuedTarget.names, queuedName, queuedTarget.index);
       renderTickets();
     } else if (drop?.status === "planning") {
       void planTicketNow(project, ticket.id);
@@ -14673,6 +14713,100 @@ function startTicketDrag(event: PointerEvent, card: HTMLElement, project: string
     }
   };
   // On the window: before the capture at 5 px the pointer may leave the card; after it the events still reach the window.
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", end);
+  window.addEventListener("pointercancel", end);
+}
+
+/**
+ * Puts a waiting task at `index` among the shown names of a drag (`project`: its `projectKey`): in the lines of the
+ * group "Next, in this order" of the Queue view, or in the queued cards of Working (ticket
+ * the-user-sets-the-order-of-the-queue-by). Both change the one order of the user. The order comes from the
+ * facts of this moment: a poll can start a task during the drag. A drop on its own place writes nothing.
+ */
+function dropInQueue(project: string, shownNames: readonly string[], name: string, index: number): void {
+  const lines = projectQueue(projectTasks.get(project))?.groups.find((group) => group.id === "order")?.lines.flatMap((line) => line.task ?? []) ?? [];
+  if (!lines.includes(name)) return;
+  const prefix = `${project}\n`;
+  const places = new Map([...queuePlacesOf].filter(([key]) => key.startsWith(prefix)).map(([key, { place }]) => [key.slice(prefix.length), place]));
+  const old = fullOrder(lines, places).map((one) => `${prefix}${one}`);
+  const keys = queuedDropKeys(old, project, shownNames, name, index);
+  if (keys.every((key, at) => key === old[at])) return;
+  for (const [one, place] of queuePlaces(places, keys.map((key) => key.slice(prefix.length)), name)) changeCard(`${prefix}${one}`, { place: { place, at: Date.now() } });
+}
+
+/**
+ * Drags a line of the group "Next, in this order" of the Queue view (`part`) with the pointer, as
+ * `startTicketDrag` drags a card (ticket the-user-sets-the-order-of-the-queue-by). It starts after a move of 5 px,
+ * so a plain click opens the card of the task. A drop outside the group changes nothing.
+ */
+function startQueueDrag(event: PointerEvent, line: HTMLElement, part: HTMLElement, project: string, name: string): void {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  // Set now, not after the 5 px: a render in between would replace the line under the pointer.
+  ticketDragging = true;
+  const from = { x: event.clientX, y: event.clientY };
+  const lines = [...part.querySelectorAll<HTMLElement>(".queue-line")];
+  let copy: HTMLElement | null = null;
+  let offset = { x: 0, y: 0 };
+  let index: number | null = null;
+  const clear = () => {
+    for (const one of lines) one.classList.remove("drag-over", "drag-after");
+  };
+  const move = (moved: PointerEvent) => {
+    if (!copy) {
+      if (Math.hypot(moved.clientX - from.x, moved.clientY - from.y) < 5) return;
+      line.setPointerCapture(moved.pointerId);
+      const box = line.getBoundingClientRect();
+      // A line is as wide as the column: a narrower copy leaves the mark of the drop place in view.
+      const width = Math.min(box.width, 480);
+      offset = { x: Math.min(from.x - box.left, width - 24), y: from.y - box.top };
+      copy = line.cloneNode(true) as HTMLElement;
+      copy.classList.add("queue-drag-copy");
+      delete copy.dataset.task;
+      copy.removeAttribute("title");
+      copy.setAttribute("aria-hidden", "true");
+      copy.style.width = `${width}px`;
+      document.body.append(copy);
+      line.classList.add("dragging");
+    }
+    copy.style.left = `${moved.clientX - offset.x}px`;
+    copy.style.top = `${moved.clientY - offset.y}px`;
+    clear();
+    index = null;
+    if (document.elementFromPoint(moved.clientX, moved.clientY)?.closest(".queue-group") !== part) return;
+    const at = lines.findIndex((one) => {
+      const box = one.getBoundingClientRect();
+      return moved.clientY < box.top + box.height / 2;
+    });
+    index = at < 0 ? lines.length : at;
+    if (at >= 0) lines[at].classList.add("drag-over");
+    else lines[lines.length - 1]?.classList.add("drag-after");
+  };
+  const end = (last: PointerEvent) => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    ticketDragging = false;
+    if (!copy) {
+      // A plain click: its click event comes next and must find the line, so the render waits.
+      setTimeout(renderFocus);
+      return;
+    }
+    // The click after a real drag opens no card: one capture listener eats it.
+    const swallow = (click: Event) => {
+      click.stopPropagation();
+      click.preventDefault();
+    };
+    window.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener("click", swallow, { capture: true }));
+    copy.remove();
+    line.classList.remove("dragging");
+    clear();
+    if (index !== null && last.type === "pointerup") dropInQueue(project, lines.map((one) => one.dataset.task ?? ""), name, index);
+    renderChats();
+  };
+  // On the window, as in `startTicketDrag`: before the capture the pointer may leave the line.
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", end);
   window.addEventListener("pointercancel", end);
@@ -18031,6 +18165,7 @@ function projectQueue(project: ProjectTasks | undefined): QueueView | null {
     folders: project.workFolders ? slotsOf(project) : 0,
     fullRun: fullRuns.has(projectKey(project.host, project.cwd)),
     order,
+    userOrder: placedNames(projectKey(project.host, project.cwd)),
     tasks: tasks.map((task): QueueTask => {
       const reply = queuedReplyOf(task) !== undefined;
       // A plan that night mode approves waits for its turn like an approval of the user.
@@ -18072,15 +18207,17 @@ function renderFocusQueue(column: FocusColumn, view: QueueView | null): void {
     part.append(mapElement("h2", "queue-group-title", group.title));
     if (group.note) part.append(mapElement("p", "queue-note", group.note));
     if (group.lines.length === 0) part.append(mapElement("p", "queue-note", "No task waits for its turn."));
-    for (const { place, task: name, title, wait, full } of group.lines) {
-      const line = mapElement(name === null ? "div" : "button", "queue-line");
+    for (const { place, task: name, title, wait, full, drag } of group.lines) {
+      const line: HTMLElement = mapElement(name === null ? "div" : "button", "queue-line");
       if (place) line.append(mapElement("span", "queue-place", place));
       line.append(mapElement("span", "queue-title", title), mapElement("span", "queue-wait", wait));
       if (name === null) line.classList.add("free");
       else {
         line.dataset.task = name;
-        line.title = [title, full, "Click to open the card of this task"].filter(Boolean).join("\n");
+        line.title = [title, full, "Click to open the card of this task", drag ? "Drag to change the order" : ""].filter(Boolean).join("\n");
         line.addEventListener("click", () => openTaskCard(key, name));
+        line.classList.toggle("draggable", drag);
+        if (drag) line.addEventListener("pointerdown", (event) => startQueueDrag(event, line, part, key, name));
       }
       part.append(line);
     }

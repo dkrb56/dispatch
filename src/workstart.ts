@@ -401,6 +401,7 @@ export interface QueuedFacts extends BusyFacts {
  * The task whose waiting reply goes to its worker at this poll, or null. Nothing goes while the project
  * is busy (as `chooseStart`) or while the checkout is on the branch of another task. A reply takes its
  * place among the approvals by its click time: a startable approval clicked before it starts first.
+ * The click times count only for tasks without a place in the order of the user (`nextStep`).
  * After the reply the work run of its task holds the project, so the next approval waits for it.
  * With several work folders a reply goes to the folder of its session, or to another free folder while
  * another task uses that one (ticket a-waiting-answer-goes-out-in-any-free). So it waits only for a
@@ -544,7 +545,8 @@ export interface MergeFacts extends BusyFacts {
  * the project not busy and no click of any of its tasks running, and the task with the oldest done report
  * (with several work folders a merge runs while work runs run, as long as a folder is free, and one
  * merge at a time: ticket the-page-lets-more-than-one-work-run)
- * whose branch waits for Merge and that has no earlier try for that report. With the switch on, a held task is
+ * whose branch waits for Merge and that has no earlier try for that report. The report times count only for tasks
+ * without a place in the order of the user (`nextStep`). With the switch on, a held task is
  * skipped and keeps its try. The merge runs the gate first, so a check that fails merges nothing and
  * the branch waits for the user. With "Merge folder" on (ticket a-work-folder-that-only-merges) the merge
  * takes no work folder, so the work runs do not hold it: only another merge or a start in flight does.
@@ -673,7 +675,13 @@ export interface StepFacts extends BusyFacts {
   checkout: string | null;
   /** The limit of pipeline work runs. */
   pipeline?: PipelineCap;
-  /** The waiting approvals in the order of the queue, which the user can drag. */
+  /**
+   * The names of the tasks with a place in the order of the user, in that order (ticket
+   * the-user-sets-the-order-of-the-queue-by); absent or empty: the user set none. A task that waits for
+   * nothing now can have a place too.
+   */
+  order?: readonly string[];
+  /** The waiting approvals in the order of the queue, for the tasks without a place. */
   approvals: readonly StepApproval[];
   /** The waiting replies in the order of the clicks. */
   replies: readonly StepReply[];
@@ -687,11 +695,77 @@ export interface StepFacts extends BusyFacts {
 export type Step = { kind: "merge"; task: string } | { kind: "reply"; task: string } | { kind: "start"; task: string; start: StartKind };
 
 /**
- * The one step of a project at this poll, or null: a merge first, then a waiting reply, then the start of
- * a work run. The poll (`approvePlans` of main.ts) does this step, and the Queue view shows the steps
- * that follow (`takeOrder`), so both have one rule (ticket a-queue-view-shows-the-order-of-all).
+ * The names with the tasks that have a place in the order of the user first, in that order; then the others
+ * in the order given (ticket the-user-sets-the-order-of-the-queue-by).
+ */
+export function userOrdered(names: readonly string[], order: readonly string[]): string[] {
+  return [...order.filter((name) => names.includes(name)), ...names.filter((name) => !order.includes(name))];
+}
+
+/** Which of two waiting tasks the order of the user puts first, or null when neither has a place: the click times then decide. */
+export function goesBefore(one: string, other: string, order: readonly string[]): string | null {
+  return order.find((name) => name === one || name === other) ?? null;
+}
+
+/**
+ * The one step of a project at this poll, or null. The poll (`approvePlans` of main.ts) does this step,
+ * and the Queue view shows the steps that follow (`takeOrder`), so both have one rule (ticket
+ * a-queue-view-shows-the-order-of-all). Without an order of the user `ruleStep` gives it. Else (ticket
+ * the-user-sets-the-order-of-the-queue-by) the Continue of a stopped run that keeps its folder goes first,
+ * because that run holds nobody else. Then the first task of the order that can go on now takes its step: its
+ * merge, its reply or its start. A task that cannot go on yet lets the next one pass. The merge of a task
+ * without a place goes before the starts and the replies of the order (user decision 2), and the other
+ * tasks without a place come last, by `ruleStep`. A start of the order that waits only for a work folder holds
+ * the replies below it while other tasks use all folders: the lists can show the folder of a session as free
+ * before they show that its run ended, and the reply would take the folder first.
  */
 export function nextStep(facts: StepFacts): Step | null {
+  const { merging, runs, slots, leased, mergeFolder, night, checkout, pipeline } = facts;
+  const order = facts.order ?? [];
+  if (order.length === 0) return ruleStep(facts);
+  const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder };
+  // The merges that may not go stay in the list: a click that runs on one of them stops every merge.
+  const merge = (may: (name: string) => boolean): Step | null => {
+    const task = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: facts.merges.map((one) => (may(one.name) ? one : { ...one, waits: false })) });
+    return task === null ? null : { kind: "merge", task };
+  };
+  let startWaits = false;
+  const passes = (name: string) => !startWaits || !foldersFull(busy, name);
+  const reply = (may: (name: string) => boolean): Step | null => {
+    const task = chooseQueued({ ...busy, checkout, approval: null, replies: facts.replies.filter((one) => !one.waits && may(one.task) && passes(one.task)) });
+    return task === null ? null : { kind: "reply", task };
+  };
+  const start = (name: string, busy: BusyFacts): Step | null => {
+    const approved = facts.approvals.some((one) => one.task === name && !one.blocked && !one.waits);
+    const one = chooseStart({ ...busy, checkout, queued: approved ? name : null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => task.name === name) });
+    return one ? { kind: "start", task: one.task, start: one.kind } : null;
+  };
+  const stopped = reply((name) => runs.some((run) => run.held && run.task === name));
+  if (stopped) return stopped;
+  const placed = (name: string) => order.includes(name);
+  const free = merge((name) => !placed(name));
+  for (const name of order) {
+    const own = (task: string) => task === name;
+    const merged = merge(own);
+    if (merged) return merged;
+    const step = reply(own) ?? start(name, busy);
+    if (step) return free ?? step;
+    startWaits ||= pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, { ...busy, runs: [] }) !== null;
+  }
+  return ruleStep({
+    ...facts,
+    approvals: facts.approvals.filter((one) => !placed(one.task)),
+    replies: facts.replies.filter((one) => !placed(one.task) && passes(one.task)),
+    starts: facts.starts.filter((one) => !placed(one.name)),
+    merges: facts.merges.map((one) => (placed(one.name) ? { ...one, waits: false } : one)),
+  });
+}
+
+/**
+ * The step without an order of the user: a merge first, by the time of the done report, then a waiting
+ * reply or an approval, by the time of the click, then an automatic start.
+ */
+function ruleStep(facts: StepFacts): Step | null {
   const { merging, runs, slots, leased, mergeFolder, night, checkout, pipeline } = facts;
   const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder };
   const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });

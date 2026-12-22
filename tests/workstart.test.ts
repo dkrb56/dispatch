@@ -8,7 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, takeOrder, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -1239,4 +1239,114 @@ test("takeOrder: a task that waits for merges joins when its last merge is done 
   assert.deepEqual(names(takeOrder(facts, [{ task: "w-now", pending: ["m-now"] }])), ["m-next", "a", "w-now"], "after every click of now");
   assert.deepEqual(names(takeOrder(facts, [{ task: "w-both", pending: ["m-now", "m-next"] }])), ["m-next", "a", "w-both"]);
   assert.deepEqual(names(takeOrder(facts, [{ task: "w-far", pending: ["m-next", "not-done"] }])), ["m-next", "a"]);
+});
+
+// Ticket the-user-sets-the-order-of-the-queue-by: the order of the user counts for a start, a reply and a merge.
+test("the order of the user: of two answers for the same work folder the higher one goes out first", () => {
+  const facts = stepFacts({ slots: 1, replies: [{ task: "first-click", at: 1 }, { task: "second-click", at: 2 }] });
+  assert.deepEqual(names(takeOrder(facts)), ["first-click", "second-click"], "without an order: the clicks");
+  const order = ["second-click", "first-click"];
+  assert.deepEqual(nextStep({ ...facts, order }), { kind: "reply", task: "second-click" });
+  assert.deepEqual(names(takeOrder({ ...facts, order })), order);
+  // With two work folders both sessions ran in folder 1, and the running task x uses folder 2.
+  const slots = { ...facts, slots: 2, runs: [runOf("x")], order };
+  assert.deepEqual(nextStep(slots), { kind: "reply", task: "second-click" });
+});
+
+test("the order of the user: of an approval and an answer the higher one goes first", () => {
+  const facts = stepFacts({ slots: 1, approvals: [approved("a", 1)], replies: [{ task: "r", at: 2 }] });
+  assert.deepEqual(nextStep(facts), { kind: "start", task: "a", start: "queued" }, "without an order: the earlier click");
+  assert.deepEqual(nextStep({ ...facts, order: ["r", "a"] }), { kind: "reply", task: "r" });
+  const late = { ...facts, approvals: [approved("a", 9)] };
+  assert.deepEqual(nextStep(late), { kind: "reply", task: "r" }, "without an order: the earlier click");
+  assert.deepEqual(nextStep({ ...late, order: ["a", "r"] }), { kind: "start", task: "a", start: "queued" });
+  assert.deepEqual(names(takeOrder({ ...late, order: ["a", "r"] })), ["a", "r"]);
+});
+
+test("the order of the user: of two finished tasks with Auto-merge on the higher one merges first", () => {
+  const facts = stepFacts({ autoMerge: true, merges: [waiting("early", { reportTime: 100 }), waiting("late", { reportTime: 200 })] });
+  assert.deepEqual(nextStep(facts), { kind: "merge", task: "early" }, "without an order: the earlier report");
+  assert.deepEqual(nextStep({ ...facts, order: ["late", "early"] }), { kind: "merge", task: "late" });
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["late", "early"] })), ["late", "early"]);
+});
+
+test("the order of the user: a start above a merge goes first, and a merge without a place goes before both", () => {
+  const facts = stepFacts({ slots: 1, autoMerge: true, approvals: [approved("a", 1)], replies: [{ task: "r", at: 2 }], merges: [waiting("m")] });
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["a", "m", "r"] })), ["a", "m", "r"]);
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["r", "a"] })), ["m", "r", "a"], "user decision 2");
+  const two = { ...facts, merges: [waiting("free", { reportTime: 1 }), waiting("m")], order: ["m", "a", "r"] };
+  assert.deepEqual(names(takeOrder(two)), ["m", "free", "a", "r"], "a placed merge at the top stays at the top");
+  assert.equal(nextStep({ ...two, order: ["gone", "m", "a", "r"] })?.task, "m", "a place of a task that waits for nothing lets no other merge pass");
+  assert.equal(nextStep({ ...facts, order: ["m", "a"], merges: [waiting("m"), waiting("clicked", { waits: false, busy: true })] })?.task, "a", "a click that runs on any task stops every merge, as before");
+});
+
+test("the order of the user: a task that cannot go on yet keeps its place and lets the next one pass", () => {
+  const order = ["top", "next"];
+  const start = stepFacts({ approvals: [approved("top", 1, { waits: true }), approved("next", 2)], order });
+  assert.deepEqual(nextStep(start), { kind: "start", task: "next", start: "queued" });
+  assert.deepEqual(nextStep({ ...start, approvals: [approved("next", 2), approved("top", 1)] }), { kind: "start", task: "top", start: "queued" }, "it goes first again when it can");
+  assert.equal(nextStep(stepFacts({ approvals: [approved("top", 1, { blocked: true }), approved("next", 2)], order }))?.task, "next", "changed files");
+  assert.equal(nextStep(stepFacts({ replies: [{ task: "top", at: 1, waits: true }, { task: "next", at: 2 }], order }))?.task, "next", "a refused reply");
+  assert.equal(nextStep(stepFacts({ autoMerge: true, merges: [waiting("top", { tried: true }), waiting("next")], order }))?.task, "next", "a refused merge waits for the user");
+  assert.equal(nextStep(stepFacts({ autoMerge: true, merges: [waiting("top", { held: true }), waiting("next")], order }))?.task, "next", "a held merge");
+  assert.equal(nextStep(stepFacts({ checkout: "next", approvals: [approved("top", 1), approved("next", 2)], order }))?.task, "next", "the checkout is on the branch of next");
+  const pipeline = { limit: 1, tasks: ["p", "top"] };
+  assert.equal(nextStep(stepFacts({ slots: 3, runs: [runOf("p")], pipeline, approvals: [approved("top", 1), approved("next", 2)], order }))?.task, "next", "the limit of pipeline work runs");
+  // A task of the order that waits for nothing, such as a running one or one that waits for the user.
+  assert.equal(nextStep(stepFacts({ approvals: [approved("next", 2)], order }))?.task, "next");
+  // Two work folders: the higher task takes the free one, and no order gives a task a folder that is in use.
+  assert.equal(nextStep(stepFacts({ runs: [runOf("x"), runOf("y")], approvals: [approved("top", 1)], order })), null);
+  assert.equal(nextStep(stepFacts({ merging: "m", approvals: [approved("top", 1)], replies: [{ task: "next", at: 2 }], order })), null);
+});
+
+test("the order of the user: an answer does not take a folder before a higher approval that waits only for one", () => {
+  // The task list shows the folder of the session as free (folder: null) before the worker list shows that its run ended.
+  const facts = stepFacts({ runs: [runOf("x"), runOf("y")], approvals: [approved("a", 1)], replies: [{ task: "r", at: 2, folder: null }] });
+  assert.deepEqual(nextStep(facts), { kind: "reply", task: "r" }, "without an order: as before");
+  assert.equal(nextStep({ ...facts, order: ["a", "r"] }), null);
+  assert.equal(nextStep({ ...facts, order: ["a"] }), null, "an answer without a place waits too");
+  assert.deepEqual(nextStep({ ...facts, order: ["a", "r"], runs: [runOf("x")] }), { kind: "start", task: "a", start: "queued" });
+  assert.deepEqual(nextStep({ ...facts, order: ["r", "a"] }), { kind: "reply", task: "r" }, "the higher answer goes");
+  assert.equal(nextStep({ ...facts, order: ["a", "r"], approvals: [approved("a", 1, { blocked: true })] })?.task, "r", "an approval that waits for more lets it pass");
+  assert.equal(nextStep({ ...facts, order: ["a", "r"], pipeline: { limit: 1, tasks: ["x", "a"] } })?.task, "r", "so does one over the limit of pipeline work runs");
+});
+
+test("the order of the user: the Continue of a run that keeps its folder goes before every place", () => {
+  const facts = stepFacts({ slots: 1, runs: [runOf("lost", true)], approvals: [approved("a", 1)], replies: [{ task: "r", at: 2 }, { task: "lost", at: 9 }] });
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["r", "a", "lost"] })), ["lost", "r", "a"]);
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["r", "a"] })), ["lost", "r", "a"], "also without a place");
+});
+
+test("the order of the user: automatic starts and tasks without a place", () => {
+  const facts = stepFacts({ auto: true, starts: [candidate("s-1"), candidate("s-2")], approvals: [approved("a", 5)], replies: [{ task: "r", at: 1 }] });
+  assert.deepEqual(names(takeOrder(facts)), ["r", "a", "s-1", "s-2"]);
+  assert.deepEqual(nextStep({ ...facts, order: ["s-2"] }), { kind: "start", task: "s-2", start: "auto" }, "a placed automatic start");
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["s-2", "a"] })), ["s-2", "a", "r", "s-1"], "the others follow by the rule of today");
+  assert.deepEqual(names(takeOrder({ ...facts, order: [] })), names(takeOrder(facts)), "an empty order changes nothing");
+  assert.deepEqual(names(takeOrder({ ...facts, order: ["gone"] })), names(takeOrder(facts)), "nor a place of a task that waits for nothing");
+});
+
+test("the order of the user: a task that waits for merges takes its place when it can go on", () => {
+  const facts = stepFacts({ autoMerge: true, slots: 1, merges: [waiting("m")], approvals: [approved("a", 1)], order: ["w", "m", "a"] });
+  assert.deepEqual(names(takeOrder(facts, [{ task: "w", pending: ["m"] }])), ["m", "w", "a"]);
+});
+
+test("userOrdered and goesBefore: the cards and the wait texts have the same rule", () => {
+  assert.deepEqual(userOrdered(["a", "b", "c", "d"], ["d", "x", "b"]), ["d", "b", "a", "c"]);
+  assert.deepEqual(userOrdered(["a", "b"], []), ["a", "b"]);
+  assert.equal(goesBefore("a", "b", ["b", "a"]), "b");
+  assert.equal(goesBefore("a", "b", ["a", "b"]), "a");
+  assert.equal(goesBefore("a", "b", ["b"]), "b", "a task with a place goes before one without");
+  assert.equal(goesBefore("a", "b", ["c"]), null, "the click times decide");
+});
+
+test("main.ts: the poll, the Queue view, the cards and the wait texts read one order from the board", () => {
+  const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(body("stepFacts"), /order: placedNames\(folder\),/);
+  assert.match(body("projectQueue"), /userOrder: placedNames\(/);
+  assert.match(body("nextQueued"), /of queuedNamesOf\(folder\)/);
+  assert.match(body("queuedNamesOf"), /return userOrdered\(names, placedNames\(project\)\);/);
+  assert.match(body("earlierApproval"), /goesBefore\(queued\.name, task\.name, placedNames\(/);
+  assert.match(body("takeBoard"), /if \(!has\("places", key\)\) changeCard\(key, \{ place \}\);[^]*takeFacts\(queuePlacesOf, host, placed\)/);
+  assert.match(body("approvePlans"), /status === "done" \|\| ticket\?\.status === "canceled"\) changeCard\(`\$\{folderKey\}\\n\$\{name\}`, \{ place: null \}\);/, "user decision 1: until the task is done");
 });

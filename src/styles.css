@@ -9118,6 +9118,36 @@ button.queue-line:focus-visible {
   border-color: var(--accent-line);
 }
 
+/* A line that the user can drag to another place (ticket the-user-sets-the-order-of-the-queue-by). */
+.queue-line.draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+/* Where the line lands: above the line under the pointer, or below the last one. */
+.queue-line.drag-over {
+  box-shadow: 0 -2px 0 var(--accent);
+}
+
+.queue-line.drag-after {
+  box-shadow: 0 2px 0 var(--accent);
+}
+
+.queue-line.draggable.dragging {
+  opacity: 0.5;
+  cursor: grabbing;
+}
+
+/* The copy of the dragged line under the pointer; it takes no pointer, so the drop finds the group under it. */
+.queue-drag-copy {
+  position: fixed;
+  z-index: 1000;
+  margin: 0;
+  pointer-events: none;
+  opacity: 0.9;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+}
+
 .queue-line.free {
   background: none;
   color: var(--muted);
