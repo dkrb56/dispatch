@@ -5,9 +5,14 @@
 //! itself is never written. After `MAX_WRONG` wrong PINs the phone is locked until the user clicks
 //! Unlock the phone in Options or sets a new PIN. The app and the host share this file: the host reads
 //! it at each phone call, so a new PIN, a removed file or a lock counts without a restart.
+//! Each change of the file holds the lock of `phone-pin.lock` in the same folder, from the read to the
+//! write, so wrong PINs that arrive at the same moment are each counted (ticket
+//! the-phone-pin-counts-each-wrong-guess).
 
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
@@ -17,6 +22,8 @@ use crate::core::err;
 
 /// The file of the PIN in the data folder.
 pub const PIN_FILE: &str = "phone-pin.json";
+/// The file whose lock the app and the host hold while they change `PIN_FILE`. It stays empty.
+const LOCK_FILE: &str = "phone-pin.lock";
 /// A PIN has at least this many digits.
 pub const MIN_DIGITS: usize = 6;
 /// This many wrong PINs lock the phone.
@@ -51,6 +58,42 @@ pub fn pin_ok(pin: &str) -> bool {
     pin.len() >= MIN_DIGITS && pin.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// One change of the PIN file at a time: the mutex for the threads of this program, the file lock for
+/// the app and the host. `PIN_FILE` itself cannot hold the lock, because `write` replaces it. A file
+/// system that refuses the lock leaves the mutex alone.
+struct Guard {
+    file: Option<fs::File>,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Guard {
+    fn hold(dir: &Path) -> Guard {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).ok();
+        Guard { file: file.filter(|file| file.lock().is_ok()), _turn: turn }
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(file) = &self.file {
+            let _ = file.unlock();
+        }
+    }
+}
+
+/// `write` with more tries: another program can hold the file for a moment.
+fn write_again(dir: &Path, file: &PinFile) -> Result<(), String> {
+    for _ in 0..4 {
+        if write(dir, file).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    write(dir, file)
+}
+
 fn write(dir: &Path, file: &PinFile) -> Result<(), String> {
     let path = dir.join(PIN_FILE);
     let tmp = path.with_extension("tmp");
@@ -78,6 +121,7 @@ pub fn set(dir: &Path, pin: &str) -> Result<(), String> {
     getrandom::fill(&mut bytes).map_err(|e| format!("no random bytes for the salt: {e}"))?;
     let salt = SaltString::encode_b64(&bytes).map_err(err)?;
     let hash = Argon2::default().hash_password(pin.as_bytes(), &salt).map_err(err)?.to_string();
+    let _guard = Guard::hold(dir);
     write(dir, &PinFile { hash, wrong: 0 })
 }
 
@@ -86,8 +130,10 @@ fn matches(file: &PinFile, pin: &str) -> bool {
 }
 
 /// Checks `pin` against the file. A wrong PIN counts; the one that reaches `MAX_WRONG` gives `Locked`.
-/// A right PIN sets the count to zero.
+/// A right PIN sets the count to zero. A wrong PIN whose count cannot be written gives `Locked`, so
+/// no guess is free.
 pub fn verify(dir: &Path, pin: &str) -> Verdict {
+    let _guard = Guard::hold(dir);
     let Some(mut file) = read(dir) else { return Verdict::NoPin };
     if locked(&file) {
         return Verdict::Locked;
@@ -100,12 +146,16 @@ pub fn verify(dir: &Path, pin: &str) -> Verdict {
         return Verdict::Ok;
     }
     file.wrong += 1;
-    let _ = write(dir, &file);
+    if let Err(error) = write_again(dir, &file) {
+        eprintln!("the count of wrong PINs was not written: {error}");
+        return Verdict::Locked;
+    }
     if locked(&file) { Verdict::Locked } else { Verdict::Wrong { left: MAX_WRONG - file.wrong } }
 }
 
 /// Ends the lock: the wrong count goes to zero, the PIN stays.
 pub fn unlock(dir: &Path) -> Result<(), String> {
+    let _guard = Guard::hold(dir);
     match read(dir) {
         Some(file) => write(dir, &PinFile { wrong: 0, ..file }),
         None => Ok(()),
@@ -236,6 +286,55 @@ mod tests {
         fs::write(dir.join(PIN_FILE), "not json").unwrap();
         assert_eq!(read(&dir), None, "a broken file counts as no PIN");
         assert_eq!(verify(&dir, "654321"), Verdict::NoPin);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn phonepin_parallel_wrong_pins_are_each_counted() {
+        let dir = scratch("parallel");
+        set(&dir, "123456").unwrap();
+        let start = std::sync::Barrier::new(20);
+        let verdicts: Vec<Verdict> = std::thread::scope(|scope| {
+            let guesses: Vec<_> = (0..20)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        verify(&dir, "000000")
+                    })
+                })
+                .collect();
+            guesses.into_iter().map(|guess| guess.join().unwrap()).collect()
+        });
+        for left in [4, 3, 2, 1] {
+            let times = verdicts.iter().filter(|verdict| **verdict == Verdict::Wrong { left }).count();
+            assert_eq!(times, 1, "{left} left: {verdicts:?}");
+        }
+        assert_eq!(verdicts.iter().filter(|verdict| **verdict == Verdict::Locked).count(), 16, "{verdicts:?}");
+        assert_eq!(read(&dir).unwrap().wrong, MAX_WRONG);
+        assert_eq!(verify(&dir, "123456"), Verdict::Locked, "the right PIN fails while locked");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn phonepin_a_check_waits_for_the_lock_of_the_other_program() {
+        let dir = scratch("other-program");
+        set(&dir, "123456").unwrap();
+        // The time of one check without a wait: the test waits longer than that.
+        let before = std::time::Instant::now();
+        assert!(!matches(&read(&dir).unwrap(), "000000"));
+        let one_check = before.elapsed();
+        let other = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK_FILE)).unwrap();
+        other.lock().unwrap();
+        std::thread::scope(|scope| {
+            let guess = scope.spawn(|| verify(&dir, "000000"));
+            std::thread::sleep(one_check * 3 + Duration::from_millis(200));
+            let (waits, count) = (!guess.is_finished(), read(&dir).unwrap().wrong);
+            other.unlock().unwrap();
+            assert!(waits, "the check waits for the lock");
+            assert_eq!(count, 0, "no count while the other program holds the lock");
+            assert_eq!(guess.join().unwrap(), Verdict::Wrong { left: 4 });
+        });
+        assert_eq!(read(&dir).unwrap().wrong, 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

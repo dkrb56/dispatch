@@ -13224,9 +13224,11 @@ fn restore_branch_files(project: &Project, look: &mut TaskLook, names: Option<&s
     }
 }
 
-/// A ticket id is a file name and an argument of the script. Nothing else is accepted.
+/// A ticket id is a file name and an argument of the script. Nothing else is accepted. A first `-` is
+/// refused: PowerShell reads such an argument as an option of the script, so the name `-Verb` could
+/// change the verb (ticket the-phone-pin-counts-each-wrong-guess).
 pub(crate) fn check_ticket(id: &str) -> Result<(), String> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+    if id.is_empty() || id.starts_with('-') || !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
         return Err(format!("invalid ticket id: {id}"));
     }
     Ok(())
@@ -18191,6 +18193,7 @@ Blockers: none
         // A project without the field "paused" is not paused (ticket pause-tasks).
         assert!(!list.paused);
         assert!(check_ticket("t-1").is_ok() && check_ticket("../t-1").is_err() && check_ticket("").is_err());
+        assert!(check_ticket("-Verb").is_err() && check_ticket("-").is_err() && check_ticket("t-1-").is_ok());
         clean(&project);
     }
 
@@ -19352,6 +19355,34 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let (code, out) = run_script(&project, &fake, "working", &["status"]);
         assert_eq!(code, 0, "{out}");
         assert!(out.lines().any(|line| line.trim_end() == "t-1\tworking\tdone"), "{out}");
+    }
+
+    /// PowerShell reads an argument that starts with `-` as an option of the script (ticket
+    /// the-phone-pin-counts-each-wrong-guess): a reply to a task named `-Verb` with the text `stop`
+    /// would run the verb stop on a task named reply. So no such name reaches the script. A small
+    /// script with the options of the worker script stands in its place and writes what it got.
+    #[test]
+    fn a_task_name_is_no_option_of_the_script() {
+        let project = scratch("option-name");
+        let start = WORKER_SCRIPT.find("\nparam(\n").unwrap() + 1;
+        let end = start + WORKER_SCRIPT[start..].find("\n)\n").unwrap() + 3;
+        let options = &WORKER_SCRIPT[start..end];
+        let body = "[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'bound.txt'), \"$Verb/$Id/$($Message -join ' ')\")\n";
+        write_file(&project.script(), &format!("{options}{body}")).unwrap();
+        let bound = project.reports.join("bound.txt");
+
+        // Why the rule exists: the name becomes the option, and the verb is another one.
+        super::run_script(&project, &["reply", "-Verb", "stop"]).unwrap();
+        assert_eq!(read(&bound), "stop/reply/");
+
+        fs::remove_file(&bound).unwrap();
+        let cwd = project.root.to_string_lossy().to_string();
+        assert_eq!(task_reply(cwd.clone(), "-Verb".into(), "stop".into()), Err("invalid ticket id: -Verb".to_string()));
+        assert!(!bound.exists(), "the script did not start");
+
+        task_reply(cwd, "t-1".into(), "stop".into()).unwrap();
+        assert_eq!(read(&bound), "reply/t-1/stop");
+        clean(&project);
     }
 
     /// Ticket a-plan-names-the-lines-that-its-work-run: approve copies the ranges of the section Read
