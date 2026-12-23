@@ -222,8 +222,9 @@ pub struct Worker {
     /// follow-up continues the run. The state stays `working`, so the run still holds its task.
     #[serde(skip_deserializing)]
     idle: bool,
-    /// True for a run that `keep_in_flight` took from `blocked` to `working`: its turn ended while its
-    /// background work goes on. Only for the later steps of `workers_of`.
+    /// True for a work run that `keep_in_flight` keeps at `working`, from `blocked` or from `working`
+    /// and `idle`: its turn ended while its background work goes on. Only for the later steps of
+    /// `workers_of`.
     #[serde(skip)]
     parked: bool,
     /// For a `working` run of the pipeline that is not `idle`: the background command that it waits
@@ -295,19 +296,24 @@ impl Worker {
         }
     }
 
-    /// Whether this is a work run that Claude Code marks `blocked` and that is not at a prompt. Its
-    /// background command can still run. A dead job can keep its old numbers after a restart of the
-    /// computer, so the run needs a process or a status.
+    /// Whether this is a work run whose turn ended and whose background command can still run. Claude
+    /// Code marks it `blocked` and it is not at a prompt, or `working` with the status `idle` (`busy`
+    /// and `shell` can still have a turn). A dead job can keep its old numbers after a restart of the
+    /// computer, so a blocked run needs a process or a status.
     fn can_park(&self) -> bool {
-        self.state.as_deref() == Some("blocked")
-            && self.status.as_deref() != Some("waiting")
-            && (self.pid.is_some() || self.status.is_some())
+        let turn_ended = match self.state.as_deref() {
+            Some("blocked") => self.status.as_deref() != Some("waiting") && (self.pid.is_some() || self.status.is_some()),
+            Some("working") => self.status.as_deref() == Some("idle"),
+            _ => false,
+        };
+        turn_ended
             && self.name.as_deref().and_then(run_of).is_some_and(|(_, plan)| !plan)
     }
 
     /// Before `settle`: a run of `can_park` with background work in flight (`job_finished` of its job
-    /// is `Some(false)`) is `working` and keeps its work folder (ticket
-    /// a-run-keeps-its-work-folder-while-its). `Worker-State` of the worker script has the same rule.
+    /// is `Some(false)`) is `working` and keeps its work folder, also with a written report (tickets
+    /// a-run-keeps-its-work-folder-while-its and the-window-shows-a-run-as-done-only-when).
+    /// `Worker-State` of the worker script has the same rule.
     fn keep_in_flight(&mut self, in_flight_done: Option<bool>) {
         if self.can_park() && in_flight_done == Some(false) {
             self.state = Some("working".to_string());
@@ -335,8 +341,8 @@ impl Worker {
     /// result (the plan or the report) in this run is done. `busy` and `shell` still run: a
     /// background command can go on by itself. `held` stays: Claude Code still holds the session.
     /// A result of a later job of the same task (`later_result`) ends an older idle run too
-    /// (ticket a-finished-work-run-that-claude-code). A `parked` run ends only by such a later result:
-    /// its own report can hold a question while its command still runs.
+    /// (ticket a-finished-work-run-that-claude-code). A `parked` run, blocked or idle, ends only by such
+    /// a later result: its own report can be written while its command still runs.
     fn settle_turn_end(&mut self, result_written: bool, later_result: bool) {
         let ended = if self.parked { later_result } else { self.status.as_deref() == Some("idle") && (result_written || later_result) };
         if self.state.as_deref() == Some("working") && ended {
@@ -402,15 +408,25 @@ fn worker_end(claude: &Path, id: &str) -> Option<(String, Option<String>)> {
     timeline_end(&fs::read_to_string(claude.join("jobs").join(id).join("timeline.jsonl")).ok()?)
 }
 
+/// How long after the last change of a job file its `inFlight.queued` counts. Claude Code can keep the
+/// number for weeks after the message was answered (jobs 7726c12c and 0892a627). `Job-InFlight` of the
+/// worker script has the same time.
+const QUEUED_COUNTS: Duration = Duration::from_secs(10 * 60);
+
 /// Whether a job has nothing left in flight, from the text of its `state.json`: true when
 /// `inFlight.tasks` and `inFlight.queued` are 0, false when either is above 0, None when the
-/// text is no JSON or lacks a field (Claude Code 2.1.319).
-pub(super) fn job_finished(text: &str) -> Option<bool> {
+/// text is no JSON or lacks a field (Claude Code 2.1.319). `age` is the time since the last change of
+/// the file: `queued` counts only below `QUEUED_COUNTS`, or when the age is unknown. `tasks` does not
+/// count when `inFlight.kinds` names only the watch of a published page, which does not end by itself
+/// (job 0b87da06). `Job-InFlight` of the worker script has the same rules.
+pub(super) fn job_finished(text: &str, age: Option<Duration>) -> Option<bool> {
     let state: Value = serde_json::from_str(text).ok()?;
     let in_flight = state.get("inFlight")?;
     let tasks = in_flight.get("tasks")?.as_u64()?;
     let queued = in_flight.get("queued")?.as_u64()?;
-    Some(tasks == 0 && queued == 0)
+    let only_watch = in_flight.get("kinds").and_then(Value::as_array).is_some_and(|kinds| !kinds.is_empty() && kinds.iter().all(|kind| kind.as_str() == Some("artifact_watch")));
+    let queued_counts = age.is_none_or(|age| age < QUEUED_COUNTS);
+    Some((tasks == 0 || only_watch) && (queued == 0 || !queued_counts))
 }
 
 /// An open background command of a job, from `fan[]` of its `state.json` (ticket 1-2).
@@ -856,18 +872,29 @@ pub(super) fn job_reaped(text: &str) -> Option<String> {
     Some(at.to_string())
 }
 
-/// The text of `<home>/.claude/jobs/<id>/state.json`.
-fn job_state(claude: &Path, id: &str) -> Option<String> {
+/// The path `<home>/.claude/jobs/<id>/state.json`.
+fn job_file(claude: &Path, id: &str) -> Option<PathBuf> {
     // The id becomes a part of a path.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
-    fs::read_to_string(claude.join("jobs").join(id).join("state.json")).ok()
+    Some(claude.join("jobs").join(id).join("state.json"))
+}
+
+/// The text of `job_file`.
+fn job_state(claude: &Path, id: &str) -> Option<String> {
+    fs::read_to_string(job_file(claude, id)?).ok()
+}
+
+/// The time from the last change of `job_file` to `now`. None when the change time is unknown.
+fn job_age(claude: &Path, id: &str, now: SystemTime) -> Option<Duration> {
+    let changed = fs::metadata(job_file(claude, id)?).ok()?.modified().ok()?;
+    Some(now.duration_since(changed).unwrap_or_default())
 }
 
 /// `job_finished` of `<home>/.claude/jobs/<id>/state.json`.
-fn worker_finished(claude: &Path, id: &str) -> Option<bool> {
-    job_finished(&job_state(claude, id)?)
+fn worker_finished(claude: &Path, id: &str, now: SystemTime) -> Option<bool> {
+    job_finished(&job_state(claude, id)?, job_age(claude, id, now))
 }
 
 /// The error of a transcript, from the text of its end: the text of its last `user` or `assistant`
@@ -1185,7 +1212,7 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
     for worker in &mut workers {
         if worker.can_park() {
             worker_part!("job state");
-            worker.keep_in_flight(claude.and_then(|claude| worker_finished(claude, &worker.id)));
+            worker.keep_in_flight(claude.and_then(|claude| worker_finished(claude, &worker.id, now)));
             worker_part!("rest");
         }
         worker.settle();
@@ -1322,7 +1349,7 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
             worker_part!("rest");
             // A parked run waits for its command: it is never idle.
             if worker.status.as_deref() == Some("idle") && !worker.parked {
-                worker.settle_idle(text.as_deref().and_then(job_finished));
+                worker.settle_idle(text.as_deref().and_then(|text| job_finished(text, claude.and_then(|claude| job_age(claude, &worker.id, now)))));
             }
             if let (Some(text), Some(session_id)) = (text.as_deref(), worker.session_id.as_deref()) {
                 worker_part!("stuck check");
@@ -1359,7 +1386,7 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
             worker_part!("job state");
             let text = claude.and_then(|claude| job_state(claude, &worker.id));
             worker_part!("rest");
-            worker.finished = text.as_deref().and_then(job_finished);
+            worker.finished = text.as_deref().and_then(|text| job_finished(text, claude.and_then(|claude| job_age(claude, &worker.id, now))));
             if worker.finished == Some(true) {
                 worker.reason = text.as_deref().and_then(job_needs);
             }
@@ -2195,29 +2222,44 @@ mod stuck_tests {
 #[cfg(test)]
 mod worker_tests {
     use super::{check_session_id, count_agents, end_session, from_later_run, job_finished, job_needs, job_reaped, listed_files, permission_prompt, run_result, timeline_end, transcript_error, transcript_error_kind, transcript_facts, worker_finished, EndedWorkers, FileStamp, ReportStates, Worker, WorkerPrompt};
+    use std::time::Duration;
 
     /// The form of `~/.claude/jobs/<id>/state.json` (Claude Code 2.1.319, job 6a54e3cc: a plan run
     /// that ended without its plan; job 68b71856: a done run with queued work).
     #[test]
     fn a_job_is_finished_when_nothing_is_in_flight() {
-        let state = |tasks: &str, queued: &str| {
-            format!("{{\"state\":\"done\",\"inFlight\":{{\"tasks\":{tasks},\"queued\":{queued},\"kinds\":[],\"drainableMonitors\":0}}}}")
+        let of_kinds = |tasks: &str, queued: &str, kinds: &str| {
+            format!("{{\"state\":\"done\",\"inFlight\":{{\"tasks\":{tasks},\"queued\":{queued},\"kinds\":{kinds},\"drainableMonitors\":0}}}}")
         };
-        assert_eq!(job_finished(&state("0", "0")), Some(true));
-        assert_eq!(job_finished(&state("1", "0")), Some(false));
-        assert_eq!(job_finished(&state("0", "2")), Some(false));
+        let state = |tasks: &str, queued: &str| of_kinds(tasks, queued, "[]");
+        let age = |seconds: u64| Some(Duration::from_secs(seconds));
+        assert_eq!(job_finished(&state("0", "0"), age(0)), Some(true));
+        assert_eq!(job_finished(&state("1", "0"), age(0)), Some(false));
+        assert_eq!(job_finished(&state("0", "2"), age(0)), Some(false));
+        // A queued message counts for 10 minutes after the last change of the file (jobs 7726c12c and
+        // 0892a627 kept it for weeks), and with an unknown age. A task counts at each age.
+        let seen = [age(599), age(600), None].map(|age| job_finished(&state("0", "1"), age));
+        assert_eq!(seen, [Some(false), Some(true), Some(false)]);
+        assert_eq!(job_finished(&state("1", "1"), age(600)), Some(false));
+        // The watch of a published page is no running work (job 0b87da06), but a command beside it is.
+        // No list of kinds, or an empty one, says nothing about the tasks.
+        let seen = ["[\"artifact_watch\"]", "[\"artifact_watch\",\"local_bash\"]", "[\"local_bash\"]", "[]", "null", "[1]"].map(|kinds| job_finished(&of_kinds("1", "0", kinds), age(0)));
+        assert_eq!(seen, [Some(true), Some(false), Some(false), Some(false), Some(false), Some(false)]);
+        assert_eq!(job_finished(&of_kinds("1", "1", "[\"artifact_watch\"]"), age(0)), Some(false));
         // Missing fields, a field that is no number, or no JSON: unknown.
-        assert_eq!(job_finished("{\"state\":\"done\"}"), None);
-        assert_eq!(job_finished("{\"inFlight\":{\"tasks\":0}}"), None);
-        assert_eq!(job_finished(&state("0", "\"x\"")), None);
-        assert_eq!(job_finished("{\"inFlight\":"), None);
+        assert_eq!(job_finished("{\"state\":\"done\"}", age(0)), None);
+        assert_eq!(job_finished("{\"inFlight\":{\"tasks\":0}}", age(0)), None);
+        assert_eq!(job_finished(&state("0", "\"x\""), age(0)), None);
+        assert_eq!(job_finished("{\"inFlight\":", age(0)), None);
         // The file: missing gives None; an id that is no id reads no file.
         let claude = std::env::temp_dir().join(format!("dispatch-test-finished-{}", std::process::id()));
-        assert_eq!(worker_finished(&claude, "abc123"), None);
+        let now = std::time::SystemTime::now();
+        assert_eq!(worker_finished(&claude, "abc123", now), None);
         std::fs::create_dir_all(claude.join("jobs").join("abc123")).unwrap();
-        std::fs::write(claude.join("jobs").join("abc123").join("state.json"), state("0", "0")).unwrap();
-        assert_eq!(worker_finished(&claude, "abc123"), Some(true));
-        assert_eq!(worker_finished(&claude, "../jobs/abc123"), None);
+        std::fs::write(claude.join("jobs").join("abc123").join("state.json"), state("0", "1")).unwrap();
+        assert_eq!(worker_finished(&claude, "abc123", now), Some(false));
+        assert_eq!(worker_finished(&claude, "abc123", now + Duration::from_secs(3600)), Some(true));
+        assert_eq!(worker_finished(&claude, "../jobs/abc123", now), None);
         std::fs::remove_dir_all(&claude).unwrap();
     }
 
@@ -2249,7 +2291,7 @@ mod worker_tests {
   "needs": "login required — run /login · Login reached its time limit"
 }"#;
         assert_eq!(job_needs(login).as_deref(), Some("login required — run /login · Login reached its time limit"));
-        assert_eq!(job_finished(login), Some(true));
+        assert_eq!(job_finished(login, None), Some(true));
         // Without the field, an empty or no text field, or no JSON: no reason.
         assert_eq!(job_needs("{\"state\":\"done\",\"inFlight\":{\"tasks\":0,\"queued\":0}}"), None);
         assert_eq!(job_needs("{\"needs\":\"  \"}"), None);
@@ -2279,7 +2321,7 @@ mod worker_tests {
 }"#;
         assert_eq!(job_reaped(reaped).as_deref(), Some("2026-11-23T07:49:15.671Z"));
         assert_eq!(job_needs(reaped), None);
-        assert_eq!(job_finished(reaped), None);
+        assert_eq!(job_finished(reaped, None), None);
         // Without the field, an empty or no text field, or no JSON: no time.
         assert_eq!(job_reaped("{\"state\":\"failed\"}"), None);
         assert_eq!(job_reaped("{\"reapedMidWorkAt\":\"  \"}"), None);
@@ -2837,6 +2879,22 @@ mod worker_tests {
             std::fs::write(dir.join(format!("agent-{n}.jsonl")), "{}\n").unwrap();
         }
 
+        /// Writes the state file of the job `id` with these numbers and kinds in flight. With `tasks`
+        /// above 0 it names the open command `npm run visual`.
+        fn flight(&self, id: &str, tasks: u64, queued: u64, kinds: &[&str]) {
+            let started = self.now.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 - 5 * 60_000;
+            let fan = if tasks > 0 { serde_json::json!([{ "id": "bpoosqvm5", "kind": "shell", "label": "npm run visual", "startedAt": started }]) } else { serde_json::json!([]) };
+            let state = serde_json::json!({ "state": "blocked", "inFlight": { "tasks": tasks, "queued": queued, "kinds": kinds }, "fan": fan });
+            std::fs::write(self.job(id).join("state.json"), state.to_string()).unwrap();
+        }
+
+        /// The empty transcript of the job `id`.
+        fn transcript(&self, id: &str) {
+            let file = self.claude.join("projects").join("p--one").join(format!("{id}-s.jsonl"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "{}\n").unwrap();
+        }
+
         fn report(&self, ticket: &str, state: &str) {
             std::fs::write(self.project.join(".dispatch").join(format!("{ticket}.md")), format!("state: {state}\nneeds: nothing\nfiles: none\nplan: p.md\n")).unwrap();
         }
@@ -2894,15 +2952,7 @@ mod worker_tests {
     #[test]
     fn a_blocked_run_with_a_command_in_flight_works() {
         let mut bench = Bench::new("blocked-in-flight");
-        let now = bench.now.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        let transcript = bench.claude.join("projects").join("p--one").join("c1-s.jsonl");
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        std::fs::write(&transcript, "{}\n").unwrap();
-        let put = |bench: &Bench, tasks: u64, queued: u64| {
-            let fan = if tasks > 0 { serde_json::json!([{ "id": "bpoosqvm5", "kind": "shell", "label": "npm run visual", "startedAt": now - 5 * 60_000 }]) } else { serde_json::json!([]) };
-            let state = serde_json::json!({ "state": "blocked", "inFlight": { "tasks": tasks, "queued": queued }, "fan": fan });
-            std::fs::write(bench.job("c1").join("state.json"), state.to_string()).unwrap();
-        };
+        bench.transcript("c1");
         let entry = |bench: &Bench, state: &str, status: Option<&str>| {
             let mut entry = bench.entry("c1", "t-1 [work]", state, 1000);
             if let Some(status) = status {
@@ -2910,16 +2960,30 @@ mod worker_tests {
             }
             entry
         };
-        for case in crate::core::claude::BLOCKED_RUNS {
-            put(&bench, case.tasks, case.queued);
+        let report = bench.project.join(".dispatch").join("t-1.md");
+        let mut wrong = Vec::new();
+        for case in crate::core::claude::WAITING_RUNS {
+            bench.flight("c1", case.tasks, case.queued, case.kinds);
+            if case.old {
+                let file = std::fs::File::options().write(true).open(bench.job("c1").join("state.json")).unwrap();
+                file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+            }
+            if case.report {
+                bench.report("t-1", "done");
+            }
             let sessions = [entry(&bench, case.state, case.status)];
             let workers = bench.call(5, &sessions);
-            assert_eq!(find(&workers, "c1").state.as_deref(), Some(case.expected), "{} {:?} {} {}", case.state, case.status, case.tasks, case.queued);
+            let _ = std::fs::remove_file(&report);
+            let state = find(&workers, "c1").state.clone().unwrap_or_default();
+            if state != case.expected {
+                wrong.push(format!("{} {:?} report {} tasks {} queued {} {:?} old {}: {state}, not {}", case.state, case.status, case.report, case.tasks, case.queued, case.kinds, case.old, case.expected));
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
         // The card names the command, and a report of this run ends nothing.
         let sessions = [entry(&bench, "blocked", Some("idle"))];
-        put(&bench, 1, 0);
+        bench.flight("c1", 1, 0, &["local_bash"]);
         for report in [false, true] {
             if report {
                 bench.report("t-1", "needs-decision");
@@ -2931,16 +2995,53 @@ mod worker_tests {
         }
 
         // The command has ended: the run is done, and the question of its report shows.
-        put(&bench, 0, 0);
+        bench.flight("c1", 0, 0, &[]);
         let workers = bench.call(5, &sessions);
         let worker = find(&workers, "c1");
         assert_eq!((worker.state.as_deref(), worker.result, worker.report_state.as_deref()), (Some("done"), Some(true), Some("needs-decision")));
 
         // The result of a newer job of the same task ends the older run also while its numbers stay.
-        put(&bench, 1, 0);
+        bench.flight("c1", 1, 0, &["local_bash"]);
         let newer = bench.entry("c2", "t-1 [work]", "done", 2000);
         let workers = bench.call(5, &[sessions[0].clone(), newer]);
         assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c1").superseded), (Some("done"), true));
+    }
+
+    /// Ticket the-window-shows-a-run-as-done-only-when: Claude Code left a run at `working` after its
+    /// turn, its report is written and its background command still runs. The run is not done.
+    #[test]
+    fn a_run_with_a_report_and_a_command_in_flight_works() {
+        let mut bench = Bench::new("report-in-flight");
+        bench.transcript("c1");
+        bench.report("t-1", "done");
+        bench.flight("c1", 1, 0, &["local_bash"]);
+        let mut session = bench.entry("c1", "t-1 [work]", "working", 1000);
+        session["status"] = serde_json::json!("idle");
+        let sessions = [session];
+        let workers = bench.call(5, &sessions);
+        let worker = find(&workers, "c1");
+        assert_eq!((worker.state.as_deref(), worker.idle, worker.held, worker.result), (Some("working"), false, true, None));
+        assert_eq!(worker.waits.as_ref().map(|wait| wait.command.as_str()), Some("npm run visual"));
+
+        // The command has ended: the run is done, and the state of its report shows.
+        bench.flight("c1", 0, 0, &[]);
+        let workers = bench.call(5, &sessions);
+        let worker = find(&workers, "c1");
+        assert_eq!((worker.state.as_deref(), worker.result, worker.report_state.as_deref()), (Some("done"), Some(true), Some("done")));
+
+        // The result of a newer job of the same task ends the older run also while its command runs.
+        bench.flight("c1", 1, 0, &["local_bash"]);
+        let newer = bench.entry("c2", "t-1 [work]", "done", 2000);
+        let workers = bench.call(5, &[sessions[0].clone(), newer]);
+        assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c1").superseded), (Some("done"), true));
+
+        // A plan run with its plan is done at once: it uses no work folder.
+        std::fs::write(bench.project.join(".dispatch").join("plans").join("t-2.md"), "# Plan\n").unwrap();
+        bench.flight("c3", 1, 0, &["local_bash"]);
+        let mut plan = bench.entry("c3", "t-2 [plan]", "working", 1000);
+        plan["status"] = serde_json::json!("idle");
+        let workers = bench.call(5, &[plan]);
+        assert_eq!((find(&workers, "c3").state.as_deref(), find(&workers, "c3").result), (Some("done"), Some(true)));
     }
 
     #[test]

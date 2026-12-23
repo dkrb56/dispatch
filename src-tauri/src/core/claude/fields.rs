@@ -198,7 +198,7 @@ fn each_reader_reads_only_the_listed_fields() {
 
     // The job state and the timeline.
     let state = fs::read_to_string(job.join("state.json")).unwrap();
-    assert_eq!(chats::job_finished(&state), Some(false));
+    assert_eq!(chats::job_finished(&state, Some(Default::default())), Some(false));
     assert_eq!(chats::job_needs(&state).as_deref(), Some("login required - run /login"));
     assert_eq!(chats::job_reaped(&state).as_deref(), Some("2026-12-13T10:05:00.000Z"));
     let fan = chats::job_fan(&state);

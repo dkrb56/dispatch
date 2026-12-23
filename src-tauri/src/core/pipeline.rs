@@ -2712,6 +2712,9 @@ function Claude-Agents { (& claude agents --json --all) -join "`n" }
 
 # True when ~\.claude\jobs\<id>\state.json of the worker says inFlight.tasks or inFlight.queued above 0:
 # background work can still go on by itself. A missing or bad file counts as nothing in flight.
+# Claude Code can keep an old queued for weeks: it counts only for 10 minutes after the last change of
+# the file. The watch of a published page (kinds only artifact_watch) does not end by itself: its tasks
+# do not count. job_finished of Dispatch has the same rules.
 function Job-InFlight($Worker) {
   $jobId = "$($Worker.id)"
   # The home folder: USERPROFILE on Windows, HOME on a Mac.
@@ -2722,7 +2725,13 @@ function Job-InFlight($Worker) {
   try { $job = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { return $false }
   $flight = $job.inFlight
   if ($null -eq $flight) { return $false }
-  try { ([int64]"0$($flight.tasks)" -gt 0) -or ([int64]"0$($flight.queued)" -gt 0) } catch { $false }
+  $kinds = @($flight.kinds)
+  $onlyWatch = $kinds.Count -gt 0 -and @($kinds | Where-Object { "$_" -cne 'artifact_watch' }).Count -eq 0
+  try {
+    if ([int64]"0$($flight.tasks)" -gt 0 -and -not $onlyWatch) { return $true }
+    if ([int64]"0$($flight.queued)" -le 0) { return $false }
+  } catch { return $false }
+  try { (Get-Item -LiteralPath $file).LastWriteTimeUtc -gt [DateTime]::UtcNow.AddMinutes(-10) } catch { $true }
 }
 
 # The connection errors of Claude Code: the list CONNECTION_ERRORS of src/errorstop.ts of Dispatch. A
@@ -2825,13 +2834,16 @@ function Claude-Stop($JobId) { & claude stop $JobId }
 # A blocked run "<ticket> [work]" that is not at a prompt and whose job has background work in flight
 # is working, also with a report: its command still uses the folder (ticket
 # a-run-keeps-its-work-folder-while-its). It needs a process id or a status: after a restart of the
-# computer a dead job can keep its old numbers. The worker list of Dispatch has the same rule.
+# computer a dead job can keep its old numbers. A run "<ticket> [work]" that is working and idle with
+# background work in flight is working too, before the look at its report (ticket
+# the-window-shows-a-run-as-done-only-when). The worker list of Dispatch has the same rules.
 function Worker-State($Worker) {
   if ($null -eq $Worker) { return '' }
   $state = "$($Worker.state)"
   if (-not $state) { return "$($Worker.status)" }
   if ($state -eq 'blocked' -and "$($Worker.status)" -ne 'waiting' -and ("$($Worker.pid)" -or "$($Worker.status)") -and "$($Worker.name)" -match '^.+ \[work\]$' -and (Job-InFlight $Worker)) { return 'working' }
   if ($state -eq 'blocked' -and "$($Worker.status)" -ne 'waiting') { return 'done' }
+  if ($state -eq 'working' -and "$($Worker.status)" -eq 'idle' -and "$($Worker.name)" -match '^.+ \[work\]$' -and (Job-InFlight $Worker)) { return 'working' }
   if ($state -eq 'working' -and "$($Worker.status)" -eq 'idle' -and "$($Worker.name)" -match '^(.+) \[(plan|work)\]$') {
     $file = if ($Matches[2] -eq 'plan') { Join-Path (Join-Path $Reports 'plans') "$($Matches[1]).md" } else { Join-Path $Reports "$($Matches[1]).md" }
     if (Test-Path -LiteralPath $file -PathType Leaf) {
@@ -24863,12 +24875,12 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         }
 
         /// A home folder with the state file of the job `bg-1`, the job id of the fake worker, with these
-        /// numbers of background work in flight. The variables make the script read it.
-        fn flight_home(project: &Project, tasks: u64, queued: u64) -> String {
+        /// numbers and kinds of background work in flight. The variables make the script read it.
+        fn flight_home(project: &Project, tasks: u64, queued: u64, kinds: &[&str]) -> String {
             let home = project.reports.join("scratch-home");
             let file = home.join(".claude").join("jobs").join("bg-1").join("state.json");
             fs::create_dir_all(file.parent().unwrap()).unwrap();
-            write_file(&file, &json!({ "state": "blocked", "inFlight": { "tasks": tasks, "queued": queued } }).to_string()).unwrap();
+            write_file(&file, &json!({ "state": "blocked", "inFlight": { "tasks": tasks, "queued": queued, "kinds": kinds } }).to_string()).unwrap();
             home.to_string_lossy().into_owned()
         }
 
@@ -24889,7 +24901,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             plan_only(&project, &fake, "t-2");
             write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
             let refused = |tasks: u64, queued: u64| {
-                let home = flight_home(&project, tasks, queued);
+                let home = flight_home(&project, tasks, queued, &[]);
                 let (code, out) = run_in_flight(&project, &fake, "blocked/idle", &home, &["approve", "t-2"]);
                 assert_eq!(code, 2, "{tasks} {queued}: {out}");
                 assert!(out.contains("the work folder of this project is in use (task t-1); the run starts when it is free"), "{out}");
@@ -24905,7 +24917,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 
             // With 2 work folders t-2 takes the second one.
             set_work_folder_count(&project, 2);
-            let home = flight_home(&project, 1, 0);
+            let home = flight_home(&project, 1, 0, &["local_bash"]);
             let (code, out) = run_in_flight(&project, &fake, "blocked/idle", &home, &["approve", "t-2"]);
             assert_eq!(code, 0, "{out}");
             assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
@@ -24913,8 +24925,41 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             // The command has ended and the question is in the report: the folder is free, as before.
             set_work_folder_count(&project, 1);
             plan_only(&project, &fake, "t-3");
-            let home = flight_home(&project, 0, 0);
+            let home = flight_home(&project, 0, 0, &[]);
             let (code, out) = run_in_flight(&project, &fake, "blocked/idle", &home, &["approve", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-3");
+            clean(&project);
+        }
+
+        /// Ticket the-window-shows-a-run-as-done-only-when: Claude Code left the work run of t-1 at
+        /// working after its turn and its report is written. Its folder stays with it while its command
+        /// runs. With nothing in flight, or only the watch of a published page, the folder is free.
+        #[test]
+        fn a_run_with_a_report_keeps_its_folder_while_its_command_runs() {
+            let (project, fake, _base) = work_project("work-report-in-flight");
+            let one = project.work_folder_at(1);
+            plan_and_approve(&project, &fake, "t-1");
+            for ticket in ["t-2", "t-3"] {
+                plan_only(&project, &fake, ticket);
+            }
+            write_report(&project, "t-1");
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let home = flight_home(&project, 1, 0, &["local_bash"]);
+            let (code, out) = run_in_flight(&project, &fake, "working/idle", &home, &["approve", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the work folder of this project is in use (task t-1); the run starts when it is free"), "{out}");
+            assert_eq!(folder_branch(&one), "task/t-1");
+
+            let home = flight_home(&project, 0, 0, &[]);
+            let (code, out) = run_in_flight(&project, &fake, "working/idle", &home, &["approve", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-2");
+
+            // t-1 has the folder again and published a page.
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let home = flight_home(&project, 1, 0, &["artifact_watch"]);
+            let (code, out) = run_in_flight(&project, &fake, "working/idle", &home, &["approve", "t-3"]);
             assert_eq!(code, 0, "{out}");
             assert_eq!(folder_branch(&one), "task/t-3");
             clean(&project);
@@ -24926,14 +24971,27 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         fn a_blocked_run_has_the_state_of_the_table() {
             let (project, fake, _base) = work_project("work-blocked-table");
             plan_and_approve(&project, &fake, "t-1");
-            for case in crate::core::claude::BLOCKED_RUNS {
-                let home = flight_home(&project, case.tasks, case.queued);
+            let report = project.reports.join("t-1.md");
+            let mut wrong = Vec::new();
+            for case in crate::core::claude::WAITING_RUNS {
+                let home = flight_home(&project, case.tasks, case.queued, case.kinds);
+                if case.old {
+                    let file = Path::new(&home).join(".claude").join("jobs").join("bg-1").join("state.json");
+                    fs::File::options().write(true).open(file).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+                }
+                if case.report {
+                    write_report(&project, "t-1");
+                }
                 let state = format!("{}/{}", case.state, case.status.unwrap_or_default());
                 let (code, out) = run_in_flight(&project, &fake, &state, &home, &["status"]);
                 assert_eq!(code, 0, "{out}");
+                let _ = fs::remove_file(&report);
                 let expected = format!("t-1\tworking\t{}", case.expected);
-                assert!(out.lines().any(|line| line.trim_end() == expected), "{state} {} {}, not {}: {out}", case.tasks, case.queued, case.expected);
+                if !out.lines().any(|line| line.trim_end() == expected) {
+                    wrong.push(format!("{state} report {} tasks {} queued {} {:?} old {}, not {}: {}", case.report, case.tasks, case.queued, case.kinds, case.old, case.expected, out.trim()));
+                }
             }
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
             clean(&project);
         }
 
