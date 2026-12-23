@@ -38,7 +38,7 @@ const DEFAULT_PORT: u16 = 7470;
 /// rules switches and the pasted images are the same in both modes.
 const IDENTIFIER: &str = "com.dkrb56.dispatch";
 const KEY_FILE: &str = "host-key.txt";
-const USAGE: &str = "dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]\n       dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]";
+const USAGE: &str = "dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]\n       dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]\n       dispatch-host --queue-approval <ticket-id> --project <folder> [--answers <file>]";
 
 struct Flags {
     port: u16,
@@ -48,10 +48,17 @@ struct Flags {
     check_claude: bool,
     /// `--folder`: the test project of the check; default `<data folder>\claude-check\project`.
     folder: Option<PathBuf>,
+    /// `--queue-approval`: put the approval of the plan of this ticket into the queue and end (the verb
+    /// `queue-approval` of the worker script, for a chat that the user told to approve the plan).
+    queue_approval: Option<String>,
+    /// `--project`: the project folder of `--queue-approval`.
+    project: Option<PathBuf>,
+    /// `--answers`: the file with the answers of `--queue-approval`, one line per decision of the plan.
+    answers: Option<PathBuf>,
 }
 
 fn parse_flags(mut args: impl Iterator<Item = String>) -> Result<Flags, String> {
-    let mut flags = Flags { port: DEFAULT_PORT, address: None, data_dir: None, check_claude: false, folder: None };
+    let mut flags = Flags { port: DEFAULT_PORT, address: None, data_dir: None, check_claude: false, folder: None, queue_approval: None, project: None, answers: None };
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
@@ -60,6 +67,9 @@ fn parse_flags(mut args: impl Iterator<Item = String>) -> Result<Flags, String> 
             "--data-dir" => flags.data_dir = Some(PathBuf::from(value()?)),
             "--check-claude" => flags.check_claude = true,
             "--folder" => flags.folder = Some(PathBuf::from(value()?)),
+            "--queue-approval" => flags.queue_approval = Some(value()?),
+            "--project" => flags.project = Some(PathBuf::from(value()?)),
+            "--answers" => flags.answers = Some(PathBuf::from(value()?)),
             // Older sign-in entries pass this flag. The host no longer waits for Tailscale before it
             // listens on 127.0.0.1, so the value has no effect.
             "--wait-address" => {
@@ -125,6 +135,30 @@ fn computer_name() -> String {
         .unwrap_or_default()
 }
 
+/// The text of the answers file of `--queue-approval`: UTF-8, or UTF-16 with a byte order mark, as
+/// Windows PowerShell writes a redirected text.
+fn answers_text(bytes: &[u8]) -> String {
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(&rest.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()),
+        [0xFE, 0xFF, rest @ ..] => String::from_utf16_lossy(&rest.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect::<Vec<_>>()),
+        _ => String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_string(),
+    }
+}
+
+/// `--queue-approval`: the approval of a plan by a chat that the user told to. It writes into the
+/// project and starts no host and no run. A worker is refused, as by the worker script.
+fn queue_approval(id: &str, project: Option<&Path>, answers: Option<&Path>) -> Result<String, String> {
+    if std::env::var_os("DISPATCH_WORKER").is_some() {
+        return Err("a worker approves no plan".to_string());
+    }
+    let project = project.ok_or(format!("--queue-approval needs --project\nusage: {USAGE}"))?;
+    let text = match answers {
+        Some(file) => answers_text(&fs::read(file).map_err(|e| format!("cannot read the answers at {}: {e}", file.display()))?),
+        None => String::new(),
+    };
+    dispatch_lib::core::pipeline::chat_approve_queue(project.to_string_lossy().into_owned(), id.to_string(), &text)
+}
+
 /// Ends the host with an error. Stderr goes to `host.log` when the window started the host.
 fn fail(text: &str) -> ! {
     eprintln!("dispatch-host: {text}");
@@ -135,6 +169,22 @@ fn fail(text: &str) -> ! {
 fn main() {
     endlog::set_panic_hook(None);
     let flags = parse_flags(std::env::args().skip(1)).unwrap_or_else(|e| fail(&format!("{e}\nusage: {USAGE}")));
+    // Both the result and a refusal go to stdout: the worker script reads them, and the exit code tells them apart.
+    if let Some(id) = &flags.queue_approval {
+        match queue_approval(id, flags.project.as_deref(), flags.answers.as_deref()) {
+            Ok(line) => {
+                println!("{line}");
+                std::process::exit(0);
+            }
+            Err(why) => {
+                println!("{why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if flags.project.is_some() || flags.answers.is_some() {
+        fail(&format!("--project and --answers need --queue-approval\nusage: {USAGE}"));
+    }
     if flags.address.is_some_and(|address| address.is_unspecified()) {
         fail("the host never listens on all addresses (0.0.0.0 or ::); name the Tailscale address of this computer");
     }

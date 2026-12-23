@@ -373,7 +373,7 @@ fn archive_rule(reports: &str) -> String {
 }
 
 fn no_triage_rule() -> String {
-    "- No triage is on in this project: Dispatch writes the brief of each New ticket and starts its plan run. A plain chat starts no task, writes no brief and approves, revises or rejects no plan.
+    "- No triage is on in this project: Dispatch writes the brief of each New ticket and starts its plan run. A plain chat starts no task, writes no brief and revises or rejects no plan. It approves a plan only when the user's own words in that chat tell it to, with `worker.ps1 queue-approval <ticket-id> <answers file>` (one line `<number>. <option>` per decision, the option word for word): Dispatch then starts the work run. A chat never runs `worker.ps1 approve`.
 ".to_string()
 }
 
@@ -1934,6 +1934,10 @@ Dispatch worker script. Triage starts and resumes a worker only through this fil
   plan <ticket-id>              start the plan run (plan-flags.txt); state: planning
   approve <ticket-id>           start the work run as a new session (work-flags.txt) that reads the brief and the plan; state: working
   reply <ticket-id> <message>   send the user's words to the worker; the state picks the options
+  queue-approval <ticket-id> [<answers file>]
+                                for a chat that the user told to approve the plan: write the answers of the file (one line
+                                "<number>. <option>" per decision, or "<number>. own: <words>") into the plan and put the
+                                approval into the queue of Dispatch, which starts the work run; this verb starts no run
   status                        the tasks with their state and the state of their worker
   stop <ticket-id>              stop the worker of a task; state: stopped
   resume <ticket-id>            start the stopped run of a task again in its session; state: planning or working
@@ -1954,7 +1958,7 @@ Dispatch worker script. Triage starts and resumes a worker only through this fil
                                 refuses a call that breaks a worker rule, with the reason; <n> is a line of worker-deny.txt
   repeat <ticket-id>            the PreToolUse hook of a work run for Bash, Edit and Write: refuses the same Bash command
                                 the 5th time in 10 minutes (exit 2, the reason on stderr); an Edit or a Write starts the count again
-Plan, approve, reply, resume and stop refuse a caller with DISPATCH_WORKER: the run settings of a worker set it.
+Plan, approve, queue-approval, reply, resume and stop refuse a caller with DISPATCH_WORKER: the run settings of a worker set it.
 Exit codes: 0 done, 2 refused (the reason is on stderr), 124 a measuring command stopped at its
 time limit, other: the exit code of claude or of the measuring command.
 The gate command of merge gets DISPATCH_TICKET (the ticket id) and DISPATCH_CHECKS (the path of
@@ -2010,7 +2014,7 @@ cleans the folder; else no start takes the folder, and "the work folder ... is b
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'queue-approval', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -2534,6 +2538,21 @@ function Guard-Reason($Call, [string]$Line) {
 
 # A worker run has DISPATCH_WORKER: its run settings set it. A worker starts no session and stops none,
 # so the verbs that start, resume or stop a run refuse it; Dispatch runs them without the variable.
+# The program dispatch-host of Dispatch, for the verb queue-approval: DISPATCH_HOST_PROGRAM when it
+# names a file (a test, or a build that is not installed), else the installed program, else the one
+# on PATH.
+function Host-Program {
+  $places = @($env:DISPATCH_HOST_PROGRAM)
+  if ($env:LOCALAPPDATA) { $places += Join-Path $env:LOCALAPPDATA 'Dispatch\dispatch-host.exe' }
+  $places += '/Applications/Dispatch.app/Contents/MacOS/dispatch-host'
+  foreach ($place in $places) {
+    if ($place -and (Test-Path -LiteralPath $place -PathType Leaf)) { return $place }
+  }
+  $found = Get-Command dispatch-host -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($found) { return $found.Source }
+  Refuse 'the program dispatch-host of Dispatch was not found; DISPATCH_HOST_PROGRAM can name it'
+}
+
 function Refuse-InWorker {
   if ($env:DISPATCH_WORKER) { Refuse "a worker starts no session; only Dispatch runs the verb $Verb" }
 }
@@ -5732,6 +5751,23 @@ switch ($Verb) {
     Save-Session 'work' $printed
     if ($folder) { Write-Record 'work' (Work-Job) }
   }
+  'queue-approval' {
+    # A chat that the user told to approve the plan. The host program writes the answers and the
+    # marker of a queued approval, as the phone page does; the window of Dispatch starts the work run.
+    if ($env:DISPATCH_WORKER) { Refuse 'a worker approves no plan' }
+    Need-Id
+    $answers = ($Message -join ' ').Trim()
+    if ($answers -and -not (Test-Path -LiteralPath $answers -PathType Leaf)) { Refuse "no file with the answers at $answers" }
+    $program = Host-Program
+    # The program prints its result and its refusal on stdout; the exit code tells them apart.
+    $call = @('--queue-approval', $Id, '--project', $Project)
+    if ($answers) { $call += @('--answers', (Resolve-Path -LiteralPath $answers).Path) }
+    $said = @(& $program @call | ForEach-Object { "$_" }) -join ' '
+    # An older program knows no such call and prints nothing on stdout.
+    if ($LASTEXITCODE -ne 0 -and -not $said) { Refuse "the program $program cannot queue an approval; update Dispatch" }
+    if ($LASTEXITCODE -ne 0) { Refuse $said }
+    $said
+  }
   'reply' {
     Refuse-InWorker
     Need-Id
@@ -8920,6 +8956,22 @@ pub fn task_approve_queue(cwd: String, id: String, decisions: Vec<DecisionAnswer
 
 /// `task_approve_queue` with the call of the script as an argument; a test gives a fake.
 fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<u64, String> {
+    approve_queue_from(QueueFrom::Phone, cwd, id, decisions, Some(checks), model, effort, start)
+}
+
+/// Who puts an approval into the queue: the phone, or a chat that the user told to (`chat_approve_queue`).
+#[derive(Clone, Copy, PartialEq)]
+enum QueueFrom {
+    Phone,
+    Chat,
+}
+
+/// `task_approve_queue_with` for the phone and for a chat. A chat gives no `checks`: the checks that
+/// the plan recommends apply. Its marker ends with the word `chat`, and the section User decisions
+/// says that a chat wrote it. A choice of a chat that the plan has no steps for is refused before any
+/// write: a chat starts no plan run.
+#[allow(clippy::too_many_arguments)]
+fn approve_queue_from(from: QueueFrom, cwd: String, id: String, decisions: Vec<DecisionAnswer>, checks: Option<Vec<String>>, model: Option<String>, effort: Option<String>, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<u64, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
     let path = project.plans().join(format!("{id}.md"));
@@ -8936,7 +8988,9 @@ fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswe
             return Err(format!("decision {} has no answer", answer.number));
         }
         if !answer.own && !decision.options.iter().any(|option| option.choice == answer.answer.trim()) {
-            return Err(format!("decision {} has no option \"{}\"", answer.number, answer.answer.trim()));
+            // The options word for word: a chat takes its answer from this line.
+            let options = decision.options.iter().map(|option| format!("\"{}\"", option.choice)).collect::<Vec<_>>().join(" | ");
+            return Err(format!("decision {} has no option \"{}\"; its options are: {options}", answer.number, answer.answer.trim()));
         }
     }
     for decision in &wanted {
@@ -8948,8 +9002,10 @@ fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswe
     let mut text = plan.clone();
     if !wanted.is_empty() {
         let stamp = format!("{} UTC", crate::core::tickets::iso(now_millis())[..16].replace('T', " "));
+        let who = if from == QueueFrom::Chat { "A chat" } else { "The user" };
+        let told = if from == QueueFrom::Chat { " The user told the chat to." } else { "" };
         let mut lines = vec![
-            format!("The user took these decisions in Dispatch on {stamp}. Each replaces the Default, HOLD and Other options of the decision with the same number."),
+            format!("{who} took these decisions in Dispatch on {stamp}.{told} Each replaces the Default, HOLD and Other options of the decision with the same number."),
             String::new(),
         ];
         for decision in &wanted {
@@ -8958,10 +9014,15 @@ fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswe
             lines.push(format!("{}. {}: {}{own}", decision.number, decision_name(&decision.title), answer.answer.trim()));
         }
         text = with_user_decisions(&plan, &lines.join("\n"));
+        let missing = choice_steps(&text).missing;
+        if from == QueueFrom::Chat && !missing.is_empty() {
+            return Err(format!("the plan of {id} has no steps for this choice: {}; choose it in Dispatch, and the plan run adds the steps", missing.join(", ")));
+        }
         write_file(&path, &text)?;
     }
     // With "Pick the checks after the work run" on, the plan gets no choice, as on the desktop.
     if !project.options().pick_checks {
+        let checks = checks.unwrap_or_else(|| checks_of(&plan_check_lines(&plan), &project.checks()).into_iter().filter(|check| check.recommended).map(|check| check.name).collect());
         write_checks(&project, &id, &text, &checks)?;
     }
     let choice = match (model, effort) {
@@ -8977,8 +9038,36 @@ fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswe
         return Ok(time);
     }
     let _ = fs::remove_file(project.update_file(&id));
-    write_file(&project.approved_file(&id), &format!("approved: {time} {}\n", crate::core::tickets::iso(now_millis())))?;
+    let word = if from == QueueFrom::Chat { " chat" } else { "" };
+    write_file(&project.approved_file(&id), &format!("approved: {time} {}{word}\n", crate::core::tickets::iso(now_millis())))?;
     Ok(time)
+}
+
+/// The approval of a plan by a chat that the user told to (the verb `queue-approval` of the worker
+/// script, which calls `dispatch-host --queue-approval`): writes the answers into the plan and the
+/// marker `<ticket>.approved` as the phone does, and starts no run; the window that drives the
+/// project starts the work run when the project is free. `answers` has one line per decision of the
+/// plan, `<number>. <option>` with the option word for word, or `<number>. own: <words>`; an empty
+/// line and a line that starts with `#` do not count. Gives a line for the chat.
+pub fn chat_approve_queue(cwd: String, id: String, answers: &str) -> Result<String, String> {
+    let mut decisions = Vec::new();
+    for line in answers.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let digits = line.chars().take_while(char::is_ascii_digit).count();
+        let rest = line[digits..].strip_prefix('.').or_else(|| line[digits..].strip_prefix(':'));
+        let (Ok(number), Some(rest)) = (line[..digits].parse::<u32>(), rest) else {
+            return Err(format!("this line of the answers is not `<number>. <option>`: {line}"));
+        };
+        let rest = rest.trim();
+        let (answer, own) = match rest.strip_prefix("own:") {
+            Some(words) => (words.trim(), true),
+            None => (rest, false),
+        };
+        decisions.push(DecisionAnswer { number, answer: answer.to_string(), own });
+    }
+    let count = decisions.len();
+    let none = |_: &Project, _: &[&str]| -> Result<String, String> { Err("a chat starts no plan run".to_string()) };
+    approve_queue_from(QueueFrom::Chat, cwd, id.clone(), decisions, None, None, None, &none)?;
+    Ok(format!("the approval of {id} is in the queue with {count} answer(s); Dispatch starts the work run when the project is free"))
 }
 
 /// Writes the marker `<ticket>.approved` of an approval that a Dispatch window queued (ticket
@@ -15805,7 +15894,11 @@ pub(crate) mod tests {
         // steps and the questions of a choice, 471 characters (user decision 2).
         const CHOICE_LINES: usize = 471;
         assert_eq!(CHOICE_STEPS_RULES.iter().map(|text| text.len()).sum::<usize>(), CHOICE_LINES);
-        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES;
+        // The approval of a plan by a chat that the user told to (the verb queue-approval): each limit also
+        // grows by the words on it in the line of a project without triage, 272 characters (the user in a
+        // chat on 2026-12-23: "lets change this that you have permissions when i say so").
+        const CHAT_APPROVAL_LINE: usize = 272;
+        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES + CHAT_APPROVAL_LINE;
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
         assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
@@ -16739,6 +16832,50 @@ pub(crate) mod tests {
 
     fn phone_answer(number: u32, answer: &str, own: bool) -> DecisionAnswer {
         DecisionAnswer { number, answer: answer.to_string(), own }
+    }
+
+    /// A chat that the user told to approve a plan (the verb queue-approval of the worker script): the
+    /// answers go into the section User decisions, which names the chat; the checks are those that the
+    /// plan recommends; the marker ends with the word chat, and the task list gives its time. A wrong
+    /// line, a wrong answer and a choice without steps are refused before any write.
+    #[test]
+    fn a_chat_approval_writes_the_answers_and_a_marker_and_starts_no_run() {
+        let project = scratch("approve-chat");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let plan_path = project.plans().join("t-1.md");
+        write_file(&plan_path, QUEUE_PLAN).unwrap();
+        write_file(&project.checks_file(), "unit | cargo test\nlint | npx tsc\n").unwrap();
+        let chat = |answers: &str| chat_approve_queue(cwd.clone(), "t-1".into(), answers);
+        assert!(chat("1. Red").unwrap_err().contains("does not wait for Approve"));
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        assert!(chat("Red").unwrap_err().contains("is not `<number>. <option>`"));
+        assert!(chat("# no answer\n\n").unwrap_err().contains("decision 1 needs one answer, not 0"));
+        assert!(chat("1. Red\n1: Blue").unwrap_err().contains("not 2"));
+        assert!(chat("1. Green").unwrap_err().contains("has no option \"Green\""));
+        assert!(chat("2. Red").unwrap_err().contains("has no decision 2"));
+        // The plan has no steps for own words: only Dispatch sends a plan back to its plan run.
+        assert!(chat("1. own: Green, please").unwrap_err().contains("has no steps for this choice"));
+        assert_eq!(read(&plan_path), QUEUE_PLAN);
+        assert!(!project.approved_file("t-1").exists() && !project.update_file("t-1").exists());
+
+        let said = chat("# the answers of the user\n\n1. Red\n").unwrap();
+        assert_eq!(said, "the approval of t-1 is in the queue with 1 answer(s); Dispatch starts the work run when the project is free");
+        let text = read(&plan_path);
+        assert!(text.starts_with(&format!("{}\n## User decisions\n\nA chat took these decisions in Dispatch on ", QUEUE_PLAN)), "{text}");
+        assert!(text.contains(" UTC. The user told the chat to. Each replaces the Default, HOLD and Other options of the decision with the same number.\n\n1. Colour: Red\n\n## Checks chosen\n\n"), "{text}");
+        // The checks that the plan recommends, and the work run that it advises.
+        assert!(text.ends_with("- [x] unit — `cargo test`\n- [ ] lint\n"), "{text}");
+        assert_eq!(read(&project.task_checks_file("t-1")), "unit\tcargo test\n");
+        assert_eq!(read(&project.models_file("t-1")), "work opus high\n");
+        let time = file_entry(&plan_path).unwrap().modified;
+        let marker = read(&project.approved_file("t-1"));
+        assert!(marker.starts_with(&format!("approved: {time} ")) && marker.ends_with(" chat\n"), "{marker}");
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.approved, listed.approved_desktop), (Some(time), false));
+        // The first option, with the colon form of a line; the plan keeps one section.
+        chat("1: Blue").unwrap();
+        assert_eq!(read(&plan_path).matches("## User decisions").count(), 1);
+        assert!(read(&plan_path).contains("\n\n1. Colour: Blue\n"));
     }
 
     /// Ticket approve-or-reject-a-plan-from-the-phone: Approve on the phone writes what the desktop
