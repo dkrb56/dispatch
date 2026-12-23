@@ -20,6 +20,19 @@ export function nightButton(on: boolean): { text: string; title: string } {
       };
 }
 
+/** The start of the mark of an answer that night mode gave: no click of the user made it. */
+const NIGHT_ANSWER = "DEFAULT DECISION (night mode)";
+
+/** The mark of the answer of night mode to the questions of `task`. */
+export function nightAnswerLine(task: string): string {
+  return `${NIGHT_ANSWER}: Dispatch answered ${task} with the recommended option.`;
+}
+
+/** Whether a reply line is the mark of an answer of night mode. */
+export function isNightAnswer(line: string): boolean {
+  return line.startsWith(NIGHT_ANSWER);
+}
+
 /**
  * The projects of one backend whose night mode a read of its shared file changed (ticket
  * title-nightmode-switch-shows-on-but-this: another window or Dispatch program can change the

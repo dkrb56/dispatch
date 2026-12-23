@@ -137,8 +137,8 @@ test("main.ts: the poll sends the automatic Continue at all times through the re
   assert.ok(!/night|if \(/.test(call!), `no night condition: ${call}`);
   const body = MAIN.slice(MAIN.indexOf("function continueMergeWaits("), MAIN.indexOf("\n}\n", MAIN.indexOf("function continueMergeWaits(")));
   assert.match(body, /wait\.kind !== "ready"/);
-  assert.match(body, /nightDone\.has\(key\)/);
-  assert.match(body, /nightDone\.add\(key\)/);
+  assert.match(body, /if \(!sendOnce\.due\(key, /);
+  assert.match(body, /sendOnce\.mark\(key\)/);
   assert.match(body, /queueReply\(task, answeredRecord\(report\.modified, \[\], new Map\(\), "Continue"\), "Continue", autoContinueLine\(/);
   assert.ok(!/night(Of|Any)\(/.test(body), "the automatic Continue does not need night mode");
 });

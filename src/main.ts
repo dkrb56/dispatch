@@ -242,7 +242,8 @@ import { initRules, openRules } from "./rules";
 import { claudeTest, initStatusBar, redrawStatusBar } from "./statusbar";
 import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
-import { nightButton, nightChanges } from "./night";
+import { isNightAnswer, nightAnswerLine, nightButton, nightChanges } from "./night";
+import { SendOnce } from "./sendonce";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
 import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, chosenCount, hasOwnWords, holdReason, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsReply } from "./answers";
@@ -3563,7 +3564,7 @@ async function claimReply(reply: QueuedReply): Promise<boolean> {
  * Sends a waiting reply word for word, once: it leaves the queue before the call. When it went, the
  * report counts as answered and the card shows when it went out. A refusal for the checkout or a work
  * folder puts it back in its place; another failure shows on the card, and the
- * questions show again.
+ * questions show again. An automatic reply then goes out again (`sendFailed`).
  */
 async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
   if (claimedReplies.has(reply.key)) return;
@@ -3594,6 +3595,7 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     changeCard(reply.key, { reply });
     sendingReplies.delete(reply.key);
   } else {
+    sendFailed(reply.key, reply.record.modified, reply.line);
     sendingReplies.delete(reply.key);
   }
   renderChats();
@@ -3654,6 +3656,33 @@ function takeNights(host: HostId, saved: Readonly<Record<string, true>>): boolea
 /** The points that Dispatch handled by itself, by task and report or plan time. */
 const nightDone = new Set<string>();
 
+/** The answers of night mode and the Continues after a merge: each goes out once, and again only after a failed send. */
+const sendOnce = new SendOnce();
+
+/** The key in `sendOnce` of the answer of night mode to a report, by the `queueKey` of its task and the report time. */
+function nightAnswerKey(key: string, modified: number): string {
+  return `q:${key}:${modified}`;
+}
+
+/** The key in `sendOnce` of the Continue after a merge, as `nightAnswerKey`. */
+function mergeContinueKey(key: string, modified: number): string {
+  return `mergewait:${key}:${modified}`;
+}
+
+/**
+ * Records that the send of a reply failed, so an answer of night mode or a Continue after a merge goes out
+ * again. Any other reply changes no mark: a failed answer of the user keeps night mode off the question.
+ */
+function sendFailed(key: string, modified: number, line: string): void {
+  if (isNightAnswer(line)) sendOnce.failed(nightAnswerKey(key, modified), Date.now());
+  else if (isAutoContinue(line) && !isErrorContinue(line)) sendOnce.failed(mergeContinueKey(key, modified), Date.now());
+}
+
+/** The user answers a report with a click: night mode does not answer it any more, also when the send fails. */
+function userAnswers(task: Task, modified: number): void {
+  sendOnce.mark(nightAnswerKey(queueKey(task), modified));
+}
+
 function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
@@ -3661,14 +3690,17 @@ function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
     const questions = openQuestions(task);
     const report = task.info?.report;
     if (questions.length === 0 || !report) continue;
-    const key = `q:${folder}:${task.name}:${report.modified}`;
-    if (nightDone.has(key)) continue;
-    nightDone.add(key);
+    const key = nightAnswerKey(queueKey(task), report.modified);
+    if (!sendOnce.due(key, Date.now(), leaseReads(project.host, folder))) continue;
+    sendOnce.mark(key);
     // Every question takes its recommended option; one reply carries all answers.
     const choices = new Map(questions.map((question) => [question.number, question.options[0] ?? ""]));
     const answers = replyText(questions, choices) ?? "";
     // While the checkout is on the branch of another task the answers wait in the queue (ticket an-answer-waits-in-the-queue-while).
-    void replyOrQueue(task, answeredRecord(report.modified, questions, choices, answers), answers);
+    const line = nightAnswerLine(task.name);
+    void replyOrQueue(task, answeredRecord(report.modified, questions, choices, answers), answers, line).then((result) => {
+      if (result === false) sendFailed(queueKey(task), report.modified, line);
+    });
   }
 }
 
@@ -3696,7 +3728,7 @@ function confirmDefaults(project: ProjectTasks, tasks: Task[]): void {
 /**
  * Puts one `Continue` into the reply queue of the project for each task whose wait for the merge of
  * other tasks is over (ticket a-task-that-waits-for-the-merge-of). The queue sends it when the project
- * and the checkout are free. Once per report time; a busy task waits for the next poll.
+ * and the checkout are free. Once per report time, and again after a failed send; a busy task waits for the next poll.
  */
 function continueMergeWaits(project: ProjectTasks, tasks: Task[]): void {
   const folder = projectKey(project.host, project.cwd);
@@ -3705,9 +3737,9 @@ function continueMergeWaits(project: ProjectTasks, tasks: Task[]): void {
     const report = task.info?.report;
     const wait = mergeWaitOf(task);
     if (!report || !wait || wait.kind !== "ready") continue;
-    const key = `mergewait:${folder}:${task.name}:${report.modified}`;
-    if (nightDone.has(key)) continue;
-    nightDone.add(key);
+    const key = mergeContinueKey(queueKey(task), report.modified);
+    if (!sendOnce.due(key, Date.now(), leaseReads(project.host, folder))) continue;
+    sendOnce.mark(key);
     queueReply(task, answeredRecord(report.modified, [], new Map(), "Continue"), "Continue", autoContinueLine(task.name, wait.tasks.map((one) => one.name)));
   }
 }
@@ -7315,6 +7347,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
         choices.set(question.number, option);
         // A question without a choice: the click only marks the choice.
         if (replyText(questions, choices) === null) return renderChats();
+        userAnswers(task, modified);
         void sendAnswers(task, questions, choices, modified, answerDraft(task));
       });
       actions.append(button);
@@ -7432,6 +7465,7 @@ function confirmCard(task: Task, question: Question): HTMLElement {
   confirm.disabled = busy;
   confirm.addEventListener("click", () => {
     const choice = confirmChoice(question, ownAnswer(changes.value, (confirmImages.get(task.name) ?? []).map((image) => image.path)));
+    userAnswers(task, modified);
     void sendAnswers(task, [question], new Map([[question.number, choice]]), modified).then((result) => {
       // A Confirm that waits in the queue keeps the box for Take back.
       if (result === "sent") confirmDrafts.delete(task.name);
@@ -7600,6 +7634,7 @@ async function sendOwnWords(task: Task, questions: Question[], modified: number,
   const paths = words.images.map((image) => image.path);
   const reply = wordsReply(questions, words.text, paths);
   if (reply === null) return false;
+  userAnswers(task, modified);
   const answer = ownAnswer(words.text, paths);
   const choices = new Map(questions.map((question) => [question.number, answer]));
   const result = await replyOrQueue(task, answeredRecord(modified, questions, choices, reply), reply);
@@ -7996,6 +8031,7 @@ function initQuestions(): void {
       if (sent) questionsDialog.close();
       else updateQuestionsWindow();
     };
+    userAnswers(task, questionsModified);
     sendAnswers(task, questions, answers, questionsModified, questionsDraft ?? undefined).then((result) => end(!!result), () => end(false));
   });
   // The box for the user's own words (ticket worker-questions-no-text-box-refused): the draft of the card.
