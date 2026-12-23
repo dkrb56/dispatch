@@ -136,7 +136,7 @@ test("main.ts: the poll queues Continue once per run, day and night, and the tas
   assert.match(send, /queuedReplyOf\(task\) \|\| replySendingOf\(task\)/, "a Continue of the user goes first");
   assert.match(send, /nightDone\.add\(/);
   assert.match(send, /queueReply\(task, answeredRecord\([^\n]*errorContinueLine\(/);
-  assert.match(body("workRuns"), /errorHeld\(task\)/);
+  assert.match(body("workRuns"), /workRunsRule\(tasks, errorHeld\)/);
   // `taskStatus` and the sort ask these: a sorted list here never ends.
   for (const name of ["errorStopOf", "errorHeld"]) assert.doesNotMatch(body(name), /projectTaskList|taskList\(/, name);
   assert.match(body("errorStopOf"), /workLostOf\(task\)/, "a task that the user stopped, and a plan run, are no such stop");

@@ -202,7 +202,8 @@ import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
-import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
+import { approvalHolds as approvalHoldsRule, mergeWaits as mergeWaitsRule, queueRefused as queueRefusedRule, replyStands as replyStandsRule, waitingReplies as waitingRepliesRule, workRuns as workRunsRule } from "./pollrules";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
   type CheckInfo,
@@ -3363,12 +3364,18 @@ function startRefused(task: Task): boolean {
  * project is free for it.
  */
 function queueRefused(task: Task, started: boolean, written: number | null): void {
-  // A running work run of another task in the files of this task holds it too (ticket an-approval-waits-while-a-running-work).
-  if (started || written === null) return;
-  if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
+  const planTime = queueRefusedRule({
+    started,
+    written,
+    branchRefusal: () => otherBranchRefusal(task),
+    mergeRefusal: () => mergeRefusal(actionErrors.get(task) ?? "") !== null,
+    folderRefusal: () => folderOrFilesRefusal(task),
+    runRefusal: () => workRunRefusal(task) !== null,
+  });
+  if (planTime === null) return;
   actionErrors.delete(task);
-  queueApproval(queueKey(task), written, Date.now());
-  markApproval(task, written);
+  queueApproval(queueKey(task), planTime, Date.now());
+  markApproval(task, planTime);
   renderChats();
 }
 
@@ -3397,16 +3404,15 @@ function approvalChanged(task: Task, planTime: number): boolean {
  * itself. The poll and the Queue view read the same holds (ticket a-queue-view-shows-the-order-of-all).
  */
 function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { blocked: boolean; waits: boolean; refused: boolean } {
-  return {
-    // An older time: the list was read before the decisions were written.
-    // A change in a file of the task keeps it queued; the next one can start (ticket leftover-files-block-tasks).
-    blocked: (task.info?.plan?.modified ?? 0) !== planTime || !(planReady(task) || awayPlan(task)) || taskLeftovers(project, task.info).length > 0,
-    // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
-    // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
-    waits: busyTasks.has(task) || startRefused(task) || runWaitOf(task) !== null,
-    // Only that refusal: the approval keeps its turn before the answers below it (ticket small-faults-of-the-start-and-merge).
-    refused: startRefused(task) && !busyTasks.has(task) && runWaitOf(task) === null,
-  };
+  return approvalHoldsRule({
+    planTime: task.info?.plan?.modified ?? 0,
+    approvedTime: planTime,
+    ready: planReady(task) || awayPlan(task),
+    changedFiles: taskLeftovers(project, task.info).length > 0,
+    busy: busyTasks.has(task),
+    refused: startRefused(task),
+    otherRun: () => runWaitOf(task) !== null,
+  });
 }
 
 /**
@@ -3438,12 +3444,13 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
  * for, and no worker of it runs. Else the worker went on without it.
  */
 function replyStands(task: Task, reply: QueuedReply): boolean {
-  if (!task.info || task.info.state === "stopped") return false;
-  const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
-  // A Continue of a work run that ended without a report has no report (ticket a-work-run-that-ended-without-a-report),
-  // nor has the Continue of a plan run that stopped at an error (ticket a-run-that-stopped-at-a-login-or-limit).
-  const kept = !!task.info.report || workLostOf(task) || planLost(task);
-  return kept && (task.info.report?.modified ?? 0) === reply.record.modified && !live;
+  return replyStandsRule({
+    state: task.info?.state ?? null,
+    report: task.info?.report?.modified ?? null,
+    lost: workLostOf(task) || planLost(task),
+    live: task.workers.some((worker) => worker.state === "working" || worker.state === "blocked"),
+    replyReport: reply.record.modified,
+  });
 }
 
 /**
@@ -3454,23 +3461,22 @@ function replyStands(task: Task, reply: QueuedReply): boolean {
  */
 function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
   const folder = projectKey(project.host, project.cwd);
-  // An old list drops no reply and sends none (ticket a-failed-read-of-the-task-list-drops-no).
-  if (projectReadFailed.has(folder)) return [];
-  const due: QueuedReply[] = [];
-  const reads = leaseReads(project.host, folder);
-  for (const [key, reply] of [...queuedReplies]) {
-    const at = key.lastIndexOf("\n");
-    if (key.slice(0, at) !== folder) continue;
-    const task = tasks.find((task) => task.name === key.slice(at + 1));
-    if (!task || !replyStands(task, reply)) {
-      if (Math.min(reads.tasks, reads.workers) < (repliesSeen.get(key) ?? 0)) continue;
-      changeCard(key, { reply: null });
-      // The kept copy of the host goes too (ticket keep-a-reply-that-the-worker-script).
-      if (task) cancelKeptReply(task);
-      continue;
-    }
-    // A reply that the worker script refused for a work folder waits 60 s (ticket the-page-lets-more-than-one-work-run).
-    if (!busyTasks.has(task) && !startRefused(task)) due.push(reply);
+  const named = (name: string) => tasks.find((task) => task.name === name);
+  const { due, gone } = waitingRepliesRule({
+    folder,
+    readFailed: projectReadFailed.has(folder),
+    queue: queuedReplies,
+    reads: leaseReads(project.host, folder),
+    look: (key, name, reply) => {
+      const task = named(name);
+      return { stands: !!task && replyStands(task, reply), seen: repliesSeen.get(key) ?? 0, held: !!task && (busyTasks.has(task) || startRefused(task)) };
+    },
+  });
+  for (const key of gone) {
+    changeCard(key, { reply: null });
+    // The kept copy of the host goes too (ticket keep-a-reply-that-the-worker-script).
+    const task = named(key.slice(key.lastIndexOf("\n") + 1));
+    if (task) cancelKeptReply(task);
   }
   return due;
 }
@@ -5214,14 +5220,7 @@ function awayPlan(task: Task): boolean {
  * lists show it, the start lease of the project holds it (`startHolder`, ticket one-work-run-race).
  */
 function workRuns(tasks: Task[]): Task[] {
-  return tasks.filter((task) => {
-    const info = task.info;
-    if (info?.state !== "approved" && info?.state !== "working") return false;
-    // A run of another computer edits nothing here (ticket second-computer).
-    if (task.workers.length === 0) return info.report === null && !info.elsewhere;
-    // A run that stopped at a connection error keeps its place until its Continue went out (ticket a-work-run-that-ends-on-an-api-error).
-    return task.workers.some((worker) => worker.state === "working" || worker.state === "blocked") || errorHeld(task);
-  });
+  return workRunsRule(tasks, errorHeld);
 }
 
 /**
@@ -8463,18 +8462,14 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
  * (`approvePlans`, ticket task-branches-blocked-work); a failed check waits for the user.
  */
 function mergeWaits(task: Task): boolean {
-  const info = task.info;
-  const branch = info?.branch;
-  if (!info || !branch?.exists || branch.merge) return false;
-  if (!info.report && info.state !== "stopped") return false;
-  if (planReady(task) || reportWaits(task)) return false;
-  // Merge only a done report with no answer in the queue or on its way (ticket 1): a queued answer makes `reportWaits` false.
-  if (!mergeOffered({ report: info.header?.state, stopped: info.state === "stopped", queued: queuedReplies.has(queueKey(task)), sending: replySendingOf(task) })) return false;
-  // A work run that waits for the merge of other tasks has nothing to merge yet (ticket a-task-that-waits-for-the-merge-of).
-  if (info.header?.needs === "merge") return false;
-  // The picked checks run at the merge: the merge waits for the pick (ticket test-picker-an-agent-picks-the-checks).
-  if (taskPickState(task) === "picking") return false;
-  return !task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
+  return mergeWaitsRule({
+    info: task.info,
+    live: task.workers.some((worker) => worker.state === "working" || worker.state === "blocked"),
+    open: () => planReady(task) || reportWaits(task),
+    queued: () => queuedReplies.has(queueKey(task)),
+    sending: () => replySendingOf(task),
+    picking: () => taskPickState(task) === "picking",
+  });
 }
 
 /** The key of the one merge try that Dispatch makes by itself for a report of the task. */

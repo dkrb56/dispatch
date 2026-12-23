@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { errorContinueLine } from "../src/errorstop.ts";
 import { autoContinueLine, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "../src/mergewait.ts";
+import { mergeWaits } from "../src/pollrules.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -150,8 +151,10 @@ test("main.ts: a wait for a task is no wait for the user; a problem is", () => {
   assert.match(attention, /if \(mergeWaitOf\(task\)\?\.kind === "problem"\) return \{ key, kind: "question", stamp: report \};/);
   const waits = MAIN.slice(MAIN.indexOf("function currentWaits("), MAIN.indexOf("function updateAlerts("));
   assert.match(waits, /mergeWaitOf\(task\)\?\.kind === "problem" && info\?\.report/);
-  const merge = MAIN.slice(MAIN.indexOf("function mergeWaits("), MAIN.indexOf("function mergeTryKey("));
-  assert.match(merge, /info\.header\?\.needs === "merge"\) return false;/);
+  const report = { state: "done", needs: "nothing" };
+  const offers = (header: typeof report) => mergeWaits({ info: { state: "working", report: {}, header, branch: { exists: true, merge: "" } }, live: false, open: () => false, queued: () => false, sending: () => false, picking: () => false });
+  assert.equal(offers(report), true);
+  assert.equal(offers({ ...report, needs: "merge" }), false, "a run that waits for a merge offers no Merge");
 });
 
 test("main.ts and index.html: the card ends the wait by hand, and Help names the wait", () => {

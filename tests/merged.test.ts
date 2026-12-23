@@ -116,7 +116,7 @@ test("an error of another card is no merge refusal and stays", () => {
 });
 
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
@@ -268,9 +268,9 @@ test("a stopped task keeps its Merge (user decision 1 of ticket 1)", () => {
   assert.equal(mergeOffered({ report: "needs-decision", stopped: true, queued: true, sending: false }), true);
 });
 
-test("main.ts: mergeWaits asks mergeOffered with the queue of answers", () => {
+test("main.ts: mergeWaits gives its rule the queue of answers", () => {
   const body = MAIN.slice(MAIN.indexOf("function mergeWaits("), MAIN.indexOf("function mergeTryKey("));
-  assert.match(body, /mergeOffered\(\{ report: info\.header\?\.state, stopped: info\.state === "stopped", queued: queuedReplies\.has\(queueKey\(task\)\), sending: replySendingOf\(task\) \}\)/);
+  assert.match(body, /mergeWaitsRule\(\{[\s\S]*queued: \(\) => queuedReplies\.has\(queueKey\(task\)\),\n\s*sending: \(\) => replySendingOf\(task\),/);
 });
 
 // Ticket a-finished-task-whose-merge-has-a: a merge refused for a conflict sends one follow-up to the
