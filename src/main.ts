@@ -3157,7 +3157,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
     }),
     replies: [...queuedReplies].flatMap(([key, reply]) => {
       const task = named(key);
-      return task && replyStands(task, reply) ? [{ task: task.name, at: reply.at, folder: replyHolder(task, busy.runs), waits: busyTasks.has(task.name) || startRefused(task) }] : [];
+      return task && replyStands(task, reply) ? [{ task: task.name, at: reply.at, folder: replyHolder(task, busy.runs), waits: busyTasks.has(task.name) || startRefused(task), refused: startRefused(task) && !busyTasks.has(task.name) }] : [];
     }),
     starts: tasks.map((task) => ({
       name: task.name,
@@ -3471,7 +3471,7 @@ function approvalChanged(task: Task, planTime: number): boolean {
  * What holds a waiting approval besides the project: `blocked` stays also in a free project, `waits` ends by
  * itself. The poll and the Queue view read the same holds (ticket a-queue-view-shows-the-order-of-all).
  */
-function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { blocked: boolean; waits: boolean } {
+function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { blocked: boolean; waits: boolean; refused: boolean } {
   return {
     // An older time: the list was read before the decisions were written.
     // A change in a file of the task keeps it queued; the next one can start (ticket leftover-files-block-tasks).
@@ -3479,6 +3479,8 @@ function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { b
     // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
     // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
     waits: busyTasks.has(task.name) || startRefused(task) || runWaitOf(task) !== null,
+    // Only that refusal: the approval keeps its turn before the answers below it (ticket small-faults-of-the-start-and-merge).
+    refused: startRefused(task) && !busyTasks.has(task.name) && runWaitOf(task) === null,
   };
 }
 
@@ -5966,7 +5968,8 @@ function planCard(task: Task): HTMLElement {
     reason.className = "card-reason";
     const full = holdWaitOf(task)?.full ?? wait;
     // At night a plan that night mode approves does not need the click (ticket task-card-show-that-night-mode-will).
-    reason.textContent = queued ? full : nightPlanOf(task)?.approves ? `Night mode approves this plan. ${full}` : `${full.replace(/^Its work run starts/, "Approve now: its work run starts")}`;
+    const night = nightPlanOf(task);
+    reason.textContent = queued ? full : night?.approves ? `${night.byDay ? "Dispatch approves this plan by itself." : "Night mode approves this plan."} ${full}` : `${full.replace(/^Its work run starts/, "Approve now: its work run starts")}`;
     // Commit files (ticket i-need-a-button-here-which-would-commit): only while no other work run and
     // no merge holds the task, because the checkout can then be on another branch.
     const facts = waitFacts(task);
@@ -6302,6 +6305,8 @@ function nightPlanOf(task: Task) {
     hold: !!task.info?.hold,
     nightHold: !!task.info?.nightHold,
     guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
+    // The three other automatic starts of `chooseStart`.
+    auto: project.autoApprove || !!task.info?.auto || (project.startPlain && !!task.info?.plain),
     blocked: taskLeftovers(project, task.info).length > 0,
     blockedBy: several ? null : changesOfRun(task.info?.leftoversSince, runs.map((run) => ({ task: run.task, started: started(run.task) }))),
     tried: autoApproved.get(task.name) === plan.modified,

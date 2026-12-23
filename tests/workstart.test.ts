@@ -402,6 +402,26 @@ test("night mode does not start a plan with a guessed default", () => {
   assert.match(body, /guess: guessedDefaults\(task\.info\?\.decisions \?\? \[\]\)\.length > 0,/);
 });
 
+// Ticket small-faults-of-the-start-and-merge: the card says the same as the start rule does.
+test("nightPlan: a plan that another automatic start takes does not wait for the user at night", () => {
+  const start: StartFacts = { merging: null, runs: [], leased: null, queued: null, auto: true, night: true, tasks: [] };
+  const base: NightPlanFacts = { night: true, hold: false, nightHold: false, guess: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  for (const fact of [{ guess: true }, { nightHold: true }]) {
+    assert.deepEqual(chooseStart({ ...start, tasks: [{ ...candidate("t"), ...fact }] }), { task: "t", kind: "auto" });
+    const facts = { ...base, ...fact, auto: true };
+    assert.deepEqual(nightPlan(facts), { approves: true, text: "Dispatch approves it by itself now", byDay: true });
+    assert.deepEqual(nightPlan({ ...facts, running: "t-a" }), { approves: true, text: "Dispatch approves it by itself after the work run of t-a", byDay: true });
+    assert.deepEqual(nightPlan({ ...facts, hold: true }), { approves: false, why: "a HOLD decision" });
+    assert.deepEqual(nightPlan({ ...facts, blocked: true }), { approves: false, why: "changed files of this task" });
+    assert.equal(nightPlan({ ...facts, tried: true })?.approves, false, "an earlier try");
+    assert.equal(nightPlan({ ...facts, auto: false })?.approves, false, "night mode alone does not start it");
+    assert.equal(nightPlan({ ...facts, night: false }), null, "by day: no words, as before");
+  }
+  assert.deepEqual(nightPlan({ ...base, auto: true }), { approves: true, text: "night mode approves it now" }, "night mode starts it too");
+  assert.match(body("nightPlanOf"), /auto: project\.autoApprove \|\| !!task\.info\?\.auto \|\| \(project\.startPlain && !!task\.info\?\.plain\),/);
+  assert.match(MAIN, /night\.byDay \? "Dispatch approves this plan by itself\." : "Night mode approves this plan\."/, "the plan card names one cause");
+});
+
 test("nightPlan: night mode approves a plan without HOLD after the running work run, and names why it does not", () => {
   const base: NightPlanFacts = { night: true, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
   assert.equal(nightPlan({ ...base, night: false, running: "t-a" }), null, "night mode off: no words");
@@ -750,7 +770,7 @@ test("main.ts: the poll counts the runs against the work folders and holds no ta
   assert.match(poll, /startFullRun\(project, busy\.merging !== null \|\| projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
   const step = body("stepFacts");
   assert.doesNotMatch(poll + step, /planFiles/, "no candidate and no reply carries the files of its plan");
-  assert.match(step, /\{ task: task\.name, at: reply\.at, folder: replyHolder\(task, busy\.runs\), waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \}/, "the folder of a reply");
+  assert.match(step, /\{ task: task\.name, at: reply\.at, folder: replyHolder\(task, busy\.runs\), waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\), refused: startRefused\(task\) && !busyTasks\.has\(task\.name\) \}/, "the folder of a reply");
   assert.doesNotMatch(step, /changeCard\(|\.delete\(|\.set\(|nextQueued\(|waitingReplies\(/, "a draw of the Queue view removes no approval and no reply");
   assert.match(step, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
   const facts = body("runFacts");
@@ -1270,7 +1290,7 @@ test("main.ts: the own place of a held task holds neither its reply nor the word
 const stepFacts = (more: Partial<StepFacts> = {}): StepFacts => ({
   merging: null, runs: [], slots: 2, leased: null, night: false, auto: false, plain: false, autoMerge: false, gate: true, checkout: null, approvals: [], replies: [], starts: [], merges: [], ...more,
 });
-const approved = (task: string, at: number, more: { blocked?: boolean; waits?: boolean } = {}) => ({ task, at, blocked: false, waits: false, ...more });
+const approved = (task: string, at: number, more: { blocked?: boolean; waits?: boolean; refused?: boolean } = {}) => ({ task, at, blocked: false, waits: false, ...more });
 const runOf = (task: string, held = false): WorkRun => ({ task, held });
 const names = (steps: Step[]) => steps.map((step) => step.task);
 
@@ -1520,6 +1540,30 @@ test("the order of the user: an answer does not take a folder before a higher ap
   assert.deepEqual(nextStep({ ...facts, order: ["r", "a"] }), { kind: "reply", task: "r" }, "the higher answer goes");
   assert.equal(nextStep({ ...facts, order: ["a", "r"], approvals: [approved("a", 1, { blocked: true })] })?.task, "r", "an approval that waits for more lets it pass");
   assert.equal(nextStep({ ...facts, order: ["a", "r"], pipeline: { limit: 1, tasks: ["x", "a"] } })?.task, "r", "so does one over the limit of pipeline work runs");
+});
+
+// Ticket small-faults-of-the-start-and-merge: a refusal for a work folder does not take the turn away.
+test("the order of the user: a start or a first answer that was refused for a work folder holds the answers below it", () => {
+  const refused = { waits: true, refused: true };
+  const full = [runOf("x"), runOf("y")];
+  for (const runs of [full, [runOf("x")]]) {
+    const label = `${runs.length} of 2 folders in use`;
+    const facts = stepFacts({ runs, order: ["a"], approvals: [approved("a", 1, refused)], replies: [{ task: "r", at: 5, folder: null }], starts: [{ ...candidate("a"), busy: true }] });
+    assert.equal(nextStep(facts), null, label);
+    assert.equal(nextStep({ ...facts, order: ["a", "r"] }), null, `${label}: an answer with a place`);
+    assert.deepEqual(nextStep({ ...facts, order: ["r", "a"] }), { kind: "reply", task: "r" }, `${label}: the higher answer goes`);
+    assert.equal(nextStep({ ...facts, approvals: [approved("a", 1, { waits: true })] })?.task, "r", `${label}: another wait lets it pass`);
+    assert.equal(nextStep({ ...facts, approvals: [approved("a", 1, { ...refused, blocked: true })] })?.task, "r", `${label}: changed files`);
+    assert.equal(nextStep({ ...facts, pipeline: { limit: 1, tasks: ["x", "a"] } })?.task, "r", `${label}: the limit of pipeline work runs`);
+    assert.deepEqual(takeOrder(facts), [{ kind: "start", task: "a", start: "queued" }, { kind: "reply", task: "r" }], `${label}: the Queue view lists both`);
+    const first = stepFacts({ runs, order: ["f"], first: "f", replies: [{ task: "f", at: 1, folder: "x", ...refused }, { task: "r", at: 5, folder: null }] });
+    assert.equal(nextStep(first), null, `${label}: the answer of the first task`);
+    assert.equal(nextStep({ ...first, first: null })?.task, "r", `${label}: only the first task holds with its answer`);
+    assert.equal(nextStep({ ...first, replies: [{ task: "f", at: 1, folder: "x", waits: true }, first.replies[1]] })?.task, "r", `${label}: a click that runs`);
+    assert.deepEqual(names(takeOrder(first)), ["f", "r"], label);
+  }
+  assert.match(body("approvalHolds"), /refused: startRefused\(task\) && !busyTasks\.has\(task\.name\) && runWaitOf\(task\) === null,/);
+  assert.match(body("stepFacts"), /refused: startRefused\(task\) && !busyTasks\.has\(task\.name\) \}/);
 });
 
 test("the order of the user: the Continue of a run that keeps its folder goes before every place", () => {

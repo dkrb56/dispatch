@@ -461,6 +461,8 @@ export interface NightPlanFacts {
   nightHold: boolean;
   /** A decision takes a guessed recommended option (`StartCandidate.guess`). */
   guess: boolean;
+  /** Another way than night mode starts this plan: a setting of the project or a running action (`chooseStart`). */
+  auto?: boolean;
   /** An uncommitted change touches a file of the task (`StartCandidate.blocked`). */
   blocked: boolean;
   /**
@@ -509,24 +511,27 @@ export function changesOfRun(since: number | null | undefined, runs: readonly { 
  * (ticket task-card-show-that-night-mode-will). The reasons that never clear by themselves come first.
  * Changes of the running work run clear with its commit, so they do not hold the plan. Until then
  * `chooseStart` starts nothing, because that run holds the project; changes that it leaves behind
- * hold the plan again, for the run is gone then.
+ * hold the plan again, for the run is gone then. A plan that only another automatic start takes (`auto`)
+ * gets the words of Dispatch and `byDay` (ticket small-faults-of-the-start-and-merge).
  */
-export function nightPlan(facts: NightPlanFacts): { approves: true; text: string } | { approves: false; why: string } | null {
+export function nightPlan(facts: NightPlanFacts): { approves: true; text: string; byDay?: true } | { approves: false; why: string } | null {
   if (!facts.night) return null;
   if (facts.hold) return { approves: false, why: "a HOLD decision" };
-  if (facts.guess) return { approves: false, why: "a recommended option that the planner guessed or left out" };
-  if (facts.nightHold) return { approves: false, why: "night mode may not start this part" };
+  if (facts.guess && !facts.auto) return { approves: false, why: "a recommended option that the planner guessed or left out" };
+  if (facts.nightHold && !facts.auto) return { approves: false, why: "night mode may not start this part" };
   if (facts.blocked && !facts.blockedBy) return { approves: false, why: "changed files of this task" };
   if (facts.tried) return { approves: false, why: "night mode does not try this plan again" };
-  if (facts.merging) return { approves: true, text: `night mode approves it after the merge of ${facts.merging}` };
-  if (facts.folders && facts.folders.length > 0) return { approves: true, text: `night mode approves it when a work folder is free (${facts.folders.join(", ")} ${facts.folders.length === 1 ? "uses one" : "use them"})` };
+  const byDay = facts.guess || facts.nightHold;
+  const approves = (when: string) => ({ approves: true as const, text: `${byDay ? "Dispatch approves it by itself" : "night mode approves it"} ${when}`, ...(byDay ? { byDay: true as const } : {}) });
+  if (facts.merging) return approves(`after the merge of ${facts.merging}`);
+  if (facts.folders && facts.folders.length > 0) return approves(`when a work folder is free (${facts.folders.join(", ")} ${facts.folders.length === 1 ? "uses one" : "use them"})`);
   if (facts.pipeline && facts.pipeline.tasks.length > 0) {
     const { tasks, limit } = facts.pipeline;
-    return { approves: true, text: `night mode approves it when a pipeline work run ends (${tasks.join(", ")} ${tasks.length === 1 ? "uses" : "use"} the limit of ${limit})` };
+    return approves(`when a pipeline work run ends (${tasks.join(", ")} ${tasks.length === 1 ? "uses" : "use"} the limit of ${limit})`);
   }
-  if (facts.running) return { approves: true, text: `night mode approves it after the work run of ${facts.running}` };
-  if (facts.checkout) return { approves: true, text: `night mode approves it after the checkout leaves ${facts.checkout}'s branch` };
-  return { approves: true, text: "night mode approves it now" };
+  if (facts.running) return approves(`after the work run of ${facts.running}`);
+  if (facts.checkout) return approves(`after the checkout leaves ${facts.checkout}'s branch`);
+  return approves("now");
 }
 
 /**
@@ -674,12 +679,16 @@ export interface StepApproval {
   blocked: boolean;
   /** Something that ends by itself holds it: a click that runs, a refusal of the last 60 s, or the work run of another task. */
   waits: boolean;
+  /** `waits` is only a refusal of the last 60 s for a work folder. */
+  refused?: boolean;
 }
 
 /** A reply of the user that waits in the queue of a project. */
 export interface StepReply extends QueuedClick {
   /** A click that runs or a refusal of the last 60 s holds it. */
   waits?: boolean;
+  /** `waits` is only a refusal of the last 60 s for a work folder. */
+  refused?: boolean;
 }
 
 /** A task that can merge by itself, with the part of `held` that a free work folder does not end. */
@@ -764,6 +773,8 @@ export function goesBefore(one: string, other: string, order: readonly string[])
  * The task with the mark "First" (ticket a-button-do-this-first-moves-a-task-to) is the first of the order, with
  * two more rules: its start and its reply also go before the merge of a task without a place, and its reply or
  * its merge that waits only for a work folder holds the replies below it, as a start does.
+ * A start of the order, or the reply of the first task, that the script refused for a work folder holds the
+ * replies below it until its next try, also while a folder looks free (ticket small-faults-of-the-start-and-merge).
  */
 export function nextStep(facts: StepFacts): Step | null {
   const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
@@ -777,13 +788,14 @@ export function nextStep(facts: StepFacts): Step | null {
     return task === null ? null : { kind: "merge", task };
   };
   let startWaits = false;
-  const passes = (name: string) => !startWaits || !foldersFull(busy, name);
+  let refusedWaits = false;
+  const passes = (name: string) => !refusedWaits && (!startWaits || !foldersFull(busy, name));
   const reply = (may: (name: string) => boolean, now: BusyFacts = busy, replies = facts.replies): Step | null => {
     const task = chooseQueued({ ...now, checkout, approval: null, replies: replies.filter((one) => !one.waits && may(one.task) && passes(one.task)) });
     return task === null ? null : { kind: "reply", task };
   };
-  const start = (name: string, busy: BusyFacts): Step | null => {
-    const approved = facts.approvals.some((one) => one.task === name && !one.blocked && !one.waits);
+  const start = (name: string, busy: BusyFacts, approvals = facts.approvals): Step | null => {
+    const approved = approvals.some((one) => one.task === name && !one.blocked && !one.waits);
     const one = chooseStart({ ...busy, checkout, queued: approved ? name : null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => task.name === name) });
     return one ? { kind: "start", task: one.task, start: one.kind } : null;
   };
@@ -793,6 +805,14 @@ export function nextStep(facts: StepFacts): Step | null {
     if (reply(own, free, facts.replies.map((one) => ({ ...one, folder: null })))) return true;
     // With a merge folder a merge waits for no work folder.
     return !mergeFolder && merge(own, free, facts.merges.map((one) => ({ ...one, held: !!one.stuck }))) !== null;
+  };
+  // The refused start of a task, or the refused reply of the first task, that could go if no work run used a folder.
+  const refusedHolds = (name: string): boolean => {
+    const free = { ...busy, runs: [] };
+    const approvals = facts.approvals.filter((one) => one.task === name && one.refused).map((one) => ({ ...one, waits: false }));
+    if (approvals.length > 0 && pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, free, approvals)) return true;
+    const replies = facts.replies.filter((one) => one.refused).map((one) => ({ ...one, folder: null, waits: false }));
+    return name === first && reply((task) => task === name, free, replies) !== null;
   };
   const stopped = reply((name) => runs.some((run) => run.held && run.task === name));
   if (stopped) return stopped;
@@ -806,6 +826,7 @@ export function nextStep(facts: StepFacts): Step | null {
     if (step) return name === first ? step : (free ?? step);
     startWaits ||= pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, { ...busy, runs: [] }) !== null;
     startWaits ||= name === first && waitsForFolder(own);
+    refusedWaits ||= refusedHolds(name);
   }
   return ruleStep({
     ...facts,
@@ -861,8 +882,8 @@ function freed(facts: StepFacts): StepFacts {
     checkout: null,
     // A run that stopped at a connection error and whose Continue waits keeps its place before every other task.
     runs: facts.runs.filter((run) => run.held && facts.replies.some((reply) => reply.task === run.task)),
-    approvals: facts.approvals.map((one) => ({ ...one, waits: false })),
-    replies: facts.replies.map((one) => ({ ...one, folder: null, waits: false })),
+    approvals: facts.approvals.map((one) => ({ ...one, waits: false, refused: false })),
+    replies: facts.replies.map((one) => ({ ...one, folder: null, waits: false, refused: false })),
     starts: facts.starts.map((one) => ({ ...one, busy: false })),
     merges: facts.merges.map((one) => ({ ...one, busy: false, held: !!one.stuck })),
   };
