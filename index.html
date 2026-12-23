@@ -11,9 +11,9 @@
   <body>
     <header id="bar">
       <div id="view-mode" role="group" aria-label="View">
-        <button data-mode="focus" title="One column per project: its tasks and its triage chat, side by side">Focus</button>
+        <button data-mode="focus" title="One column per project: its tickets, its queue, its workers and its chats">Focus</button>
         <button data-mode="map" title="The Map: each project with its tasks, runs and agents, and what waits for you; a click on a run shows what its worker does">Map</button>
-        <button data-mode="overview" title="One card for each project: the tasks in work, the newest finished tasks, its tickets, and a message box to its triage chat, without the chat history">Overview</button>
+        <button data-mode="overview" title="One card for each project: the tasks in work, the newest finished tasks, its tickets, and a button for a chat">Overview</button>
         <button data-mode="plan" title="The Plan: the tickets of one project as a tree; an arrow shows which ticket starts when another is done">Plan</button>
       </div>
       <button id="focus-split" title="Stack the projects, one above the other" aria-label="Stack the projects" aria-pressed="false">
@@ -24,7 +24,7 @@
       <button id="update-alert" hidden></button>
       <div id="bar-setup" role="group" aria-label="Setup">
         <button id="show-rules" title="Show the rules that Claude Code gets in the project of the focused terminal">Rules</button>
-        <button id="setup-pipeline" title="Prepare the project of the focused terminal for triage and workers">Setup pipeline</button>
+        <button id="setup-pipeline" title="Prepare the project of the focused terminal for workers">Setup pipeline</button>
       </div>
       <button id="meeting-open" title="Meeting room: two or more open chats of any projects ask and answer each other, and you read along">Meeting</button>
       <button id="show-options" title="Options: where the work runs, alerts when a task waits for you, colour theme, text size, terminal font" aria-label="Options">
@@ -39,7 +39,7 @@
         <div id="rail-focus" class="rail-list" role="group" aria-label="Projects in Focus"></div>
         <div class="rail-line" role="separator" title="Above the line: the projects in Focus. Below: the other projects. Drag a square across the line to add or remove it."></div>
         <div id="rail-other" class="rail-list" role="group" aria-label="Other projects"></div>
-        <button id="rail-add" title="Add a project folder: its workspace opens with triage and the agent view, and it gets a column in Focus. A project that is not set up shows the Setup pipeline window first." aria-label="Add project">+</button>
+        <button id="rail-add" title="Add a project folder: its agent view opens, and it gets a column in Focus. A project that is not set up shows the Setup pipeline window first." aria-label="Add project">+</button>
       </nav>
       <main id="panes" hidden></main>
       <main id="focus" hidden></main>
@@ -112,7 +112,7 @@
             <div class="switch-card">
               <label class="switch-row">
                 <input type="checkbox" data-option="paused" />
-                <span><b>Pause tasks</b> Dispatch takes no New ticket of this project: it sends none to triage and starts no plan from New. Approved plans, answers, night mode, merges and actions go on. Resume takes the New tickets again. The Run queue switch does the same: in a Focus column it stands in the tab row after Chats and Terminal, with its explanation in the tooltip; the Tickets window keeps the coloured strip.</span>
+                <span><b>Pause tasks</b> Dispatch takes no New ticket of this project: it starts no plan from New. Approved plans, answers, night mode, merges and actions go on. Resume takes the New tickets again. The Run queue switch does the same: in a Focus column it stands in the tab row after Chats and Terminal, with its explanation in the tooltip; the Tickets window keeps the coloured strip.</span>
               </label>
               <label class="switch-row">
                 <input type="checkbox" data-option="startPlainPlans" />
@@ -255,7 +255,7 @@
               </label>
               <label class="switch-row">
                 <input type="checkbox" data-option="notesInGit" />
-                <span><b>Project notes in git</b> Git tracks the notes of Claude for this project in <code>.claude</code> (memory.md, mistakes.md, agents-override.md, triage.md, settings.json), so a clone has them, and Dispatch commits the notes with the task files. The rest of <code>.claude</code> stays on this computer. Off, a folder <code>.claude</code> that git ignores stays on this computer. <small>Changes the step "Project notes in git".</small></span>
+                <span><b>Project notes in git</b> Git tracks the notes of Claude for this project in <code>.claude</code> (memory.md, mistakes.md, agents-override.md, settings.json), so a clone has them, and Dispatch commits the notes with the task files. The rest of <code>.claude</code> stays on this computer. Off, a folder <code>.claude</code> that git ignores stays on this computer. <small>Changes the step "Project notes in git".</small></span>
               </label>
               <div class="switch-field setup-full">
                 <label>Move a finished task to the archive after
@@ -303,7 +303,7 @@
         Dispatch only writes your choice into the plan. If it names a step, like a line in a file, you do that step yourself.
         The mark <b>needs planning first</b> stands on each option that the plan has no steps for. If you choose one, or your own answer, the planner first adds the steps and puts all new questions into the plan at one time; without a new question the work starts by itself.
         When a plan comes back with new questions, the marks <b>Answered</b> and <b>Open</b> show what you decided before, and <b>your earlier answer</b> stands on the option that you chose; you only look at the open ones, which stand first.
-        Not sure? Click <b>Ask about this</b> at a decision, or type your question at the bottom: triage answers in its chat.
+        Not sure? Click <b>Ask about this</b> at a decision, or type your question at the bottom: the answer comes in a terminal of this project.
       </p>
       <div id="decisions-body"></div>
       <footer id="decisions-footer">
@@ -314,8 +314,8 @@
         </div>
         <div id="decisions-reason"></div>
         <div class="decisions-action">
-          <button id="decisions-ask" title="Send your question to the triage chat. It approves nothing and changes nothing">Ask triage about this plan</button>
-          <div class="decisions-hint">Not sure? Ask first. Triage answers in its chat. Nothing changes.</div>
+          <button id="decisions-ask" title="Send your question to a terminal of this project. It approves nothing and changes nothing">Ask about this plan in a Chat</button>
+          <div class="decisions-hint">Your question goes to a terminal of this project. Nothing changes.</div>
         </div>
         <div class="decisions-action">
           <button id="decisions-revise" title="Send the answers that you gave and the text of the box to the planner, which writes the plan again; the other questions stay open and the card comes back for a new look">Revise the plan with my choices</button>
@@ -418,7 +418,7 @@
         <span id="tickets-path"></span>
         <input id="tickets-search" type="search" placeholder="Search tickets" aria-label="Search tickets" />
         <button id="tickets-archive" title="Open the archive: the old tickets of this project by month, with a search" hidden>Archive</button>
-        <button id="tickets-new" title="Add a ticket in your words to Scheduled; nothing goes to triage">New ticket</button>
+        <button id="tickets-new" title="Add a ticket in your words to Scheduled; Dispatch starts its plan">New ticket</button>
         <button id="tickets-close" title="Close (Esc)">&times;</button>
       </header>
       <p id="tickets-error" hidden></p>
@@ -541,7 +541,7 @@
           </div>
           <div id="tokens-line"></div>
           <p class="tokens-note">
-            The line is the weekly percent that Claude Code reports in /usage, read every hour as the bottom bar does. Where Dispatch took no reading, a thin dotted piece follows the tokens of the transcripts, scaled to meet the next reading. A point marks an event: a release, a plan approved, night mode on or off, a new triage chat; hover names it. The dashed line continues the pace of the last 24 hours; where it crosses 100% stands "runs out", before or after the reset.
+            The line is the weekly percent that Claude Code reports in /usage, read every hour as the bottom bar does. Where Dispatch took no reading, a thin dotted piece follows the tokens of the transcripts, scaled to meet the next reading. A point marks an event: a release, a plan approved, night mode on or off, a new chat; hover names it. The dashed line continues the pace of the last 24 hours; where it crosses 100% stands "runs out", before or after the reset.
           </p>
         </section>
         <div id="tokens-columns">
@@ -1391,7 +1391,7 @@
               <ul>
                 <li>One time when a task starts to wait: a plan is ready, a report has a question or needs a permission, or a worker waits at a prompt.</li>
                 <li>While night mode is on, only what night mode leaves to you alerts: a plan with a HOLD decision, a permission and a prompt.</li>
-                <li>With No triage on, a task that is done or failed alerts too, but not in night mode.</li>
+                <li>A task that is done or failed alerts too, but not in night mode.</li>
               </ul>
             </section>
           </fieldset>

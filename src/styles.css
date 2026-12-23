@@ -895,15 +895,6 @@ button.chat-note {
   font-size: calc(12px * var(--text-scale));
 }
 
-/* "earlier triage" after the title of a triage chat that Dispatch replaced with a new one. */
-.chat .chat-mark {
-  padding: 0 6px;
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: calc(11px * var(--text-scale));
-}
-
 /* A chat that a Claude Code process has open. */
 .chat.running .when::before {
   content: "\25cf  ";
@@ -9368,8 +9359,7 @@ body.chats-sized .focus-side {
 }
 
 .focus-board[hidden],
-.focus-queue[hidden],
-.focus-board-note[hidden] {
+.focus-queue[hidden] {
   display: none;
 }
 
@@ -9383,7 +9373,6 @@ body.chats-sized .focus-side {
   font-size: calc(12px * var(--text-scale));
 }
 
-.focus-board-note,
 .focus-board-count {
   white-space: nowrap;
 }
@@ -11205,17 +11194,17 @@ button.map-node:hover {
   white-space: nowrap;
 }
 
-.map-node.triage {
+.map-node.dispatch {
   border-color: var(--accent-line);
   background: var(--accent-bg);
 }
 
-/* With many rows, You and Triage stand at the top, beside the first task. */
+/* With many rows, You and Dispatch stand at the top, beside the first task. */
 .map-node.top {
   align-self: start;
 }
 
-.map-node.triage b {
+.map-node.dispatch b {
   color: var(--accent);
 }
 

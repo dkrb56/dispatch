@@ -33,7 +33,7 @@ export function nightButton(on: boolean): { text: string; title: string } {
         text: "Night",
         title:
           "Turn on night mode for this project when you go away: work goes on with the recommended default for each decision, and you get a morning list. " +
-          "Other projects stay as they are. The setting is kept over a restart, and the triage chat of the project follows it.",
+          "Other projects stay as they are. The setting is kept over a restart.",
       };
 }
 

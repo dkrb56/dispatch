@@ -34,7 +34,7 @@ export function setupLook(stamp: string, seen: string | undefined, pulse: boolea
 
 /** The tooltip of the Setup button: the text of today, then the steps To do when there are some. */
 export function setupTitle(name: string, stamp: string): string {
-  const base = `Prepare ${name} for triage and workers: the Setup pipeline window`;
+  const base = `Prepare ${name} for workers: the Setup pipeline window`;
   if (!stamp) return base;
   const count = stamp.split(", ").length;
   return `${base}\n${count} ${count === 1 ? "step" : "steps"} to do: ${stamp}`;

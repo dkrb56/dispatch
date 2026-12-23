@@ -42,7 +42,7 @@ export function holdPause(readAt: number, changedAt: number | undefined, saving:
 export const PAUSE_BANNER = "This project is paused. Dispatch takes no New ticket until you resume. Approved plans, answers, night mode, merges and actions go on.";
 
 /** The text of the empty New column of a paused project (ticket auto-todo: New is the queue). */
-export const PAUSED_NEW_EMPTY = "A message to triage lands here. The project is paused: Dispatch sends it at Resume.";
+export const PAUSED_NEW_EMPTY = "No tickets. The project is paused: Dispatch starts no plan until Resume.";
 
 /** The word of the pill and of the Overview line of a paused project. */
 export const PAUSED_WORD = "paused";

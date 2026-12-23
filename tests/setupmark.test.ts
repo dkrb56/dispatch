@@ -36,7 +36,7 @@ test("the look: the switch Pulse off and reduced motion leave the still mark", (
 });
 
 test("the tooltip names the steps To do", () => {
-  const base = "Prepare app for triage and workers: the Setup pipeline window";
+  const base = "Prepare app for workers: the Setup pipeline window";
   assert.equal(setupTitle("app", ""), base);
   assert.equal(setupTitle("app", "Worker script"), `${base}\n1 step to do: Worker script`);
   assert.equal(setupTitle("app", "Section in CLAUDE.md, Worker script"), `${base}\n2 steps to do: Section in CLAUDE.md, Worker script`);

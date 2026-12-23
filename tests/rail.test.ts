@@ -131,8 +131,8 @@ test("Remove project asks with its own texts: what leaves, what stays, and how i
   const texts = removeProjectTexts("site");
   assert.equal(texts.title, "Remove site from the rail?");
   assert.match(texts.body, /files, its tickets and its chats stay/);
-  // The triage chat and the agent view end (ticket no-details-mode, user decision 3).
-  assert.match(texts.body, /its triage chat and its agent view end/);
+  // The agent view ends (ticket no-details-mode, user decision 3).
+  assert.match(texts.body, /and its agent view ends\./);
   assert.match(texts.body, /\+ at the bottom of the rail/);
 });
 

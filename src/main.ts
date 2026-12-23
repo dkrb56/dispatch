@@ -195,7 +195,7 @@ import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoCon
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
-import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, askBlocked, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, askLine, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
+import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
@@ -1457,7 +1457,7 @@ function fillPaneBar(pane: Pane): void {
       }
       select.value = value;
     }
-    hint.textContent = flags.ready ? "" : "Run Setup pipeline to make triage use this";
+    hint.textContent = flags.ready ? "" : "Run Setup pipeline to make the workers use this";
     // The bar can be too narrow for the text. The tooltip shows all of it.
     hint.title = hint.textContent;
   };
@@ -1596,29 +1596,8 @@ async function openWorkspace(host: HostId, cwd: string | null | undefined): Prom
   await saveState();
 }
 
-/** Where triage would stand in a project with "No triage" on (ticket no-triage-a-project-switch-no-triage-in, user decision 2). */
-const NO_TRIAGE_NOTE = "No triage in this project";
-
-// ---------------------------------------------------------------------------------------------
-// The earlier triage chats of each project: they stay in the Chats list with the mark "earlier triage".
-
 /** The last key press or pointer press of the user anywhere in Dispatch. */
 let lastInput = 0;
-/** The earlier triage chats of all projects. In localStorage `triage-earlier:<project>`, one list per project. */
-const earlierTriage = new Set<string>();
-
-function loadEarlierTriage(): void {
-  try {
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (!key?.startsWith("triage-earlier:")) continue;
-      const ids: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
-      if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") earlierTriage.add(id);
-    }
-  } catch {
-    // Without the record the earlier chats show without their mark.
-  }
-}
 
 /** The last reply of the `worker_list` command. */
 let workerList: Worker[] = [];
@@ -6180,7 +6159,7 @@ function planCard(task: Task): HTMLElement {
   // the Decisions window opens with its Ask box, also for a plan without decisions.
   const ask = document.createElement("button");
   ask.textContent = "Ask";
-  ask.title = "Ask triage about this plan. The window opens with a box for your question; nothing changes";
+  ask.title = "Ask about this plan. The window opens with a box for your question; nothing changes";
   ask.disabled = locked;
   ask.addEventListener("click", () => openDecisions(task, true));
   actions.append(ask);
@@ -6812,7 +6791,7 @@ function openDecisions(task: Task, ask = false): void {
       const askThis = document.createElement("button");
       askThis.className = "decision-ask";
       askThis.textContent = "Ask about this";
-      askThis.title = "Ask triage about this decision: type your question in the box at the bottom";
+      askThis.title = "Ask about this decision: type your question in the box at the bottom";
       askThis.addEventListener("click", () => setAskDecision({ number: decision.number, name: decisionName(decision) }));
       title.append(askThis);
       const options = document.createElement("div");
@@ -6965,23 +6944,9 @@ function saveDecisionPicks(task: Task): void {
   decisionPicks.set(queueKey(task), { modified: task.info?.plan?.modified ?? 0, picks });
 }
 
-/**
- * Sends the question of the Ask box to the triage chat of the project as a line (user decision 1),
- * closes the window and shows that chat, where the answer comes. It approves nothing.
- */
+/** Sends the question of the Ask box to a terminal of the project, where the answer comes. It approves nothing. */
 function sendPlanQuestion(task: Task): void {
-  const project = projectFor(taskHost(task), taskCwd(task));
-  // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 6): the question goes to a new plain Chat.
-  if (projectNoTriage(project)) return void askInChat(task, askChatLine(task.name, askBoxText(), askDecision));
-  const pane = triagePane(project);
-  if (!pane) return updateDecisionsFooter();
-  tellTriage(project, askLine(task.name, askBoxText(), askDecision));
-  clearAskBox();
-  askDecision = undefined;
-  decisionsDialog.close();
-  showTriageView(pane, "chat");
-  if (!focusOn && !mapOn && !overviewOn) activate(pane.tabId);
-  pane.chat?.focus();
+  void askInChat(task, askChatLine(task.name, askBoxText(), askDecision));
 }
 
 /** How long a new Chat may take to start before the question goes back into the Ask box. */
@@ -7091,18 +7056,8 @@ function updateDecisionsFooter(): void {
   footerButton("#decisions-revise", busy || noneWait, noneWait ? noneText : "");
   document.querySelector("#decisions-approve")!.classList.toggle("primary", !asking);
   document.querySelector("#decisions-ask")!.classList.toggle("primary", asking);
-  const askProject = projectFor(taskHost(decisionsTask), taskCwd(decisionsTask));
-  const chatAsk = projectNoTriage(askProject);
-  const blocked = askBlocked(triagePane(askProject) !== null, chatAsk);
-  footerButton("#decisions-ask", blocked !== "", blocked);
-  // "No triage": the button names the Chat (user decision 4).
-  const askButton = document.querySelector<HTMLButtonElement>("#decisions-ask")!;
   // A send of the window runs: Ask waits too.
-  if (decisionsSending) askButton.disabled = true;
-  askButton.textContent = chatAsk ? CHAT_ASK_LABEL : FOOTER_LABELS.ask;
-  if (chatAsk) askButton.title = "Open a new Chat with your question. It approves nothing and changes nothing";
-  const askHint = askButton.nextElementSibling;
-  if (askHint) askHint.textContent = chatAsk ? CHAT_ASK_HINT : FOOTER_HINTS.ask;
+  footerButton("#decisions-ask", decisionsSending, "");
   document.querySelector("#decisions-ask-about")!.textContent = askAbout(askDecision);
 }
 
@@ -13564,13 +13519,14 @@ function tokenProjectName(key: string): string {
   return ref ? projectName(ref) : "";
 }
 
-/** The name of a consumer: the ticket title of a task, else its id; "Triage of <project>" for the triage chat of its project, else the title of the chat. */
+/** The title of the chats of a role that Dispatch no longer has: the lists leave them out (ticket remove-all-instances-of-triage-mentions, user decision 2). */
+const OLD_CHAT_TITLE = "Triage";
+
+/** The name of a consumer: the ticket title of a task, else its id; the title of a chat, else the start of its id. */
 function tokenConsumerName(consumer: TokenConsumer): string {
   if (consumer.kind === "task") return taskLabel(projectTickets(consumer.project ?? ""), consumer.id);
-  const ref = tokensRefs.find((one) => refKey(one) === consumer.project);
-  if (ref && rememberedTriage(ref.host, ref.root) === consumer.id) return `Triage of ${projectName(ref)}`;
-  const chat = chatList.find((one) => one.id === consumer.id);
-  return chat?.title || `Chat ${consumer.id.slice(0, 8)}`;
+  const title = chatList.find((one) => one.id === consumer.id)?.title;
+  return title && title !== OLD_CHAT_TITLE ? title : `Chat ${consumer.id.slice(0, 8)}`;
 }
 
 /** A button of a group of the head. */
@@ -13658,7 +13614,7 @@ function renderTokens(): void {
     events.push(...report.events);
     for (const consumer of report.consumers) {
       if (consumer.kind !== "chat" || consumer.created === null) continue;
-      events.push({ time: consumer.created, local: null, kind: "chat", text: `new triage chat: ${tokenConsumerName({ ...consumer, project: key })}` });
+      events.push({ time: consumer.created, local: null, kind: "chat", text: `new chat: ${tokenConsumerName({ ...consumer, project: key })}` });
     }
   }
   const ranked = ranking(rows, consumers, tokenConsumerName, tokenProjectName);
@@ -13939,7 +13895,7 @@ function showSetupButtons(): void {
   if (pane?.project) markSetupButton(bar, paneKey(pane), "the project of the focused terminal");
   else {
     bar.classList.remove("attention", "pulse");
-    bar.title = "Prepare the project of the focused terminal for triage and workers";
+    bar.title = "Prepare the project of the focused terminal for workers";
   }
 }
 
@@ -14349,7 +14305,7 @@ function fillTicketColumns(container: HTMLElement, key: string, search: string):
     if (items.length === 0 && !form && family !== "") {
       list.append(mapElement("p", "tickets-none", "No card of this family here."));
     } else if (items.length === 0 && !form) {
-      const none = paused ? PAUSED_NEW_EMPTY : "No tickets. A message to triage lands here, and Dispatch sends it when triage is free.";
+      const none = paused ? PAUSED_NEW_EMPTY : "No tickets. Add one here, and Dispatch starts its plan.";
       const backlog = "No tickets. Dispatch never sends a Backlog ticket: drag it to Scheduled when it should go.";
       const planningNone = "No tickets. A ticket comes here when its plan starts, and moves on when the plan is ready.";
       const waitingNone = "No tickets. A ticket comes here when its plan is ready or its worker asks you something, and moves on when you answer.";
@@ -14935,7 +14891,7 @@ function ticketCard(
       ticketButton("×", "Cancel this ticket: it goes to Canceled, and Dispatch does not send it", () => void moveTicket(project, ticket.id, "canceled", queueIdsWithout(project, ticket.id))),
     );
   } else if (ticket.status === "canceled" || ticket.status === "backlog") {
-    tools.append(ticketButton("→ Scheduled", "Back to Scheduled, at the end of the queue: Dispatch sends it to triage in its turn", () => void moveTicket(project, ticket.id, "new", [...queueIds, ticket.id])));
+    tools.append(ticketButton("→ Scheduled", "Back to Scheduled, at the end of the queue: Dispatch starts its plan in its turn", () => void moveTicket(project, ticket.id, "new", [...queueIds, ticket.id])));
   }
   // A part that waits in Backlog moves in its chain, opens in the form, and goes to Canceled (ticket subtickets, user decision 3).
   const waitingPart = !!ticket.parent && ticket.status === "backlog";
@@ -16226,14 +16182,6 @@ function chatRowWith(chat: Chat, open: (chat: Chat) => Promise<void>): HTMLEleme
   row.title = chat.cwd ? `${chat.title}\n${chat.cwd}` : chat.title;
   const title = document.createElement("span");
   title.textContent = chat.title;
-  // A triage chat that Dispatch replaced with a new one; both have the title "Triage".
-  if (earlierTriage.has(chat.id)) {
-    const mark = document.createElement("span");
-    mark.className = "chat-mark";
-    mark.textContent = "earlier triage";
-    mark.title = "An earlier triage chat of this project. Dispatch started a new triage chat in its place; this one is kept.";
-    title.append(" ", mark);
-  }
   const when = document.createElement("span");
   when.className = "when";
   when.textContent = chatTime(chat.modified);
@@ -16777,7 +16725,7 @@ async function runClaudeTest(): Promise<void> {
 function fillCommandsBar(pane: Pane): void {
   const label = document.createElement("span");
   label.textContent = "Commands";
-  label.title = "The commands that you run from the triage chat with ▶ run here, in the project folder";
+  label.title = "The commands that you run with ▶ run here, in the project folder";
   const spacer = document.createElement("span");
   spacer.style.flex = "1";
   const close = document.createElement("button");
@@ -17564,12 +17512,10 @@ interface FocusColumn {
   tab: ColumnTab | undefined;
   /**
    * The tickets board of the project, in the Tickets tab (ticket in-focus-mode-i-want-to-se-ticket-board,
-   * title-project-rail-focus-as-the-only): a head line with the note of a project with
-   * "No triage" and the count, then the five columns. Made once and kept, so a render at each poll
-   * draws only the columns again.
+   * title-project-rail-focus-as-the-only): a head line with the count, then the five
+   * columns. Made once and kept, so a render at each poll draws only the columns again.
    */
   boardEl: HTMLElement;
-  boardNoteEl: HTMLElement;
   boardCountEl: HTMLElement;
   /** The chip of the family filter of the board (ticket click-to-show-only-one-family-on-the). */
   boardFamilyEl: HTMLButtonElement;
@@ -17675,7 +17621,7 @@ function projectTools(ref: ProjectRef): { el: HTMLElement; oldEl: HTMLButtonElem
   actions.dataset.project = key;
   // Pause and Night stand in the strip above the board (ticket nightmode-button-should-be-moved-in-this).
   const rules = tool("Rules", `Show the rules that Claude Code gets in ${name}`, () => openRules(ref.host, ref.root));
-  const setup = tool("Setup", `Prepare ${name} for triage and workers: the Setup pipeline window`, () => {
+  const setup = tool("Setup", `Prepare ${name} for workers: the Setup pipeline window`, () => {
     calmSetup(key);
     showSetup(ref.host, ref.root);
   });
@@ -18399,8 +18345,6 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   boardEl.hidden = true;
   const boardHead = mapElement("div", "focus-board-head");
   const boardCountEl = mapElement("span", "focus-board-count");
-  // The note shows only in a project with "No triage"; `renderFocus` hides it in the others.
-  const boardNoteEl = mapElement("span", "focus-board-note", NO_TRIAGE_NOTE);
   // The search of the board (ticket add-search-to-ticket-board): in the head, outside the columns,
   // so typing in it does not hold the render of the columns.
   const boardSearchEl = mapElement("input", "focus-board-search");
@@ -18417,7 +18361,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   const boardFamilyEl = mapElement("button", "board-family-chip");
   boardFamilyEl.type = "button";
   boardFamilyEl.hidden = true;
-  boardHead.append(boardNoteEl, boardCountEl, boardSearchEl);
+  boardHead.append(boardCountEl, boardSearchEl);
   boardCountEl.after(boardFamilyEl);
   boardHead.append(boardArchiveEl);
   // The large auto-start switch above the board (ticket i-need-more-prominent-button-for).
@@ -18504,7 +18448,7 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   dragTerm(termHandle, key, termEl, workEl);
   dragColumns(colHandle, key, el);
   const tab = focusSizes()[key]?.tab;
-  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, queueCountEl, workersCountEl, tab, queueEl, boardEl, boardNoteEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { agents: false, terminal: false }, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
+  const column: FocusColumn = { host, root, el, dotEl, pathEl, sideEl, sideHandle, chatsButton: chats, tabButtons, ticketsCountEl, queueCountEl, workersCountEl, tab, queueEl, boardEl, boardCountEl, boardSearchEl, boardColumnsEl, boardArchiveEl, boardFamilyEl, commandsEl, termEl, termSlotEl, termHandle, termButton: terminal, termAddEl, workEl, termSplitEl, detailsEls, detailsOn: { agents: false, terminal: false }, agentsHeadEl, chatSearchEl, agentsEl, morningEl, morning: null, morningChecked: 0, oldEl: tools.oldEl, stateEl, minEl, nameEl: name, maxEl, restoreEl, colHandle };
   // A click anywhere on a strip brings the column back; a button or a drag edge keeps its own action.
   el.addEventListener("click", (event) => {
     if (!el.classList.contains("min")) return;
@@ -19132,8 +19076,7 @@ function renderFocus(): void {
     column.queueCountEl.textContent = queue && queue.count > 0 ? String(queue.count) : "";
     if (shownTab === "queue") renderFocusQueue(column, queue);
     // The tickets board of every project, in the Tickets tab (ticket
-    // in-focus-mode-i-want-to-se-ticket-board); the note "No triage" shows only in such a project.
-    column.boardNoteEl.hidden = !projectNoTriage(key);
+    // in-focus-mode-i-want-to-se-ticket-board).
     if (shownTab === "tickets") {
       renderFocusBoard(column, !ticketsDialog.open);
       showPauseButtons();
@@ -19158,7 +19101,7 @@ function renderFocus(): void {
     column.sideEl.hidden = !sideShown;
     column.sideHandle.hidden = !sideShown;
     column.chatsButton.setAttribute("aria-checked", String(sideShown));
-    column.chatsButton.title = sideShown ? "Hide the left panel with the triage chat and the other chats" : "Show the left panel with the triage chat and the other chats";
+    column.chatsButton.title = sideShown ? "Hide the left panel with the chats" : "Show the left panel with the chats";
     if (!sideShown) continue;
 
     // The left column: the chats. The task cards stand in the In progress column of the board.
@@ -19192,10 +19135,10 @@ function renderFocus(): void {
     };
     // Until the project is read, one loading line stands before the Chats section.
     if (load !== "loaded") items.push(projectLoadLine(load, "chat-note"));
-    // The chats of the project, newest first, without the workers and the old triage chat.
+    // The chats of the project, newest first, without the workers and the chats of the old role.
     const workerChats = new Set(workerList.map((worker) => `${worker.host}|${worker.sessionId}`));
     const chats = chatList
-      .filter((chat) => inProject(chat, key) && !workerChats.has(`${chat.host}|${chat.id}`) && chat.id !== remembered)
+      .filter((chat) => inProject(chat, key) && !workerChats.has(`${chat.host}|${chat.id}`) && chat.id !== remembered && chat.title !== OLD_CHAT_TITLE)
       .sort((a, b) => b.modified - a.modified);
     // The search box (ticket no-details-mode, user decision 2): each word in the title or the folder.
     const words = column.chatSearchEl.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -19837,7 +19780,7 @@ async function setFocus(on: boolean): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The Map: for each project, you, triage, each task with its plan run and its work run, and the
+// The Map: for each project, you, Dispatch, each task with its plan run and its work run, and the
 // agents of the work run, joined by wires. A click on a run opens the worker view of its session;
 // a click on something that waits for you shows its card. It uses the projects of focus mode.
 
@@ -19855,7 +19798,7 @@ const mapAllTasks = new Set<string>();
  * "N more tasks": with 50 tasks of a day the Map would be 50 rows tall (2026-11-09).
  */
 const MAP_DONE_SHOWN = 5;
-/** From this many rows on, You and Triage stand at the top instead of in the middle of the rows. */
+/** From this many rows on, You and Dispatch stand at the top instead of in the middle of the rows. */
 const MAP_TOP_ROWS = 5;
 
 /**
@@ -20090,24 +20033,25 @@ function mapSection(ref: ProjectRef): HTMLElement {
   you.append(mapElement("b", "", "You"), mapElement("span", "map-line", waiting.length > 0 ? `${waiting.length} wait${waiting.length === 1 ? "s" : ""} for you` : "nothing waits"));
   you.style.gridRow = `1 / span ${rows}`;
   you.style.gridColumn = "1";
-  // Many rows: You and Triage stay at the top, in sight, instead of in the middle of the list.
+  // Many rows: You and Dispatch stay at the top, in sight, instead of in the middle of the list.
   const atTop = rows >= MAP_TOP_ROWS;
   if (atTop) you.classList.add("top");
 
-  const triageCard = mapElement("button", "map-node triage");
-  triageCard.title = "Go to the triage chat of this project in focus mode";
-  // While the project loads, the box shows the spinner without the word Triage, and a click does
+  // Dispatch writes the brief of each ticket and starts its plan.
+  const dispatchCard = mapElement("button", "map-node dispatch");
+  dispatchCard.title = "Open this project in Focus";
+  // While the project loads, the box shows the spinner without its name, and a click does
   // nothing (ticket when-projects-are-loading-i-see-triage, user decision 1).
   const load = projectLoad(key);
   const loading = load !== "loaded";
   if (loading) {
-    triageCard.title = "";
-    triageCard.append(projectLoadLine(load, "map-line", "span"));
-  } else triageCard.append(mapElement("b", "", "Triage"), mapElement("span", "map-line", NO_TRIAGE_NOTE));
-  triageCard.style.gridRow = `1 / span ${rows}`;
-  triageCard.style.gridColumn = "2";
-  if (atTop) triageCard.classList.add("top");
-  triageCard.addEventListener("click", () => {
+    dispatchCard.title = "";
+    dispatchCard.append(projectLoadLine(load, "map-line", "span"));
+  } else dispatchCard.append(mapElement("b", "", "Dispatch"), mapElement("span", "map-line", "starts the plans"));
+  dispatchCard.style.gridRow = `1 / span ${rows}`;
+  dispatchCard.style.gridColumn = "2";
+  if (atTop) dispatchCard.classList.add("top");
+  dispatchCard.addEventListener("click", () => {
     if (loading) return;
     void setView("focus").then(async () => {
       await ensureWorkspace(ref);
@@ -20115,12 +20059,12 @@ function mapSection(ref: ProjectRef): HTMLElement {
       focusColumns.get(key)?.el.scrollIntoView({ behavior: "smooth", inline: "nearest" });
     });
   });
-  graph.append(you, triageCard);
-  links.push({ from: you, to: triageCard, label: "tasks" });
+  graph.append(you, dispatchCard);
+  links.push({ from: you, to: dispatchCard, label: "tasks" });
 
   if (tasks.length === 0) {
-    // Without a record the loading line stands here only when the Triage box does not show it.
-    const none = record ? mapElement("p", "map-muted map-none", "No tasks yet. Give triage a task in its chat.") : loading ? mapElement("p", "map-muted map-none") : projectLoadLine(load, "map-muted map-none");
+    // Without a record the loading line stands here only when the Dispatch box does not show it.
+    const none = record ? mapElement("p", "map-muted map-none", "No tasks yet. Add a ticket to start one.") : loading ? mapElement("p", "map-muted map-none") : projectLoadLine(load, "map-muted map-none");
     none.style.gridColumn = "3 / span 3";
     graph.append(none);
   }
@@ -20137,7 +20081,7 @@ function mapSection(ref: ProjectRef): HTMLElement {
     if (mapSelected === `${key}|${task.name}`) plan.classList.add("selected");
     graph.append(plan);
     const planKind = plan.classList.contains("wait") ? "wait" : plan.classList.contains("work") ? "work" : "done";
-    links.push({ from: triageCard, to: plan, kind: planKind, label: index === 0 ? "briefs" : undefined });
+    links.push({ from: dispatchCard, to: plan, kind: planKind, label: index === 0 ? "briefs" : undefined });
     const workInfo = workNode(task, select);
     if (!workInfo) return;
     const work = mapCard(workInfo);
@@ -20279,7 +20223,7 @@ interface OverviewCard {
   /** Extends the card or gives it its usual size back (overview-card-expand). */
   expandEl: HTMLButtonElement;
   tasksEl: HTMLElement;
-  /** Says "No triage in this project" and opens a plain chat of the project. */
+  /** The button Chat: it opens a plain chat of the project. */
   startEl: HTMLButtonElement;
 }
 const overviewCards = new Map<string, OverviewCard>();
@@ -20477,8 +20421,7 @@ function overviewCard(ref: ProjectRef): OverviewCard {
   markSetupButton(setupEl, key, projectName(ref));
   setupEl.hidden = !setupStates.get(key)?.stamp;
   const tasksEl = mapElement("div", "overview-tasks");
-  // "No triage" (ticket no-triage-a-project-switch-no-triage-in, user decision 2): the note and a Chat button.
-  const startEl = mapElement("button", "focus-start", `${NO_TRIAGE_NOTE} · Chat`);
+  const startEl = mapElement("button", "focus-start", "Chat");
   startEl.title = "A plain chat of this project for a question; it starts no task";
   startEl.hidden = true;
   startEl.addEventListener("click", () => void openProjectChat(ref));
@@ -24320,7 +24263,6 @@ async function start(): Promise<void> {
   // Before any poll: the record of the last run says which questions were open at its close.
   loadTriageQueue();
   askLostQuestions();
-  loadEarlierTriage();
   // The time of the last input: the reads of the hosts and the redraws while the user types go by it.
   for (const type of ["keydown", "pointerdown"]) {
     document.addEventListener(

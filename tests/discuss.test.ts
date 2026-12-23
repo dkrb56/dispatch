@@ -1,12 +1,12 @@
 // Tests of the Ask of the Decisions window (src/discuss.ts, ticket i-need-an-option-to-discuss-tasks):
-// the three footer buttons with their labels and hints, the line that goes to triage with a decision
-// and without one (a plan without decisions), and the Ask button that is off without a triage chat.
+// the three footer buttons with their labels and hints, the question that goes to a terminal of the
+// project with a decision and without one (a plan without decisions).
 // The page checks read src/main.ts and index.html as text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
-import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, CHAT_ASK_HINT, CHAT_ASK_LABEL, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askBlocked, askChatLine, askLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
+import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askChatLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -64,46 +64,6 @@ test("the footer has the Ask box, and the intro and the Help name the Ask", () =
   }
 });
 
-test("a question about one decision names the plan, the decision and the question", () => {
-  const line = askLine("add-gallery", "  Why not\n its own page?  ", { number: 2, name: "Where the gallery shows" });
-  assert.equal(
-    line,
-    "Question of the user about plan add-gallery, decision 2 (Where the gallery shows), from the Decisions window of Dispatch: Why not its own page? " +
-      "Explain in plain words. Do not approve, revise or reject the plan; the user decides in Dispatch.",
-  );
-  assert.equal(askAbout({ number: 2, name: "Where the gallery shows" }), "Your question or change to decision 2: Where the gallery shows");
-});
-
-test("a question about a plan without decisions, and an empty box, still ask for an explanation", () => {
-  assert.match(askLine("fix-typo", ""), /^Question of the user about plan fix-typo, from the Decisions window of Dispatch: Explain this plan and its decisions in plain words\. /);
-  assert.match(askLine("fix-typo", "   ", { number: 1, name: "Which file" }), /decision 1 \(Which file\)[^:]*: Explain this decision and its options in plain words\. /);
-  assert.match(askLine("fix-typo", "What does it change?"), /Do not approve, revise or reject the plan/);
-});
-
-test("the line never starts with Ticket, so triage never takes it for a new ticket", () => {
-  for (const line of [askLine("t", "Ticket x: y"), askLine("Ticket", "q", { number: 1, name: "Ticket 2" }), askLine("x", "")]) {
-    assert.ok(!line.startsWith("Ticket "), line);
-  }
-});
-
-test("the Ask button is off with a reason when the project has no open triage chat", () => {
-  assert.equal(askBlocked(true), "");
-  assert.match(askBlocked(false), /no open triage chat/);
-  // The project of the task, and "No triage" as the second argument (ticket no-triage-a-project-switch-no-triage-in).
-  assert.match(MAIN, /const askProject = projectFor\(taskHost\(decisionsTask\), taskCwd\(decisionsTask\)\);/);
-  assert.match(MAIN, /const blocked = askBlocked\(triagePane\(askProject\) !== null, chatAsk\);/);
-  assert.match(MAIN, /footerButton\("#decisions-ask", blocked !== "", blocked\);/);
-});
-
-test("Ask sends the line to the triage chat of the project and closes the window; it approves nothing", () => {
-  const body = /function sendPlanQuestion\(task: Task\): void \{([\s\S]*?)\n\}/.exec(MAIN)?.[1] ?? "";
-  assert.ok(body, "src/main.ts has sendPlanQuestion");
-  assert.match(body, /tellTriage\(project, askLine\(task\.name, askBoxText\(\), askDecision\)\);/);
-  assert.match(body, /decisionsDialog\.close\(\);/);
-  assert.match(body, /showTriageView\(pane, "chat"\);/);
-  assert.doesNotMatch(body, /approveOrQueue|task_reject|task_approve|taskAction/);
-});
-
 test("each decision has its Ask about this, the card has Ask, and the picks stay for the plan time", () => {
   assert.match(MAIN, /askThis\.textContent = "Ask about this";/);
   assert.match(MAIN, /setAskDecision\(\{ number: decision\.number, name: decisionName\(decision\) \}\)/);
@@ -112,8 +72,7 @@ test("each decision has its Ask about this, the card has Ask, and the picks stay
   assert.match(MAIN, /stored\.modified === task\.info\?\.plan\?\.modified \? stored\.picks : undefined/);
 });
 
-// Ticket no-triage-a-project-switch-no-triage-in: with "No triage" on, the Ask goes to a new plain Chat.
-test("no triage: the question for the Chat names the plan file and never starts with Ticket", () => {
+test("the question for the Chat names the plan file and never starts with Ticket", () => {
   const line = askChatLine("add-gallery", "  Why not\n its own page?  ", { number: 2, name: "Where the gallery shows" });
   assert.equal(
     line,
@@ -121,20 +80,16 @@ test("no triage: the question for the Chat names the plan file and never starts 
       "Read the plan and explain in plain words. Change no file. Do not approve, revise or reject the plan; the user decides in Dispatch.",
   );
   assert.match(askChatLine("fix-typo", ""), /\.dispatch\/plans\/fix-typo\.md, from the Decisions window of Dispatch: Explain this plan and its decisions in plain words\. /);
+  assert.equal(askAbout({ number: 2, name: "Where the gallery shows" }), "Your question or change to decision 2: Where the gallery shows");
   for (const one of [askChatLine("t", "Ticket x: y"), askChatLine("Ticket", "q", { number: 1, name: "Ticket 2" })]) assert.ok(!one.startsWith("Ticket "), one);
 });
 
-test("no triage: nothing blocks the Ask, and the button names the Chat", () => {
-  assert.equal(askBlocked(false, true), "");
-  assert.equal(askBlocked(true, true), "");
-  assert.match(askBlocked(false, false), /no open triage chat/);
-  assert.equal(CHAT_ASK_LABEL, "Ask about this plan in a Chat");
-  assert.equal(CHAT_ASK_HINT, "Your question goes to a terminal of this project. Nothing changes.");
-  assert.match(MAIN, /askButton\.textContent = chatAsk \? CHAT_ASK_LABEL : FOOTER_LABELS\.ask;/);
-  assert.match(MAIN, /askHint\.textContent = chatAsk \? CHAT_ASK_HINT : FOOTER_HINTS\.ask;/);
+test("only a send of the window blocks the Ask, the button names the Chat, and the question goes to a terminal", () => {
+  assert.equal(FOOTER_LABELS.ask, "Ask about this plan in a Chat");
+  assert.equal(FOOTER_HINTS.ask, "Your question goes to a terminal of this project. Nothing changes.");
+  assert.match(MAIN, /footerButton\("#decisions-ask", decisionsSending, ""\);/);
   const body = /function sendPlanQuestion\(task: Task\): void \{([\s\S]*?)\n\}/.exec(MAIN)?.[1] ?? "";
-  assert.match(body, /if \(projectNoTriage\(project\)\) return void askInChat\(task, askChatLine\(task\.name, askBoxText\(\), askDecision\)\);/);
-  assert.ok(body.indexOf("askInChat(") < body.indexOf("tellTriage("), "the Chat comes before the line to triage");
+  assert.equal(body.trim(), "void askInChat(task, askChatLine(task.name, askBoxText(), askDecision));");
   const chat = /async function askInChat\(task: Task, text: string\): Promise<void> \{([\s\S]*?)\n\}/.exec(MAIN)?.[1] ?? "";
   assert.match(chat, /const id = \(await askTerminal\(ref\)\) \?\? \(await openProjectChat\(ref\)\);/);
   const terminal = /async function askTerminal\(ref: ProjectRef\): Promise<string \| undefined> \{([\s\S]*?)\n\}/.exec(MAIN)?.[1] ?? "";

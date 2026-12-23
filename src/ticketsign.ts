@@ -51,6 +51,6 @@ export function signLook(reason: SignReason | null, stamp: string, seen: string 
 export function signTitle(name: string, waiting: number, reason: SignReason | null): string {
   if (reason === null) return "";
   const head = waiting === 1 ? `1 ticket of ${name} waits` : `${waiting} tickets of ${name} wait`;
-  const why = reason === "paused" ? "the project is paused" : "triage has not taken a ticket for a minute";
+  const why = reason === "paused" ? "the project is paused" : "no plan started for a minute";
   return `${head}: ${why}. Click to open the board.`;
 }

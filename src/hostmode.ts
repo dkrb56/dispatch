@@ -79,7 +79,7 @@ export function initHostMode(reattach: (host: HostId, alive: string[], restartAf
 
 /** The text of the bar of decision 4 of ticket why-are-there-two-chats. */
 export const OWN_HOST_TEXT =
-  "The host of this PC runs, but this window does the work of this PC itself. Then two programs run the projects of this PC, and their windows cannot share one triage chat.";
+  "The host of this PC runs, but this window does the work of this PC itself. Then two programs run the projects of this PC.";
 
 /**
  * Decision 4 of ticket why-are-there-two-chats: a window that does the work of this PC itself (the

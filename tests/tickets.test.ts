@@ -779,7 +779,7 @@ test("no triage: no line goes to a triage chat, and a queued line leaves the que
 });
 
 test("no triage: the workspace opens with the agent view only and starts no triage chat", () => {
-  const open = MAIN.slice(MAIN.indexOf("async function openWorkspace("), MAIN.indexOf("const NO_TRIAGE_NOTE ="));
+  const open = MAIN.slice(MAIN.indexOf("async function openWorkspace("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function openWorkspace(")));
   // An open tab: only its idle agent view starts again.
   assert.match(open, /if \(pane\.role !== "agents" \|\| \(await call<boolean>\(pane\.host, "pane_busy", \{ id: pane\.id \}\)\)\) continue;/);
   assert.match(open, /agentViewLine\(project, pane\.shell\)/);
@@ -796,10 +796,10 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.match(MAIN, /if \(agents && projectNoTriage\(refKey\(ref\)\)\) return;/);
   // The old triage chat stays out of the Chats list.
   assert.match(MAIN, /const remembered = rememberedTriage\(column\.host, column\.root\);/);
-  assert.match(MAIN, /&& chat\.id !== remembered\)/);
-  // User decision 2: the note and a Chat button where triage would stand (in Focus, above the tickets board).
-  assert.match(MAIN, /const NO_TRIAGE_NOTE = "No triage in this project";/);
-  assert.match(MAIN, /const boardNoteEl = mapElement\("span", "focus-board-note", NO_TRIAGE_NOTE\);\n[\s\S]*?\n  boardHead\.append\(boardNoteEl, boardCountEl, boardSearchEl\);/);
+  assert.match(MAIN, /&& chat\.id !== remembered && chat\.title !== OLD_CHAT_TITLE\)/);
+  assert.match(MAIN, /const OLD_CHAT_TITLE = "Triage";/);
+  // The board head has the count and the search, and no note (ticket remove-all-instances-of-triage-mentions).
+  assert.match(MAIN, /\n  boardHead\.append\(boardCountEl, boardSearchEl\);/);
   // Ticket issues-with-details-button: the Terminal switch stands right after the tab buttons, not in the board head.
   assert.match(MAIN, /const terminal = stripSwitch\("focus-terminal-details focus-terminal-switch"\);/);
   assert.match(MAIN, /tabRowEl\.append\(tabButtons\.tickets, tabButtons\.queue, tabButtons\.workers, chats, terminal, autoEl\);/);
@@ -807,8 +807,8 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.match(MAIN, /async function openProjectTerminal\([\s\S]*?panes\.has\(kept\)\) return;/);
   assert.doesNotMatch(CSS, /\.focus-terminal-button/);
   assert.match(HTML, /the <b>Terminal<\/b> switch at the right of the tabs\. The switch opens a terminal;/);
-  // The Overview button: always the note and the Chat of the project.
-  assert.match(MAIN, /mapElement\("button", "focus-start", `\$\{NO_TRIAGE_NOTE\} · Chat`\);/);
+  // The Overview button: always the Chat of the project.
+  assert.match(MAIN, /mapElement\("button", "focus-start", "Chat"\);/);
   assert.match(MAIN, /startEl\.addEventListener\("click", \(\) => void openProjectChat\(ref\)\);/);
 
   // Ticket when-terminal-is-open-in-focus-mode-it: in Focus the terminal stands between the tasks and the board.
@@ -850,7 +850,7 @@ test("no triage: the workspace opens with the agent view only and starts no tria
 test("no triage: Focus shows the tickets board where triage would stand", () => {
   const focus = MAIN.slice(MAIN.indexOf("function renderFocus(): void {"));
   // Ticket title-project-rail-focus-as-the-only: the board has its own slot, the Tickets tab, in every project.
-  const branch = focus.slice(focus.indexOf("column.boardNoteEl.hidden = !projectNoTriage(key);"), focus.indexOf("const commands = commandPanes("));
+  const branch = focus.slice(focus.indexOf('if (shownTab === "tickets") {'), focus.indexOf("const commands = commandPanes("));
   assert.match(branch, /if \(shownTab === "tickets"\) \{\s*renderFocusBoard\(column, !ticketsDialog\.open\);/);
   // One drawing for the window and the Focus board; each column names its project.
   const board = MAIN.slice(MAIN.indexOf("function renderFocusBoard("), MAIN.indexOf("function renderFocusBoards("));
@@ -905,13 +905,14 @@ test("no triage: no Setup switch, the Help and the README", () => {
   const tickets = section("Tickets");
   for (const fact of ["A question and a ticket with only images start the same way", "<b>Retry</b>", "<b>Terminal</b>"]) assert.ok(tickets.includes(fact), fact);
   assert.ok(section("What Setup pipeline changes").includes("One line says that Dispatch starts the plan of each ticket and that a plain chat starts no task."));
-  assert.ok(HTML.includes("With No triage on, a task that is done or failed alerts too, but not in night mode."));
+  assert.ok(HTML.includes("<li>A task that is done or failed alerts too, but not in night mode.</li>"));
   assert.ok(section("Tasks and chats of a column").includes("<b>Ask about this plan in a Chat</b> sends it"));
   // Ticket the-help-and-the-readme-explain-only, user decision 2: the Help never uses the word triage.
   const start = HTML.indexOf('<dialog id="help">');
   const help = HTML.slice(start, HTML.indexOf("</dialog>", start));
   assert.ok(start >= 0 && help.includes("<h3>Other buttons</h3>"), "the whole Help");
-  assert.doesNotMatch(help, /triage/i);
+  // Ticket remove-all-instances-of-triage-mentions: nor does any other text of the page.
+  assert.doesNotMatch(HTML, /triage/i);
   const readme = read("../README.md");
   assert.ok(!readme.includes("No triage"), "the README");
   // The parts and settings that are gone have no text in the Help and the README.

@@ -26,7 +26,7 @@ test("the button says Pause, and Paused while the project is paused; each toolti
 test("the banner, the empty New column, the pill word and the Overview line", () => {
   assert.match(PAUSE_BANNER, /^This project is paused\./);
   assert.doesNotMatch(PAUSE_BANNER, /Todo/, "Todo went (ticket auto-todo)");
-  assert.equal(PAUSED_NEW_EMPTY, "A message to triage lands here. The project is paused: Dispatch sends it at Resume.");
+  assert.equal(PAUSED_NEW_EMPTY, "No tickets. The project is paused: Dispatch starts no plan until Resume.");
   assert.equal(PAUSED_WORD, "paused");
   assert.equal(pausedCountText("2 waiting", true), "2 waiting · paused");
   assert.equal(pausedCountText("2 waiting", false), "2 waiting");

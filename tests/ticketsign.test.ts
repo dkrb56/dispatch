@@ -40,7 +40,7 @@ test("the look: the switch Pulse off and reduced motion leave the still mark", (
 test("the tooltip names the count and the reason", () => {
   assert.equal(signTitle("app", 3, "paused"), "3 tickets of app wait: the project is paused. Click to open the board.");
   assert.equal(signTitle("app", 1, "paused"), "1 ticket of app waits: the project is paused. Click to open the board.");
-  assert.equal(signTitle("app", 2, "stuck"), "2 tickets of app wait: triage has not taken a ticket for a minute. Click to open the board.");
+  assert.equal(signTitle("app", 2, "stuck"), "2 tickets of app wait: no plan started for a minute. Click to open the board.");
   assert.equal(signTitle("app", 2, null), "");
 });
 
