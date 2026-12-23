@@ -9,8 +9,8 @@ import { test } from "node:test";
 import { reportFiles } from "../src/filelinks.ts";
 
 // CLAUDE.md, Background workers: "`files` (the changed files, or `none`)". A worker can write the
-// list as list items on the next lines. The reader of the header in the host (`parse_report`) ends
-// the header at such a line too, so the repair belongs to both readers.
-test("the files line of a report keeps files on the next lines", { todo: "reportFiles and parse_report drop a files list on the next lines" }, () => {
+// list as list items on the next lines. The reader of the header in the host (`parse_report`) and
+// `reportFiles` both read that list (ticket the-readers-of-a-report-agree-on-its).
+test("the files line of a report keeps files on the next lines", () => {
   assert.deepEqual(reportFiles("state: done\nneeds: nothing\nfiles:\n- src/a.ts\n- src/b.ts\nplan: .dispatch/plans/x.md\n"), ["src/a.ts", "src/b.ts"]);
 });

@@ -3551,8 +3551,10 @@ function Cut-Revs([int]$N) {
 
 # True when the task $Ticket (not this task) waits for an answer of the user (ticket 1): it is not
 # stopped, and a kept reply waits for it, or the header of its report says needs-decision or waiting,
-# or needs a decision, a permission or a merge. The header is lenient as in Dispatch: title lines and
-# empty lines may come first, and it ends at the first empty line after its first key.
+# or needs a decision, a permission or a merge. It reads the header as parse_report of Dispatch does:
+# title lines and empty lines may come first, a key or a word may be in bold, a word may be in
+# backticks or end with a full stop, and the files may be list items below their key. The header ends
+# at the first empty line or unknown key, and a report without a state line has no header.
 function Waits-Answer([string]$Ticket) {
   if (-not $Ticket -or $Ticket -eq $Id) { return $false }
   $state = Join-Path $Reports "$Ticket.state"
@@ -3561,18 +3563,26 @@ function Waits-Answer([string]$Ticket) {
   $report = Join-Path $Reports "$Ticket.md"
   if (-not (Test-Path -LiteralPath $report)) { return $false }
   $started = $false
+  $fileList = $false
+  $stateWord = $null
+  $needsWord = ''
   foreach ($line in @(Get-Content -LiteralPath $report)) {
     $line = "$line".Trim()
     if (-not $started -and ($line -eq '' -or $line.StartsWith('#'))) { continue }
     if ($line -eq '') { break }
     $started = $true
+    if ($fileList -and ($line.StartsWith('- ') -or $line.StartsWith('* '))) { continue }
     if ($line -notmatch '^([^:]+):(.*)$') { break }
-    $key = $Matches[1].Trim().ToLowerInvariant()
-    $value = $Matches[2].Trim().ToLowerInvariant()
-    if ($key -eq 'state' -and ($value -eq 'needs-decision' -or $value -eq 'waiting')) { return $true }
-    if ($key -eq 'needs' -and ($value -eq 'decision' -or $value -eq 'permission' -or $value -eq 'merge')) { return $true }
+    $key = $Matches[1].Trim().Trim('*').ToLowerInvariant()
+    $value = $Matches[2].Trim()
+    if (@('state', 'needs', 'files', 'plan') -notcontains $key) { break }
+    $word = $value.Trim([char[]]'`* ').TrimEnd('.').TrimEnd([char[]]'`*').ToLowerInvariant()
+    if ($key -eq 'state') { $stateWord = $word }
+    if ($key -eq 'needs') { $needsWord = $word }
+    $fileList = $key -eq 'files' -and $value.Trim('*') -eq ''
   }
-  $false
+  if ($null -eq $stateWord) { return $false }
+  (@('needs-decision', 'waiting') -contains $stateWord) -or (@('decision', 'permission', 'merge') -contains $needsWord)
 }
 
 # The free work folder for a run of the task without a session folder (approve, a merge, a session
@@ -7420,12 +7430,39 @@ pub(crate) fn report_state(text: &str) -> Option<String> {
     parse_report(text).0.map(|header| header.state)
 }
 
+/// The columns of white space before the text of a line; a tab counts as 4 columns.
+fn indent_columns(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+/// True when a numbered line or a list item is a detail of the option above it and starts no item of
+/// its own: a numbered line with at least 2 columns more indent than its item, or a list item with at
+/// least 2 columns more than the first option. An item with a mark of a decision (`Default:`, `HOLD:`,
+/// `Other:`, also in bold) always stays an option. `item` and `first_option` are the indents above;
+/// `first_option` is None when the item has no option yet, and then nothing is a detail.
+fn is_detail(line: &str, item: usize, first_option: Option<usize>) -> bool {
+    let Some(first_option) = first_option else { return false };
+    let trimmed = line.trim();
+    match trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        Some(text) => {
+            let text = text.trim().trim_start_matches('*');
+            !["Default:", "HOLD:", "Other:"].iter().any(|mark| text.starts_with(mark)) && indent_columns(line) >= first_option + 2
+        }
+        None => indent_columns(line) >= item + 2,
+    }
+}
+
 /// Reads the header and the questions of a report. The header is lenient: title lines and empty
 /// lines may come first, the four keys may come in any order, and the header ends at the first
-/// empty line after its first key. A report without a `state` line has no header. A worker can
-/// write a key in bold (`**state:** done`) and the word of `state` or `needs` in another case, in
-/// backticks or with a full stop: these read as the plain word, so the card and the phone show a
-/// question as a question (the fault search of 2026-12-23).
+/// empty line or unknown key after its first key. A report without a `state` line has no header. A
+/// worker can write a key in bold (`**state:** done`, `**state**: done`) and the word of `state` or
+/// `needs` in another case, in backticks or with a full stop: these read as the plain word, so the
+/// card and the phone show a question as a question (the fault search of 2026-12-23). The files can
+/// also stand as list items on the lines after `files:`. `Waits-Answer` of the worker script and
+/// `reportFiles` of src/filelinks.ts follow the same rules (tests/report-headers.json).
+///
+/// A numbered line or a list item below an option can be a detail of that option (`is_detail`). A
+/// repeated number of a question becomes a free number, so each question keeps its own choice.
 fn parse_report(text: &str) -> (Option<ReportHeader>, Vec<Question>) {
     let mut header = ReportHeader::default();
     let mut has_state = false;
@@ -7434,13 +7471,27 @@ fn parse_report(text: &str) -> (Option<ReportHeader>, Vec<Question>) {
         lines.next();
     }
     let word = |value: &str| value.trim_matches(['`', '*', ' ']).trim_end_matches('.').trim_end_matches(['`', '*']).to_ascii_lowercase();
+    // The `files` key had no value: the list items after it are the files.
+    let mut file_list = false;
     for line in lines.take_while(|line| !line.is_empty()) {
+        if file_list {
+            if let Some(file) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+                if !header.files.is_empty() {
+                    header.files.push_str(", ");
+                }
+                header.files.push_str(file.trim());
+                continue;
+            }
+        }
         let Some((key, value)) = line.split_once(':') else { break };
         let key = key.trim();
-        // The end of a bold key stands before the value: `**files:** src/a.ts`.
-        let value = if key.starts_with('*') { value.trim().trim_start_matches('*') } else { value };
+        // The end of a bold key can stand before the value: `**files:** src/a.ts`.
+        let open_bold = key.starts_with('*') && !key.ends_with('*');
+        let value = if open_bold { value.trim().trim_start_matches('*') } else { value };
         let value = value.trim().to_string();
-        match key.trim_start_matches('*').to_ascii_lowercase().as_str() {
+        let key = key.trim_matches('*').to_ascii_lowercase();
+        file_list = key == "files" && value.is_empty();
+        match key.as_str() {
             "state" => {
                 header.state = word(&value);
                 has_state = true;
@@ -7454,6 +7505,8 @@ fn parse_report(text: &str) -> (Option<ReportHeader>, Vec<Question>) {
 
     let mut questions: Vec<Question> = Vec::new();
     let mut in_section = false;
+    // The indents of the last question and of its first option.
+    let (mut item_indent, mut option_indent) = (0, None);
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("## ") {
@@ -7463,23 +7516,36 @@ fn parse_report(text: &str) -> (Option<ReportHeader>, Vec<Question>) {
         if !in_section || trimmed.is_empty() {
             continue;
         }
-        if let Some((number, rest)) = trimmed.split_once(". ") {
+        let detail = is_detail(line, item_indent, option_indent);
+        if let Some((number, rest)) = trimmed.split_once(". ").filter(|_| !detail) {
             if let Ok(number) = number.parse::<u32>() {
                 questions.push(Question { number, text: rest.trim().to_string(), options: Vec::new() });
+                (item_indent, option_indent) = (indent_columns(line), None);
                 continue;
             }
         }
         let Some(question) = questions.last_mut() else { continue };
-        if let Some(option) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        if let Some(option) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).filter(|_| !detail) {
             question.options.push(option.trim().to_string());
+            option_indent.get_or_insert(indent_columns(line));
             continue;
         }
-        // A wrapped line belongs to the option above it, or to the question when it has no option yet.
+        // A wrapped line or a detail belongs to the option above it, or to the question when it has no option yet.
         let last = question.options.last_mut().unwrap_or(&mut question.text);
         last.push(' ');
         last.push_str(trimmed);
     }
     questions.retain(|question| !question.options.is_empty());
+    // The choices are kept by number, so a repeated number becomes the highest number plus one.
+    let mut highest = questions.iter().map(|question| question.number).max().unwrap_or(0);
+    let mut seen = std::collections::HashSet::new();
+    for question in &mut questions {
+        if !seen.insert(question.number) {
+            highest = highest.saturating_add(1);
+            question.number = highest;
+            seen.insert(highest);
+        }
+    }
     (has_state.then_some(header), questions)
 }
 
@@ -8554,13 +8620,16 @@ pub struct DecisionOption {
 const REASON_STARTS: [&str; 2] = [". Recommended", ". Not recommended"];
 
 /// Reads the decisions of a plan. A line with more indent than its item continues the item or
-/// option above it; a line without indent that is no numbered item ends the item. A continued line
-/// that starts with `Recommended:` or `Not recommended:` starts the reason of its option.
+/// option above it, also a numbered line or a list item that is a detail (`is_detail`); a line
+/// without indent that is no numbered item ends the item. A continued line that starts with
+/// `Recommended:` or `Not recommended:` starts the reason of its option.
 pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::new();
     let mut in_section = false;
     // The last item still takes wrapped lines.
     let mut open = false;
+    // The indents of the last item and of its first option.
+    let (mut item_indent, mut option_indent) = (0, None);
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(heading) = trimmed.strip_prefix("## ") {
@@ -8572,15 +8641,19 @@ pub(crate) fn parse_decisions(text: &str) -> Vec<Decision> {
             continue;
         }
         let indented = line.starts_with([' ', '\t']);
-        if let Some((number, rest)) = trimmed.split_once(". ") {
+        // After a line that ended the item, a numbered line starts an item, so no decision gets lost.
+        let detail = open && is_detail(line, item_indent, option_indent);
+        if let Some((number, rest)) = trimmed.split_once(". ").filter(|_| !detail) {
             if let Ok(number) = number.parse::<u32>() {
                 decisions.push(Decision { number, title: rest.trim().to_string(), hold: false, options: Vec::new(), answered: None });
+                (item_indent, option_indent) = (indent_columns(line), None);
                 open = true;
                 continue;
             }
         }
         let Some(decision) = decisions.last_mut().filter(|_| open) else { continue };
-        if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")).filter(|_| !detail) {
+            option_indent.get_or_insert(indent_columns(line));
             // A mark in bold, `**Default:** …`, is the same mark.
             let item = item.trim();
             let unbold = if item.starts_with("**") { item.replacen("**", "", 2) } else { item.to_string() };
@@ -16277,6 +16350,82 @@ pub(crate) mod tests {
         let (header, questions) = parse_report("needs: nothing\nstate: done\n\n## Notes\n1. not a question\n");
         assert_eq!(header.map(|h| (h.state, h.needs, h.files)), Some(("done".to_string(), "nothing".to_string(), String::new())));
         assert!(questions.is_empty());
+    }
+
+    /// Ticket the-readers-of-a-report-agree-on-its: the host and `Waits-Answer` of the worker script
+    /// read each form of tests/report-headers.json the same way; the test of the file viewer
+    /// (tests/filelinks.test.ts) reads the same table.
+    #[test]
+    fn the_three_readers_read_the_same_header() {
+        let forms: Vec<Value> = serde_json::from_str(include_str!("../../../tests/report-headers.json")).unwrap();
+        assert!(!forms.is_empty());
+        let mut wrong: Vec<String> = Vec::new();
+        for form in &forms {
+            let (header, _) = parse_report(form["text"].as_str().unwrap());
+            let wanted = form["state"].as_str().map(|state| (state, form["needs"].as_str().unwrap(), form["files"].as_str().unwrap()));
+            let read = header.as_ref().map(|h| (h.state.as_str(), h.needs.as_str(), h.files.as_str()));
+            if read != wanted {
+                wrong.push(format!("host, {}: {read:?}, not {wanted:?}", form["name"]));
+            }
+        }
+
+        // The function of the script alone, for all forms in one PowerShell call.
+        let start = WORKER_SCRIPT.find("function Waits-Answer").unwrap();
+        let end = start + WORKER_SCRIPT[start..].find("# The free work folder for a run").unwrap();
+        let dir = std::env::temp_dir().join(format!("dispatch-report-headers-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for (at, form) in forms.iter().enumerate() {
+            fs::write(dir.join(format!("r-{at}.md")), form["text"].as_str().unwrap()).unwrap();
+        }
+        let script = dir.join("check.ps1");
+        let body = &WORKER_SCRIPT[start..end];
+        fs::write(
+            &script,
+            format!("$ErrorActionPreference = 'Stop'\n$Reports = $PSScriptRoot\n$Id = 'this-task'\n{body}\nforeach ($n in 0..{}) {{ \"$(Waits-Answer \"r-$n\")\" }}\n", forms.len() - 1),
+        )
+        .unwrap();
+        let output = Command::new(POWERSHELL).args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).output().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        let waits: Vec<&str> = printed.lines().map(str::trim).collect();
+        assert_eq!(waits.len(), forms.len(), "{printed}{}", String::from_utf8_lossy(&output.stderr));
+        for (form, read) in forms.iter().zip(waits) {
+            let wanted = if form["waits"].as_bool().unwrap() { "True" } else { "False" };
+            if read != wanted {
+                wrong.push(format!("script, {}: {read}, not {wanted}", form["name"]));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Ticket the-readers-of-a-report-agree-on-its: a numbered line or a list item with more indent
+    /// below an option is a detail of it, and two questions never share one number.
+    #[test]
+    fn a_numbered_detail_starts_no_question_and_no_decision() {
+        let (_, questions) = parse_report(
+            "state: needs-decision\nneeds: decision\n\n## Questions\n1. Which layout?\n   - The new one:\n     1. Open the page.\n        - Then the menu.\n     2. Pick it.\n   - The old one\n2. Which colour?\n   - Red\n\t- Other: blue\n",
+        );
+        assert_eq!(
+            questions,
+            vec![
+                Question { number: 1, text: "Which layout?".into(), options: vec!["The new one: 1. Open the page. - Then the menu. 2. Pick it.".into(), "The old one".into()] },
+                Question { number: 2, text: "Which colour?".into(), options: vec!["Red".into(), "Other: blue".into()] },
+            ]
+        );
+        // A repeated number without indent is a question of its own, with a free number.
+        let (_, questions) = parse_report("state: needs-decision\nneeds: decision\n\n## Questions\n1. A?\n- a\n2. B?\n- b\n1. C?\n- c\n");
+        assert_eq!(questions.iter().map(|q| (q.number, q.text.as_str())).collect::<Vec<_>>(), vec![(1, "A?"), (2, "B?"), (3, "C?")]);
+        // Numbered steps above a question change no number.
+        let (_, questions) = parse_report("state: needs-decision\nneeds: decision\n\n## Questions\n1. Open it.\n2. Read it.\n1. Which one?\n   - a\n");
+        assert_eq!(questions.iter().map(|q| q.number).collect::<Vec<_>>(), vec![1]);
+
+        let decisions = parse_decisions(
+            "## Decisions\n\n1. Which layout?\n   - Default: The new one\n     1. Open the page.\n        - Then the menu.\n     Recommended: it is short. Source: guess\n     - **Other:** The old one\n       Not recommended: it is long.\n2. Which colour?\n   - HOLD: Red\n",
+        );
+        assert_eq!(decisions.iter().map(|d| (d.number, d.options.len(), d.hold)).collect::<Vec<_>>(), vec![(1, 2, false), (2, 1, true)]);
+        assert_eq!(decisions[0].options[0].choice, "The new one 1. Open the page. - Then the menu");
+        assert!(decisions[0].options[0].reason.starts_with("Recommended: it is short."), "{}", decisions[0].options[0].reason);
+        assert_eq!((decisions[0].options[1].kind.as_str(), decisions[0].options[1].choice.as_str()), ("other", "The old one"));
     }
 
     /// Ticket a-task-that-waits-for-the-merge-of: a report that waits for the merge of other tasks.

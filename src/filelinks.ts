@@ -29,9 +29,10 @@ export function isPictureName(path: string): boolean {
 
 /**
  * The files of the `files:` line of a report: the header at its top (title lines and empty lines
- * first, then `key: value` lines up to the first empty line, as `parse_report` reads it). A note in
- * parentheses goes, and so does the full stop at the end of the list; `none` and an item that is not a
- * path give nothing. A text without a `state` line has no header.
+ * first, then `key: value` lines up to the first empty line or unknown key, as `parse_report` reads
+ * it). A key can be in bold, and the files can stand as list items on the lines after `files:`. A note
+ * in parentheses goes, and so does the full stop at the end of the list; `none` and an item that is not
+ * a path give nothing. A text without a `state` line has no header.
  */
 export function reportFiles(text: string): string[] {
   const lines = text.split(/\r?\n/).map((line) => line.trim());
@@ -39,12 +40,22 @@ export function reportFiles(text: string): string[] {
   while (at < lines.length && (lines[at] === "" || lines[at].startsWith("#"))) at += 1;
   let files = "";
   let state = false;
+  // The `files` key had no value: the list items after it are the files.
+  let fileList = false;
   for (; at < lines.length && lines[at] !== ""; at += 1) {
+    if (fileList && /^[-*] /.test(lines[at])) {
+      files += `${files === "" ? "" : ", "}${lines[at].slice(2).trim()}`;
+      continue;
+    }
     const colon = lines[at].indexOf(":");
     if (colon < 0) break;
-    const key = lines[at].slice(0, colon).trim().toLowerCase();
+    const bold = lines[at].slice(0, colon).trim();
+    const key = bold.replace(/^\*+|\*+$/g, "").toLowerCase();
     if (!HEADER_KEYS.includes(key)) break;
-    const value = lines[at].slice(colon + 1).trim();
+    let value = lines[at].slice(colon + 1).trim();
+    // The end of a bold key can stand before the value: `**files:** src/a.ts`.
+    if (bold.startsWith("*") && !bold.endsWith("*")) value = value.replace(/^\*+/, "").trim();
+    fileList = key === "files" && value === "";
     if (key === "state") state = true;
     if (key === "files") files = value;
   }

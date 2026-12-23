@@ -566,8 +566,8 @@ test("the reply: the chosen options, the words of a confirm, or any words as wri
   const words = phoneAnswer(task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Why?", options: [] }] }), tools, new Set())!;
   assert.equal(phoneReply(words, new Map(), "", tools), null, "no options and no words");
   const confirm = phoneAnswer(task({ ...REPORT("needs-decision", "decision"), questions: [{ number: 1, text: "Agree?", options: ["Keep", "Change"] }], checkResult: ["- a"] }), tools, new Set())!;
-  assert.equal(phoneReply(confirm, new Map(), "", tools), "Keep");
-  assert.equal(phoneReply(confirm, new Map(), "drop a\nadd b", tools), "Change: drop a add b");
+  assert.equal(phoneReply(confirm, new Map(), "", tools), "Answer to question 1: Keep");
+  assert.equal(phoneReply(confirm, new Map(), "drop a\nadd b", tools), "Answer to question 1: Change: drop a add b");
 });
 
 test("the phone sends a reply, an approval and a rejection only with its own calls, and only from a tap", () => {

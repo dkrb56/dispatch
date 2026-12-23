@@ -1,0 +1,114 @@
+[
+  {
+    "name": "plain",
+    "text": "state: needs-decision\nneeds: decision\nfiles: src/a.ts, src/b.ts\nplan: .dispatch/plans/x.md\n",
+    "state": "needs-decision",
+    "needs": "decision",
+    "files": "src/a.ts, src/b.ts",
+    "waits": true
+  },
+  {
+    "name": "plain, a done report",
+    "text": "state: done\nneeds: nothing\nfiles: src/a.ts\nplan: .dispatch/plans/x.md\n\nneeds: decision\n",
+    "state": "done",
+    "needs": "nothing",
+    "files": "src/a.ts",
+    "waits": false
+  },
+  {
+    "name": "another case",
+    "text": "State: Waiting\nNEEDS: Merge\nFiles: src/A.ts\nPlan: .dispatch/plans/x.md\n",
+    "state": "waiting",
+    "needs": "merge",
+    "files": "src/A.ts",
+    "waits": true
+  },
+  {
+    "name": "a bold key with the colon inside",
+    "text": "**state:** needs-decision\n**needs:** permission\n**files:** src/a.ts\n**plan:** .dispatch/plans/x.md\n",
+    "state": "needs-decision",
+    "needs": "permission",
+    "files": "src/a.ts",
+    "waits": true
+  },
+  {
+    "name": "a bold key with the colon outside",
+    "text": "**state**: waiting\n**needs**: merge\n**files**: src/a.ts\n**plan**: .dispatch/plans/x.md\n",
+    "state": "waiting",
+    "needs": "merge",
+    "files": "src/a.ts",
+    "waits": true
+  },
+  {
+    "name": "bold keys, a done report",
+    "text": "**state**: done\n**needs:** nothing\n**files**: src/a.ts\n",
+    "state": "done",
+    "needs": "nothing",
+    "files": "src/a.ts",
+    "waits": false
+  },
+  {
+    "name": "backticks",
+    "text": "state: `needs-decision`\nneeds: `decision`\nfiles: src/a.ts\n",
+    "state": "needs-decision",
+    "needs": "decision",
+    "files": "src/a.ts",
+    "waits": true
+  },
+  {
+    "name": "a full stop",
+    "text": "state: done.\nneeds: decision.\nfiles: src/a.ts\n",
+    "state": "done",
+    "needs": "decision",
+    "files": "src/a.ts",
+    "waits": true
+  },
+  {
+    "name": "a bold value",
+    "text": "state: **waiting**\nneeds: **merge**.\nfiles: src/a.ts\n",
+    "state": "waiting",
+    "needs": "merge",
+    "files": "src/a.ts",
+    "waits": true
+  },
+  {
+    "name": "a title and an empty line first",
+    "text": "# Report x\n\nstate: needs-decision\nneeds: decision\nfiles: src/a.ts\n\nfiles: src/z.ts\n",
+    "state": "needs-decision",
+    "needs": "decision",
+    "files": "src/a.ts",
+    "waits": true
+  },
+  {
+    "name": "the files as list items before the plan",
+    "text": "state: done\nneeds: nothing\nfiles:\n- src/a.ts\n* src/b.ts\nplan: .dispatch/plans/x.md\n",
+    "state": "done",
+    "needs": "nothing",
+    "files": "src/a.ts, src/b.ts",
+    "waits": false
+  },
+  {
+    "name": "the files as list items before the state",
+    "text": "**files:**\n  - src/a.ts\n  - src/b.ts\n**state:** needs-decision\n**needs:** decision\n",
+    "state": "needs-decision",
+    "needs": "decision",
+    "files": "src/a.ts, src/b.ts",
+    "waits": true
+  },
+  {
+    "name": "an unknown key before the needs",
+    "text": "state: done\nfiles: src/a.ts\nbranch: main\nneeds: decision\n",
+    "state": "done",
+    "needs": "",
+    "files": "src/a.ts",
+    "waits": false
+  },
+  {
+    "name": "no state key",
+    "text": "needs: decision\nfiles: src/a.ts\n",
+    "state": null,
+    "needs": null,
+    "files": null,
+    "waits": false
+  }
+]

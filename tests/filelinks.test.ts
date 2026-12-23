@@ -28,6 +28,14 @@ test("the files line: none, no header, a title line first", () => {
   assert.deepEqual(reportFiles("state: failed\nfiles: none.\n"), []);
 });
 
+// Ticket the-readers-of-a-report-agree-on-its: the host and the worker script read the same table
+// (`the_three_readers_read_the_same_header` in src-tauri/src/core/pipeline.rs).
+test("the files of each report form of tests/report-headers.json", () => {
+  const forms = JSON.parse(read("./report-headers.json")) as { name: string; text: string; files: string | null }[];
+  const wrong = forms.filter((form) => reportFiles(form.text).join(", ") !== (form.files ?? "")).map((form) => form.name);
+  assert.deepEqual(wrong, []);
+});
+
 test("a code span that is a path becomes a link", () => {
   assert.equal(linkPath("src/main.ts"), "src/main.ts");
   assert.equal(linkPath("CLAUDE.md"), "CLAUDE.md");

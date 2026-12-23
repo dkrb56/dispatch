@@ -1145,13 +1145,17 @@ export function phoneAnswer(task: PhoneTask, tools: Pick<PhoneTools, "confirmQue
 
 /**
  * The text that goes to the worker (user decision 4: any text, as the computer sends). A confirm: the
- * first option for an empty box, else the second option with the words. Questions: the words as
- * written when the box has words, else one `Answer to question N: <option>` per question with options.
+ * first option for an empty box, else the second option with the words, with the number of its question
+ * as the computer sends it. Questions: the words as written when the box has words, else one
+ * `Answer to question N: <option>` per question with options.
  * Null when nothing would go.
  */
 export function phoneReply(answer: PhoneAnswer, choices: ReadonlyMap<number, string>, words: string, tools: Pick<PhoneTools, "replyText" | "confirmChoice">): string | null {
   const text = words.replace(/\s*[\r\n]+\s*/g, " ").trim();
-  if (answer.kind === "confirm") return answer.questions[0] ? tools.confirmChoice(answer.questions[0], text) : null;
+  if (answer.kind === "confirm") {
+    const question = answer.questions[0];
+    return question ? tools.replyText([question], new Map([[question.number, tools.confirmChoice(question, text)]])) : null;
+  }
   if (text !== "") return text;
   return tools.replyText(answer.questions, choices);
 }
