@@ -14170,6 +14170,63 @@ fn run_git(cwd: &Path, args: &[&str]) -> Result<String, String> {
     run_git_index(cwd, None, args)
 }
 
+/// The reason of git for a path above the length limit of Windows. Such a file stays out until its
+/// path is shorter; each other reason can end by itself (a busy file).
+const PATH_TOO_LONG: &str = "Filename too long";
+
+/// `git add` of the task files on the index file `index` (ticket one-file-with-a-too-long-path-must-not):
+/// a file that git cannot open or read stays out, and git adds every other file. Gives each path that
+/// stayed out with its reason. Every other error is an error of the whole add, also one that names a
+/// file: a full disk or a closed object folder must not look like a file that stays out.
+fn add_task_files(root: &Path, index: &Path, pathspecs: &[String]) -> Result<Vec<(String, String)>, String> {
+    let mut args = vec!["add", "--ignore-errors", "-f", "-A", "--"];
+    args.extend(pathspecs.iter().map(String::as_str));
+    #[cfg(test)]
+    gitfiles::count_start(false, &args);
+    // The code reads the text of git, so git must not translate it.
+    let output = gitfiles::git_program()
+        .command()
+        .arg("-C")
+        .arg(root)
+        .args(&args)
+        .env("GIT_INDEX_FILE", index)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .no_window()
+        .output()
+        .map_err(|e| format!("git did not start: {e}"))?;
+    left_out_files(output.status.code(), &String::from_utf8_lossy(&output.stderr))
+}
+
+/// The paths that `git add --ignore-errors` left out, from its exit code and its error text. Git ends
+/// with exit code 1 when it left a file out, and names each file in two lines: the reason, then
+/// `unable to index file`. A folder above the length limit gives only a warning.
+fn left_out_files(code: Option<i32>, text: &str) -> Result<Vec<(String, String)>, String> {
+    let (mut left, mut reason, mut whole) = (Vec::new(), None, !matches!(code, Some(0 | 1)));
+    for line in text.lines().map(str::trim_end) {
+        if let Some(path) = line.strip_prefix("error: unable to index file '").and_then(|rest| rest.strip_suffix('\'')) {
+            match reason.take() {
+                Some(reason) => left.push((path.to_string(), reason)),
+                None => whole = true,
+            }
+        } else if let Some(error) = line.strip_prefix("error: ") {
+            // A reason without its file line behind it is an error of its own.
+            whole |= reason.is_some();
+            let of_the_file = error.starts_with("open(\"") || error.starts_with("read error while indexing ") || error.starts_with("short read while indexing ");
+            reason = of_the_file.then(|| error.rsplit_once("\"): ").map_or(error, |(_, reason)| reason).to_string());
+            whole |= !of_the_file;
+        } else if line.starts_with("fatal: ") {
+            whole = true;
+        } else if let Some(folder) = line.strip_prefix("warning: could not open directory '").and_then(|rest| rest.strip_suffix(&format!("': {PATH_TOO_LONG}"))) {
+            left.push((folder.to_string(), PATH_TOO_LONG.to_string()));
+        }
+    }
+    if whole || reason.is_some() || (code == Some(1) && left.is_empty()) {
+        return Err(format!("git add failed: {}", text.trim()));
+    }
+    Ok(left)
+}
+
 /// `run_git` on another index file than the one of the repository, when `index` names one. A commit
 /// then takes that index, and the staged changes of the user stay staged in theirs.
 fn run_git_index(cwd: &Path, index: Option<&Path>, args: &[&str]) -> Result<String, String> {
@@ -14523,6 +14580,24 @@ fn task_commit_failure_line(root: &Path, result: Result<(), &str>) -> Option<Str
     }
 }
 
+/// The files that the log named as left out of the save, with their reasons, per project root.
+type LeftOutFiles = std::collections::HashMap<PathBuf, std::collections::HashSet<(String, String)>>;
+static LEFT_OUT_NAMED: std::sync::OnceLock<std::sync::Mutex<LeftOutFiles>> = std::sync::OnceLock::new();
+
+/// The log lines for the files that a save left out (ticket one-file-with-a-too-long-path-must-not):
+/// one line per file and reason, one time per start of Dispatch.
+fn left_out_lines(root: &Path, left: &[(String, String)]) -> Vec<String> {
+    if left.is_empty() {
+        return Vec::new();
+    }
+    let Ok(mut map) = LEFT_OUT_NAMED.get_or_init(Default::default).lock() else { return Vec::new() };
+    let named = map.entry(root.to_path_buf()).or_default();
+    left.iter()
+        .filter(|file| named.insert((*file).clone()))
+        .map(|(path, reason)| format!("task file left out of the save in {}: {path}: {reason}", root.display()))
+        .collect()
+}
+
 /// The body of `keep_tasks_committed`: the commit of the task files, then the join of the remote copy
 /// of `dispatch/tasks`, then the notes commit, under the same guards. Gives the number of committed
 /// files and whether the join wrote or removed a file of the disk (the task read reads again then).
@@ -14640,6 +14715,11 @@ fn commit_in_checkout(project: &Project, with_tasks: bool) -> Result<usize, Stri
 /// an exclude pathspec. The archive keeps the same files of an archived task in `archive/local`
 /// (ticket finished-tasks-move-to-an-archive).
 const TASKS_BRANCH_OUT: [&str; 6] = ["work", "merge", "measure", "checks", "run-settings", "archive/local"];
+
+/// The browser profile that a test copy left in its proof folder, live or in the archive (ticket
+/// one-file-with-a-too-long-path-must-not, user decision 1): it stays on the disk and out of git. Its
+/// file names point to sign-in data, and it proves nothing.
+const TEST_PROFILES_OUT: &str = ".dispatch/**/proof/**/profile/AppData/**";
 
 /// The paths under `.dispatch` that the commit on `dispatch/tasks` leaves out, from the top folder:
 /// `TASKS_BRANCH_OUT`, each line of `.dispatch/.gitignore`, and each damaged small task file (ticket
@@ -14860,6 +14940,8 @@ static TASKS_JOINS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashM
 /// the tip as parent. The message names the changed paths as `tasks_message` does. `update-ref`
 /// takes the old tip, so a branch that moved meanwhile is not overwritten; the first commit has no
 /// parent. Gives the number of changed paths, 0 when the tree equals the tip.
+/// A file that git cannot add keeps its version of the tip, and the log names it one time
+/// (`left_out_lines`). A test profile (`TEST_PROFILES_OUT`) is never in the commit.
 /// `changed` (ticket the-git-ticket-action-and-save-steps-run): the first names of the changed paths
 /// of a small read. The walk of the other half then lists only the folders that such a name names,
 /// and takes the kept files of each other folder at any age; the moment of the kept other half
@@ -14942,10 +15024,17 @@ fn commit_tasks_branch(project: &Project, changed: Option<&[String]>) -> Result<
         Some(tip) => in_index(&["read-tree", "-m", tip])?,
         None => in_index(&["read-tree", "--empty"])?,
     };
-    let exclusions: Vec<String> = excludes.iter().map(|path| format!(":(exclude){path}")).collect();
-    let mut add = vec!["add", "-f", "-A", "--", TASKS_DIR];
-    add.extend(exclusions.iter().map(String::as_str));
-    in_index(&add)?;
+    let mut pathspecs = vec![TASKS_DIR.to_string(), format!(":(exclude,glob){TEST_PROFILES_OUT}")];
+    pathspecs.extend(excludes.iter().map(|path| format!(":(exclude){path}")));
+    let left = add_task_files(root, &index, &pathspecs)?;
+    for line in left_out_lines(root, &left) {
+        eprintln!("{line}");
+    }
+    // The exclude keeps what the tip holds, so the profiles of older saves leave the index here.
+    in_index(&["rm", "-r", "-f", "--cached", "-q", "--ignore-unmatch", "--", &format!(":(glob){TEST_PROFILES_OUT}")])?;
+    // A file that was only busy is not in the kept look, so the next save tries it again. A path that
+    // is too long stays in it, else each read starts git.
+    let seen: Vec<DiskFile> = look.1.into_iter().filter(|file| !left.iter().any(|(path, reason)| *path == file.0 && reason != PATH_TOO_LONG)).collect();
     let tree = in_index(&["write-tree"])?.trim().to_string();
     // `-z`: a path with a special character is not quoted.
     let listed = match &tip {
@@ -14954,7 +15043,7 @@ fn commit_tasks_branch(project: &Project, changed: Option<&[String]>) -> Result<
     };
     let changed: Vec<&str> = listed.split('\0').map(str::trim).filter(|path| !path.is_empty()).collect();
     if changed.is_empty() {
-        remember(look.0, look.1);
+        remember(look.0, seen);
         return Ok(0);
     }
     let message = tasks_message(&changed, 0);
@@ -14970,7 +15059,7 @@ fn commit_tasks_branch(project: &Project, changed: Option<&[String]>) -> Result<
         update.push(tip);
     }
     run_git(root, &update)?;
-    remember(Some(commit), look.1);
+    remember(Some(commit), seen);
     Ok(changed.len())
 }
 
@@ -21012,6 +21101,135 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         write_file(&root.join(TASKS_DIR).join("checks").join("x.log"), "a check\n").unwrap();
         assert_eq!(keep_tasks_committed(&project), Ok(0), "only excluded folders");
         assert_eq!(branch_hash(&project, TASKS_BRANCH), None);
+        clean(&project);
+    }
+
+    /// A file name below `folder` (from the top folder) that makes the path from the top folder
+    /// `length` characters long.
+    #[cfg(windows)]
+    fn path_of_length(folder: &str, length: usize) -> String {
+        format!("{folder}/{}.txt", "n".repeat(length - folder.len() - 5))
+    }
+
+    /// Ticket one-file-with-a-too-long-path-must-not: a file that git cannot add for its long path
+    /// stays out, and the save takes every other file. Two lengths: only the full path is above the 260
+    /// of Windows (the file of the ticket), and the path from the top folder is above it too. A second
+    /// save with no change starts no git.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_a_too_long_path_does_not_stop_the_save() {
+        let project = git_scratch("tasks-long-path");
+        let root = project.root.clone();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        // A global setting of the computer can hide the error.
+        git(&["config", "core.longpaths", "false"]);
+        write_file(&project.reports.join("first.md"), "state: done\n").unwrap();
+        assert!(keep_tasks_committed(&project).unwrap() >= 1);
+        let folder = format!("{TASKS_DIR}/proof/long");
+        let full = path_of_length(&folder, 265 - root.to_string_lossy().chars().count() - 1);
+        let relative = path_of_length(&folder, 270);
+        for path in [&full, &relative] {
+            write_file(&root.join(path), "a proof\n").unwrap();
+        }
+        write_file(&project.reports.join("first.md"), "state: done\nchanged\n").unwrap();
+        write_file(&project.reports.join("proof").join("long").join("short.txt"), "a proof\n").unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(2), "the two files that git can add");
+        assert_eq!(git(&["show", &format!("{TASKS_BRANCH}:{TASKS_DIR}/first.md")]), "state: done\nchanged\n");
+        let listed = git(&["ls-tree", "-r", "--name-only", TASKS_BRANCH]);
+        assert!(listed.contains("proof/long/short.txt") && !listed.contains("nnn"), "{listed}");
+        let (count, all, _) = git_starts(|| keep_tasks_committed(&project));
+        assert_eq!((count, all), (Ok(0), 0), "a second save with no change");
+        for path in [&full, &relative] {
+            assert!(root.join(path).is_file(), "the file stays on the disk: {path}");
+        }
+        clean(&project);
+    }
+
+    /// Ticket one-file-with-a-too-long-path-must-not: a file that another program holds stays out of
+    /// one save, the other files are saved, and the next save takes it with no other change.
+    #[cfg(windows)]
+    #[test]
+    fn a_busy_task_file_gets_into_the_next_save() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let project = git_scratch("tasks-busy");
+        let root = project.root.clone();
+        let show = |file: &str| run_git(&root, &["show", &format!("{TASKS_BRANCH}:{TASKS_DIR}/{file}")]);
+        write_file(&project.reports.join("busy.md"), "one\n").unwrap();
+        write_file(&project.reports.join("other.md"), "one\n").unwrap();
+        assert!(keep_tasks_committed(&project).unwrap() >= 2);
+        write_file(&project.reports.join("busy.md"), "one\ntwo\n").unwrap();
+        write_file(&project.reports.join("other.md"), "one\ntwo\n").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(project.reports.join("busy.md")).unwrap();
+        assert_eq!(keep_tasks_committed(&project), Ok(1), "only the other file");
+        assert_eq!(show("busy.md").unwrap(), "one\n", "the busy file keeps its version of the tip");
+        assert_eq!(show("other.md").unwrap(), "one\ntwo\n");
+        // A save that finds only the busy file goes through the other call that keeps the look.
+        assert_eq!(keep_tasks_committed(&project), Ok(0), "still busy");
+        drop(held);
+        assert_eq!(keep_tasks_committed(&project), Ok(1), "the file after its release");
+        assert_eq!(show("busy.md").unwrap(), "one\ntwo\n");
+        clean(&project);
+    }
+
+    /// Ticket one-file-with-a-too-long-path-must-not: the log names a file that stays out one time,
+    /// and a second file one time more.
+    #[test]
+    fn a_file_that_stays_out_is_named_once() {
+        let root = scratch("left-out").root;
+        let file = |name: &str| (format!("{TASKS_DIR}/{name}"), PATH_TOO_LONG.to_string());
+        let first = left_out_lines(&root, &[file("a.bin")]);
+        assert_eq!(first, [format!("task file left out of the save in {}: {TASKS_DIR}/a.bin: {PATH_TOO_LONG}", root.display())]);
+        assert!(left_out_lines(&root, &[file("a.bin")]).is_empty());
+        let second = left_out_lines(&root, &[file("a.bin"), file("b.bin")]);
+        assert!(second.len() == 1 && second[0].contains("b.bin"), "{second:?}");
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// Ticket one-file-with-a-too-long-path-must-not: only a file that git cannot open or read stays
+    /// out. An error of the repository, which git also gives per file, stays a failed save.
+    #[test]
+    fn an_error_of_the_repository_is_no_file_that_stays_out() {
+        let open = "warning: a note\nerror: open(\".dispatch/a.md\"): Permission denied\nerror: unable to index file '.dispatch/a.md'\n";
+        assert_eq!(left_out_files(Some(1), open), Ok(vec![(".dispatch/a.md".to_string(), "Permission denied".to_string())]));
+        assert_eq!(left_out_files(Some(0), "warning: could not open directory '.dispatch/d/': Permission denied\n"), Ok(vec![]));
+        assert_eq!(left_out_files(Some(0), "warning: could not open directory '.dispatch/d/': Filename too long\n"), Ok(vec![(".dispatch/d/".to_string(), PATH_TOO_LONG.to_string())]));
+        let full = "error: unable to write file .git/objects/ab/cd: No space left on device\nerror: .dispatch/a.md: failed to insert into database\nerror: unable to index file '.dispatch/a.md'\n";
+        for (code, text) in [(Some(1), full.to_string()), (Some(128), open.to_string()), (Some(1), format!("{open}fatal: adding files failed\n")), (Some(1), format!("{open}{full}")), (Some(1), String::new()), (None, String::new())] {
+            assert!(left_out_files(code, &text).is_err(), "{code:?}: {text}");
+        }
+    }
+
+    /// Ticket one-file-with-a-too-long-path-must-not, user decision 1: the browser profile of a test
+    /// copy stays out of the save in a live and in an archived proof folder, one that the tip holds
+    /// leaves the branch, and every file stays on the disk.
+    #[test]
+    fn the_profile_of_a_test_copy_stays_out_of_the_save() {
+        let project = git_scratch("tasks-profile");
+        let root = project.root.clone();
+        let git = |args: &[&str]| run_git(&root, args).unwrap();
+        let old = format!("{TASKS_DIR}/archive/tasks/t-1/proof/t-1/scripts/ps/profile/AppData/Local/old.bin");
+        let live = format!("{TASKS_DIR}/proof/t-2/profile/AppData/Local/live.bin");
+        let kept = [format!("{TASKS_DIR}/proof/t-2/profile/notes.txt"), format!("{TASKS_DIR}/proof/t-2/run.mjs")];
+        write_file(&root.join(&old), "a profile\n").unwrap();
+        // A save of an older version of Dispatch: the tip holds the profile.
+        git(&["add", "-f", "--", &old]);
+        let tree = git(&["write-tree"]).trim().to_string();
+        let commit = git(&["commit-tree", &tree, "-m", "an older save"]).trim().to_string();
+        git(&["update-ref", &format!("refs/heads/{TASKS_BRANCH}"), &commit]);
+        git(&["rm", "-q", "--cached", "--", &old]);
+        for path in kept.iter().chain([&live]) {
+            write_file(&root.join(path), "a proof\n").unwrap();
+        }
+        assert!(keep_tasks_committed(&project).unwrap() >= 3);
+        let listed = git(&["ls-tree", "-r", "--name-only", TASKS_BRANCH]);
+        assert!(!listed.contains("AppData"), "{listed}");
+        for path in &kept {
+            assert!(listed.lines().any(|line| line == path), "{path} is not on the branch: {listed}");
+        }
+        for path in [&old, &live] {
+            assert!(root.join(path).is_file(), "the file stays on the disk: {path}");
+        }
+        assert_eq!(keep_tasks_committed(&project), Ok(0), "a second save");
         clean(&project);
     }
 
@@ -34432,6 +34650,29 @@ The second words.
             count => println!("rm_ms_each: median {} lowest {} highest {} count {count}", times[count / 2], times[0], times[count - 1]),
         }
         println!("leave_ms: {millis}");
+    }
+
+    /// Ticket one-file-with-a-too-long-path-must-not: two saves of the copy of a project in
+    /// `DISPATCH_SAVE_COPY`, with the counts and the tips. The log lines go to the error output.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn save_of_a_project_copy() {
+        let Ok(folder) = std::env::var("DISPATCH_SAVE_COPY") else {
+            println!("DISPATCH_SAVE_COPY names no copy: nothing done");
+            return;
+        };
+        let project = Project::find(&folder).unwrap();
+        for root in [Path::new(&folder), project.root.as_path()] {
+            assert!(root.join(LOAD_COPY_MARKER).is_file(), "{} has no file {LOAD_COPY_MARKER}: the test saves only a copy", root.display());
+        }
+        assert_eq!(run_git(&project.root, &["remote"]).unwrap(), "", "the copy has a remote: a save would push into it");
+        for save in ["first", "second"] {
+            let at = std::time::Instant::now();
+            let count = keep_tasks_committed(&project);
+            println!("{save}_save: {count:?} in {} ms, tip {:?}", at.elapsed().as_millis(), branch_hash(&project, TASKS_BRANCH));
+            assert!(count.is_ok());
+        }
     }
 
     /// The memory record of the host (ticket measure-the-memory-of-the-host-and-name): a filled
