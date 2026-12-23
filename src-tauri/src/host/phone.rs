@@ -23,7 +23,7 @@ pub const NO_BINARY: &str = "the phone sends no binary frames";
 pub const NOT_OPEN: &str = "this project is not open in a Dispatch window";
 /// The answer to a call of a phone that did not enter the PIN, or whose unlock ended.
 pub const PIN_NEEDED: &str = "the phone must enter the PIN";
-/// The answer to `pty_write` of a phone that did not enter the PIN for the terminal.
+/// The answer to `pty_write` or Start terminal of a phone that did not enter the PIN for the terminal.
 pub const PIN_TERMINAL: &str = "the phone must enter the PIN before it types into a terminal";
 /// The answer while no PIN is set on the computer.
 pub const NO_PIN: &str = "no PIN is set: set one on the computer in Options, tab Phone";

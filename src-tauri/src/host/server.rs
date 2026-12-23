@@ -321,7 +321,7 @@ fn start_call(
                 };
             }
             let current = token.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-            if let Err(text) = unlock::gate(&command, current.as_deref(), &host.unlocks, &host.data_dir) {
+            if let Err(text) = unlock::gate(&command, &args, current.as_deref(), &host.unlocks, &host.data_dir) {
                 // The unlock ended: the phone gets no more terminal output either.
                 host.clients.leave_all(&window);
                 return Out::Text(protocol::reply_error(id, text));

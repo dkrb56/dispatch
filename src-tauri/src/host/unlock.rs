@@ -4,8 +4,9 @@
 //! the phone uses it at least every `IDLE`, and ends when the PIN file changes, goes or locks. The
 //! host, never the page, decides: a direct WebSocket with the phone key meets the same gate.
 //!
-//! `pty_write` also needs the terminal PIN: `phone_unlock` with `terminal: true` sets `typing` on the
-//! token, and `pty_leave` (Back in the Terminal view of the page) ends it (user decision 3).
+//! `pty_write` and Start terminal (`phone_terminal` with `start: true`) also need the terminal PIN:
+//! `phone_unlock` with `terminal: true` sets `typing` on the token, and `pty_leave` (Back in the
+//! Terminal view of the page) ends it (user decision 3).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -27,7 +28,7 @@ pub struct Record {
     pub last_use: Instant,
     /// The PIN hash at the unlock: a new PIN ends the token.
     pub hash: String,
-    /// The phone entered the PIN for the terminal: `pty_write` passes.
+    /// The phone entered the PIN for the terminal: `pty_write` and Start terminal pass.
     pub typing: bool,
 }
 
@@ -79,15 +80,16 @@ impl Unlocks {
 }
 
 /// Whether the phone call `command` with the token of its connection may run at `now`. `phone_unlock`
-/// always passes; every other call needs a live token (`PIN_NEEDED`); `pty_write` also needs the
-/// terminal PIN (`PIN_TERMINAL`); `pty_leave` ends the terminal PIN.
-pub fn gate_at(command: &str, token: Option<&str>, unlocks: &Unlocks, pin_file: Option<&PinFile>, now: Instant) -> Result<(), &'static str> {
+/// always passes; every other call needs a live token (`PIN_NEEDED`); `pty_write` and `phone_terminal`
+/// with `start: true` also need the terminal PIN (`PIN_TERMINAL`); `pty_leave` ends the terminal PIN.
+pub fn gate_at(command: &str, args: &Map<String, Value>, token: Option<&str>, unlocks: &Unlocks, pin_file: Option<&PinFile>, now: Instant) -> Result<(), &'static str> {
     if command == "phone_unlock" {
         return Ok(());
     }
     let token = token.ok_or(PIN_NEEDED)?;
     let record = unlocks.touch_at(token, now, pin_file).ok_or(PIN_NEEDED)?;
-    if command == "pty_write" && !record.typing {
+    let starts = command == "phone_terminal" && args.get("start").and_then(Value::as_bool) == Some(true);
+    if (command == "pty_write" || starts) && !record.typing {
         return Err(PIN_TERMINAL);
     }
     if command == "pty_leave" {
@@ -96,8 +98,8 @@ pub fn gate_at(command: &str, token: Option<&str>, unlocks: &Unlocks, pin_file: 
     Ok(())
 }
 
-pub fn gate(command: &str, token: Option<&str>, unlocks: &Unlocks, dir: &Path) -> Result<(), &'static str> {
-    gate_at(command, token, unlocks, phonepin::read(dir).as_ref(), Instant::now())
+pub fn gate(command: &str, args: &Map<String, Value>, token: Option<&str>, unlocks: &Unlocks, dir: &Path) -> Result<(), &'static str> {
+    gate_at(command, args, token, unlocks, phonepin::read(dir).as_ref(), Instant::now())
 }
 
 /// Why a connection without a live token must enter the PIN now.
@@ -185,11 +187,11 @@ mod tests {
         let unlocks = Unlocks::new();
         let now = Instant::now();
         let pin = file("h", 0);
-        assert_eq!(gate_at("phone_unlock", None, &unlocks, Some(&pin), now), Ok(()), "the unlock call itself passes");
-        assert_eq!(gate_at("phone_unlock", None, &unlocks, None, now), Ok(()));
+        assert_eq!(gate_at("phone_unlock", &Map::new(), None, &unlocks, Some(&pin), now), Ok(()), "the unlock call itself passes");
+        assert_eq!(gate_at("phone_unlock", &Map::new(), None, &unlocks, None, now), Ok(()));
         for command in ["workspaces_get", "task_list", "merge_numbers", "worker_list", "ticket_add", "task_reply", "task_approve_queue", "phone_terminal", "pty_write", "pty_leave", "other"] {
-            assert_eq!(gate_at(command, None, &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}");
-            assert_eq!(gate_at(command, Some("unknown"), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}: an unknown token");
+            assert_eq!(gate_at(command, &Map::new(), None, &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}");
+            assert_eq!(gate_at(command, &Map::new(), Some("unknown"), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}: an unknown token");
         }
     }
 
@@ -204,12 +206,12 @@ mod tests {
         let mut now = start;
         for _ in 0..10 {
             now += IDLE - Duration::from_secs(1);
-            assert_eq!(gate_at("workspaces_get", Some(&token), &unlocks, Some(&pin), now), Ok(()), "each call within 15 minutes keeps the token");
+            assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()), "each call within 15 minutes keeps the token");
         }
         now += IDLE;
-        assert_eq!(gate_at("workspaces_get", Some(&token), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "15 minutes without a call end it");
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "15 minutes without a call end it");
         assert_eq!(unlocks.touch_at(&token, now, Some(&pin)), None, "the token is gone");
-        assert_eq!(gate_at("workspaces_get", Some(&token), &unlocks, Some(&pin), start), Err(PIN_NEEDED), "also for an earlier time");
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token), &unlocks, Some(&pin), start), Err(PIN_NEEDED), "also for an earlier time");
     }
 
     #[test]
@@ -219,11 +221,11 @@ mod tests {
         let pin = file("h", 0);
         let one = unlocks.issue_at("h", false, now);
         let two = unlocks.issue_at("h", true, now);
-        assert_eq!(gate_at("workspaces_get", Some(&one), &unlocks, Some(&pin), now), Ok(()));
-        assert_eq!(gate_at("workspaces_get", Some(&two), &unlocks, Some(&file("other", 0)), now), Err(PIN_NEEDED), "a new PIN");
-        assert_eq!(gate_at("workspaces_get", Some(&two), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "and the token stays gone");
-        assert_eq!(gate_at("workspaces_get", Some(&one), &unlocks, None, now), Err(PIN_NEEDED), "a removed PIN file");
-        assert_eq!(gate_at("workspaces_get", Some(&one), &unlocks, Some(&pin), now), Err(PIN_NEEDED));
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&one), &unlocks, Some(&pin), now), Ok(()));
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&two), &unlocks, Some(&file("other", 0)), now), Err(PIN_NEEDED), "a new PIN");
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&two), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "and the token stays gone");
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&one), &unlocks, None, now), Err(PIN_NEEDED), "a removed PIN file");
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&one), &unlocks, Some(&pin), now), Err(PIN_NEEDED));
     }
 
     #[test]
@@ -231,9 +233,9 @@ mod tests {
         let unlocks = Unlocks::new();
         let now = Instant::now();
         let token = unlocks.issue_at("h", true, now);
-        assert_eq!(gate_at("pty_write", Some(&token), &unlocks, Some(&file("h", 4)), now), Ok(()), "4 wrong PINs: not locked yet");
-        assert_eq!(gate_at("pty_write", Some(&token), &unlocks, Some(&file("h", 5)), now), Err(PIN_NEEDED), "locked");
-        assert_eq!(gate_at("workspaces_get", Some(&token), &unlocks, Some(&file("h", 0)), now), Err(PIN_NEEDED), "an unlock does not bring the token back");
+        assert_eq!(gate_at("pty_write", &Map::new(), Some(&token), &unlocks, Some(&file("h", 4)), now), Ok(()), "4 wrong PINs: not locked yet");
+        assert_eq!(gate_at("pty_write", &Map::new(), Some(&token), &unlocks, Some(&file("h", 5)), now), Err(PIN_NEEDED), "locked");
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token), &unlocks, Some(&file("h", 0)), now), Err(PIN_NEEDED), "an unlock does not bring the token back");
     }
 
     #[test]
@@ -242,16 +244,35 @@ mod tests {
         let now = Instant::now();
         let pin = file("h", 0);
         let token = unlocks.issue_at("h", false, now);
-        assert_eq!(gate_at("phone_terminal", Some(&token), &unlocks, Some(&pin), now), Ok(()), "the view needs no terminal PIN");
-        assert_eq!(gate_at("pty_write", Some(&token), &unlocks, Some(&pin), now), Err(PIN_TERMINAL));
-        assert_eq!(gate_at("workspaces_get", Some(&token), &unlocks, Some(&pin), now), Ok(()), "the token lives on");
+        assert_eq!(gate_at("phone_terminal", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()), "the view needs no terminal PIN");
+        assert_eq!(gate_at("pty_write", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Err(PIN_TERMINAL));
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()), "the token lives on");
         unlocks.set_typing(&token, true);
-        assert_eq!(gate_at("pty_write", Some(&token), &unlocks, Some(&pin), now), Ok(()));
-        assert_eq!(gate_at("pty_leave", Some(&token), &unlocks, Some(&pin), now), Ok(()));
-        assert_eq!(gate_at("pty_write", Some(&token), &unlocks, Some(&pin), now), Err(PIN_TERMINAL), "Back ends the terminal PIN");
-        assert_eq!(gate_at("pty_leave", Some(&token), &unlocks, Some(&pin), now), Ok(()), "a second leave is fine");
+        assert_eq!(gate_at("pty_write", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()));
+        assert_eq!(gate_at("pty_leave", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()));
+        assert_eq!(gate_at("pty_write", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Err(PIN_TERMINAL), "Back ends the terminal PIN");
+        assert_eq!(gate_at("pty_leave", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()), "a second leave is fine");
         unlocks.set_typing("unknown", true);
-        assert_eq!(gate_at("pty_write", Some("unknown"), &unlocks, Some(&pin), now), Err(PIN_NEEDED));
+        assert_eq!(gate_at("pty_write", &Map::new(), Some("unknown"), &unlocks, Some(&pin), now), Err(PIN_NEEDED));
+    }
+
+    #[test]
+    fn unlock_start_terminal_needs_the_terminal_pin() {
+        let unlocks = Unlocks::new();
+        let now = Instant::now();
+        let pin = file("h", 0);
+        let token = unlocks.issue_at("h", false, now);
+        let start = args(json!({ "cwd": "C:\\p", "start": true }));
+        let gate = |call: &Map<String, Value>| gate_at("phone_terminal", call, Some(&token), &unlocks, Some(&pin), now);
+        assert_eq!(gate(&start), Err(PIN_TERMINAL));
+        for look in [json!({ "cwd": "C:\\p" }), json!({ "cwd": "C:\\p", "start": false }), json!({ "cwd": "C:\\p", "start": null })] {
+            assert_eq!(gate(&args(look.clone())), Ok(()), "{look}: the view needs no terminal PIN");
+        }
+        unlocks.set_typing(&token, true);
+        assert_eq!(gate(&start), Ok(()));
+        assert_eq!(gate_at("pty_leave", &Map::new(), Some(&token), &unlocks, Some(&pin), now), Ok(()));
+        assert_eq!(gate(&start), Err(PIN_TERMINAL), "Back ends the terminal PIN");
+        assert_eq!(gate_at("phone_terminal", &start, None, &unlocks, Some(&pin), now), Err(PIN_NEEDED));
     }
 
     #[test]
@@ -277,7 +298,7 @@ mod tests {
         let token = token_of(&reply);
         assert_eq!(reply, json!({ "token": token, "typing": false }));
         assert_eq!(slot.lock().unwrap().as_deref(), Some(token.as_str()), "the connection holds the token");
-        assert_eq!(gate_at("workspaces_get", Some(&token), &unlocks, phonepin::read(&dir).as_ref(), now), Ok(()));
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token), &unlocks, phonepin::read(&dir).as_ref(), now), Ok(()));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -297,7 +318,7 @@ mod tests {
         // The terminal PIN on the live token keeps the token and sets typing.
         let with_terminal = unlock_call_at(&args(json!({ "pin": "123456", "terminal": true })), &second, &unlocks, &dir, later).unwrap();
         assert_eq!(with_terminal, json!({ "token": token, "typing": true }));
-        assert_eq!(gate_at("pty_write", Some(&token), &unlocks, phonepin::read(&dir).as_ref(), later), Ok(()));
+        assert_eq!(gate_at("pty_write", &Map::new(), Some(&token), &unlocks, phonepin::read(&dir).as_ref(), later), Ok(()));
         // A plain PIN again does not take typing away.
         assert_eq!(unlock_call_at(&args(json!({ "pin": "123456" })), &second, &unlocks, &dir, later).unwrap(), json!({ "token": token, "typing": true }));
         // A wrong token with a right PIN gives a new token.
@@ -313,7 +334,7 @@ mod tests {
         assert_eq!(renewed["typing"], json!(false), "the terminal PIN went with the old token");
         // A new PIN ends the token of the first connection.
         phonepin::set(&dir, "654321").unwrap();
-        assert_eq!(gate_at("workspaces_get", Some(&token_of(&renewed)), &unlocks, phonepin::read(&dir).as_ref(), late), Err(PIN_NEEDED));
+        assert_eq!(gate_at("workspaces_get", &Map::new(), Some(&token_of(&renewed)), &unlocks, phonepin::read(&dir).as_ref(), late), Err(PIN_NEEDED));
         fs::remove_dir_all(&dir).unwrap();
     }
 }
