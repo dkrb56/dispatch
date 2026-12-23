@@ -864,6 +864,149 @@ test("watchSign: the window reads notWatched, shows the sign in three heads and 
   assert.match(help, /⚠ after the name of a project means Dispatch cannot watch/);
 });
 
+/** The real `refreshTasks` and `showPanelTasks` of main.ts with fakes around them, on a focused project with a kept list. */
+const taskReader = () => {
+  const world = {
+    cwd: "D:/dev/project",
+    fails: false,
+    list: ["task-a"],
+    records: new Map<string, unknown>(),
+    failed: new Set<string>(),
+    stores: 0,
+    draws: 0,
+    starts: 0,
+  };
+  const code = stripTypeScriptTypes(`async ${body("refreshTasks")}\n}\n${body("showPanelTasks")}\n}`);
+  const read = new Function(
+    "world",
+    `let tasksShown = "", taskInfos = [], dirtyLines, mergingTask, gateCommand, pushAfterMerge, autoMerge, pickChecksOn, checksAtMergeOn;
+    let tasksFolder = "", tasksCwd, tasksHost;
+    const projectReadFailed = world.failed;
+    const taskReadTimes = new Map();
+    const focusedPane = () => ({ cwd: world.cwd, host: "local" });
+    const firstBackend = () => "local";
+    const projectKey = (host, cwd) => host + "\\n" + cwd;
+    const call = async () => {
+      if (world.fails) throw new Error("connection lost");
+      return { tasks: world.list, dirty: [], tickets: [] };
+    };
+    const roundRead = (round, key, send) => ({ readAt: 1, reply: send() });
+    const hostedTasks = (host, tasks) => tasks;
+    const tasksRecord = (host, cwd, reply) => reply.tasks;
+    const storeProjectTasks = (key, record) => {
+      world.stores += 1;
+      world.records.set(key, record);
+      projectReadFailed.delete(key);
+    };
+    const requestDraw = () => void (world.draws += 1);
+    const approvePlans = () => void (world.starts += 1);
+    const updateAlerts = () => {};
+    ${code}
+    return { refresh: refreshTasks, panel: () => ({ folder: tasksFolder, tasks: taskInfos }) };`,
+  )(world) as { refresh: () => Promise<void>; panel: () => { folder: string; tasks: string[] } };
+  return { world, ...read };
+};
+
+test("main.ts: no failed read deletes the list of a project", () => {
+  assert.doesNotMatch(MAIN, /projectTasks\.delete\(/);
+  for (const name of ["refreshTasks", "refreshFocusTasks", "applyTaskPush", "readThenDrive"]) assert.match(body(name), /projectReadFailed\.add\(key\)/, name);
+  for (const name of ["approvePlans", "adoptApprovalMarks", "adoptKeptReplies", "advanceActions", "staleEntries"]) assert.match(body(name), /readableProjects\(\)/, name);
+  for (const name of ["handOverApprovals", "dispatchTickets"]) assert.match(body(name), /projectReadFailed\.has\(/, name);
+});
+
+test("watchSignLabel: a failed read shows Read failed, before the reason of the watch", () => {
+  const sign = watchSignLabel("Dispatch cannot watch this project for changes (x).", true);
+  assert.equal(sign?.text, "⚠ Read failed");
+  assert.match(sign?.title ?? "", /shows the last list\. Answers and approvals wait until the read works again\./);
+  assert.deepEqual(watchSignLabel(null, true), sign, "a project without a watch reason shows it too");
+  assert.equal(watchSignLabel("x", false)?.text, "⚠");
+});
+
+test("refreshTasks: a rejected task_list stores no record and keeps the last good list", async () => {
+  const { world, refresh, panel } = taskReader();
+  await refresh();
+  assert.deepEqual(world.records.get(PROJECT), ["task-a"]);
+  world.fails = true;
+  await refresh();
+  assert.deepEqual(world.records.get(PROJECT), ["task-a"], "the last good list stays");
+  assert.equal(world.stores, 1, "the failed read stores nothing");
+  assert.equal(world.starts, 1, "the failed read starts nothing");
+  assert.ok(world.failed.has(PROJECT));
+  assert.equal(world.draws, 2, "the window draws the failed state");
+  assert.deepEqual(panel(), { folder: PROJECT, tasks: ["task-a"] }, "the side panel stays");
+  world.cwd = "D:/dev/other";
+  await refresh();
+  assert.deepEqual(panel(), { folder: "local\nD:/dev/other", tasks: [] }, "the side panel leaves the project of the terminal before");
+  assert.equal(world.records.has("local\nD:/dev/other"), false);
+});
+
+test("refreshTasks: the same list after a failed read is stored and ends the failed state", async () => {
+  const { world, refresh } = taskReader();
+  await refresh();
+  world.fails = true;
+  await refresh();
+  world.fails = false;
+  await refresh();
+  assert.equal(world.failed.has(PROJECT), false);
+  assert.equal(world.stores, 2);
+  assert.equal(world.starts, 2, "the waiting items get their turn again");
+  await refresh();
+  assert.equal(world.stores, 2, "the same list without a failure is not stored again");
+});
+
+test("waitingReplies: a project whose last read failed drops no reply and sends none", () => {
+  const cards: unknown[] = [];
+  const failed = new Set<string>();
+  const reply = { record: { modified: 1 } };
+  const waiting = new Function(
+    "projectReadFailed",
+    "queuedReplies",
+    "changeCard",
+    `const projectKey = (host, cwd) => host + "\\n" + cwd;
+    const leaseReads = () => ({ tasks: 5, workers: 5 });
+    const repliesSeen = new Map();
+    const replyStands = () => true;
+    const busyTasks = new Set();
+    const startRefused = () => false;
+    const cancelKeptReply = () => {};
+    ${stripTypeScriptTypes(`${body("waitingReplies")}\n}`)}
+    return waitingReplies;`,
+  )(failed, new Map([[`${PROJECT}\ntask-a`, reply]]), (...args: unknown[]) => cards.push(args)) as (project: unknown, tasks: unknown[]) => unknown[];
+  const project = { host: "local", cwd: "D:/dev/project" };
+  const task = { name: "task-a" };
+  failed.add(PROJECT);
+  assert.deepEqual(waiting(project, []), []);
+  assert.deepEqual(cards, [], "no reply is dropped");
+  assert.deepEqual(waiting(project, [task]), [], "no reply goes out from an old list");
+  failed.clear();
+  assert.deepEqual(waiting(project, [task]), [reply], "after a good read the reply goes out");
+  waiting(project, []);
+  assert.deepEqual(cards, [[`${PROJECT}\ntask-a`, { reply: null }]], "a good read without the task still drops it");
+});
+
+test("nextQueued: a project whose last read failed drops no approval", () => {
+  const cards: unknown[] = [];
+  const failed = new Set<string>([PROJECT]);
+  const next = new Function(
+    "projectReadFailed",
+    "changeCard",
+    `const projectKey = (host, cwd) => host + "\\n" + cwd;
+    const queuedNamesOf = () => ["task-a"];
+    const queuedApprovals = new Map([["local\\nD:/dev/project\\ntask-a", { planTime: 1 }]]);
+    const approvalChanged = () => true;
+    const writesQueue = () => true;
+    ${stripTypeScriptTypes(`${body("nextQueued")}\n}`)}
+    return nextQueued;`,
+  )(failed, (...args: unknown[]) => cards.push(args)) as (project: unknown, tasks: unknown[]) => unknown;
+  const project = { host: "local", cwd: "D:/dev/project" };
+  const tasks = [{ name: "task-a", info: {} }];
+  assert.equal(next(project, tasks), undefined);
+  assert.deepEqual(cards, [], "no approval is dropped");
+  failed.clear();
+  assert.equal(next(project, tasks), undefined);
+  assert.deepEqual(cards, [[`${PROJECT}\ntask-a`, { approval: null }]], "a good read with a changed plan still drops it");
+});
+
 test("folderUse: the bar stands in the Focus head, the Overview card and the Map head", () => {
   assert.match(MAIN, /function showFolderUse\(/);
   assert.equal((MAIN.match(/folderBar\(/g) ?? []).length >= 4, true);

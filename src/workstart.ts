@@ -255,8 +255,12 @@ export function folderUseLabel(workFolders: boolean, use: { used: number; slots:
     : { label: "Folder free", title: "The project folder is free. No task works in it now." };
 }
 
-/** The sign of a project that Dispatch cannot watch (ticket a-project-that-dispatch-cannot-watch): null without a reason. */
-export function watchSignLabel(reason: string | null | undefined): { text: string; title: string } | null {
+/**
+ * The sign of a project that Dispatch cannot watch (ticket a-project-that-dispatch-cannot-watch): null without a reason.
+ * `failed`: the last read of its task list failed, which goes first (ticket a-failed-read-of-the-task-list-drops-no).
+ */
+export function watchSignLabel(reason: string | null | undefined, failed = false): { text: string; title: string } | null {
+  if (failed) return { text: "⚠ Read failed", title: "Dispatch could not read this project. The window shows the last list. Answers and approvals wait until the read works again." };
   const why = reason?.trim();
   if (!why) return null;
   return { text: "⚠", title: `${why}\nThe window still updates. This project costs the computer more work.` };

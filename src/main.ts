@@ -2075,6 +2075,15 @@ function projectLoad(key: string): ProjectLoad {
 }
 
 /**
+ * The projects whose last read of the task list worked. After a failed read a project keeps its last good
+ * list for the screens, but each automatic step waits: an old list can start the wrong work
+ * (ticket a-failed-read-of-the-task-list-drops-no).
+ */
+function readableProjects(): ProjectTasks[] {
+  return [...projectTasks].filter(([key]) => !projectReadFailed.has(key)).map(([, project]) => project);
+}
+
+/**
  * Keeps a new task list of a project, after a look at what changed since the list before it
  * (ticket merged-outside): an old refusal of the Merge button goes by the rule of `refusalGoes`. A read that began (`readAt`) before the last ticket move
  * of the board, or while a drop saves, keeps the tickets of the board (`keepTickets`); a read that
@@ -2928,6 +2937,7 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
   // The time the read began: a read that began during a start shows the state before it (ticket one-work-run-race).
   // A read of the round that the views sent first keeps the start time of that read.
   let readAt = Date.now();
+  let failed = false;
   if (cwd) {
     try {
       const read = roundRead(round, projectKey(host, cwd), () => call<TaskListReply>(host, "task_list", { cwd, from: poll ? "poll-tasks" : "refresh-tasks" }));
@@ -2935,10 +2945,23 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
       reply = await read.reply;
       taskReadTimes.set(projectKey(host, cwd), readAt);
     } catch {
-      // A folder that is no project has no tasks.
+      failed = true;
     }
   }
-  if (!showPanelTasks(host, cwd, reply)) return;
+  const key = projectKey(host, cwd);
+  if (failed) {
+    // The last good list stays (ticket a-failed-read-of-the-task-list-drops-no). The side panel leaves the project
+    // of the terminal before: a click must never act on that one.
+    const first = !projectReadFailed.has(key);
+    projectReadFailed.add(key);
+    const moved = tasksFolder !== key && showPanelTasks(host, cwd, reply);
+    if (!first && !moved) return;
+    requestDraw();
+    updateAlerts();
+    return;
+  }
+  // The same list after a failed read goes on too: storing it ends the failed state.
+  if (!showPanelTasks(host, cwd, reply) && !projectReadFailed.has(key)) return;
   if (cwd) storeProjectTasks(tasksFolder, tasksRecord(host, cwd, reply), readAt);
   requestDraw();
   approvePlans();
@@ -2974,7 +2997,7 @@ function showPanelTasks(host: HostId, cwd: string | null, reply: TaskListReply):
 function approvePlans(): void {
   adoptApprovalMarks();
   adoptKeptReplies();
-  for (const project of projectTasks.values()) {
+  for (const project of readableProjects()) {
     // Only the window that drives the project's host approves by itself (remote-shared-state).
     if (!driverOf(project.host)) continue;
     // A finished task needs no place in the order of the user, and a reopened ticket starts without one.
@@ -3195,7 +3218,7 @@ function handOverApprovals(): void {
   for (const [key, old] of oldApprovals) {
     const cut = key.lastIndexOf("\n");
     const project = projectTasks.get(key.slice(0, cut));
-    if (!project) continue;
+    if (!project || projectReadFailed.has(key.slice(0, cut))) continue;
     const task = projectTaskList(project).find((one) => one.name === key.slice(cut + 1));
     const marked = !!task && planReady(task) && task.info?.approved === old.planTime && !cancelledMarks.has(key);
     if (marked && !queuedApprovals.has(key)) {
@@ -3219,7 +3242,7 @@ function handOverApprovals(): void {
 function adoptApprovalMarks(): void {
   handOverApprovals();
   const queue = [...queuedApprovals].map(([key, { planTime, at }]) => ({ key, planTime, at }));
-  const tasks = [...projectTasks.values()].flatMap((project) =>
+  const tasks = readableProjects().flatMap((project) =>
     projectTaskList(project).map((task) => {
       const key = queueKey(task);
       const approved = task.info?.approved ?? null;
@@ -3264,7 +3287,7 @@ const keptCancelled = new Map<string, number>();
  */
 function adoptKeptReplies(): void {
   let changed = false;
-  for (const project of projectTasks.values()) {
+  for (const project of readableProjects()) {
     const reads = boardHosts.has(project.host) && !driverOf(project.host);
     for (const task of projectTaskList(project)) {
       const key = queueKey(task);
@@ -3456,6 +3479,7 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
     const task = tasks.find((task) => task.name === name);
     if (!task?.info) continue;
     if (approvalChanged(task, modified)) {
+      if (projectReadFailed.has(folder)) continue;
       if (writesQueue(project.host)) changeCard(key, { approval: null });
       continue;
     }
@@ -3486,6 +3510,8 @@ function replyStands(task: Task, reply: QueuedReply): boolean {
  */
 function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
   const folder = projectKey(project.host, project.cwd);
+  // An old list drops no reply and sends none (ticket a-failed-read-of-the-task-list-drops-no).
+  if (projectReadFailed.has(folder)) return [];
   const due: QueuedReply[] = [];
   const reads = leaseReads(project.host, folder);
   for (const [key, reply] of [...queuedReplies]) {
@@ -3837,7 +3863,7 @@ function staleKey(entry: StaleEntry): string {
 /** The stale sessions of every project whose task list the window has, each session once. */
 function staleEntries(): StaleEntry[] {
   const entries = new Map<string, StaleEntry>();
-  for (const project of projectTasks.values()) {
+  for (const project of readableProjects()) {
     const tasks = projectTaskList(project)
       .filter((task) => task.info)
       .map((task) => {
@@ -4178,9 +4204,8 @@ function applyTaskPush(host: HostId, push: TaskPush<TaskListReply>): void {
   // The host and the window clocks can differ: `age` is a duration.
   const readAt = Date.now() - (Number(push.age) || 0);
   if (result.kind === "error") {
-    // Like a failed read of the poll: a folder that is no project has no tasks.
+    // Like a failed read of the poll: the last good list stays.
     keptPushes.set(key, { seq: result.seq, reply: null });
-    projectTasks.delete(key);
     projectReadFailed.add(key);
     focusReplies.delete(key);
     requestDraw();
@@ -4699,6 +4724,7 @@ async function dispatchTickets(): Promise<void> {
   dispatching = true;
   try {
     for (const [key, record] of projectTasks) {
+      if (projectReadFailed.has(key)) continue;
       if (!driverOf(record.host)) continue;
       await startTicketPlan(key, record);
       await adoptTasks(key, record);
@@ -4839,7 +4865,7 @@ function gainDriver(host: HostId): void {
 /**
  * A window with skipped reads reads the workers and the tasks of the host before it drives: no
  * automatic start comes from lists up to 30 s old. A failed worker read leaves it without the lease
- * until the next report; a project whose task read failed loses its record, so it starts nothing.
+ * until the next report; a project whose task read failed keeps its last list, but starts nothing (`readableProjects`).
  */
 async function readThenDrive(host: HostId, turn: symbol): Promise<void> {
   const from = Date.now();
@@ -4847,7 +4873,7 @@ async function readThenDrive(host: HostId, turn: symbol): Promise<void> {
     await refreshWorkers();
     if ((workerReadTimes.get(host) ?? 0) < from) return;
     const projects = [...projectTasks].filter(([, project]) => project.host === host);
-    await Promise.all(projects.map(([key, project]) => readProjectTasks(host, project.cwd, "read-then-drive").catch(() => void projectTasks.delete(key))));
+    await Promise.all(projects.map(([key, project]) => readProjectTasks(host, project.cwd, "read-then-drive").catch(() => void projectReadFailed.add(key))));
     if (leaseCatchUps.get(host) !== turn) return;
     skippedReads.delete(host);
     gainDriver(host);
@@ -5385,10 +5411,11 @@ function watchSign(key: string): HTMLElement {
   return sign;
 }
 
-/** Sets every sign of an unwatched project from the task list of its project; no record or no reason hides it. */
+/** Sets every sign of an unwatched project from the task list of its project, and of a project whose last read failed; else the sign is hidden. */
 function showWatchSigns(): void {
   for (const sign of document.querySelectorAll<HTMLElement>(".watch-sign[data-project]")) {
-    const label = watchSignLabel(projectTasks.get(sign.dataset.project ?? "")?.notWatched);
+    const key = sign.dataset.project ?? "";
+    const label = watchSignLabel(projectTasks.get(key)?.notWatched, projectReadFailed.has(key));
     sign.hidden = !label;
     if (!label) continue;
     sign.textContent = label.text;
@@ -10108,10 +10135,12 @@ const taskOpenChoice = new Map<string, boolean>();
 
 /** The state of a task in one word group, for its header: what waits, what runs, or how it ended. */
 function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"; text: string; now: NowState } {
-  if (approvalQueued(task)) return { kind: "done", text: "approved · starts when the project is free", now: "approval-waits" };
+  const unread = projectReadFailed.has(projectKey(taskHost(task), taskCwd(task)));
+  if (approvalQueued(task)) return { kind: "done", text: unread ? "approved · starts when Dispatch can read the project again" : "approved · starts when the project is free", now: "approval-waits" };
   // The row names the rule that holds a waiting reply, so a waiting Continue does not look stuck
   // (ticket question-possible-bug-a-waiting-task).
   if (queuedReplyOf(task)) {
+    if (unread) return { kind: "done", text: "answered · goes out when Dispatch can read the project again", now: "reply-waits" };
     const auto = autoContinueOf(task);
     const why = replyReason(task)?.short.replace(/\.$/, "");
     // A waiting Continue after a connection error names the stop, also the Continue of the user (ticket a-work-run-that-ends-on-an-api-error).
@@ -12647,7 +12676,7 @@ async function resumeCall(key: string, startKey: string, runId: string, anyway: 
  * refuses a double start. A refused call waits until the run changes.
  */
 function advanceActions(): void {
-  for (const project of projectTasks.values()) {
+  for (const project of readableProjects()) {
     if (!driverOf(project.host)) continue;
     const key = projectKey(project.host, project.cwd);
     const tasks: StepTask[] = project.infos.map((info) => ({ name: info.name, state: info.state, header: info.header }));
@@ -19262,8 +19291,7 @@ async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<Task
           changed = true;
         }
       } catch {
-        // A folder that is no project has no tasks.
-        projectTasks.delete(key);
+        // The last good list stays (ticket a-failed-read-of-the-task-list-drops-no).
         projectReadFailed.add(key);
         focusReplies.delete(key);
         changed = true;
