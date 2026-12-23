@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
+import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
+import { waitOf } from "../src/waitmark.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -52,39 +53,45 @@ test("the refusals of the merge in the work folder stay while the branch is unme
   }
 });
 
-test("folderRefusal gives the task that holds the work folder, and null for any other text", () => {
-  assert.deepEqual(folderRefusal(FOLDER), ["t-1"]);
-  assert.deepEqual(folderRefusal("refused: the work folder of this project is in use (task fix-login); the run starts when it is free"), ["fix-login"]);
-  assert.equal(folderRefusal(DIRTY), null);
-  assert.equal(folderRefusal(MOVE), null);
+/** The tasks of a wait for a work folder, or null for any other text. */
+const folderTasks = (text: string): string[] | null => {
+  const wait = waitOf(text);
+  return wait?.kind === "folder" ? wait.tasks : null;
+};
+
+test("waitOf gives the task that holds the work folder, and null for any other text", () => {
+  assert.deepEqual(folderTasks(FOLDER), ["t-1"]);
+  assert.deepEqual(folderTasks("refused: the work folder of this project is in use (task fix-login); the run starts when it is free"), ["fix-login"]);
+  assert.equal(folderTasks(DIRTY), null);
+  assert.equal(folderTasks(MOVE), null);
 });
 
 // Ticket the-page-lets-more-than-one-work-run: the refusals of the worker script with several work folders.
 const ALL_FOLDERS = "refused: all 2 work folders of this project are in use (tasks t-8, t-9); the merge starts when one is free";
 const SESSION_FOLDER = "refused: the work folder 2 of this project, where the session of this task runs, is in use (task t-1); the run starts when it is free";
 
-test("folderRefusal reads the refusals of several work folders: (task X) and (tasks a, b)", () => {
-  assert.deepEqual(folderRefusal(SESSION_FOLDER), ["t-1"], "the folder of the session of the task");
-  assert.deepEqual(folderRefusal(ALL_FOLDERS), ["t-8", "t-9"]);
-  assert.deepEqual(folderRefusal("refused: all 4 work folders of this project are in use (tasks a, b, c, d); the run starts when one is free"), ["a", "b", "c", "d"]);
-  assert.deepEqual(folderRefusal("refused: all 3 work folders of this project are in use (tasks fix-login); the run starts when one is free"), ["fix-login"]);
-  assert.equal(folderRefusal("refused: the task t-1 works on the same files (src/a.ts); this work run starts when it has ended"), null, "the same files are no folder refusal");
-  assert.equal(folderRefusal(""), null);
+test("waitOf reads the refusals of several work folders: (task X) and (tasks a, b)", () => {
+  assert.deepEqual(folderTasks(SESSION_FOLDER), ["t-1"], "the folder of the session of the task");
+  assert.deepEqual(folderTasks(ALL_FOLDERS), ["t-8", "t-9"]);
+  assert.deepEqual(folderTasks("refused: all 4 work folders of this project are in use (tasks a, b, c, d); the run starts when one is free"), ["a", "b", "c", "d"]);
+  assert.deepEqual(folderTasks("refused: all 3 work folders of this project are in use (tasks fix-login); the run starts when one is free"), ["fix-login"]);
+  assert.equal(folderTasks("refused: the task t-1 works on the same files (src/a.ts); this work run starts when it has ended"), null, "the same files are no folder refusal");
+  assert.equal(folderTasks(""), null);
 });
 
 // The fault search of 2026-12-23: a git command that still runs in a folder ends by itself (Refuse-Blocked
 // and Enter-WorkFolder of the worker script), so its texts are a wait and no failed try.
-test("folderRefusal takes a running git command in a folder as a wait", () => {
+test("waitOf takes a running git command in a folder as a wait", () => {
   for (const what of ["run", "merge"]) {
-    assert.deepEqual(folderRefusal(`refused: a git command still runs in the work folder of this project; the ${what} starts when it ends`), [], what);
-    assert.deepEqual(folderRefusal(`refused: a git command still runs in the work folder 2 of this project; the ${what} starts when it ends`), [], what);
-    assert.deepEqual(folderRefusal(`refused: none of the 2 work folders of this project is free. Work folder 1 is used by task t-1. A git command still runs in work folder 2. The ${what} starts when one is free`), ["t-1"], what);
+    assert.deepEqual(folderTasks(`refused: a git command still runs in the work folder of this project; the ${what} starts when it ends`), [], what);
+    assert.deepEqual(folderTasks(`refused: a git command still runs in the work folder 2 of this project; the ${what} starts when it ends`), [], what);
+    assert.deepEqual(folderTasks(`refused: none of the 2 work folders of this project is free. Work folder 1 is used by task t-1. A git command still runs in work folder 2. The ${what} starts when one is free`), ["t-1"], what);
   }
-  assert.deepEqual(folderRefusal("refused: a git command still runs in the merge folder of this project; the merge starts when it ends"), []);
-  assert.deepEqual(folderRefusal("refused: none of the 3 work folders of this project is free. Work folder 1 is used by task fix.login. Work folder 2 is used by task t-9. A git command still runs in work folder 3. The run starts when one is free; Dispatch keeps this reply and sends it then"), ["fix.login", "t-9"]);
+  assert.deepEqual(folderTasks("refused: a git command still runs in the merge folder of this project; the merge starts when it ends"), []);
+  assert.deepEqual(folderTasks("refused: none of the 3 work folders of this project is free. Work folder 1 is used by task fix.login. Work folder 2 is used by task t-9. A git command still runs in work folder 3. The run starts when one is free; Dispatch keeps this reply and sends it then"), ["fix.login", "t-9"]);
   // Changes that a stopped git command left need the user: no wait.
-  assert.equal(folderRefusal("refused: none of the 2 work folders of this project is free. Work folder 1 is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\1, then delete index.lock. Work folder 2 is used by task t-1."), null);
-  assert.equal(folderRefusal("refused: the work folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\1, then delete index.lock"), null);
+  assert.equal(folderTasks("refused: none of the 2 work folders of this project is free. Work folder 1 is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\1, then delete index.lock. Work folder 2 is used by task t-1."), null);
+  assert.equal(folderTasks("refused: the work folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\1, then delete index.lock"), null);
 });
 
 // Ticket a-work-folder-that-only-merges: the refusals of a merge with "Merge folder" on.
@@ -93,9 +100,9 @@ const TASK_FOLDER = "refused: the work folder 2 of this project is in use (task 
 const MERGE_BLOCKED = "refused: the merge folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\5, then delete index.lock";
 
 test("the refusals of a merge in the merge folder: a wait names the task, and each goes at the merge", () => {
-  assert.deepEqual(folderRefusal(MERGE_FOLDER), ["t-1"]);
-  assert.deepEqual(folderRefusal(TASK_FOLDER), ["t-8"]);
-  assert.equal(folderRefusal(MERGE_BLOCKED), null, "a blocked merge folder waits for the user, not for a task");
+  assert.deepEqual(folderTasks(MERGE_FOLDER), ["t-1"]);
+  assert.deepEqual(folderTasks(TASK_FOLDER), ["t-8"]);
+  assert.equal(folderTasks(MERGE_BLOCKED), null, "a blocked merge folder waits for the user, not for a task");
   for (const error of [MERGE_FOLDER, TASK_FOLDER, MERGE_BLOCKED]) {
     assert.equal(isMergeRefusal(error), true, error);
     assert.equal(refusalGoes(error, { merged: false, dirty: [] }), false, error);
@@ -116,7 +123,7 @@ test("an error of another card is no merge refusal and stays", () => {
 });
 
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
@@ -229,7 +236,7 @@ test("autoMergeNote: with the merge folder the note names it, and no work run ho
 
 test("main.ts: a refusal for the work folder is no try of auto-merge", () => {
   const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
-  assert.match(body, /const holders = folderRefusal\(String\(error\)\);/);
+  assert.match(body, /const wait = waitOf\(refused\);\n\s*const holders = wait && pauseOf\(wait\);/);
   assert.match(body, /folderWaits\.set\(task, \{ holders, at: Date\.now\(\) \}\)/);
   assert.match(body, /nightDone\.delete\(mergeTryKey\(task\)\)/);
   const held = MAIN.slice(MAIN.indexOf("function mergeHeld("), MAIN.indexOf("function autoMergeFacts("));

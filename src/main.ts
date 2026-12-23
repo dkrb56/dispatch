@@ -195,14 +195,15 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutOldRole } from "./savedlayout";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./terminalrules";
 import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, OTHER_BRANCH, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { pauseOf, waitOf, withoutMark } from "./waitmark";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
 import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
-import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
 import { approvalHolds as approvalHoldsRule, mergeWaits as mergeWaitsRule, queueRefused as queueRefusedRule, replyStands as replyStandsRule, waitingReplies as waitingRepliesRule, workRuns as workRunsRule } from "./pollrules";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
@@ -3018,10 +3019,8 @@ function approvePlans(): void {
         // A merge that the list did not show refused the start (ticket
         // approve-during-a-merge-is-refused-by-the), or a work folder (ticket
         // the-page-lets-more-than-one-work-run): the approval waits at the end of the queue again.
-        if (started || !approval) return;
         // Or the running work run of another task (ticket an-approval-waits-while-a-running-work).
-        if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
-        actionErrors.delete(task);
+        if (started || !approval || !takeWait(task)) return;
         queueApproval(key, approval.planTime, approval.at);
         markApproval(task, approval.planTime);
         renderChats();
@@ -3287,56 +3286,23 @@ async function leasedStart(task: Task, start: () => Promise<boolean>): Promise<b
 }
 
 /**
- * A refusal of the worker script for a work folder (ticket the-page-lets-more-than-one-work-run): it
- * goes from the card into `folderWaits`, and the start or the reply waits in the queue again. Gives
- * false for any other error, which stays on the card.
+ * A refusal of the worker script that ends by itself (`waitOf`, ticket
+ * dispatch-knows-a-wait-by-a-fixed-word): it goes from the card into `runWaits` for the running work run
+ * of another task, or into `folderWaits` for a pause of 60 s (`pauseOf`), and the start or the reply
+ * waits in the queue again. Gives false for any other error, which stays on the card.
  */
-function folderOrFilesRefusal(task: Task): boolean {
-  const holders = folderRefusal(actionErrors.get(task) ?? "");
-  if (!holders) return false;
-  folderWaits.set(task, { holders, at: Date.now() });
+function takeWait(task: Task): boolean {
+  const wait = waitOf(actionErrors.get(task) ?? "");
+  if (!wait) return false;
+  const holders = pauseOf(wait);
+  if (wait.kind === "run" && wait.tasks.length > 0) runWaits.set(task, { holder: wait.tasks[0], at: Date.now() });
+  else if (holders) folderWaits.set(task, { holders, at: Date.now() });
   actionErrors.delete(task);
   return true;
 }
 
 /**
- * A refusal of the worker script because the checkout is on the branch of another task (ticket
- * a-test-holds-the-wait-texts-of-the): the start waits in the queue, for 60 s without a new try. Gives
- * false for any other error, which stays on the card.
- */
-function otherBranchRefusal(task: Task): boolean {
-  if (!(actionErrors.get(task) ?? "").includes(OTHER_BRANCH)) return false;
-  folderWaits.set(task, { holders: [], at: Date.now() });
-  actionErrors.delete(task);
-  return true;
-}
-
-/**
- * The worker script refused a reply because a merge runs (tickets new-tasks-and-answers-start-while-a and
- * a-test-holds-the-wait-texts-of-the): the error leaves the card, and the reply waits in the queue, with
- * "Merge folder" on or off. False for any other error, which stays on the card.
- */
-function ownMergeRefusal(task: Task): boolean {
-  if (mergeRefusal(actionErrors.get(task) ?? "") === null) return false;
-  actionErrors.delete(task);
-  return true;
-}
-
-/**
- * A refusal of the worker script because the running work run of another task changed files of this
- * task (ticket an-approval-waits-while-a-running-work): it goes from the card into `runWaits`, and the
- * approval waits in the queue again. Gives the other task, or null for any other error.
- */
-function workRunRefusal(task: Task): string | null {
-  const holder = runRefusal(actionErrors.get(task) ?? "");
-  if (holder === null) return null;
-  runWaits.set(task, { holder, at: Date.now() });
-  actionErrors.delete(task);
-  return holder;
-}
-
-/**
- * The other task whose running work run holds the start of the task (`workRunRefusal`), while it holds
+ * The other task whose running work run holds the start of the task (`takeWait`), while it holds
  * (`runWaitHolds`); else null, and the wait is gone.
  */
 function runWaitOf(task: Task): string | null {
@@ -3364,16 +3330,8 @@ function startRefused(task: Task): boolean {
  * project is free for it.
  */
 function queueRefused(task: Task, started: boolean, written: number | null): void {
-  const planTime = queueRefusedRule({
-    started,
-    written,
-    branchRefusal: () => otherBranchRefusal(task),
-    mergeRefusal: () => mergeRefusal(actionErrors.get(task) ?? "") !== null,
-    folderRefusal: () => folderOrFilesRefusal(task),
-    runRefusal: () => workRunRefusal(task) !== null,
-  });
+  const planTime = queueRefusedRule({ started, written, waits: () => takeWait(task) });
   if (planTime === null) return;
-  actionErrors.delete(task);
   queueApproval(queueKey(task), planTime, Date.now());
   markApproval(task, planTime);
   renderChats();
@@ -3537,10 +3495,9 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     mergeDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
-  } else if ((actionErrors.get(task) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task) || ownMergeRefusal(task)) {
+  } else if (takeWait(task)) {
     // The checkout, a work folder (ticket
     // the-page-lets-more-than-one-work-run) or the merge of the task in the merge folder: the reply waits in its place again.
-    actionErrors.delete(task);
     changeCard(reply.key, { reply });
     sendingReplies.delete(reply.key);
   } else {
@@ -5581,7 +5538,7 @@ function actionError(task: Task): HTMLElement | null {
   if (!error) return null;
   const reason = document.createElement("div");
   reason.className = "card-reason";
-  reason.textContent = labelledText(error, task.project?.tickets ?? []);
+  reason.textContent = labelledText(withoutMark(error), task.project?.tickets ?? []);
   return reason;
 }
 
@@ -6089,12 +6046,9 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], saved?: () 
       saved?.();
     };
     if (await approveWithDecisions(task, choices, wrote)) return true;
-    const merge = mergeRefusal(actionErrors.get(task) ?? "");
     // A work folder refused it (ticket the-page-lets-more-than-one-work-run): it waits in the queue too.
     // So does the running work run of another task in the files of this task (ticket an-approval-waits-while-a-running-work).
-    if (written === null) return false;
-    if (!otherBranchRefusal(task) && merge === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return false;
-    actionErrors.delete(task);
+    if (written === null || !takeWait(task)) return false;
     queueApproval(queueKey(task), written, Date.now());
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
     markApproval(task, written);
@@ -6684,7 +6638,7 @@ function updateDecisionsFooter(): void {
   const busy = busyTasks.has(decisionsTask) || decisionsSending || starting !== null;
   const picks = new Map(decisionAnswers(decisionsTask).filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer]));
   const wait = (holdWaitOf(decisionsTask, picks)?.full ?? "").replace(/^Its work run starts/, "Approve now: the work run starts");
-  const error = labelledText(actionErrors.get(decisionsTask) ?? "", decisionsTask.project?.tickets ?? []);
+  const error = labelledText(withoutMark(actionErrors.get(decisionsTask) ?? ""), decisionsTask.project?.tickets ?? []);
   // A start that prepares a work folder says what it waits for (ticket approve-in-the-decisions-window-stays-on).
   const shown = starting ? startingText(starting.folder, starting.line) : null;
   const running = shown ? `${shown.title}. ${shown.line}` : "A click of this task is still running.";
@@ -7440,8 +7394,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
     return "sent";
   }
   sendingReplies.delete(sendKey);
-  if (!(actionErrors.get(task) ?? "").includes(OTHER_BRANCH) && !folderOrFilesRefusal(task) && !ownMergeRefusal(task)) return false;
-  actionErrors.delete(task);
+  if (!takeWait(task)) return false;
   queueReply(task, record, text, line);
   return "queued";
 }
@@ -7742,7 +7695,7 @@ function updateQuestionsWindow(): void {
     return;
   }
   const busy = busyTasks.has(task) || questionsSending;
-  const error = labelledText(actionErrors.get(task) ?? "", task.project?.tickets ?? []);
+  const error = labelledText(withoutMark(actionErrors.get(task) ?? ""), task.project?.tickets ?? []);
   document.querySelector("#questions-reason")!.textContent = [busy ? "A click of this task is still running." : "", error].filter(Boolean).join("\n");
   document.querySelector<HTMLButtonElement>("#questions-send")!.disabled = busy;
   questionsWordsEl.disabled = busy;
@@ -8908,9 +8861,10 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
         refused.set(task.name, result.text);
         actionErrors.set(task, result.text);
       } else {
-        // No try: the task left the group, and the poll takes it again. A work folder in use holds it for 60 s.
+        // No try: the task left the group, and the poll takes it again. A wait of the script holds it for 60 s.
         again(task);
-        const holders = folderRefusal(result?.text ?? "");
+        const wait = waitOf(result?.text ?? "");
+        const holders = wait && pauseOf(wait);
         if (holders) folderWaits.set(task, { holders, at: Date.now() });
         held ||= holders !== null;
       }
@@ -8926,12 +8880,17 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
     }
     // Only waits, and none that ends by itself: the same group would come again at each poll.
     if (merged.size === 0 && refused.size === 0 && !held) {
-      mergesAlone.set(mergeTryKey(tasks[0]), results.find((one) => one.ticket === names[0])?.text ?? "the worker script gave no result");
+      mergesAlone.set(mergeTryKey(tasks[0]), withoutMark(results.find((one) => one.ticket === names[0])?.text ?? "the worker script gave no result"));
     }
   } catch (error) {
     tasks.forEach(again);
-    // Another merge of the project runs: that is no failure of the group, and the poll waits for its end.
-    if (mergeRefusal(String(error)) === null) for (const task of tasks) mergesAlone.set(mergeTryKey(task), String(error));
+    // A wait is no failure of the group: the poll waits for the end of another merge, and 60 s for anything else.
+    const wait = waitOf(String(error));
+    const holders = wait && pauseOf(wait);
+    for (const task of tasks) {
+      if (!wait) mergesAlone.set(mergeTryKey(task), String(error));
+      else if (holders) folderWaits.set(task, { holders, at: Date.now() });
+    }
   } finally {
     groupStarts.delete(groupKey);
     for (const task of tasks) {
@@ -8998,14 +8957,14 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // try of auto-merge; the card says that it waits, and the poll tries again when the folder is free.
     // With several work folders the refusal names every task that uses one (ticket the-page-lets-more-than-one-work-run).
     refused = String(error);
-    const holders = folderRefusal(String(error));
+    // Another merge that runs and a project folder on a task branch are no try either.
+    const wait = waitOf(refused);
+    const holders = wait && pauseOf(wait);
     const refusal = gateRefusal(refused);
-    // Another merge that runs is no try either; the output of a failed gate can hold the same words.
-    const waits = holders !== null || (refusal === null && mergeRefusal(refused) !== null);
-    if (waits) nightDone.delete(mergeTryKey(task));
+    if (wait) nightDone.delete(mergeTryKey(task));
     if (holders) folderWaits.set(task, { holders, at: Date.now() });
     else folderWaits.delete(task);
-    if (!waits || by === "click") actionErrors.set(task, String(error));
+    if (!wait || by === "click") actionErrors.set(task, String(error));
     if (refusal && freshOnly(refusal.tail) && autoMergeFacts(task).on) regate = { refusal, error: String(error) };
   } finally {
     busyTasks.delete(task);

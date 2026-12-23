@@ -108,20 +108,14 @@ export function waitingReplies<R>(facts: WaitingFacts<R>): { due: R[]; gone: str
   return { due, gone };
 }
 
-/** The end of a start that Dispatch made by itself. Each refusal can note its wait and take the error off the card. */
+/** The end of a start that Dispatch made by itself. */
 export interface RefusedStart {
   /** The work run started. */
   started: boolean;
   /** The time of the plan with its written decisions, or null when they were not written. */
   written: number | null;
-  /** The script refused it for the branch of another task in the checkout. */
-  branchRefusal: () => boolean;
-  /** The script refused it for a merge. */
-  mergeRefusal: () => boolean;
-  /** The script refused it for a work folder. */
-  folderRefusal: () => boolean;
-  /** The script refused it for a running work run of another task in the files of this task (ticket an-approval-waits-while-a-running-work). */
-  runRefusal: () => boolean;
+  /** The script refused it for something that ends by itself (`waitOf`). A yes notes the wait and takes the error off the card. */
+  waits: () => boolean;
 }
 
 /**
@@ -130,7 +124,7 @@ export interface RefusedStart {
  */
 export function queueRefused(facts: RefusedStart): number | null {
   if (facts.started || facts.written === null) return null;
-  return facts.branchRefusal() || facts.mergeRefusal() || facts.folderRefusal() || facts.runRefusal() ? facts.written : null;
+  return facts.waits() ? facts.written : null;
 }
 
 /** The facts of a waiting approval besides the project. */

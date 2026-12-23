@@ -276,26 +276,6 @@ export function ticketFileSign(files: readonly string[]): { text: string; title:
   };
 }
 
-/**
- * The task whose merge refused a start (ticket approve-during-a-merge-is-refused-by-the): the error
- * text of the worker script holds `a merge of this project runs (task <name>)`, or `another merge of
- * this project runs (task <name>)` for a merge that waited too long for the other one. Else null.
- */
-export function mergeRefusal(text: string): string | null {
-  return /\ba(?:nother)? merge of this project runs \(task ([^)]+)\)/.exec(text)?.[1] ?? null;
-}
-
-/**
- * The task whose running work run refused a start (ticket an-approval-waits-while-a-running-work): the
- * error text of the worker script holds `a work run of this project runs (task <name>)`. Else null.
- */
-export function runRefusal(text: string): string | null {
-  return /a work run of this project runs \(task ([^)]+)\)/.exec(text)?.[1] ?? null;
-}
-
-/** The words of the worker script for a start or a reply that it refused because the checkout is on the branch of another task. */
-export const OTHER_BRANCH = "the branch of another task";
-
 /** The facts of the task whose work run refused a start, and the time of that refusal. */
 export interface RunWaitFacts {
   /** The state of the holder task, or null when it is gone. */

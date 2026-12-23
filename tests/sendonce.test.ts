@@ -9,12 +9,11 @@ import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { ownAnswer, replySending, replyText, wordsReply } from "../src/answers.ts";
 import { isErrorContinue } from "../src/errorstop.ts";
-import { folderRefusal } from "../src/merged.ts";
 import { autoContinueLine, isAutoContinue } from "../src/mergewait.ts";
 import * as nightRules from "../src/night.ts";
 import { type AnsweredReport, answeredRecord, type QueuedReply, sentRecord } from "../src/repeat.ts";
 import { RETRY_AFTER_MS, SendOnce } from "../src/sendonce.ts";
-import { mergeRefusal } from "../src/workstart.ts";
+import { pauseOf, waitOf } from "../src/waitmark.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -37,7 +36,7 @@ interface TestTask {
   project: object;
 }
 
-const FUNCTIONS = ["nightAnswerKey", "mergeContinueKey", "sendFailed", "userAnswers", "nightDefaults", "continueMergeWaits", "sendQueuedReply", "replyOrQueue", "queueReply", "takeBackReply", "sendOwnWords", "folderOrFilesRefusal", "ownMergeRefusal", "startRefused"];
+const FUNCTIONS = ["nightAnswerKey", "mergeContinueKey", "sendFailed", "userAnswers", "nightDefaults", "continueMergeWaits", "sendQueuedReply", "replyOrQueue", "queueReply", "takeBackReply", "sendOwnWords", "takeWait", "startRefused"];
 
 /** One project with one task whose report waits: for an answer (`night`) or for a merge that is done (`merge`). */
 function page(kind: "night" | "merge", results: string[]) {
@@ -65,11 +64,11 @@ function page(kind: "night" | "merge", results: string[]) {
     sendOnce: new SendOnce(),
     claimedReplies: new Set<string>(),
     folderWaits: new Map(),
+    runWaits: new Map(),
     questionChoices: new Map(),
     confirmDrafts: new Map(),
     mergeDrafts: new Map(),
     queuedReplies, answeredReports, sendingReplies, busyTasks, actionErrors, queueKey,
-    OTHER_BRANCH: "the branch of another task",
     projectKey: (_host: string, cwd: string) => cwd,
     leaseReads: () => ({ ...reads }),
     openQuestions: (one: TestTask) => (waits(one) ? one.info.questions : []),
@@ -102,7 +101,7 @@ function page(kind: "night" | "merge", results: string[]) {
     },
     cancelKeptReply: nothing, renderChats: nothing, requestDraw: nothing, dropAnswerDrafts: nothing,
     isMergeMessage: () => false,
-    replyText, wordsReply, ownAnswer, answeredRecord, sentRecord, isAutoContinue, isErrorContinue, autoContinueLine, folderRefusal, mergeRefusal,
+    replyText, wordsReply, ownAnswer, answeredRecord, sentRecord, isAutoContinue, isErrorContinue, autoContinueLine, waitOf, pauseOf,
   };
   const main = new Function(...Object.keys(stubs), `${stripTypeScriptTypes(FUNCTIONS.map(source).join("\n"))}\nreturn { ${FUNCTIONS.join(", ")} };`)(...Object.values(stubs));
   /** The part of `approvePlans` that sends the two automatic replies and the waiting reply. */

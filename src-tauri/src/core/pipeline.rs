@@ -1968,6 +1968,9 @@ Tasks whose plans name the same file work at the same time. The refusals:
 "all <n> work folders of this project are in use (tasks a, b); the run starts when one is free" (the merge: "...; the merge
 starts when one is free") and "the work folder <k> of this project, where the session of this task runs, is in use (task x);
 the run starts when it is free".
+A refusal that ends by itself starts with "refused [wait:<kind> <task> ...]: ", then its sentence; the tasks are those that hold it.
+The kinds: folder, merge, run (the work run of another task), branch (the checkout) and check (a measuring or a check run).
+Dispatch reads only this mark, and it tries a kind that it does not know again after a minute.
 With one folder the texts name "the work folder of this project", as before. A folder above the number stays on the disk.
 With mergeFolder in options.json, merge <ticket-id> uses the merge folder work\5 (5.record, 5-setup.log) and no work folder;
 no other verb takes it, and work-setup.txt runs once in a new one. It first commits what the run left in the work folder that
@@ -2008,14 +2011,26 @@ $OnWindows = $env:OS -eq 'Windows_NT'
 # Inside a step of one task of a group (Group-Step), a refusal ends that step and not the script.
 $script:InGroup = $false
 $script:GroupWhy = ''
-$script:GroupWaits = $false
-function Refuse([string]$Why) {
+$script:GroupWaits = ''
+# $Wait is the mark of a refusal that ends by itself (Wait-Mark), or '' for one that needs the user.
+function Refuse([string]$Why, [string]$Wait) {
   if ($script:InGroup) {
     $script:GroupWhy = $Why
+    $script:GroupWaits = $Wait
     throw $Why
   }
-  [Console]::Error.WriteLine("refused: $Why")
+  [Console]::Error.WriteLine((Refusal-Text $Why $Wait))
   exit 2
+}
+# The one place that writes the form of a refusal (ticket dispatch-knows-a-wait-by-a-fixed-word):
+# Dispatch reads the mark and not the sentence.
+function Refusal-Text([string]$Why, [string]$Wait) {
+  if ($Wait) { return "refused [wait:$Wait]: $Why" }
+  "refused: $Why"
+}
+# The mark of a wait: its kind and the ids of the tasks that hold it. A lock without an id names no task.
+function Wait-Mark([string]$Kind, [string[]]$Tasks) {
+  (@($Kind) + @($Tasks | Where-Object { $_ -match '^[\w.-]+$' })) -join ' '
 }
 
 # A refusal that ends when a work folder, the files or the branch of another task are free (ticket
@@ -2023,8 +2038,7 @@ function Refuse([string]$Why) {
 # reply goes into <ticket-id>.reply as JSON (text, at, report: the time of the report in ms, 0
 # without one), and Dispatch sends it when the project is free. A newer reply replaces it.
 $script:KeepReply = ''
-function Refuse-Wait([string]$Why) {
-  if ($script:InGroup) { $script:GroupWaits = $true }
+function Refuse-Wait([string]$Why, [string]$Kind, [string[]]$Tasks) {
   if ($script:KeepReply) {
     $report = Join-Path $Reports "$Id.md"
     $time = 0
@@ -2033,7 +2047,7 @@ function Refuse-Wait([string]$Why) {
     [IO.File]::WriteAllText((Join-Path $Reports "$Id.reply"), (ConvertTo-Json $kept -Compress))
     $Why += '; Dispatch keeps this reply and sends it then'
   }
-  Refuse $Why
+  Refuse $Why (Wait-Mark $Kind $Tasks)
 }
 
 function Need-Id {
@@ -3088,7 +3102,8 @@ function Enter-Lock([string]$Lock, [int]$Limit, [string]$What, [int]$Poll = 5000
     $left = ($deadline - (Get-Date)).TotalSeconds
     if ($left -le 0) {
       $held = if ($Limit -gt 0) { "; it held the lock for longer than the limit of $Limit s" } else { '' }
-      Refuse "another $What of this project runs (task $owner)$held"
+      $kind = switch ($What) { 'merge' { 'merge' } 'work folder pick' { 'folder' } default { 'check' } }
+      Refuse "another $What of this project runs (task $owner)$held" (Wait-Mark $kind $owner)
     }
     Start-Sleep -Milliseconds ([int][Math]::Min($Poll, 1000 * $left))
   }
@@ -3372,7 +3387,7 @@ function Refuse-OwnMerge {
   if (-not (Merge-Folder-On)) { return }
   $holder = Lock-Holder (Merge-Lock)
   # A group holds each of its tasks, and the lock names the first one.
-  if ($holder -and ($holder -ceq $Id -or (Group-Tasks) -ccontains $Id)) { Refuse-Wait "a merge of this project runs (task $Id); the run starts when it has ended" }
+  if ($holder -and ($holder -ceq $Id -or (Group-Tasks) -ccontains $Id)) { Refuse-Wait "a merge of this project runs (task $Id); the run starts when it has ended" 'merge' $Id }
 }
 # The work folders of the project, git worktrees, and their records: work\1 to work\4. $N is the
 # number of a folder; without it, the folder of this run, which Enter-WorkFolder picks. Not $Folder:
@@ -3740,7 +3755,7 @@ function Work-Job {
 # <n> of this project"; $What is run or merge. A live git command ends by itself; a left change needs
 # the user.
 function Refuse-Blocked($Entry, [string]$Name, [string]$What) {
-  if ($Entry.Blocked -eq 'git') { Refuse-Wait "a git command still runs in $Name; the $What starts when it ends" }
+  if ($Entry.Blocked -eq 'git') { Refuse-Wait "a git command still runs in $Name; the $What starts when it ends" 'folder' }
   Refuse "$Name is blocked: $($Entry.Blocked)"
 }
 
@@ -3828,13 +3843,13 @@ function Enter-WorkFolder([string]$Use, $Worker) {
     if ($own) {
       # One merge at a time: the merge lock is held, so normally nothing holds this folder.
       $number = $MergeFolderNo
-      if ($holders[0].Holder) { Refuse-Wait "the merge folder of this project is in use (task $($holders[0].Holder)); the merge starts when it is free" }
+      if ($holders[0].Holder) { Refuse-Wait "the merge folder of this project is in use (task $($holders[0].Holder)); the merge starts when it is free" 'folder' $holders[0].Holder }
       if ($holders[0].Blocked) { Refuse-Blocked $holders[0] 'the merge folder of this project' 'merge' }
     } elseif ($session -gt 0 -and $script:MovedFrom -eq 0) {
       $number = $session
       $holder = Record-Holder $session
-      if ($holder -and $count -eq 1 -and $session -eq 1) { Refuse-Wait "the work folder of this project is in use (task $holder); the run starts when it is free" }
-      if ($holder) { Refuse-Wait "the work folder $session of this project, where the session of this task runs, is in use (task $holder); the run starts when it is free" }
+      if ($holder -and $count -eq 1 -and $session -eq 1) { Refuse-Wait "the work folder of this project is in use (task $holder); the run starts when it is free" 'folder' $holder }
+      if ($holder) { Refuse-Wait "the work folder $session of this project, where the session of this task runs, is in use (task $holder); the run starts when it is free" 'folder' $holder }
       $entry = @($holders | Where-Object { $_.N -eq $session -and $_.Blocked }) | Select-Object -First 1
       if ($entry) { Refuse-Blocked $entry $(if ($count -eq 1 -and $session -eq 1) { 'the work folder of this project' } else { "the work folder $session of this project" }) 'run' }
     } else {
@@ -3854,6 +3869,7 @@ function Enter-WorkFolder([string]$Use, $Worker) {
       }
       if ($number -eq 0) {
         $what = if ($Use -eq 'merge') { 'merge' } else { 'run' }
+        $names = @($holders | Where-Object { $_.N -le $count -and $_.Holder } | ForEach-Object { $_.Holder } | Select-Object -Unique)
         $blocked = @($holders | Where-Object { $_.N -le $count -and $_.Blocked })
         if ($count -eq 1 -and $blocked.Count -gt 0) { Refuse-Blocked $blocked[0] 'the work folder of this project' $what }
         if ($blocked.Count -gt 0) {
@@ -3863,12 +3879,11 @@ function Enter-WorkFolder([string]$Use, $Worker) {
             elseif ($_.Blocked) { "Work folder $($_.N) is blocked: $($_.Blocked)." }
           })
           $why = "none of the $count work folders of this project is free. $($parts -join ' ')"
-          if (@($holders | Where-Object { $_.N -le $count -and ($_.Holder -or $_.Blocked -eq 'git') }).Count -gt 0) { Refuse-Wait "$why The $what starts when one is free" }
+          if (@($holders | Where-Object { $_.N -le $count -and ($_.Holder -or $_.Blocked -eq 'git') }).Count -gt 0) { Refuse-Wait "$why The $what starts when one is free" 'folder' $names }
           Refuse $why
         }
-        if ($count -eq 1) { Refuse-Wait "the work folder of this project is in use (task $(Record-Holder 1)); the $what starts when it is free" }
-        $names = @($holders | Where-Object { $_.N -le $count -and $_.Holder } | ForEach-Object { $_.Holder } | Select-Object -Unique)
-        Refuse-Wait "all $count work folders of this project are in use (tasks $($names -join ', ')); the $what starts when one is free"
+        if ($count -eq 1) { Refuse-Wait "the work folder of this project is in use (task $(Record-Holder 1)); the $what starts when it is free" 'folder' (Record-Holder 1) }
+        Refuse-Wait "all $count work folders of this project are in use (tasks $($names -join ', ')); the $what starts when one is free" 'folder' $names
       }
     }
     $script:FolderNo = $number
@@ -4030,7 +4045,7 @@ function Wait-MergeLock {
     Start-Sleep -Seconds 2
     $holder = Lock-Holder (Merge-Lock)
   }
-  if ($holder) { Refuse "a merge of this project runs (task $holder); try again when it has ended" }
+  if ($holder) { Refuse "a merge of this project runs (task $holder); try again when it has ended" (Wait-Mark 'merge' $holder) }
 }
 
 # Puts the main checkout on the branch of the task, made from its base when it does not exist yet.
@@ -4039,7 +4054,7 @@ function Enter-TaskBranch {
   $info = Ensure-BranchFile
   $current = Current-Branch
   if ($current -eq $info.branch) { return '' }
-  if ($current.StartsWith('task/')) { Refuse-Wait "the checkout is on $current, the branch of another task; Dispatch switches back to the base when that work run has ended" }
+  if ($current.StartsWith('task/')) { Refuse-Wait "the checkout is on $current, the branch of another task; Dispatch switches back to the base when that work run has ended" 'branch' $current.Substring(5) }
   # Dispatch holds the merge lock while it switches back to the base and copies the task files
   # (ticket merge-issue), for seconds: the switch waits for it, then reads the branch again.
   Wait-MergeLock
@@ -4048,7 +4063,7 @@ function Enter-TaskBranch {
   if (Merge-Open $Project) { Refuse 'the checkout has an unfinished merge; finish it or run git merge --abort first' }
   $current = Current-Branch
   if ($current -eq $info.branch) { return '' }
-  if ($current.StartsWith('task/')) { Refuse-Wait "the checkout is on $current, the branch of another task; Dispatch switches back to the base when that work run has ended" }
+  if ($current.StartsWith('task/')) { Refuse-Wait "the checkout is on $current, the branch of another task; Dispatch switches back to the base when that work run has ended" 'branch' $current.Substring(5) }
   $tip = Ref-Hash $Project "refs/heads/$($info.branch)"
   $exists = [bool]$tip
   $kept = @()
@@ -4638,7 +4653,7 @@ function Release-TaskBranch([string]$Branch) {
       $script:ListedOk = $false
       $held = Folder-Entry $number
     }
-    if ($held.Holder) { Refuse-Wait "$name is in use (task $($held.Holder)); the merge starts when it is free" }
+    if ($held.Holder) { Refuse-Wait "$name is in use (task $($held.Holder)); the merge starts when it is free" 'folder' $held.Holder }
     if ($held.Blocked) { Refuse-Blocked $held $name 'merge' }
     $before = if (Test-Path -LiteralPath $record) { [IO.File]::ReadAllBytes($record) } else { $null }
     Write-Record 'start' '-' $number
@@ -4755,14 +4770,14 @@ function Group-Tasks {
 function Group-Step($Task, [scriptblock]$Do) {
   $script:Id = $Task.Id
   $script:GroupWhy = ''
-  $script:GroupWaits = $false
+  $script:GroupWaits = ''
   $script:InGroup = $true
   try { & $Do | Out-Null } catch { if (-not $script:GroupWhy) { $script:GroupWhy = "$($_.Exception.Message)" } } finally { $script:InGroup = $false }
-  if ($script:GroupWhy) { End-GroupTask $Task $(if ($script:GroupWaits) { 'waiting' } else { 'refused' }) $script:GroupWhy }
+  if ($script:GroupWhy) { End-GroupTask $Task $(if ($script:GroupWaits) { 'waiting' } else { 'refused' }) $script:GroupWhy $script:GroupWaits }
 }
-function End-GroupTask($Task, [string]$State, [string]$Text) {
+function End-GroupTask($Task, [string]$State, [string]$Text, [string]$Wait) {
   $Task.State = $State
-  $Task.Text = if ($State -eq 'refused') { "refused: $Text" } else { $Text }
+  $Task.Text = if ($State -eq 'refused' -or $Wait) { Refusal-Text $Text $Wait } else { $Text }
 }
 
 # The refusals of the verb merge for one task of the group, with its texts.
@@ -5830,7 +5845,7 @@ switch ($Verb) {
         # The change of another running work run in the same folder is no change of the user (ticket
         # an-approval-waits-while-a-running-work): Dispatch keeps the approval queued until it ended.
         $holder = Running-Holder $held
-        if ($holder) { Refuse "a work run of this project runs (task $holder) and changed these files of this task; the approval waits until it has ended:`n$($held -join "`n")" }
+        if ($holder) { Refuse "a work run of this project runs (task $holder) and changed these files of this task; the approval waits until it has ended:`n$($held -join "`n")" (Wait-Mark 'run' $holder) }
         Refuse "these changes in files of this task are not committed; commit, stash or undo them first:`n$($held -join "`n")"
       }
     }
@@ -5989,7 +6004,8 @@ switch ($Verb) {
       Refuse "the project folder is on $($info.branch), the branch of this task, from before Work folder was on; Dispatch switches it back to $($info.base) when its run has ended and no file of the task has uncommitted changes (the task card names what holds it); then click Merge again"
     }
     if (-not $folders) {
-      if ($current -ne $info.base) { Refuse "the checkout is on $current, not on the base $($info.base); Dispatch switches back when the work run has ended" }
+      # A task branch goes from the checkout when its run ends; the user must leave any other branch.
+      if ($current -ne $info.base) { Refuse "the checkout is on $current, not on the base $($info.base); Dispatch switches back when the work run has ended" $(if ($current.StartsWith('task/')) { Wait-Mark 'branch' $current.Substring(5) }) }
       if (Merge-Open $Project) { Refuse 'the checkout has an unfinished merge; finish it or run git merge --abort first' }
     }
     # Only a change in a file that the branch changes holds the merge (ticket leftover-files-block-tasks);
@@ -27448,7 +27464,7 @@ the line of t-2");
             let (code, out) = group(&project, &fake, &["t-1", "t-2", "t-3"]);
             assert_eq!(code, 0, "{out}");
             assert_eq!(states(&project), pairs(&[("t-1", "merged"), ("t-2", "waiting"), ("t-3", "merged")]));
-            assert_eq!(text_of(&project, "t-2"), "the work folder of this project is in use (task t-8); the merge starts when it is free");
+            assert_eq!(text_of(&project, "t-2"), "refused [wait:folder t-8]: the work folder of this project is in use (task t-8); the merge starts when it is free");
             assert!(has_branch(&project, "t-2"));
             assert_no_trace(&project);
             clean(&project);
@@ -29921,6 +29937,41 @@ the line of t-2");
         git_out(&project, &["commit", "-q", "-m", "t-1 work"]);
         let (code, out) = run_script(&project, &fake, "done", &["approve", "t-2"]);
         assert_eq!(code, 0, "{out}");
+        clean(&project);
+    }
+
+    /// Ticket dispatch-knows-a-wait-by-a-fixed-word: a refusal that ends by itself names its kind and the
+    /// tasks that hold it before the sentence; a refusal that needs the user has no mark.
+    #[test]
+    fn each_wait_of_the_script_starts_with_its_mark() {
+        let refused = |(code, out): (i32, String), start: &str| {
+            assert_eq!(code, 2, "{out}");
+            assert!(out.lines().find(|line| line.starts_with("refused")).is_some_and(|line| line.starts_with(start)), "{start}\n{out}");
+        };
+        let working = [("FAKE_NAME", "t-1 [work]")];
+        // The running work run of t-1 changed a file of t-2; without that run it is a change of the user.
+        let (project, fake) = holder_project("mark-run");
+        list_holder(&fake, "working", now_ms() - 10_000);
+        write_file(&project.root.join("shared.txt"), "a change of the work run of t-1\n").unwrap();
+        refused(run_script(&project, &fake, "done", &["approve", "t-2"]), "refused [wait:run t-1]: a work run of this project runs (task t-1)");
+        list_holder(&fake, "done", now_ms() - 10_000);
+        refused(run_script(&project, &fake, "done", &["approve", "t-2"]), "refused: these changes in files of this task are not committed");
+        clean(&project);
+        // The checkout is on the branch of the work run of t-1: the start of t-2 and an automatic merge wait.
+        let (project, fake, _base) = branch_project("mark-branch");
+        plan_and_approve(&project, &fake, "t-1");
+        work_folder_count::plan_only(&project, &fake, "t-2");
+        refused(run_script_env(&project, &fake, "working", &["approve", "t-2"], &working), "refused [wait:branch t-1]: the checkout is on task/t-1, the branch of another task");
+        refused(run_script_env(&project, &fake, "working", &["merge", "t-1"], &working), "refused [wait:branch t-1]: the checkout is on task/t-1, not on the base");
+        clean(&project);
+        // The one work folder is in use, then the merge of t-1 runs in the merge folder.
+        let (project, fake, _base) = merge_folder::merge_project("mark-folder", 1);
+        plan_and_approve(&project, &fake, "t-1");
+        work_folder_count::plan_only(&project, &fake, "t-2");
+        refused(run_script_env(&project, &fake, "working", &["approve", "t-2"], &working), "refused [wait:folder t-1]: the work folder of this project is in use (task t-1)");
+        write_report(&project, "t-1");
+        write_file(&project.merge_dir().join("lock"), &format!("{}\tt-1\t{}\n", std::process::id(), now_iso())).unwrap();
+        refused(run_script_env(&project, &fake, "done", &["reply", "t-1", "go on"], &working), "refused [wait:merge t-1]: a merge of this project runs (task t-1)");
         clean(&project);
     }
 

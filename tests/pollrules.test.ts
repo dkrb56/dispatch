@@ -112,30 +112,27 @@ test("waitingReplies: after a failed read nothing goes and nothing is dropped", 
 
 // queueRefused
 
-const REFUSALS = ["branchRefusal", "mergeRefusal", "folderRefusal", "runRefusal"] as const;
-
-/** `queueRefused` for a start whose error is `refusal`, and the questions that it asked. */
-const refusedStart = (refusal: (typeof REFUSALS)[number] | null, more: Partial<RefusedStart> = {}) => {
-  const asked: string[] = [];
-  const ask = (name: (typeof REFUSALS)[number]) => () => {
-    asked.push(name);
-    return name === refusal;
+/** `queueRefused` for a start whose refusal is a wait or not, and how many times it asked. */
+const refusedStart = (isWait: boolean, more: Partial<RefusedStart> = {}) => {
+  let asked = 0;
+  const waits = () => {
+    asked += 1;
+    return isWait;
   };
-  const facts = { started: false, written: 7, branchRefusal: ask("branchRefusal"), mergeRefusal: ask("mergeRefusal"), folderRefusal: ask("folderRefusal"), runRefusal: ask("runRefusal"), ...more };
-  return { planTime: queueRefused(facts), asked };
+  return { planTime: queueRefused({ started: false, written: 7, waits, ...more }), asked };
 };
 
 test("queueRefused: a start that went well, and a plan that was not written, ask nothing", () => {
-  assert.deepEqual(refusedStart("runRefusal", { started: true }), { planTime: null, asked: [] });
-  assert.deepEqual(refusedStart("runRefusal", { written: null }), { planTime: null, asked: [] });
+  assert.deepEqual(refusedStart(true, { started: true }), { planTime: null, asked: 0 });
+  assert.deepEqual(refusedStart(true, { written: null }), { planTime: null, asked: 0 });
 });
 
-test("queueRefused: each refusal queues the written plan, and no question after it is asked", () => {
-  for (const [at, refusal] of REFUSALS.entries()) assert.deepEqual(refusedStart(refusal), { planTime: 7, asked: REFUSALS.slice(0, at + 1) }, refusal);
+test("queueRefused: a wait queues the written plan", () => {
+  assert.deepEqual(refusedStart(true), { planTime: 7, asked: 1 });
 });
 
 test("queueRefused: another error does not wait", () => {
-  assert.deepEqual(refusedStart(null), { planTime: null, asked: [...REFUSALS] });
+  assert.deepEqual(refusedStart(false), { planTime: null, asked: 1 });
 });
 
 // approvalHolds

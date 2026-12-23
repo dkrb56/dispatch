@@ -113,6 +113,7 @@ import {
   viewToText,
 } from "../phonemodel";
 import { waitName } from "../stuck";
+import { withoutMark } from "../waitmark";
 import { boardTickets, COLUMNS, columnCards, countText, endFailed, endWord, LEVELS, levelOf, partPlace, type BoardColumn, type InProgressView, type Ticket, typeName } from "../tickets";
 import { taskTldr } from "../tldr";
 import { isTerminalReport } from "../terminalrules";
@@ -913,7 +914,7 @@ function answerElement(answer: PhoneAnswer, link: Link, root: string, bar: HTMLE
         closeScreen();
       })
       .catch((error) => {
-        state.error = `Not sent: ${error}`;
+        state.error = `Not sent: ${withoutMark(String(error))}`;
       })
       .finally(() => {
         state.busy = false;
@@ -994,7 +995,7 @@ function planSend(link: Link, state: PlanState, sent: () => Promise<unknown>, do
     })
     .catch((error) => {
       if (String(error) !== PLAN_CHANGED) {
-        state.error = `Not sent: ${error}`;
+        state.error = `Not sent: ${withoutMark(String(error))}`;
         return;
       }
       state.error = PLAN_NEW_TEXT;
@@ -1213,7 +1214,7 @@ function continueElements(lost: PhoneLost, task: string, link: Link, root: strin
         readSoon(link);
       })
       .catch((error) => {
-        state.error = `Not sent: ${error}`;
+        state.error = `Not sent: ${withoutMark(String(error))}`;
       })
       .finally(() => {
         state.busy = false;

@@ -153,7 +153,7 @@ test("the merge card uses the module, and actionError is unchanged", () => {
   const error = MAIN.slice(MAIN.indexOf("function actionError("), MAIN.indexOf("\n}\n", MAIN.indexOf("function actionError(")));
   assert.equal(
     error.replace(/\s+/g, " "),
-    'function actionError(task: Task): HTMLElement | null { const error = actionErrors.get(task); if (!error) return null; const reason = document.createElement("div"); reason.className = "card-reason"; reason.textContent = labelledText(error, task.project?.tickets ?? []); return reason;',
+    'function actionError(task: Task): HTMLElement | null { const error = actionErrors.get(task); if (!error) return null; const reason = document.createElement("div"); reason.className = "card-reason"; reason.textContent = labelledText(withoutMark(error), task.project?.tickets ?? []); return reason;',
   );
 });
 
@@ -396,9 +396,9 @@ test("main.ts: the poll starts a group, and each result of it goes to its own ca
   assert.ok(group.indexOf("nightDone.add(mergeTryKey(task));") < call && group.indexOf("busyTasks.add(task);") < call, "each task counts as tried and busy before the call");
   assert.ok(group.indexOf('"task_pick_choice"') < call, "the choice of the picked checks goes first");
   // Without the mark taken away a waiting task never merges by itself; without `mergesAlone` the same group comes again at each poll.
-  assert.match(group, /\} else \{[^}]*?again\(task\);\s*const holders = folderRefusal\(result\?\.text \?\? ""\);/);
+  assert.match(group, /\} else \{[^}]*?again\(task\);\s*const wait = waitOf\(result\?\.text \?\? ""\);\s*const holders = wait && pauseOf\(wait\);/);
   assert.match(group, /merged\.size === 0 && refused\.size === 0 && !held\) \{\s*mergesAlone\.set\(mergeTryKey\(tasks\[0\]\)/);
-  assert.match(group, /tasks\.forEach\(again\);[^]*?if \(mergeRefusal\(String\(error\)\) === null\) for \(const task of tasks\) mergesAlone\.set\(mergeTryKey\(task\), String\(error\)\);/);
+  assert.match(group, /tasks\.forEach\(again\);[^]*?if \(!wait\) mergesAlone\.set\(mergeTryKey\(task\), String\(error\)\);\s*else if \(holders\) folderWaits\.set\(task, /, "a wait of the whole group is no failure of it");
   const end = group.indexOf("} finally {");
   assert.ok(end > 0 && group.indexOf("sendGroupFailed(") > end && group.indexOf("sendConflictFollowUp(") > end, "the messages go out after the finally block");
   const facts = fn("stepFacts");
