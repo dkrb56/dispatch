@@ -371,6 +371,14 @@ fn chat_rule() -> String {
 ".to_string()
 }
 
+/// The line of the "Background workers" section on the facts of a report (ticket
+/// dispatch-reads-the-facts-of-a-task-from). `Facts-Step` of the worker script says the same in the
+/// prompt of a work run; this line holds it after a reply or a compaction.
+fn facts_rule(reports: &str) -> String {
+    format!("- After each write of the report, the work run gives its facts to `{reports}/worker.ps1 facts <ticket-id>` of the project folder, as JSON in a quoted heredoc: `{{\"state\": \"needs-decision\", \"needs\": \"decision\", \"files\": [\"src/a.ts\"], \"questions\": [{{\"number\": 1, \"text\": \"…\", \"options\": [\"…\"]}}], \"waitsFor\": []}}`. An option has the words of the report. After a refusal it corrects the value and runs the command again; a command that does not run is no `needs: permission`.
+")
+}
+
 /// The line of the "Background workers" section for a project with "Checks at the gate" on, task
 /// branches on and a gate command (ticket simpler-process, change 3).
 fn gate_checks_rule(reports: &str) -> String {
@@ -1385,6 +1393,7 @@ impl Project {
         // Where the files of an archived task are (ticket a-worker-finds-the-files-of-an-archived).
         let archive = archive_rule(&reports);
         let chat = chat_rule();
+        let facts = facts_rule(&reports);
         format!(
             "- A task is two runs of one worker. The plan run reads the brief and the code, writes only its plan `{reports}/plans/<ticket-id>.md` and ends its turn. The work run is a new session that executes the approved plan.
 {archive}{chat}{measure}- A plan has these sections: Summary (3 lines maximum: what changes, how many files, how many decisions and whether one is `HOLD`); Goal; TL;DR (2 to 4 lines, 25 words maximum each: what changes for the user and why, in everyday words); Acceptance (commands with the expected output); Files to change (each with the symbol or an anchor line, the change and the reason); Files read (one fact each); Read first; Notes for the work run (facts from the code that the work run needs, as it starts without the plan run's context: how the code works, traps, the command that showed a fact; one per line, 15 lines maximum); Steps; Decisions; Do not touch; Size (files); Work run (`model: <model>` with fable, opus, sonnet or haiku; `effort: <effort>` with low, medium, high, xhigh or max; one line of reason in plain words); Parts when needed. No code in a plan.
@@ -1395,7 +1404,7 @@ impl Project {
 - The run settings of a worker refuse with a reason: `git push`; `git merge` and `git pull`, except the base into a task branch; a branch switch; `git add -A`, `.` or `-u`; `git commit -a`; `git stash`, `git reset --hard`, `git clean` and a restore of the whole tree; an edit of `{reports}/tickets.jsonl`; `claude --bg`, `--resume` and `--continue`; the question tool and messages to a chat. Such a refusal is no `needs: permission`: go on without the command. The table is in `docs/worker-rules.md` of Dispatch.
 - A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end does not end the task: the report comes when the work is done.
 {branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. It starts with four lines `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed.
-- A question for the user goes into the report under `## Questions`: numbered items, each with its options as list items, the recommended option first. Before you ask, look for the other questions that can be known now and ask them in the same report. Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. The answer arrives as `Answer to question N: <option>`. An answered question never comes back unchanged: the worker takes it out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
+{facts}- A question for the user goes into the report under `## Questions`: numbered items, each with its options as list items, the recommended option first. Before you ask, look for the other questions that can be known now and ask them in the same report. Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. The answer arrives as `Answer to question N: <option>`. An answered question never comes back unchanged: the worker takes it out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
 - `needs: permission` means: a refused tool call stopped the work. The report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it; `Continue` follows when the user changed the rule. An option of a question is never a change of a permission rule.
 - A work run that cannot go on before other tasks are merged asks no question: it writes `state: waiting` and `needs: merge`, no `## Questions`, and the section `## Waits for` with one list item per ticket id (a reason may follow a colon), and ends its turn. Dispatch sends the follow-up `Continue` when every named task is merged.
 - A check step whose result the user confirms (a step of the project rules that picks or judges for the user) writes the section `## Check result`: the result as the step gave it, one item per line, with its reason if any. `## Questions` then holds one question that names the step and asks whether the user agrees, with two options: the first keeps the result, the second changes it. Then the turn ends. A change arrives as `Answer to question N: <second option>: <the user's words>`; the run applies the words and goes on. The final report keeps `## Check result` with the confirmed result.
@@ -1919,6 +1928,9 @@ Dispatch worker script. Dispatch starts and resumes a worker only through this f
                                 the brief, the plan, the report and the session log of the task again after a compaction
   guard <ticket-id> [<n>]       the PreToolUse hook of a plan run and a work run: reads the call as JSON on stdin and
                                 refuses a call that breaks a worker rule, with the reason; <n> is a line of worker-deny.txt
+  facts <ticket-id>             write the facts of the report as the data file <ticket-id>.facts: reads JSON on stdin with
+                                state, needs, files, questions (number, text, options) and waitsFor; refuses a wrong value.
+                                The file holds a mark of the report text, so run it again after each write of the report
   repeat <ticket-id>            the PreToolUse hook of a work run for Bash, Edit and Write: refuses the same Bash command
                                 the 5th time in 10 minutes (exit 2, the reason on stderr); an Edit or a Write starts the count again
 Plan, approve, queue-approval, reply, resume and stop refuse a caller with DISPATCH_WORKER: the run settings of a worker set it.
@@ -1977,7 +1989,7 @@ cleans the folder; else no start takes the folder, and "the work folder ... is b
 #>
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'queue-approval', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'queue-approval', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', 'facts', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -3529,7 +3541,8 @@ function Cut-Revs([int]$N) {
 # or needs a decision, a permission or a merge. It reads the header as parse_report of Dispatch does:
 # title lines and empty lines may come first, a key or a word may be in bold, a word may be in
 # backticks or end with a full stop, and the files may be list items below their key. The header ends
-# at the first empty line or unknown key, and a report without a state line has no header.
+# at the first empty line or unknown key, and a report without a state line has no header. A valid facts
+# file of the task (Read-Facts) gives the two words in place of the text.
 function Waits-Answer([string]$Ticket) {
   if (-not $Ticket -or $Ticket -eq $Id) { return $false }
   $state = Join-Path $Reports "$Ticket.state"
@@ -3537,6 +3550,8 @@ function Waits-Answer([string]$Ticket) {
   if (Test-Path -LiteralPath (Join-Path $Reports "$Ticket.reply")) { return $true }
   $report = Join-Path $Reports "$Ticket.md"
   if (-not (Test-Path -LiteralPath $report)) { return $false }
+  $facts = Read-Facts $Ticket
+  if ($null -ne $facts) { return @('needs-decision', 'waiting') -ccontains "$($facts.state)" }
   $started = $false
   $fileList = $false
   $stateWord = $null
@@ -3558,6 +3573,108 @@ function Waits-Answer([string]$Ticket) {
   }
   if ($null -eq $stateWord) { return $false }
   (@('needs-decision', 'waiting') -contains $stateWord) -or (@('decision', 'permission', 'merge') -contains $needsWord)
+}
+
+# The facts of a report as data (ticket dispatch-reads-the-facts-of-a-task-from): the verb facts writes
+# <ticket-id>.facts, and Dispatch and Waits-Answer read it in place of the text of the report.
+# The pairs of state and needs that a report can have; FACTS_PAIRS of Dispatch has the same list.
+function Facts-Pair([string]$State, [string]$Needs) {
+  @('done nothing', 'failed nothing', 'needs-decision decision', 'needs-decision permission', 'waiting merge') -ccontains "$State $Needs"
+}
+
+# The mark of the report text: its SHA-256 without a byte order mark and with LF line ends, so another
+# computer or a checkout gives the same mark. report_mark of Dispatch does the same.
+function Report-Mark([string]$Path) {
+  $text = [IO.File]::ReadAllText($Path).Replace("`r`n", "`n")
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $bytes = $sha.ComputeHash((New-Object Text.UTF8Encoding $false).GetBytes($text)) } finally { $sha.Dispose() }
+  [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+}
+
+# The JSON text as an object. PowerShell 7 turns a time text into a date; -DateKind (7.5) keeps the text.
+function From-Json([string]$Text) {
+  $more = @{}
+  if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $more.DateKind = 'String' }
+  ConvertFrom-Json -InputObject $Text @more
+}
+
+# The facts file of $Ticket, or $null when it is not there, is broken or belongs to an older report.
+function Read-Facts([string]$Ticket) {
+  $file = Join-Path $Reports "$Ticket.facts"
+  $report = Join-Path $Reports "$Ticket.md"
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or -not (Test-Path -LiteralPath $report -PathType Leaf)) { return $null }
+  try {
+    $facts = From-Json ([IO.File]::ReadAllText($file))
+    if ("$($facts.report)" -cne (Report-Mark $report)) { return $null }
+  } catch { return $null }
+  if (Facts-Pair "$($facts.state)" "$($facts.needs)") { $facts } else { $null }
+}
+
+# Runs of whitespace as one space: a wrapped line of the report is one text.
+function One-Space([string]$Text) { ($Text -replace '\s+', ' ').Trim() }
+
+# The verb facts: checks the JSON text of the worker and writes the facts file with the mark of the
+# report as it is now. A refusal names the wrong value, and the file stays as it was.
+function Write-Facts([string]$Text) {
+  $report = Join-Path $Reports "$Id.md"
+  if (-not (Test-Path -LiteralPath $report -PathType Leaf)) { Refuse "no report at $report; write the report first, then its facts" }
+  $given = $null
+  try { $given = From-Json $Text.TrimStart([char]0xFEFF) } catch { Refuse "the facts are not valid JSON: $($_.Exception.Message)" }
+  if ($given -isnot [Management.Automation.PSCustomObject]) { Refuse 'the facts are not one JSON object' }
+  $state = "$($given.state)"
+  $needs = "$($given.needs)"
+  if (-not (Facts-Pair $state $needs)) {
+    Refuse "state '$state' with needs '$needs' is no pair; the pairs are done with nothing, failed with nothing, needs-decision with decision or permission, and waiting with merge"
+  }
+  if ($given.files -isnot [array]) { Refuse 'files is no list; an empty list means that no file changed' }
+  $files = New-Object Collections.Generic.List[string]
+  foreach ($file in $given.files) {
+    $path = "$file".Trim()
+    if ($path -eq '' -or $path -eq 'none') { Refuse "files holds '$path', which is no path; an empty list means that no file changed" }
+    $files.Add($path)
+  }
+  $words = One-Space ([IO.File]::ReadAllText($report))
+  $questions = New-Object Collections.Generic.List[object]
+  $numbers = @{}
+  foreach ($question in @($given.questions | Where-Object { $null -ne $_ })) {
+    $number = 0
+    if (-not [int]::TryParse("$($question.number)", [ref]$number) -or $number -lt 1) { Refuse "a question has the number '$($question.number)'; a number is 1 or higher" }
+    if ($numbers.ContainsKey($number)) { Refuse "two questions have the number $number" }
+    $numbers[$number] = $true
+    $options = New-Object Collections.Generic.List[string]
+    foreach ($option in @($question.options | Where-Object { $null -ne $_ })) {
+      $choice = One-Space "$option"
+      if ($choice -eq '') { Refuse "question $number has an empty option" }
+      if (-not $words.Contains($choice)) { Refuse "question $number has the option '$choice', and the report does not hold these words; the option and the report have the same words" }
+      $options.Add($choice)
+    }
+    if ($options.Count -eq 0) { Refuse "question $number has no option" }
+    $questions.Add([pscustomobject][ordered]@{ number = $number; text = (One-Space "$($question.text)"); options = $options.ToArray() })
+  }
+  if ($needs -ceq 'decision' -and $questions.Count -eq 0) { Refuse 'needs is decision, but questions is empty' }
+  $waits = New-Object Collections.Generic.List[string]
+  foreach ($ticket in @($given.waitsFor | Where-Object { $null -ne $_ })) {
+    $name = "$ticket".Trim()
+    if ($name -notmatch '^[A-Za-z0-9_.][A-Za-z0-9_.-]*$') { Refuse "waitsFor holds '$name', which is no ticket id" }
+    if ($name -eq $Id) { Refuse "waitsFor holds $name, the ticket of this run; a task cannot wait for itself" }
+    if (-not $waits.Contains($name)) { $waits.Add($name) }
+  }
+  if ($needs -ceq 'merge' -and $waits.Count -eq 0) { Refuse 'needs is merge, but waitsFor names no ticket' }
+  $facts = [pscustomobject][ordered]@{
+    report = Report-Mark $report
+    state = $state
+    needs = $needs
+    files = $files.ToArray()
+    questions = $questions.ToArray()
+    waitsFor = $waits.ToArray()
+  }
+  # Under another name first, then moved: a reader never sees a half file. Git and the watch leave out run-settings.
+  $folder = Join-Path $Reports 'run-settings'
+  if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder | Out-Null }
+  $new = Join-Path $folder "$Id.facts.new"
+  [IO.File]::WriteAllText($new, (ConvertTo-Json $facts -Depth 5) + "`n")
+  Move-Item -LiteralPath $new -Destination (Join-Path $Reports "$Id.facts") -Force
+  [Console]::Out.WriteLine("facts of $Id written: state $state, needs $needs, $($files.Count) files, $($questions.Count) questions, waits for $($waits.Count) tasks")
 }
 
 # The free work folder for a run of the task without a session folder (approve, a merge, a session
@@ -5522,6 +5639,15 @@ function Read-First([string]$Root, [bool]$Pending) {
   $sentence
 }
 
+# The one step of the prompt of a work run that hands over the facts of its report (ticket
+# dispatch-reads-the-facts-of-a-task-from): the command of this script and the form of the JSON. The
+# prompt can hold no double quote, so the form stands in words; the section Background workers shows it.
+function Facts-Step {
+  $shell = if ($OnWindows) { 'powershell' } else { 'pwsh' }
+  $script = ([IO.Path]::GetFullPath($PSCommandPath) -replace '\\', '/').Replace("'", "'\''")
+  " After each write of the report, give its facts to Dispatch: run $shell -ExecutionPolicy Bypass -File '$script' facts $Id in Bash with a quoted heredoc as its input. The input is one JSON object with the keys state, needs, files (a list of paths, empty for none), questions (a list of objects with number, text and options, the options with the words of the report) and waitsFor (a list of ticket ids). When the command refuses a value, correct it and run the command again. When the command does not run, go on without it: that is no needs: permission."
+}
+
 # The prompt of a new work run up to the end of its checks (ticket moving-a-project): approve, and a
 # reply or resume that takes over a work run whose session started in the project folder. The text
 # only; the caller removes the pick files first (Clear-Picks) when Pick the checks after the work run is on.
@@ -5531,7 +5657,7 @@ function Work-Prompt {
   $plan = Join-Path $Reports "plans\$Id.md"
   $brief = Join-Path $Reports "briefs\$Id.md"
   $report = Join-Path $Reports "$Id.md"
-  $prompt = "Plan approved: $plan. This is the work run of ticket $Id. Read the brief $brief and the plan first: they are the whole context of this run, and the sections User decisions and Checks chosen of the plan hold the choices of the user. Execute the plan. A deviation goes into the report, not into the code. Commit only the files that this run changed, each by name in git add and git commit; never run git add -A, git add . or git commit -a, and leave every other change in the checkout as it is. Write the report to $report. When you start a long command in the background and have no other work, end your turn: its notification starts you again. Never repeat a status command or a sleep to wait."
+  $prompt = "Plan approved: $plan. This is the work run of ticket $Id. Read the brief $brief and the plan first: they are the whole context of this run, and the sections User decisions and Checks chosen of the plan hold the choices of the user. Execute the plan. A deviation goes into the report, not into the code. Commit only the files that this run changed, each by name in git add and git commit; never run git add -A, git add . or git commit -a, and leave every other change in the checkout as it is. Write the report to $report.$(Facts-Step) When you start a long command in the background and have no other work, end your turn: its notification starts you again. Never repeat a status command or a sleep to wait."
   # Pick the checks after the work run: the run is told that the checks come after it. Else the
   # checks that the user chose at Approve (ticket task-checks): one line per check, the name, a tab and the command. A quote of a name becomes an apostrophe, as in a reply.
   $chosen = Join-Path $Reports "$Id.checks"
@@ -6094,6 +6220,14 @@ switch ($Verb) {
       [Console]::Error.WriteLine("guard: $($_.Exception.Message); the call passes")
     }
     exit 0
+  }
+  'facts' {
+    # The run of a worker calls it, so it has no Refuse-InWorker; a run gives only the facts of its own ticket.
+    Need-Id
+    if ($env:DISPATCH_WORKER -and $env:DISPATCH_WORKER -ne $Id) { Refuse "the run of $($env:DISPATCH_WORKER) gives only its own facts, not those of $Id" }
+    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+    $reader = New-Object IO.StreamReader([Console]::OpenStandardInput(), (New-Object Text.UTF8Encoding $false))
+    Write-Facts $reader.ReadToEnd()
   }
   'repeat' {
     # The PreToolUse hook of a work run against a repeated status command (ticket
@@ -7403,16 +7537,109 @@ pub struct ReportHeader {
 /// One question of a report: a numbered item under the heading `## Questions`, with its options
 /// as list items below it, the recommended option first. A numbered item without options is a
 /// detail text, not a question, and the reader drops it.
-#[derive(Clone, Serialize, PartialEq, Debug)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Question {
     number: u32,
     text: String,
     options: Vec<String>,
 }
 
-/// The `state` line of a report, or None when it has no header (ticket voice-said-that-task-is-done-but-i-had).
-pub(crate) fn report_state(text: &str) -> Option<String> {
-    parse_report(text).0.map(|header| header.state)
+/// The state of a report, or None when it has no header (ticket voice-said-that-task-is-done-but-i-had).
+/// `facts` is the text of its facts file, when there is one (`read_report`).
+pub(crate) fn report_state(text: &str, facts: Option<&str>) -> Option<String> {
+    read_report(text, facts).header.map(|header| header.state)
+}
+
+/// The data file `<ticket>.facts` of a report (ticket dispatch-reads-the-facts-of-a-task-from): the
+/// worker gives the facts to the verb `facts` of the worker script, which checks them and writes this
+/// JSON. `report` is the mark of the report text that the facts belong to (`report_mark`).
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Facts {
+    report: String,
+    state: String,
+    needs: String,
+    files: Vec<String>,
+    questions: Vec<Question>,
+    waits_for: Vec<String>,
+}
+
+/// The pairs of state and needs that a facts file can hold; `Facts-Pair` of the worker script has the same list.
+const FACTS_PAIRS: [(&str, &str); 5] = [("done", "nothing"), ("failed", "nothing"), ("needs-decision", "decision"), ("needs-decision", "permission"), ("waiting", "merge")];
+
+impl Facts {
+    /// The facts in the text of a facts file; None for a broken text or a pair that no report has.
+    fn read(text: &str) -> Option<Facts> {
+        let facts: Facts = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        FACTS_PAIRS.contains(&(facts.state.as_str(), facts.needs.as_str())).then_some(facts)
+    }
+}
+
+/// The mark of a report text: its SHA-256 without a byte order mark and with LF line ends, so another
+/// computer or a checkout gives the same mark. `Report-Mark` of the worker script does the same.
+fn report_mark(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
+    Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// What Dispatch acts on in a report.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ReportFacts {
+    header: Option<ReportHeader>,
+    questions: Vec<Question>,
+    waits_for: Vec<String>,
+    /// The changed files as a list, only from a facts file; from the text they are `header.files`.
+    files: Option<Vec<String>>,
+}
+
+impl ReportFacts {
+    /// The facts as the text of the report says them: the reader for a task without a valid facts file.
+    fn of_text(text: &str) -> ReportFacts {
+        let (header, questions) = parse_report(text);
+        ReportFacts { header, questions, waits_for: parse_waits_for(text), files: None }
+    }
+
+    /// The facts of the file in place of those of the text, when the file belongs to the report with
+    /// the mark `mark`. A later report has another mark: then its text counts. The `plan` line always
+    /// comes from the text, because the file does not hold it.
+    fn with(self, mark: &str, facts: Option<&Facts>) -> ReportFacts {
+        let Some(facts) = facts.filter(|facts| facts.report == mark) else { return self };
+        let files = if facts.files.is_empty() { "none".to_string() } else { facts.files.join(", ") };
+        let plan = self.header.map(|header| header.plan).unwrap_or_default();
+        ReportFacts {
+            header: Some(ReportHeader { state: facts.state.clone(), needs: facts.needs.clone(), files, plan }),
+            questions: facts.questions.clone(),
+            waits_for: facts.waits_for.clone(),
+            files: Some(facts.files.clone()),
+        }
+    }
+}
+
+/// The one reader of the facts of a report (ticket dispatch-reads-the-facts-of-a-task-from): from
+/// the text of its facts file when that file is valid and belongs to this text, else from the text.
+fn read_report(text: &str, facts: Option<&str>) -> ReportFacts {
+    let read = ReportFacts::of_text(text);
+    match facts.and_then(Facts::read) {
+        Some(facts) => read.with(&report_mark(text), Some(&facts)),
+        None => read,
+    }
+}
+
+/// The text of the facts file beside a report, also in the archive.
+pub(crate) fn facts_beside(report: &Path) -> Option<String> {
+    fs::read_to_string(report.with_extension("facts")).ok()
+}
+
+/// The changed files of the report at `path` from the valid facts file beside it, for the file
+/// viewer; None without one, and then the viewer reads the text.
+pub fn report_files(path: String) -> Option<Vec<String>> {
+    let path = PathBuf::from(path);
+    if !path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("md")) {
+        return None;
+    }
+    let facts = facts_beside(&path)?;
+    read_report(&fs::read_to_string(&path).ok()?, Some(&facts)).files
 }
 
 /// The columns of white space before the text of a line; a tab counts as 4 columns.
@@ -7444,7 +7671,8 @@ fn is_detail(line: &str, item: usize, first_option: Option<usize>) -> bool {
 /// `needs` in another case, in backticks or with a full stop: these read as the plain word, so the
 /// card and the phone show a question as a question (the fault search of 2026-12-23). The files can
 /// also stand as list items on the lines after `files:`. `Waits-Answer` of the worker script and
-/// `reportFiles` of src/filelinks.ts follow the same rules (tests/report-headers.json).
+/// `reportFiles` of src/filelinks.ts follow the same rules (tests/report-headers.json). It is the
+/// reader for a task without a valid facts file; the callers use `read_report`.
 ///
 /// A numbered line or a list item below an option can be a detail of that option (`is_detail`). A
 /// repeated number of a question becomes a free number, so each question keeps its own choice.
@@ -7616,10 +7844,10 @@ fn one_space(command: &str) -> String {
 /// report of the old form, without `## Verification` and without the new headings. A done report
 /// whose work run ran no command goes back. `chosen` gives the name and the command of each check
 /// that the user chose (ticket task-checks): each must stand in a command of the work run, also
-/// inside a longer line, with runs of whitespace as one space (user decision 2).
-fn check_report(text: &str, evidence: &[crate::core::flow::Evidence], work_transcript: bool, chosen: &[(String, String)]) -> Option<(String, Vec<String>)> {
-    let (header, _) = parse_report(text);
-    if header.is_none_or(|header| header.state != "done") || !work_transcript {
+/// inside a longer line, with runs of whitespace as one space (user decision 2). `state` is the state
+/// of the report from `read_report`.
+fn check_report(state: &str, text: &str, evidence: &[crate::core::flow::Evidence], work_transcript: bool, chosen: &[(String, String)]) -> Option<(String, Vec<String>)> {
+    if state != "done" || !work_transcript {
         return None;
     }
     if !has_heading(text, "Verification") && !REPORT_HEADINGS.iter().any(|title| has_heading(text, title)) {
@@ -9673,13 +9901,13 @@ fn plan_work_choice(text: &str) -> Option<Choice> {
 
 /// Takes a done task as done although the report check sent it back (ticket take-as-done): writes
 /// `<ticket>.taken` with the time. The report file does not change. Refuses without a report whose
-/// header says `done`. Gives the time in milliseconds.
+/// state is `done`. Gives the time in milliseconds.
 pub fn task_take_done(cwd: String, id: String) -> Result<u64, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
     let path = project.reports.join(format!("{id}.md"));
     let text = fs::read_to_string(&path).map_err(|error| format!("no report at {}: {error}", path.display()))?;
-    if parse_report(&text).0.is_none_or(|header| header.state != "done") {
+    if report_state(&text, facts_beside(&path).as_deref()).as_deref() != Some("done") {
         return Err(format!("the report of {id} does not say done"));
     }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
@@ -12260,27 +12488,25 @@ impl PlanRead {
     }
 }
 
-/// The parts of a report that the task list shows, parsed once per stamp of the report.
+/// The parts of a report that the task list shows, parsed once per stamp of the report. `facts` are
+/// those of the text; the task list joins the facts file by `mark`, as `read_report` does.
 struct ReportRead {
-    header: Option<ReportHeader>,
-    questions: Vec<Question>,
+    facts: ReportFacts,
+    mark: String,
     did: String,
     check_result: Vec<String>,
     pictures: Vec<String>,
-    waits_for: Vec<String>,
 }
 
 impl ReportRead {
     /// `name`: the ticket of the report, for the names of its pictures.
     fn of(text: &str, name: &str) -> ReportRead {
-        let (header, questions) = parse_report(text);
         ReportRead {
-            header,
-            questions,
+            facts: ReportFacts::of_text(text),
+            mark: report_mark(text),
             did: report_gist(text),
             check_result: section_block(text, "Check result"),
             pictures: crate::core::pictures::report_pictures(text, name).names,
-            waits_for: parse_waits_for(text),
         }
     }
 }
@@ -12663,12 +12889,14 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             continue;
         }
         let report = look.part(&path, |text| ReportRead::of(text, &name)).unwrap_or_else(|| std::sync::Arc::new(ReportRead::of("", &name)));
-        tasks[at].header = report.header.clone();
-        tasks[at].questions = report.questions.clone();
+        let file = look.part(&path.with_extension("facts"), Facts::read);
+        let facts = report.facts.clone().with(&report.mark, file.as_deref().and_then(Option::as_ref));
+        tasks[at].header = facts.header;
+        tasks[at].questions = facts.questions;
         tasks[at].did = report.did.clone();
         tasks[at].check_result = report.check_result.clone();
         tasks[at].pictures = report.pictures.clone();
-        tasks[at].waits_for = report.waits_for.clone();
+        tasks[at].waits_for = facts.waits_for;
         tasks[at].report = Some(entry);
     }
     part_mark!("reply");
@@ -12785,7 +13013,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
                 Some(list) => list.as_slice(),
                 None => again.get_or_init(|| commands_again(project, projects.as_deref(), &task.name)).as_slice(),
             };
-            let check_text = |text: &str| check_report(text, commands(), work_transcript, &inputs.1);
+            let check_text = |text: &str| check_report("done", text, commands(), work_transcript, &inputs.1);
             let check = look.part_with(&path, &inputs, || check_text(&read_task_file(&path).unwrap_or_default())).unwrap_or_else(|| check_text(""));
             (task.unverified, task.taken) = apply_report_check(&mut task.header, &mut task.did, check, taken.as_deref());
         }
@@ -13521,7 +13749,7 @@ fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Proje
 }
 
 /// The kinds of the files `<id>.<kind>` of a task in the task folder.
-pub(crate) const TASK_FILE_KINDS: [&str; 12] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "update", "cost"];
+pub(crate) const TASK_FILE_KINDS: [&str; 13] = ["md", "state", "session", "models", "branch", "taken", "checks", "picked", "checked", "approved", "update", "cost", "facts"];
 
 /// The kinds of the small task files that a crash can leave empty or zero-filled (ticket
 /// damaged-task-files-no-commit-and-a).
@@ -15421,8 +15649,8 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The change of a task for the picker (ticket test-picker-an-agent-picks-the-checks): the changed
 /// files and the diff. From the task branch against its base while the branch exists unmerged; else
 /// from the commits of the ticket (the parent of the oldest to the newest); else the files of the
-/// `files:` line of the report against `HEAD~1`. Empty outside git or without a change.
-fn task_change(project: &Project, id: &str, report: &str) -> (Vec<String>, String) {
+/// report against `HEAD~1`. Empty outside git or without a change.
+fn task_change(project: &Project, id: &str, report: &ReportFacts) -> (Vec<String>, String) {
     if !project.in_git {
         return (Vec::new(), String::new());
     }
@@ -15447,12 +15675,11 @@ fn task_change(project: &Project, id: &str, report: &str) -> (Vec<String>, Strin
             return (files, git(&project.root, &["diff", &from, &newest]).unwrap_or_default());
         }
     }
-    let (header, _) = parse_report(report);
-    let files: Vec<String> = header
-        .map(|header| header.files)
-        .filter(|files| files.trim() != "none")
-        .map(|files| files.split([',', ' ']).map(str::trim).filter(|file| !file.is_empty()).map(str::to_string).collect())
-        .unwrap_or_default();
+    let of_text = || -> Vec<String> {
+        let files = report.header.as_ref().map(|header| header.files.as_str()).filter(|files| files.trim() != "none").unwrap_or_default();
+        files.split([',', ' ']).map(str::trim).filter(|file| !file.is_empty()).map(str::to_string).collect()
+    };
+    let files: Vec<String> = report.files.clone().unwrap_or_else(of_text);
     if files.is_empty() {
         return (files, String::new());
     }
@@ -15490,7 +15717,7 @@ fn task_pick_checks_with(project: &Project, id: &str, ask: &dyn Fn(&str) -> Resu
     let path = project.reports.join(format!("{id}.md"));
     let report = file_entry(&path).ok_or_else(|| format!("no report at {}", path.display()))?;
     let text = fs::read_to_string(&path).unwrap_or_default();
-    let (files, diff) = task_change(project, id, &text);
+    let (files, diff) = task_change(project, id, &read_report(&text, facts_beside(&path).as_deref()));
     let ran = work_commands(project, id);
     let info = pick_checks(&list, &files, &diff, &ran, &project.checks_all(), report.modified, ask);
     write_file(&project.picked_file(id), &pick_text(&info))?;
@@ -15743,8 +15970,9 @@ fn with_left_merge(project: &Project, error: String) -> String {
 fn merge_ready(project: &Project, id: &str) -> Result<(), String> {
     let stopped = fs::read_to_string(project.reports.join(format!("{id}.state"))).is_ok_and(|text| text.trim() == "stopped");
     if !stopped {
-        let report = fs::read_to_string(project.reports.join(format!("{id}.md"))).unwrap_or_default();
-        if let Some(state) = report_state(&report).filter(|state| state != "done") {
+        let path = project.reports.join(format!("{id}.md"));
+        let report = fs::read_to_string(&path).unwrap_or_default();
+        if let Some(state) = report_state(&report, facts_beside(&path).as_deref()).filter(|state| state != "done") {
             return Err(format!("the report of {id} says {state}; Merge waits until its work run reports done"));
         }
         if project.reply_file(id).exists() {
@@ -15967,7 +16195,9 @@ pub(crate) mod tests {
         // grows by the words on it in the line on a plain chat, 272 characters (the user in a
         // chat on 2026-12-23: "lets change this that you have permissions when i say so").
         const CHAT_APPROVAL_LINE: usize = 272;
-        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES + CHAT_APPROVAL_LINE;
+        // Ticket dispatch-reads-the-facts-of-a-task-from: each limit also grows by the line on the facts
+        // of a report (the approved plan of that ticket).
+        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES + CHAT_APPROVAL_LINE + facts_rule(".dispatch").len();
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
         assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
@@ -16264,9 +16494,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_report_gives_its_state() {
-        assert_eq!(report_state("state: needs-decision\nneeds: decision\nfiles: none\nplan: p.md\n").as_deref(), Some("needs-decision"));
-        assert_eq!(report_state("# Report\nstate: done\nneeds: nothing\nfiles: a.rs\nplan: p.md\n").as_deref(), Some("done"));
-        assert_eq!(report_state("# Report\n\nI did things.\n"), None);
+        assert_eq!(report_state("state: needs-decision\nneeds: decision\nfiles: none\nplan: p.md\n", None).as_deref(), Some("needs-decision"));
+        assert_eq!(report_state("# Report\nstate: done\nneeds: nothing\nfiles: a.rs\nplan: p.md\n", None).as_deref(), Some("done"));
+        assert_eq!(report_state("# Report\n\nI did things.\n", None), None);
     }
 
     #[test]
@@ -16379,6 +16609,197 @@ pub(crate) mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Writes a valid facts file without questions beside the report at `path`, for its text of now.
+    pub(crate) fn write_facts(path: &Path, state: &str, needs: &str) {
+        let facts = json!({ "report": report_mark(&fs::read_to_string(path).unwrap()), "state": state, "needs": needs, "files": [], "questions": [], "waitsFor": ["t-9"] });
+        fs::write(path.with_extension("facts"), format!("{facts}\n")).unwrap();
+    }
+
+    /// Runs the verb `facts` of the script for `id` with `input` on stdin; `worker` is the variable
+    /// DISPATCH_WORKER. Gives the exit code and both outputs.
+    fn run_facts(project: &Project, id: &str, input: &str, worker: Option<&str>) -> (i32, String) {
+        use std::io::Write;
+        let mut command = Command::new(POWERSHELL);
+        command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(project.script()).args(["facts", id]).env_remove("DISPATCH_WORKER");
+        if let Some(worker) = worker {
+            command.env("DISPATCH_WORKER", worker);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        (output.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+    }
+
+    /// What `Waits-Answer` of the script says of each ticket, for another task that asks.
+    fn waits_answer(project: &Project, tickets: &[&str]) -> Vec<bool> {
+        let start = WORKER_SCRIPT.find("function Waits-Answer").unwrap();
+        let end = start + WORKER_SCRIPT[start..].find("# The free work folder for a run").unwrap();
+        let script = project.root.join("waits.ps1");
+        let calls: String = tickets.iter().map(|ticket| format!("\"$(Waits-Answer '{ticket}')\"\n")).collect();
+        fs::write(&script, format!("$ErrorActionPreference = 'Stop'\n$Reports = Join-Path $PSScriptRoot '{TASKS_DIR}'\n$Id = 'this-task'\n{}\n{calls}", &WORKER_SCRIPT[start..end])).unwrap();
+        let output = Command::new(POWERSHELL).args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).output().unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        let waits: Vec<bool> = printed.lines().map(|line| line.trim() == "True").collect();
+        assert_eq!(waits.len(), tickets.len(), "{printed}{}", String::from_utf8_lossy(&output.stderr));
+        waits
+    }
+
+    /// Ticket dispatch-reads-the-facts-of-a-task-from: two reports of the same task, one with another
+    /// case, bold marks and full stops. The verb writes the facts of each, and each reader gives the
+    /// same facts. The texts say done, with another file, so the facts surely come from the data file.
+    #[test]
+    fn the_facts_file_gives_each_reader_the_same_facts() {
+        let project = scratch("facts-readers");
+        apply(&project, &[]).unwrap();
+        let body = "\n## Questions\n1. Text?\n   - The new one\n   - The old\n     one\n\n## Waits for\n- t-text\n";
+        write_file(&project.reports.join("t-1.md"), &format!("state: done\nneeds: nothing\nfiles: src/text.ts\nplan: p.md\n{body}")).unwrap();
+        write_file(&project.reports.join("t-2.md"), &format!("# Report\n\n**STATE:** Done.\n**Needs**: `Nothing`.\n**Files:** src/text.ts, src/other.ts.\nplan: p.md\n{body}")).unwrap();
+        let facts = r#"{"state": "needs-decision", "needs": "decision", "files": ["src/a.ts", "docs/a b.md"], "questions": [{"number": 2, "text": "Which one?", "options": ["The new one", "The old one"]}], "waitsFor": ["t-9"]}"#;
+        for id in ["t-1", "t-2"] {
+            let path = project.reports.join(format!("{id}.md"));
+            let text = read(&path);
+            assert_eq!(report_state(&text, None).as_deref(), Some("done"), "{id}");
+            assert_eq!(merge_ready(&project, id), Ok(()), "{id}: the text alone lets the merge go on");
+            let (code, out) = run_facts(&project, id, facts, Some(id));
+            assert_eq!(code, 0, "{out}");
+        }
+
+        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+        for id in ["t-1", "t-2"] {
+            let path = project.reports.join(format!("{id}.md"));
+            // The task list: the window and the phone.
+            let task = list.tasks.iter().find(|task| task.name == id).unwrap();
+            assert_eq!(task.header, Some(ReportHeader { state: "needs-decision".into(), needs: "decision".into(), files: "src/a.ts, docs/a b.md".into(), plan: "p.md".into() }), "{id}");
+            assert_eq!(task.questions, vec![Question { number: 2, text: "Which one?".into(), options: vec!["The new one".into(), "The old one".into()] }], "{id}");
+            assert_eq!(task.waits_for, vec!["t-9"], "{id}");
+            // The file viewer.
+            assert_eq!(report_files(path.to_string_lossy().into_owned()), Some(vec!["src/a.ts".to_string(), "docs/a b.md".to_string()]), "{id}");
+            // The worker list and the check of the pipeline.
+            assert_eq!(report_state(&read(&path), facts_beside(&path).as_deref()).as_deref(), Some("needs-decision"), "{id}");
+            // The merge check and Take as done.
+            assert_eq!(merge_ready(&project, id), Err(format!("the report of {id} says needs-decision; Merge waits until its work run reports done")));
+            assert!(task_take_done(project.root.to_string_lossy().into_owned(), id.to_string()).is_err(), "{id}");
+        }
+        // The worker script.
+        assert_eq!(waits_answer(&project, &["t-1", "t-2"]), [true, true]);
+
+        // Windows line ends and a byte order mark, as another computer can give them, keep the facts.
+        let path = project.reports.join("t-1.md");
+        fs::write(&path, format!("\u{feff}{}", read(&path).replace('\n', "\r\n"))).unwrap();
+        assert!(report_files(path.to_string_lossy().into_owned()).is_some());
+        assert_eq!(waits_answer(&project, &["t-1"]), [true]);
+        clean(&project);
+    }
+
+    /// Ticket dispatch-reads-the-facts-of-a-task-from: without a facts file, with a broken one, with
+    /// the one of an older report and with a pair that no report has, each reader reads the text.
+    #[test]
+    fn a_task_without_a_facts_file_reads_as_before() {
+        let project = scratch("facts-none");
+        apply(&project, &[]).unwrap();
+        let ids = ["t-none", "t-broken", "t-old", "t-pair"];
+        for id in ids {
+            let path = project.reports.join(format!("{id}.md"));
+            write_file(&path, "state: done\nneeds: nothing\nfiles: none\nplan: p.md\n").unwrap();
+            match id {
+                "t-broken" => write_file(&project.reports.join("t-broken.facts"), "{\"report\": ").unwrap(),
+                "t-old" => write_facts(&path, "done", "nothing"),
+                _ => {}
+            }
+            write_file(&path, "**State:** Needs-Decision.\nneeds: decision\nfiles: src/a.ts, src/b.ts\nplan: p.md\n\n## Questions\n1. Which one?\n   - This\n   - That\n\n## Waits for\n- t-7\n").unwrap();
+            if id == "t-pair" {
+                write_facts(&path, "done", "decision");
+            }
+        }
+        let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
+        for id in ids {
+            let task = list.tasks.iter().find(|task| task.name == id).unwrap();
+            assert_eq!(task.header, Some(ReportHeader { state: "needs-decision".into(), needs: "decision".into(), files: "src/a.ts, src/b.ts".into(), plan: "p.md".into() }), "{id}");
+            assert_eq!(task.questions, vec![Question { number: 1, text: "Which one?".into(), options: vec!["This".into(), "That".into()] }], "{id}");
+            assert_eq!(task.waits_for, vec!["t-7"], "{id}");
+            assert_eq!(report_files(project.reports.join(format!("{id}.md")).to_string_lossy().into_owned()), None, "{id}");
+            assert!(merge_ready(&project, id).is_err_and(|error| error.contains("says needs-decision")), "{id}");
+        }
+        assert_eq!(waits_answer(&project, &ids), [true; 4]);
+        clean(&project);
+    }
+
+    /// Ticket dispatch-reads-the-facts-of-a-task-from: the verb `facts` refuses each wrong value with
+    /// its reason and writes no file; a right call keeps a quote, an umlaut and a list of one item.
+    #[test]
+    fn the_facts_verb_refuses_a_wrong_value() {
+        let project = scratch("facts-verb");
+        apply(&project, &[]).unwrap();
+        write_file(&project.reports.join("t-1.md"), "state: needs-decision\nneeds: decision\nfiles: none\nplan: p.md\n\n## Questions\n1. Which one?\n   - Größe \"L\", it's\n     wide\n").unwrap();
+        let good = r#"{"state": "needs-decision", "needs": "decision", "files": ["src/ä.ts"], "questions": [{"number": 1, "text": "Which \"one\"?", "options": ["Größe \"L\", it's wide"]}], "waitsFor": []}"#;
+        let option = r#"["Größe \"L\", it's wide"]"#;
+        let questions = format!(r#"[{{"number": 1, "text": "Which \"one\"?", "options": {option}}}]"#);
+        assert!(good.contains(&questions));
+        let with = |from: &str, to: &str| {
+            assert!(good.contains(from), "{from}");
+            good.replace(from, to)
+        };
+        let pair = |state: &str, needs: &str, waits: &str| format!(r#"{{"state": "{state}", "needs": "{needs}", "files": [], "questions": [], "waitsFor": {waits}}}"#);
+        let cases: Vec<(&str, String, Option<&str>, &str)> = vec![
+            ("t-2", good.to_string(), None, "no report at "),
+            ("t-1", good.to_string(), Some("t-2"), "the run of t-2 gives only its own facts, not those of t-1"),
+            ("t-1", String::new(), None, "the facts are not"),
+            ("t-1", "state: done".to_string(), None, "the facts are not valid JSON"),
+            ("t-1", "[1, 2]".to_string(), None, "the facts are not one JSON object"),
+            ("t-1", pair("done", "decision", "[]"), None, "state 'done' with needs 'decision' is no pair"),
+            ("t-1", pair("Done", "nothing", "[]"), None, "state 'Done' with needs 'nothing' is no pair"),
+            ("t-1", pair("waiting", "nothing", "[]"), None, "state 'waiting' with needs 'nothing' is no pair"),
+            ("t-1", with(r#"["src/ä.ts"]"#, r#""src/a.ts""#), None, "files is no list"),
+            ("t-1", with(r#"["src/ä.ts"]"#, r#"["src/a.ts", " "]"#), None, "files holds '', which is no path"),
+            ("t-1", with(&questions, "[]"), None, "needs is decision, but questions is empty"),
+            ("t-1", with(option, "[]"), None, "question 1 has no option"),
+            ("t-1", with(option, r#"["Other words"]"#), None, "question 1 has the option 'Other words', and the report does not hold these words"),
+            ("t-1", with(&questions, &format!("{}, {}", &questions[..questions.len() - 1], &questions[1..])), None, "two questions have the number 1"),
+            ("t-1", with(r#""number": 1"#, r#""number": "one""#), None, "a question has the number 'one'"),
+            ("t-1", pair("waiting", "merge", "[]"), None, "needs is merge, but waitsFor names no ticket"),
+            ("t-1", pair("waiting", "merge", r#"["t 9"]"#), None, "waitsFor holds 't 9', which is no ticket id"),
+            ("t-1", pair("waiting", "merge", r#"["t-1"]"#), None, "a task cannot wait for itself"),
+        ];
+        std::thread::scope(|scope| {
+            let project = &project;
+            for (id, input, worker, reason) in &cases {
+                scope.spawn(move || {
+                    let (code, out) = run_facts(project, id, input, *worker);
+                    assert!(code == 2 && out.starts_with("refused: ") && out.contains(reason), "{reason}: {code} {out}");
+                });
+            }
+        });
+        let file = project.reports.join("t-1.facts");
+        assert!(!file.exists() && !project.reports.join("t-2.facts").exists(), "a refused call wrote a file");
+
+        let (code, out) = run_facts(&project, "t-1", good, Some("t-1"));
+        assert_eq!(code, 0, "{out}");
+        let written: Value = serde_json::from_str(&read(&file)).unwrap();
+        assert_eq!(
+            written,
+            json!({
+                "report": report_mark(&read(&project.reports.join("t-1.md"))),
+                "state": "needs-decision",
+                "needs": "decision",
+                "files": ["src/ä.ts"],
+                "questions": [{ "number": 1, "text": "Which \"one\"?", "options": ["Größe \"L\", it's wide"] }],
+                "waitsFor": [],
+            })
+        );
+        // A second call takes the place of the first file; no other file stays.
+        let (code, out) = run_facts(&project, "t-1", &pair("waiting", "merge", r#"["t-9", "t-9"]"#), None);
+        assert_eq!(code, 0, "{out}");
+        let written: Value = serde_json::from_str(&read(&file)).unwrap();
+        assert_eq!((&written["state"], &written["files"], &written["waitsFor"]), (&json!("waiting"), &json!([]), &json!(["t-9"])));
+        assert!(!project.reports.join("run-settings").join("t-1.facts.new").exists());
+        clean(&project);
+    }
+
+    /// `check_report` with the state that the text of the report itself gives.
+    fn check_report(text: &str, evidence: &[crate::core::flow::Evidence], work_transcript: bool, chosen: &[(String, String)]) -> Option<(String, Vec<String>)> {
+        super::check_report(&report_state(text, None).unwrap_or_default(), text, evidence, work_transcript, chosen)
     }
 
     /// Ticket the-readers-of-a-report-agree-on-its: a numbered line or a list item with more indent
@@ -22011,7 +22432,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(code, 0, "{out}");
         assert_eq!(read(&project.reports.join("t-1.state")), "working\n");
         let resume = last_call(&fake);
-        assert!(resume[0].contains("Write the report to ") && resume[0].contains("t-1.md. When you start a long command in the background") && resume[0].ends_with("Never repeat a status command or a sleep to wait."), "{resume:?}");
+        assert!(resume[0].contains("Write the report to ") && resume[0].contains("t-1.md. After each write of the report, give its facts to Dispatch: run ") && resume[0].contains("no needs: permission. When you start a long command in the background") && resume[0].ends_with("Never repeat a status command or a sleep to wait."), "{resume:?}");
         assert!(resume[0].contains("Commit only the files that this run changed") && resume[0].contains("never run git add -A"), "{resume:?}");
         let status = git(&["status", "--porcelain"]);
         assert!(status.contains("?? user.txt") && status.contains(".gitignore"), "the leftovers stay: {status}");
@@ -32578,7 +32999,7 @@ The second words.
     fn the_task_of_a_path_for_a_small_read() {
         let task = |path: &str| task_of_path(path);
         // Directly in the task folder.
-        for kind in ["state", "md", "models", "approved", "update", "reply", "picked", "checked", "checks", "taken", "session", "branch", "cost"] {
+        for kind in ["state", "md", "models", "approved", "update", "reply", "picked", "checked", "checks", "taken", "session", "branch", "cost", "facts"] {
             assert_eq!(task(&format!("t-1.{kind}")).as_deref(), Some("t-1"), "{kind}");
         }
         assert_eq!(task("a.task-with.dots.state").as_deref(), Some("a.task-with.dots"));

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { findingOpen, isPictureName, linkBase, linkPath, MAX_THUMBNAIL_BYTES, MAX_VIDEO_BYTES, previewOf, reportFiles, reportOf, steps, videoType, viewKind } from "../src/filelinks.ts";
+import { findingOpen, isPictureName, linkBase, linkPath, MAX_THUMBNAIL_BYTES, MAX_VIDEO_BYTES, previewOf, reportFiles, reportOf, shownFiles, steps, videoType, viewKind } from "../src/filelinks.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -34,6 +34,16 @@ test("the files of each report form of tests/report-headers.json", () => {
   const forms = JSON.parse(read("./report-headers.json")) as { name: string; text: string; files: string | null }[];
   const wrong = forms.filter((form) => reportFiles(form.text).join(", ") !== (form.files ?? "")).map((form) => form.name);
   assert.deepEqual(wrong, []);
+});
+
+// Ticket dispatch-reads-the-facts-of-a-task-from: the list of the host comes from the facts file.
+test("the files of the host go before the files of the text", () => {
+  const report = "**State:** Done.\n**Files:** src/text.ts.\n";
+  assert.deepEqual(shownFiles(["src/a.ts", "docs/a b.md"], report), ["src/a.ts", "docs/a b.md"]);
+  // An empty list says that no file changed; the text does not count then.
+  assert.deepEqual(shownFiles([], report), []);
+  // No facts file, or a host without the call: the text.
+  assert.deepEqual(shownFiles(null, report), ["src/text.ts"]);
 });
 
 test("a code span that is a path becomes a link", () => {

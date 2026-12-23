@@ -474,6 +474,13 @@ pub fn report_pictures(core: State<Core>, cwd: String, id: String) -> Result<Pic
     pictures::report_pictures_call(&core, cwd, id)
 }
 
+/// The changed files of a report from the facts file beside it (ticket
+/// dispatch-reads-the-facts-of-a-task-from); null without a valid one.
+#[tauri::command(async)]
+pub fn report_files(path: String) -> Option<Vec<String>> {
+    pipeline::report_files(path)
+}
+
 /// The pictures of a task for Ticket details: those of the plan, of the report and of the proof
 /// folder (ticket i-need-to-see-images-or-videos-ticket).
 #[tauri::command(async)]

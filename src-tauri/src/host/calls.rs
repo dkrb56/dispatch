@@ -290,6 +290,7 @@ pub fn run(
         "task_approve_mark" => json(pipeline::task_approve_mark(a.req("cwd")?, a.req("id")?, a.req("time")?)?),
         "task_reply_cancel" => json(pipeline::task_reply_cancel(a.req("cwd")?, a.req("id")?)?),
         "report_pictures" => json(pictures::report_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
+        "report_files" => json(pipeline::report_files(a.req("path")?)),
         "task_pictures" => json(pictures::task_pictures_call(core, a.req("cwd")?, a.req("id")?)?),
         "find_picture" => json(pictures::find_picture_call(core, a.req("cwd")?, a.req("id")?, a.req("name")?)?),
         "picture_search" => json(pictures::picture_search_call(core, a.req("cwd")?, a.req("id")?, a.req("search")?, a.req("names")?, a.req("details")?, a.req("stop")?)?),

@@ -4,7 +4,7 @@ import { call, type HostId, LOCAL } from "./backend";
 import { openPath, openUrl } from "@tauri-apps/plugin-opener";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { isPictureName, linkBase, linkPath, previewOf, reportFiles, reportOf, steps, videoType, viewKind } from "./filelinks";
+import { isPictureName, linkBase, linkPath, previewOf, reportOf, shownFiles, steps, videoType, viewKind } from "./filelinks";
 import { isBareName, missingPictureLine, type PictureSearchReply, searchPictures } from "./picturesearch";
 
 /** A file as the backend gives it (`file_stat`, `pane_info`, `night_morning`). */
@@ -230,21 +230,23 @@ function markPaths(content: HTMLElement): void {
   }
 }
 
-/** The row of the files of the `files:` line of a report, above its text. Null without such files. */
-function filesRow(text: string): HTMLElement | null {
-  const files = reportFiles(text);
+/** The row of the files of a report, above its text. Null without such files. */
+async function filesRow(host: HostId, path: string, text: string): Promise<HTMLElement | null> {
+  // An older host has no call `report_files`: then the text of the report gives the files.
+  const listed = await call<string[] | null>(host, "report_files", { path }).catch(() => null);
+  const files = shownFiles(listed, text);
   if (files.length === 0) return null;
   const row = document.createElement("div");
   row.className = "viewer-files";
   const label = document.createElement("span");
   label.textContent = "Files:";
   row.append(label);
-  for (const path of files) {
+  for (const file of files) {
     const link = document.createElement("button");
     link.className = "path";
-    link.dataset.path = path;
-    link.title = `Open ${path}`;
-    link.textContent = path;
+    link.dataset.path = file;
+    link.title = `Open ${file}`;
+    link.textContent = file;
     row.append(link);
   }
   return row;
@@ -328,7 +330,8 @@ async function renderContent(kind: string, path: string, bytes: ArrayBuffer, bas
     // The file is not trusted. The sanitizer removes scripts and event handlers.
     content.innerHTML = DOMPurify.sanitize(await marked.parse(text));
     markPaths(content);
-    const files = filesRow(text);
+    // The host of the shown file; when the user opened another file meanwhile, this content is dropped.
+    const files = await filesRow(viewerEntry?.host ?? LOCAL, path, text);
     if (files) content.prepend(files);
     return content;
   }

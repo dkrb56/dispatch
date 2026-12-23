@@ -112,6 +112,7 @@ pub fn run() {
             commands::task_approve_mark,
             commands::task_reply_cancel,
             commands::report_pictures,
+            commands::report_files,
             commands::task_pictures,
             commands::find_picture,
             commands::picture_search,

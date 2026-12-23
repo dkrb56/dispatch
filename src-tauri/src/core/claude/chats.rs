@@ -1429,7 +1429,8 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
         kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|key| timed.contains(key));
     }
     // The state of the report of each done work run with its result, from the same project cache.
-    // A report is read again only when its time or its length in the folder list changed.
+    // A report is read again only when its time or its length, or that of its facts file, changed in
+    // the folder list.
     let mut asked = std::collections::HashSet::new();
     for (i, worker) in workers.iter_mut().enumerate() {
         if quiet[i] {
@@ -1440,9 +1441,10 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
         let Some(reports_dir) = project_of(&mut found, cwd).map(|project| project.reports.clone()) else { continue };
         let name = format!("{ticket}.md");
         let stamp = listed_stamp(&mut listed, reports_dir.clone(), &name);
+        let facts = listed_stamp(&mut listed, reports_dir.clone(), &format!("{ticket}.facts"));
         let path = reports_dir.join(name);
         worker_part!("report state");
-        worker.report_state = reports.state(&path, stamp);
+        worker.report_state = reports.state(&path, stamp, facts);
         worker_part!("rest");
         asked.insert(path);
     }
@@ -1587,14 +1589,14 @@ fn quiet_rule(workers: &[Worker], entries: &[String], next_starts: &[Option<u64>
 /// The change time and the length of a file.
 type FileStamp = (SystemTime, u64);
 
-/// The change time and the length of each `.md` file of a folder, from the folder list: on Windows
+/// The change time and the length of each `.md` and `.facts` file of a folder, from the folder list: on Windows
 /// the list gives both with no call per file (ticket remove-the-cause-of-the-bursts-that-the,
 /// keys-check.txt: the list and the file agree for each closed file). Empty without the folder.
 fn listed_files(dir: &Path) -> HashMap<String, FileStamp> {
     let mut files = HashMap::new();
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let Ok(name) = entry.file_name().into_string() else { continue };
-        if !name.ends_with(".md") {
+        if !name.ends_with(".md") && !name.ends_with(".facts") {
             continue;
         }
         let Some(meta) = entry.metadata().ok().filter(|meta| meta.is_file()) else { continue };
@@ -1718,24 +1720,29 @@ impl EndedWorkers {
 
 static ENDED_WORKERS: std::sync::OnceLock<Mutex<EndedWorkers>> = std::sync::OnceLock::new();
 
-/// The `state` line of each report that `worker_list` read, by path, with the stamp of the file at
-/// that read.
+/// The stamps of a report and of its facts file (none without one).
+type ReportStamps = (FileStamp, Option<FileStamp>);
+
+/// The state of each report that `worker_list` read, by path, with the stamps of the report and of
+/// its facts file at that read.
 #[derive(Default)]
-pub(super) struct ReportStates(HashMap<PathBuf, (FileStamp, Option<String>)>);
+pub(super) struct ReportStates(HashMap<PathBuf, (ReportStamps, Option<String>)>);
 
 impl ReportStates {
-    /// The `state` line of the report at `path`: the kept one while `stamp` is the same, else read
-    /// again. None without the file.
-    fn state(&mut self, path: &Path, stamp: Option<FileStamp>) -> Option<String> {
+    /// The state of the report at `path`: the kept one while `stamp` and `facts`, the stamp of its
+    /// facts file, are the same, else read again. None without the report.
+    fn state(&mut self, path: &Path, stamp: Option<FileStamp>, facts: Option<FileStamp>) -> Option<String> {
         let Some(stamp) = stamp else {
             self.0.remove(path);
             return None;
         };
-        if let Some((_, state)) = self.0.get(path).filter(|(known, _)| *known == stamp) {
+        let stamps = (stamp, facts);
+        if let Some((_, state)) = self.0.get(path).filter(|(known, _)| *known == stamps) {
             return state.clone();
         }
-        let state = fs::read_to_string(path).ok().as_deref().and_then(crate::core::pipeline::report_state);
-        self.0.insert(path.to_path_buf(), (stamp, state.clone()));
+        let beside = facts.and_then(|_| crate::core::pipeline::facts_beside(path));
+        let state = fs::read_to_string(path).ok().and_then(|text| crate::core::pipeline::report_state(&text, beside.as_deref()));
+        self.0.insert(path.to_path_buf(), (stamps, state.clone()));
         state
     }
 }
@@ -2753,7 +2760,7 @@ mod worker_tests {
         assert_eq!((size.name, size.entries), ("ended_workers", 1));
         assert!(size.bytes > 0);
         let mut reports = ReportStates::default();
-        reports.0.insert(std::path::PathBuf::from("r.md"), ((std::time::SystemTime::UNIX_EPOCH, 1), Some("done".to_string())));
+        reports.0.insert(std::path::PathBuf::from("r.md"), (((std::time::SystemTime::UNIX_EPOCH, 1), None), Some("done".to_string())));
         let size = super::report_states_size(&reports);
         assert_eq!((size.name, size.entries), ("report_states", 1));
         assert!(size.bytes > 0);
@@ -2779,15 +2786,21 @@ mod worker_tests {
         std::fs::write(&path, "state: needs-decision\nneeds: decision\nfiles: none\nplan: p.md\n").unwrap();
         let stamp = |files: &std::collections::HashMap<String, FileStamp>| files.get("t-1.md").copied();
         let mut reports = ReportStates::default();
-        assert_eq!(reports.state(&path, stamp(&listed_files(&dir))).as_deref(), Some("needs-decision"));
+        assert_eq!(reports.state(&path, stamp(&listed_files(&dir)), None).as_deref(), Some("needs-decision"));
         // The same stamp gives the kept state.
         reports.0.get_mut(&path).unwrap().1 = Some("kept".to_string());
-        assert_eq!(reports.state(&path, stamp(&listed_files(&dir))).as_deref(), Some("kept"));
+        assert_eq!(reports.state(&path, stamp(&listed_files(&dir)), None).as_deref(), Some("kept"));
         // A changed report (another length) is read again.
         std::fs::write(&path, "state: done\nneeds: nothing\nfiles: none\nplan: p.md\n").unwrap();
-        assert_eq!(reports.state(&path, stamp(&listed_files(&dir))).as_deref(), Some("done"));
+        assert_eq!(reports.state(&path, stamp(&listed_files(&dir)), None).as_deref(), Some("done"));
+        // A facts file of this report (ticket dispatch-reads-the-facts-of-a-task-from) came: its state
+        // counts, also when the report did not change.
+        crate::core::pipeline::tests::write_facts(&path, "waiting", "merge");
+        let files = listed_files(&dir);
+        assert!(files.contains_key("t-1.facts"));
+        assert_eq!(reports.state(&path, stamp(&files), files.get("t-1.facts").copied()).as_deref(), Some("waiting"));
         // No file: no state, and nothing kept.
-        assert_eq!(reports.state(&path, None), None);
+        assert_eq!(reports.state(&path, None, None), None);
         assert!(reports.0.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }

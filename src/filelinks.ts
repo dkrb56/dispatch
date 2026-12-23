@@ -71,6 +71,15 @@ export function reportFiles(text: string): string[] {
 }
 
 /**
+ * The files of a report for the viewer (ticket dispatch-reads-the-facts-of-a-task-from): the list of
+ * the host from the facts file of the report, also an empty one. Null (no valid facts file, or an
+ * older host) gives the files that the text names.
+ */
+export function shownFiles(host: string[] | null, text: string): string[] {
+  return host ?? reportFiles(text);
+}
+
+/**
  * The path of the text of a code span, or null when the text is not a path: a command, a flag, a
  * URL, a version, a word, a placeholder, a glob or a folder. A `:line` or `:line:column` at the end
  * goes; a drive letter stays.

@@ -478,7 +478,7 @@ impl Check<'_> {
         let state = self.wait()?;
         let report = self.project()?.reports.join(format!("{TICKET}.md"));
         let text = fs::read_to_string(&report).map_err(|_| format!("the work run ended ({state}) without the report {}", report.display()))?;
-        let header = pipeline::report_state(&text);
+        let header = pipeline::report_state(&text, pipeline::facts_beside(&report).as_deref());
         if header.as_deref() != Some("done") {
             return Err(format!("the report says state {:?}, not done", header.unwrap_or_default()));
         }
