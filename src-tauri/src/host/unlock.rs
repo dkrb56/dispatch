@@ -2,7 +2,9 @@
 //! may call only `phone_unlock` until it sent the right PIN; the host then gives it a token, which it
 //! sends with its next `phone_unlock` after a reload. A token lives in the memory of the host while
 //! the phone uses it at least every `IDLE`, and ends when the PIN file changes, goes or locks. The
-//! host, never the page, decides: a direct WebSocket with the phone key meets the same gate.
+//! host, never the page, decides: a direct WebSocket with the phone key meets the same gate. The host
+//! also checks the token before each terminal output that it sends (`alive_at`), so a phone that only
+//! looks gets none after the end of its token (ticket a-new-phone-key-or-a-new-pin-ends-the).
 //!
 //! `pty_write` and Start terminal (`phone_terminal` with `start: true`) also need the terminal PIN:
 //! `phone_unlock` with `terminal: true` sets `typing` on the token, and `pty_leave` (Back in the
@@ -30,6 +32,13 @@ pub struct Record {
     pub hash: String,
     /// The phone entered the PIN for the terminal: `pty_write` and Start terminal pass.
     pub typing: bool,
+}
+
+impl Record {
+    /// The one rule of a live token: used within `IDLE`, and the PIN file has its hash and is not locked.
+    fn alive(&self, now: Instant, pin_file: Option<&PinFile>) -> bool {
+        now.duration_since(self.last_use) < IDLE && pin_file.is_some_and(|file| file.hash == self.hash && !phonepin::locked(file))
+    }
 }
 
 /// The unlock tokens of the host, by token.
@@ -62,13 +71,23 @@ impl Unlocks {
     pub fn touch_at(&self, token: &str, now: Instant, pin_file: Option<&PinFile>) -> Option<Record> {
         let mut records = self.lock();
         let record = records.get_mut(token)?;
-        let alive = now.duration_since(record.last_use) < IDLE && pin_file.is_some_and(|file| file.hash == record.hash && !phonepin::locked(file));
-        if !alive {
+        if !record.alive(now, pin_file) {
             records.remove(token);
             return None;
         }
         record.last_use = now;
         Some(record.clone())
+    }
+
+    /// Whether `token` is alive at `now`, by the rule of `touch_at`. A look is no use of the token: it
+    /// renews nothing and removes nothing.
+    pub fn alive_at(&self, token: &str, now: Instant, pin_file: Option<&PinFile>) -> bool {
+        self.lock().get(token).is_some_and(|record| record.alive(now, pin_file))
+    }
+
+    /// Ends `token`: the next call with it must enter the PIN.
+    pub fn forget(&self, token: &str) {
+        self.lock().remove(token);
     }
 
     /// Turns the terminal PIN of `token` on or off.
@@ -193,6 +212,24 @@ mod tests {
             assert_eq!(gate_at(command, &Map::new(), None, &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}");
             assert_eq!(gate_at(command, &Map::new(), Some("unknown"), &unlocks, Some(&pin), now), Err(PIN_NEEDED), "{command}: an unknown token");
         }
+    }
+
+    #[test]
+    fn phone_screen_a_look_keeps_no_token_alive_and_ends_after_15_minutes() {
+        let unlocks = Unlocks::new();
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        let pin = file("h", 0);
+        let token = unlocks.issue_at("h", false, start);
+        assert!(unlocks.alive_at(&token, start + 14 * minute, Some(&pin)));
+        assert!(!unlocks.alive_at(&token, start + 15 * minute, Some(&pin)), "the look at 14 minutes renewed nothing");
+        assert!(!unlocks.alive_at(&token, start, Some(&file("new", 0))), "a new PIN");
+        assert!(!unlocks.alive_at(&token, start, Some(&file("h", phonepin::MAX_WRONG))), "a lock");
+        assert!(!unlocks.alive_at(&token, start, None), "no PIN file");
+        assert!(!unlocks.alive_at("unknown", start, Some(&pin)));
+        assert!(unlocks.touch_at(&token, start + 14 * minute, Some(&pin)).is_some(), "a look removes nothing");
+        unlocks.forget(&token);
+        assert!(!unlocks.alive_at(&token, start + 14 * minute, Some(&pin)), "forgotten");
     }
 
     #[test]

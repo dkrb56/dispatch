@@ -55,6 +55,9 @@ pub const WINDOW_SILENT: Duration = Duration::from_secs(180);
 #[derive(Debug, PartialEq)]
 pub enum Out {
     Text(String),
+    /// A text frame with terminal output: the writer of a phone checks its key and its token before
+    /// it sends the frame (ticket a-new-phone-key-or-a-new-pin-ends-the).
+    Screen(String),
     Binary(Vec<u8>),
     /// Ends the connection with a close code and a reason.
     Close(CloseCode, String),
@@ -68,7 +71,7 @@ impl Out {
     /// The bytes of the frame body; a close frame counts nothing.
     pub fn size(&self) -> usize {
         match self {
-            Out::Text(text) => text.len(),
+            Out::Text(text) | Out::Screen(text) => text.len(),
             Out::Binary(bytes) => bytes.len(),
             Out::Close(..) | Out::Output(..) => 0,
         }
@@ -81,7 +84,8 @@ pub type Sender = UnboundedSender<Out>;
 /// queues it for `window`. Off, the count costs one atomic read.
 pub fn send_counted(tx: &Sender, window: &str, kind: &str, name: &str, text: String) {
     sent::named(window, kind, name, text.len());
-    let _ = tx.send(Out::Text(text));
+    let output = kind == sent::PTY_OUTPUT || kind == sent::PTY_REPLAY;
+    let _ = tx.send(if output { Out::Screen(text) } else { Out::Text(text) });
 }
 
 /// The largest output frame that the writer sends at once: at 32 KB/s a piece on the link delays a
@@ -218,6 +222,21 @@ struct Inner {
     driver: Option<String>,
 }
 
+impl Inner {
+    fn leave_all(&mut self, window: &str) {
+        for terminal in self.terminals.values_mut() {
+            if terminal.owner == window {
+                terminal.attached = false;
+            }
+            terminal.viewers.remove(window);
+            terminal.held.remove(window);
+        }
+        if let Some(known) = self.windows.get_mut(window) {
+            known.pending.clear();
+        }
+    }
+}
+
 /// What `pty_spawn` does with a terminal id.
 #[derive(Debug, PartialEq)]
 pub enum Spawn {
@@ -306,15 +325,18 @@ impl Clients {
 
     /// The unlock of the phone `window` ended (ticket a-pin-unlocks-the-phone-page): it gets no more
     /// terminal output. Its own terminals detach, as after a disconnect, and it leaves the joined ones.
-    /// The connection stays; after the PIN the page asks for its terminal again.
+    /// The output that waits for the link goes too. The connection stays; after the PIN the page asks
+    /// for its terminal again.
     pub fn leave_all(&self, window: &str) {
+        self.lock().leave_all(window);
+    }
+
+    /// `leave_all` for the connection `serial` of `window`: a late old connection does not stop the
+    /// picture of the new one.
+    pub fn leave_connection(&self, window: &str, serial: u64) {
         let mut inner = self.lock();
-        for terminal in inner.terminals.values_mut() {
-            if terminal.owner == window {
-                terminal.attached = false;
-            }
-            terminal.viewers.remove(window);
-            terminal.held.remove(window);
+        if inner.windows.get(window).is_some_and(|known| known.serial == serial) {
+            inner.leave_all(window);
         }
     }
 
@@ -780,7 +802,7 @@ mod tests {
         let mut out = Vec::new();
         loop {
             match rx.try_recv() {
-                Ok(Out::Text(text)) => out.push(text),
+                Ok(Out::Text(text) | Out::Screen(text)) => out.push(text),
                 Ok(Out::Output(id, mark)) => {
                     let found = clients.marked(&id, mark);
                     out.extend(found.and_then(|(window, serial)| clients.take_output(&window, serial, &id, mark)));

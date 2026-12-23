@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use dispatch_lib::core::{hostrun, store, watch, Core};
+use dispatch_lib::core::{hostrun, phonepin, store, watch, Core};
 
 use crate::calls::{self, Reply};
 use crate::clients::{send_counted, Clients, Out, Sender};
@@ -40,6 +40,9 @@ const WRONG_KEY_WAIT: Duration = Duration::from_secs(1);
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// The wait between two looks at a request head that is not complete yet.
 const HEAD_POLL: Duration = Duration::from_millis(10);
+/// The wait before the second look at the key and the PIN of a phone: a file that cannot be read for
+/// a moment counts as no key or no PIN.
+const SECOND_LOOK: Duration = Duration::from_millis(50);
 
 pub struct Host {
     pub core: Arc<Core>,
@@ -184,6 +187,7 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
     println!("{peer}: window {window} connected");
     let window_id = window.clone();
     let writer_host = host.clone();
+    let writer_role = role.clone();
     let writer = tokio::spawn(async move {
         // The last frame was a piece of the terminal that the window typed in last.
         let mut typed_last = false;
@@ -195,22 +199,30 @@ async fn connection(mut stream: TcpStream, peer: SocketAddr, host: Arc<Host>) {
             let typed = if typed_last { None } else { writer_host.clients.take_typed(&window_id, serial) };
             typed_last = typed.is_some();
             let out = match typed {
-                Some(text) => Out::Text(text),
+                Some(text) => Out::Screen(text),
                 None => match rx.recv().await {
                     None => break,
                     // The output of a terminal is framed only now, when the link is free.
                     Some(Out::Output(id, mark)) => match writer_host.clients.take_output(&window_id, serial, &id, mark) {
-                        Some(text) => Out::Text(text),
+                        Some(text) => Out::Screen(text),
                         None => continue,
                     },
                     Some(out) => out,
                 },
             };
+            // A phone that sends nothing meets the gate here, before each terminal output (ticket
+            // a-new-phone-key-or-a-new-pin-ends-the). The terminal keeps a dropped output.
+            if let (Out::Screen(_), Role::Phone { key, token }) = (&out, &writer_role) {
+                let (host, window, key, token) = (writer_host.clone(), window_id.clone(), key.clone(), token.clone());
+                if !tokio::task::spawn_blocking(move || may_see(&host, &window, serial, &key, &token)).await.unwrap_or(false) {
+                    continue;
+                }
+            }
             // The sent bytes record counts each frame that the writer sent (ticket
             // the-host-counts-the-bytes-it-sends-to), packed or not.
             let mut bytes = out.size();
             let sent = match out {
-                Out::Text(text) => match compress.as_mut().and_then(|compress| protocol::pack(&text, compress)) {
+                Out::Text(text) | Out::Screen(text) => match compress.as_mut().and_then(|compress| protocol::pack(&text, compress)) {
                     Some(packed) => {
                         bytes = packed.len();
                         write.send(Message::binary(packed)).await
@@ -291,6 +303,30 @@ async fn calls_loop(mut read: SplitStream<Socket>, host: &Arc<Host>, window: &st
     }
 }
 
+/// Whether the phone connection `serial` of `window` may still see terminal output: its phone key is
+/// right and its token is alive. After the second no the token ends, so the next call of the page asks
+/// for the PIN, and the connection leaves its terminals. The slot stays locked meanwhile: a phone that
+/// enters the PIN now opens its terminal only after that.
+fn may_see(host: &Host, window: &str, serial: u64, key: &str, slot: &Mutex<Option<String>>) -> bool {
+    let alive = |token: Option<&str>| {
+        hostrun::phone_key_ok(&host.data_dir, key)
+            && token.is_some_and(|token| host.unlocks.alive_at(token, Instant::now(), phonepin::read(&host.data_dir).as_ref()))
+    };
+    if alive(slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref()) {
+        return true;
+    }
+    std::thread::sleep(SECOND_LOOK);
+    let slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if alive(slot.as_deref()) {
+        return true;
+    }
+    if let Some(token) = slot.as_deref() {
+        host.unlocks.forget(token);
+    }
+    host.clients.leave_connection(window, serial);
+    false
+}
+
 fn start_call(
     host: &Arc<Host>,
     lanes: &Lanes,
@@ -311,6 +347,7 @@ fn start_call(
         // A new phone key ends the old one at its next call, without a restart of the host.
         if let Role::Phone { key, token } = &role {
             if !hostrun::phone_key_ok(&host.data_dir, key) {
+                host.clients.leave_all(&window);
                 return Out::Text(protocol::reply_error(id, protocol::WRONG_KEY));
             }
             // The PIN gate (ticket a-pin-unlocks-the-phone-page): the host decides, never the page.
@@ -355,7 +392,7 @@ fn start_call(
         let out = reply_frame(id, result);
         let framed = (std::time::Instant::now(), thread_cpu());
         let bytes = match &out {
-            Out::Text(text) => text.len(),
+            Out::Text(text) | Out::Screen(text) => text.len(),
             Out::Binary(data) => data.len(),
             Out::Close(..) | Out::Output(..) => 0,
         };
@@ -470,6 +507,9 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    use dispatch_lib::core::{EventSink, PTY_EXIT, PTY_OUTPUT, TASK_PUSH};
+    use serde_json::json;
+
     /// Ticket terminal-first-letter-stuck: keys that a window sends together (a letter, then
     /// Backspace) reach the terminal in the order of their frames. One task per call let a
     /// Backspace overtake its letter, and the letter stayed on the line.
@@ -557,5 +597,156 @@ mod tests {
             }
         }
         assert!(unequal.is_empty(), "the reply differs for {unequal:?}");
+    }
+
+    /// A phone that is connected to a real host and shows the terminal `t-1` of a desktop window
+    /// (ticket a-new-phone-key-or-a-new-pin-ends-the).
+    struct ScreenPhone {
+        host: Arc<Host>,
+        dir: PathBuf,
+        socket: WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        calls: u32,
+    }
+
+    const PHONE: &str = "phone-1";
+    const PIN: &str = "123456";
+    const NEW_PIN: &str = "654321";
+
+    impl ScreenPhone {
+        /// Says hello with the phone key, enters the PIN, joins the terminal and gets its live output.
+        async fn start(name: &str) -> ScreenPhone {
+            let dir = std::env::temp_dir().join(format!("dispatch-server-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            phonepin::set(&dir, PIN).unwrap();
+            let key = hostrun::ensure_phone_key(&dir).unwrap();
+            let clients = Arc::new(Clients::new("the key of the windows".into()));
+            let core = Arc::new(Core::new(Ok(dir.clone()), Ok(dir.clone()), "0.0.0".into(), clients.clone()));
+            let host = Arc::new(Host { core, clients, version: "0.0.0".into(), name: String::new(), data_dir: dir.clone(), unlocks: unlock::Unlocks::new() });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(serve(listener, host.clone()));
+            let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/")).await.unwrap();
+            let mut phone = ScreenPhone { host, dir, socket, calls: 0 };
+            phone.send(json!({ "type": "hello", "protocol": protocol::PROTOCOL, "window": PHONE, "key": key })).await;
+            assert_eq!(phone.next().await["type"], "hello");
+            phone.host.clients.register("w-1", unbounded_channel().0, "0.0.0", "");
+            phone.host.clients.spawn("w-1", "t-1").unwrap();
+            phone.enter(PIN).await;
+            phone.host.clients.join(PHONE, "t-1").unwrap();
+            phone.output("first");
+            assert_eq!(phone.output_until_push().await, "first", "the phone shows the live output");
+            phone
+        }
+
+        async fn send(&mut self, frame: Value) {
+            self.socket.send(Message::text(frame.to_string())).await.unwrap();
+        }
+
+        async fn next(&mut self) -> Value {
+            let message = tokio::time::timeout(Duration::from_secs(30), self.socket.next()).await.expect("a frame in time");
+            serde_json::from_str(message.unwrap().unwrap().to_text().unwrap()).unwrap()
+        }
+
+        async fn enter(&mut self, pin: &str) {
+            self.calls += 1;
+            let id = self.calls;
+            self.send(json!({ "type": "call", "id": id, "command": "phone_unlock", "args": { "pin": pin } })).await;
+            let reply = self.next().await;
+            assert_eq!(reply["id"], id, "{reply}");
+            assert!(reply["value"]["token"].is_string(), "{reply}");
+        }
+
+        /// The terminal writes `data`.
+        fn output(&self, data: &str) {
+            self.host.clients.emit(PTY_OUTPUT, json!({ "id": "t-1", "data": data }));
+        }
+
+        /// The terminal output that the phone gets before a push that the host queues now. The frames
+        /// keep their order, so output that the host sends at all comes before the push.
+        async fn output_until_push(&mut self) -> String {
+            self.host.clients.emit(TASK_PUSH, json!({ "windows": [PHONE], "seq": 1 }));
+            let mut output = String::new();
+            loop {
+                let frame = self.next().await;
+                if frame["event"] == TASK_PUSH {
+                    return output;
+                }
+                if frame["event"] == PTY_OUTPUT {
+                    output.push_str(frame["payload"]["data"].as_str().unwrap());
+                }
+            }
+        }
+
+        fn new_pin(&self) {
+            phonepin::set(&self.dir, NEW_PIN).unwrap();
+        }
+    }
+
+    impl Drop for ScreenPhone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn run_async(test: impl std::future::Future<Output = ()>) {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(test);
+    }
+
+    #[test]
+    fn phone_screen_a_silent_phone_gets_no_output_after_a_new_pin() {
+        run_async(async {
+            let mut phone = ScreenPhone::start("new-pin").await;
+            phone.new_pin();
+            phone.output("secret");
+            assert_eq!(phone.output_until_push().await, "", "no output after a new PIN");
+            phone.output(" later");
+            assert_eq!(phone.output_until_push().await, "", "and none later");
+            // The new PIN brings the picture back: the kept output, then the live output.
+            phone.enter(NEW_PIN).await;
+            phone.host.clients.join(PHONE, "t-1").unwrap();
+            assert_eq!(phone.output_until_push().await, "firstsecret later", "the terminal kept the dropped output");
+            phone.output("live");
+            assert_eq!(phone.output_until_push().await, "live");
+        });
+    }
+
+    /// A size and an exit put the output that waits into the channel as whole frames: these meet the
+    /// check too.
+    #[test]
+    fn phone_screen_output_before_a_size_or_an_exit_is_dropped_too() {
+        run_async(async {
+            let mut phone = ScreenPhone::start("size-exit").await;
+            phone.new_pin();
+            phone.output("before the size");
+            phone.host.clients.sized("t-1", 100, 30);
+            phone.output("before the exit");
+            phone.host.clients.emit(PTY_EXIT, json!("t-1"));
+            assert_eq!(phone.output_until_push().await, "", "no output after a new PIN");
+        });
+    }
+
+    #[test]
+    fn phone_screen_a_silent_phone_gets_no_output_after_a_new_key() {
+        run_async(async {
+            let mut phone = ScreenPhone::start("new-key").await;
+            std::fs::remove_file(phone.dir.join(hostrun::PHONE_KEY_FILE)).unwrap();
+            hostrun::ensure_phone_key(&phone.dir).unwrap();
+            phone.output("secret");
+            assert_eq!(phone.output_until_push().await, "", "no output after a new phone key");
+        });
+    }
+
+    #[test]
+    fn phone_screen_a_silent_phone_gets_no_output_after_a_lock() {
+        run_async(async {
+            let mut phone = ScreenPhone::start("lock").await;
+            for _ in 0..phonepin::MAX_WRONG {
+                phonepin::verify(&phone.dir, "000000");
+            }
+            assert_eq!(phonepin::status(&phone.dir), (true, true), "the phone is locked");
+            phone.output("secret");
+            assert_eq!(phone.output_until_push().await, "", "no output after a lock");
+        });
     }
 }
