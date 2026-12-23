@@ -510,7 +510,7 @@ export function changesOfRun(since: number | null | undefined, runs: readonly { 
 export function nightPlan(facts: NightPlanFacts): { approves: true; text: string } | { approves: false; why: string } | null {
   if (!facts.night) return null;
   if (facts.hold) return { approves: false, why: "a HOLD decision" };
-  if (facts.guess) return { approves: false, why: "a recommended option that the planner guessed" };
+  if (facts.guess) return { approves: false, why: "a recommended option that the planner guessed or left out" };
   if (facts.nightHold) return { approves: false, why: "night mode may not start this part" };
   if (facts.blocked && !facts.blockedBy) return { approves: false, why: "changed files of this task" };
   if (facts.tried) return { approves: false, why: "night mode does not try this plan again" };
@@ -528,10 +528,11 @@ export function nightPlan(facts: NightPlanFacts): { approves: true; text: string
 /**
  * The numbers of the decisions whose recommended option the planner guessed (ticket
  * a-recommended-option-shows-where-it): not HOLD, and the first option has the source `guess` or
- * none (`""`, user decision 1). An option without the field (an older host) does not count.
+ * none (`""`, user decision 1). An option without the field (an older host) does not count. A
+ * decision that is not HOLD and has no option counts too: it has no answer to take.
  */
 export function guessedDefaults(decisions: readonly { number: number; hold: boolean; options: readonly { source?: string }[] }[]): number[] {
-  return decisions.filter((decision) => !decision.hold && (decision.options[0]?.source === "guess" || decision.options[0]?.source === "")).map((decision) => decision.number);
+  return decisions.filter((decision) => !decision.hold && (decision.options.length === 0 || decision.options[0]?.source === "guess" || decision.options[0]?.source === "")).map((decision) => decision.number);
 }
 
 /** A task of the project as the night merge sees it (ticket task-branches-blocked-work). */

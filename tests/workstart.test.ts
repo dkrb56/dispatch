@@ -387,7 +387,7 @@ test("night mode does not start a plan with a guessed default", () => {
   assert.deepEqual(chooseStart(facts(false, true)), { task: "t-guess", kind: "auto" }, "Approve plans automatically starts it (user decision 2)");
   assert.deepEqual(chooseStart({ ...facts(true, false), tasks: [{ ...candidate("t-guess"), guess: true }, candidate("t-next")] }), { task: "t-next", kind: "night" }, "the next ready plan starts");
   const base: NightPlanFacts = { night: true, hold: false, nightHold: false, guess: true, blocked: false, tried: false, merging: null, running: null, checkout: null };
-  assert.deepEqual(nightPlan(base), { approves: false, why: "a recommended option that the planner guessed" });
+  assert.deepEqual(nightPlan(base), { approves: false, why: "a recommended option that the planner guessed or left out" });
   assert.deepEqual(nightPlan({ ...base, guess: false }), { approves: true, text: "night mode approves it now" });
   const decisions = [
     { number: 1, hold: false, options: [{ source: "guess" }, { source: "" }] },
@@ -397,7 +397,7 @@ test("night mode does not start a plan with a guessed default", () => {
     { number: 5, hold: false, options: [{}] },
     { number: 6, hold: false, options: [] },
   ];
-  assert.deepEqual(guessedDefaults(decisions), [1, 2], "a guess or no source counts (user decision 1); HOLD and an older host do not");
+  assert.deepEqual(guessedDefaults(decisions), [1, 2, 6], "a guess, no source or no option counts; HOLD and an older host do not");
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
   assert.match(body, /guess: guessedDefaults\(task\.info\?\.decisions \?\? \[\]\)\.length > 0,/);
 });
@@ -429,7 +429,7 @@ test("night mode and the files of the running work run: all changes are of that 
   assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy }), { approves: true, text: "night mode approves it after the work run of t-a" });
   assert.equal(nightStart(["t-a"], true), null, "nothing starts while that run runs");
   assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, hold: true }), { approves: false, why: "a HOLD decision" });
-  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, guess: true }), { approves: false, why: "a recommended option that the planner guessed" });
+  assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, guess: true }), { approves: false, why: "a recommended option that the planner guessed or left out" });
   assert.deepEqual(nightPlan({ ...nightFacts, running: "t-a", blockedBy, nightHold: true }), { approves: false, why: "night mode may not start this part" });
 });
 

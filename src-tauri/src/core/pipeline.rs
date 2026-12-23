@@ -7604,7 +7604,8 @@ fn apply_report_check(header: &mut Option<ReportHeader>, did: &mut String, check
     (unverified, None)
 }
 
-/// The lines that the task card shows for a plan, and whether a decision of the plan is `HOLD:`.
+/// The lines that the task card shows for a plan, and whether a decision of the plan is HOLD: in
+/// each form that the Decisions window accepts (`parse_decisions`), or with a plain `HOLD:`.
 /// The lines come from the section `Summary`; a plan without it gives its `Goal`; a plan without
 /// both gives its first lines. At most `SUMMARY_LINES` lines.
 fn parse_plan(text: &str) -> (Vec<String>, bool) {
@@ -7621,8 +7622,10 @@ fn parse_plan(text: &str) -> (Vec<String>, bool) {
             .collect();
     }
     summary.truncate(SUMMARY_LINES);
-    // A decision is HOLD when its line has the mark `HOLD:`; the word alone ("none is HOLD") is not.
-    let hold = section_lines(text, "Decisions").iter().any(|line| {
+    // A decision is HOLD when the window's reader says so, or when a line has the mark `HOLD:`; the
+    // word alone ("none is HOLD") is not. The line scan also finds a mark outside a numbered
+    // decision, which that reader does not read.
+    let hold = parse_decisions(text).iter().any(|decision| decision.hold) || section_lines(text, "Decisions").iter().any(|line| {
         line.match_indices("HOLD:").any(|(at, _)| !line[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric()))
     });
     (summary, hold)
@@ -17310,6 +17313,17 @@ pub(crate) mod tests {
         let (lines, hold) = parse_plan("# Title\n\none\ntwo\nthree\nfour\nfive\nsix\n");
         assert_eq!((lines.len(), lines[0].as_str(), hold), (5, "one", false));
         assert_eq!(parse_plan(""), (Vec::new(), false));
+    }
+
+    #[test]
+    fn the_plan_and_the_window_read_the_same_hold() {
+        for (mark, expected) in [("HOLD", true), ("Default", false)] {
+            for form in [format!("{mark}:"), format!("**{mark}:**"), format!("**{mark}**:")] {
+                let plan = format!("## Decisions\n1. The question?\n   - {form} x\n   - Other: y\n");
+                assert_eq!(parse_plan(&plan).1, expected, "the task, {form}");
+                assert_eq!(parse_decisions(&plan)[0].hold, expected, "the window, {form}");
+            }
+        }
     }
 
     #[test]
