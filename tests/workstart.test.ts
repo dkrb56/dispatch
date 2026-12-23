@@ -8,7 +8,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { folderRefusal } from "../src/merged.ts";
 import { test } from "node:test";
 import * as workstart from "../src/workstart.ts";
-import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, mergeHolder, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, mergeGroupOf, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, type StepMerge, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
+import { answerFolderNote, type AnswerFolderFacts, chooseNightMerge, chooseQueued, chooseStart, guessedDefaults, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type QueuedFacts, runRefusal, runWaitHolds, StartLeases, folderUse, folderUseLabel, goesBefore, mergeHolder, ticketFileSign, watchSignLabel, startingText, ticketFolder, type TicketFolderFacts, type MergeCandidate, type MergeFacts, mergeGroupOf, type NightPlanFacts, type StartCandidate, type StartFacts, type Step, type StepFacts, type StepMerge, takeOrder, userOrdered, type WorkRun } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -876,12 +876,26 @@ test("watchSignLabel: no sign without a reason, else the sign with reason and me
   assert.match(sign?.title ?? "", /costs the computer more work/);
 });
 
+test("ticketFileSign: no sign without a file, else the sign names the file", () => {
+  assert.equal(ticketFileSign([]), null);
+  const one = ticketFileSign(["a.md"]);
+  assert.equal(one?.text, "⚠ Ticket file not read: a.md");
+  assert.match(one?.title ?? "", /\.dispatch\/new-tickets\/a\.md\n/);
+  assert.match(one?.title ?? "", /tries again by itself\. Save the file as UTF-8 text/);
+  const two = ticketFileSign(["a.md", "b.md.taking"]);
+  assert.equal(two?.text, "⚠ 2 ticket files not read");
+  assert.match(two?.title ?? "", /new-tickets\/a\.md\n\.dispatch\/new-tickets\/b\.md\.taking\n/);
+});
+
 test("watchSign: the window reads notWatched, shows the sign in three heads and Help names it", () => {
   assert.match(MAIN, /notWatched: reply\.notWatched \?\? null/);
+  assert.match(MAIN, /unreadTicketFiles: reply\.unreadTicketFiles \?\? \[\]/);
+  assert.match(MAIN, /ticketFileSign\(tasks\?\.unreadTicketFiles \?\? \[\]\)/);
   assert.equal((MAIN.match(/watchSign\(key\)/g) ?? []).length, 3);
   assert.match(MAIN, /showFolderUse\(\);\s+showWatchSigns\(\);/);
   const help = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(help, /⚠ after the name of a project means Dispatch cannot watch/);
+  assert.match(help, /⚠ Ticket file not read” after the name of a project/);
 });
 
 /** The real `refreshTasks` and `showPanelTasks` of main.ts with fakes around them, on a focused project with a kept list. */

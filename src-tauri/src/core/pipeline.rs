@@ -10969,6 +10969,10 @@ pub struct TaskList {
     /// the-host-learns-of-a-change-from-the); none for a watched project and from `task_list`. Each
     /// request of a window then reads the project, as before the watch.
     not_watched: Option<String>,
+    /// The names of the files of `.dispatch/new-tickets` that the last read of the tickets could not
+    /// read (ticket the-ticket-list-survives-a-stop-during-a). A host of an older version sends no
+    /// such field.
+    unread_ticket_files: Vec<String>,
 }
 
 /// The model and the effort of the options file of each run, without the agent limit and the
@@ -12425,7 +12429,7 @@ struct TasksRead {
 
 /// The look of a small read, and what changed (`Changed`); none when only a read of the whole
 /// project is right. It sorts each changed path (ticket the-git-ticket-action-and-save-steps-run):
-/// a file of a task (`task_of_path`); the tickets (`tickets.jsonl`, `tickets.jsonl.bak`, and the
+/// a file of a task (`task_of_path`); the tickets (`tickets.jsonl`, its two bak names, and the
 /// folders `new-tickets` and `backlog` with their files); the actions (`actions.json`, and the
 /// folder `actions` with its files); a folder of the look. It lists again the folder of each
 /// changed path, when the look holds that folder, and nothing else: a file of a folder that the
@@ -12451,7 +12455,7 @@ fn small_look(project: &Project, kept: TaskLook, paths: &[String], git: bool) ->
         let parts: Vec<&str> = changed.split(['\\', '/']).collect();
         let named = |name: &str, known: &[&str]| known.iter().any(|known| name.eq_ignore_ascii_case(known));
         let tickets = match parts.as_slice() {
-            [name] => named(name, &["tickets.jsonl", "tickets.jsonl.bak", "new-tickets", "backlog"]),
+            [name] => named(name, &["tickets.jsonl", "tickets.jsonl.bak", "tickets.jsonl.bak.tmp", "new-tickets", "backlog"]),
             [dir, _] => named(dir, &["new-tickets", "backlog"]),
             _ => false,
         };
@@ -12856,9 +12860,9 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
     // the-git-ticket-action-and-save-steps-run); else it takes the tickets of the kept list, which
     // are the tickets after `follow`. `follow` runs when the tickets changed or a task is built.
     part_mark!("tickets");
-    let mut tickets = match kept_list.as_ref().filter(|_| !tickets_changed) {
-        Some(kept) => kept.tickets.clone(),
-        None => crate::core::tickets::list(&project),
+    let (mut tickets, unread_ticket_files) = match kept_list.as_ref().filter(|_| !tickets_changed) {
+        Some(kept) => (kept.tickets.clone(), kept.unread_ticket_files.clone()),
+        None => crate::core::tickets::list_with_unread(&project),
     };
     part_mark!("follow");
     if tickets_changed || !build.is_empty() {
@@ -13173,6 +13177,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             archive_due,
             worker_flags: RunFlags { plan: read_choice(&project.plan_flags()), work: read_choice(&project.work_flags()) },
             not_watched: None,
+            unread_ticket_files,
         },
         moved,
         chats,
@@ -31496,6 +31501,35 @@ process.exit(result.status === null ? 1 : result.status);
         assert_eq!(tickets, [("show-the-clock", "Show the clock", "new", "Show the clock in the head.")]);
         assert!(!dir.exists(), "the file and the folder go");
         clean(&project);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: the list names a ticket file that is no
+    /// UTF-8, a small read after a change of a task keeps the name, and the name goes with the repair.
+    #[test]
+    fn task_list_names_a_ticket_file_that_it_could_not_read() {
+        let (project, cwd, _) = small_read_project("unread-ticket-file");
+        assert!(task_list_shared(cwd.clone()).unwrap().unread_ticket_files.is_empty());
+        let file = project.reports.join("new-tickets").join("a.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, [0xff, 0xfe, b'1', 0, b'.', 0]).unwrap();
+        small_read_signal(&project);
+        assert_eq!(task_list_shared(cwd.clone()).unwrap().unread_ticket_files, ["a.md"]);
+        // A change of a task: the small read takes the tickets and the names of the kept list.
+        small_read_rest(&project, &cwd);
+        let before = small_read_counts(&project);
+        fs::write(project.reports.join("t-1.state"), "working\n").unwrap();
+        small_read_signal(&project);
+        let reply = task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(small_read_counts(&project), (before.0, before.1 + 1), "a small read");
+        assert_eq!(reply.unread_ticket_files, ["a.md"], "the name stays");
+        assert!(small_read_text(&reply).contains("\"unreadTicketFiles\":[\"a.md\"]"), "the name of the field in the window");
+        // The repair: the ticket comes in and the name goes.
+        fs::write(&file, "1. Show the clock\n- Goal: Show the clock.\n").unwrap();
+        small_read_signal(&project);
+        let reply = task_list_shared(cwd.clone()).unwrap();
+        assert!(reply.unread_ticket_files.is_empty());
+        assert!(reply.tickets.iter().any(|ticket| ticket.title == "Show the clock"));
+        clean_watched(&project);
     }
 
     #[test]

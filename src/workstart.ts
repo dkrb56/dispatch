@@ -266,6 +266,16 @@ export function watchSignLabel(reason: string | null | undefined, failed = false
   return { text: "⚠", title: `${why}\nThe window still updates. This project costs the computer more work.` };
 }
 
+/** The sign of the files of `.dispatch/new-tickets` that Dispatch could not read (ticket the-ticket-list-survives-a-stop-during-a): null without a file. */
+export function ticketFileSign(files: readonly string[]): { text: string; title: string } | null {
+  if (files.length === 0) return null;
+  const one = files.length === 1;
+  return {
+    text: one ? `⚠ Ticket file not read: ${files[0]}` : `⚠ ${files.length} ticket files not read`,
+    title: `Dispatch could not read ${one ? "this ticket file" : "these ticket files"}:\n${files.map((name) => `.dispatch/new-tickets/${name}`).join("\n")}\nDispatch tries again by itself. Save ${one ? "the file" : "each file"} as UTF-8 text, then its tickets come in.`,
+  };
+}
+
 /**
  * The task whose merge refused a start (ticket approve-during-a-merge-is-refused-by-the): the error
  * text of the worker script holds `a merge of this project runs (task <name>)`, or `another merge of

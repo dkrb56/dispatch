@@ -615,6 +615,15 @@ impl Locked {
         let held = file.lock_shared().is_ok();
         Locked { file, held }
     }
+
+    /// The exclusive lock without a wait; none while another handle holds a lock of the file.
+    fn try_exclusive(file: fs::File) -> Option<Locked> {
+        match file.try_lock() {
+            Ok(()) => Some(Locked { file, held: true }),
+            Err(fs::TryLockError::WouldBlock) => None,
+            Err(fs::TryLockError::Error(_)) => Some(Locked { file, held: false }),
+        }
+    }
 }
 
 impl Drop for Locked {
@@ -628,6 +637,37 @@ impl Drop for Locked {
 /// The copy of the whole old text that a rewrite writes first and removes last.
 fn bak_file(project: &Project) -> std::path::PathBuf {
     project.tickets_file().with_file_name("tickets.jsonl.bak")
+}
+
+/// The bak file while a rewrite writes it (ticket the-ticket-list-survives-a-stop-during-a): it gets
+/// the name of the bak file only when it is whole.
+fn bak_temp_file(project: &Project) -> std::path::PathBuf {
+    project.tickets_file().with_file_name("tickets.jsonl.bak.tmp")
+}
+
+/// Writes the bak file: the whole text goes to the disk under the temp name, then the rename.
+fn write_bak(project: &Project, text: &str) -> std::io::Result<()> {
+    let temp = bak_temp_file(project);
+    let mut file = fs::File::create(&temp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, bak_file(project))
+}
+
+/// Ends a rewrite that a stop left open, through the handle with the exclusive lock: a leftover bak
+/// file is the true text and goes back. A bak file whose bytes are the start of the text is only
+/// removed: the text has every line of it, and the bak file can be cut (an older version wrote it in
+/// place). No bak file: nothing.
+fn restore_bak(project: &Project, file: &mut fs::File) -> Result<(), String> {
+    let (path, bak) = (project.tickets_file(), bak_file(project));
+    let Ok(old) = fs::read(&bak) else { return Ok(()) };
+    let mut text = Vec::new();
+    file.seek(SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut text)).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !text.starts_with(&old) {
+        write_in_place(file, &old).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    fs::remove_file(&bak).map_err(|e| format!("{}: {e}", bak.display()))
 }
 
 #[cfg(test)]
@@ -652,6 +692,10 @@ fn locked_text(project: &Project) -> String {
     for _ in 0..2 {
         if let Ok(file) = fs::File::open(&path) {
             let mut locked = Locked::shared(file);
+            // A temp file seen under the lock is a leftover of a stop: no rewrite runs.
+            if locked.held {
+                let _ = fs::remove_file(bak_temp_file(project));
+            }
             // The rewrite removes its bak file before it gives the lock back: a bak file seen
             // under the lock is a leftover.
             if !bak_file(project).exists() {
@@ -666,17 +710,13 @@ fn locked_text(project: &Project) -> String {
     fs::read_to_string(&path).unwrap_or_default()
 }
 
-/// Writes the text of a leftover bak file back into the tickets file, under the exclusive lock,
-/// and removes the bak file.
+/// Ends a rewrite that a stop left open (`restore_bak`), under the exclusive lock.
 fn put_bak_back(project: &Project) {
     let path = project.tickets_file();
     let _guard = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let Ok(file) = OpenOptions::new().create(true).read(true).write(true).open(&path) else { return };
     let mut locked = Locked::exclusive(file);
-    let Ok(old) = fs::read(bak_file(project)) else { return };
-    if write_in_place(&mut locked.file, &old).is_ok() {
-        let _ = fs::remove_file(bak_file(project));
-    }
+    let _ = restore_bak(project, &mut locked.file);
 }
 
 /// Replaces the whole text of a file through its handle: no rename, so a waiting writer of another
@@ -699,16 +739,13 @@ fn rewrite<T>(project: &Project, change: impl FnOnce(&str) -> Result<Option<(Str
     let _guard = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let file = OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut locked = Locked::exclusive(file);
-    // A leftover bak file of a stop is the true text: it goes back first.
-    if let Ok(old) = fs::read(bak_file(project)) {
-        write_in_place(&mut locked.file, &old).map_err(|e| format!("{}: {e}", path.display()))?;
-        fs::remove_file(bak_file(project)).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
-    }
+    // A leftover bak file of a stop goes back first.
+    restore_bak(project, &mut locked.file)?;
     let mut old = String::new();
     locked.file.seek(SeekFrom::Start(0)).and_then(|_| locked.file.read_to_string(&mut old)).map_err(|e| format!("{}: {e}", path.display()))?;
     let Some((new, value)) = change(&old)? else { return Ok(None) };
     if new != old {
-        fs::write(bak_file(project), &old).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
+        write_bak(project, &old).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
         write_in_place(&mut locked.file, new.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         fs::remove_file(bak_file(project)).map_err(|e| format!("{}: {e}", bak_file(project).display()))?;
     }
@@ -971,12 +1008,15 @@ static TAKE: Mutex<()> = Mutex::new(());
 /// Each Markdown file of `.dispatch/new-tickets/` (ticket i-want-to-allow-terminal-inside-the): a chat
 /// writes the tickets of the user there in the form of the section Parts of a plan. Each numbered item
 /// becomes a ticket at the end of New with its title, type, level, Goal and fields; a file without
-/// items becomes one ticket of its whole text. A file is first renamed to `<name>.taking`: a second
-/// read finds it gone and takes nothing twice. The file and the empty folder go. Gives the count.
-fn take_new_tickets(project: &Project) -> Result<usize, String> {
+/// items becomes one ticket of its whole text. A file is renamed to `<name>.taking` before its
+/// tickets go into the list: a second read finds it gone and takes nothing twice. The file and the
+/// empty folder go. A `.taking` file that a stop left is taken first (`claim_ticket_file`, ticket
+/// the-ticket-list-survives-a-stop-during-a). Gives the names of the files that it could not read,
+/// which stay for the next read, and the errors.
+fn take_new_tickets(project: &Project) -> (Vec<String>, Result<(), String>) {
     let dir = project.new_tickets_dir();
     if !dir.is_dir() {
-        return Ok(0);
+        return (Vec::new(), Ok(()));
     }
     let _guard = TAKE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut files: Vec<std::path::PathBuf> = fs::read_dir(&dir)
@@ -984,27 +1024,25 @@ fn take_new_tickets(project: &Project) -> Result<usize, String> {
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md")))
+        .filter(|path| path.is_file() && (is_taking(path) || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("md"))))
         .collect();
-    files.sort();
+    files.sort_by_key(|path| (!is_taking(path), path.clone()));
     let mut tickets = read(project);
     let mut order = tickets.iter().filter(|ticket| ticket.status == NEW).filter_map(|ticket| ticket.order).max().unwrap_or(0);
-    let (mut count, mut errors) = (0, Vec::new());
+    let (mut unread, mut errors) = (Vec::new(), Vec::new());
     for path in files {
-        let mut taking = path.clone().into_os_string();
-        taking.push(".taking");
-        let taking = std::path::PathBuf::from(taking);
-        // A failed rename: another read took the file.
-        if fs::rename(&path, &taking).is_err() {
-            continue;
-        }
-        let text = match fs::read_to_string(&taking) {
-            Ok(text) => text.trim_start_matches('\u{feff}').replace("\r\n", "\n"),
-            Err(error) => {
-                errors.push(format!("{}: {error}", taking.display()));
+        let leftover = is_taking(&path);
+        let (locked, taking, text) = match claim_ticket_file(&path) {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => continue,
+            Err((file, error)) => {
+                errors.push(format!("{}: {error}", file.display()));
+                unread.extend(file.file_name().map(|name| name.to_string_lossy().into_owned()));
                 continue;
             }
         };
+        let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        let (first, order_before) = (tickets.len(), order);
         let at = now();
         let items = crate::core::pipeline::part_items(text.lines());
         let mut made: Vec<Ticket> = Vec::new();
@@ -1027,7 +1065,6 @@ fn take_new_tickets(project: &Project) -> Result<usize, String> {
         // once all items of the file have their ids, so an item may name a later one.
         if !items.is_empty() {
             let afters = new_tickets_after(&items, &made, &tickets);
-            let first = tickets.len() - made.len();
             for (at, after) in afters.into_iter().enumerate() {
                 made[at].after = after.clone();
                 tickets[first + at].after = after;
@@ -1040,18 +1077,98 @@ fn take_new_tickets(project: &Project) -> Result<usize, String> {
                 }
             }
         }
-        if let Err(error) = append(project, &made.iter().map(open_event).collect::<Vec<_>>()) {
-            // The file goes back: the next read tries again.
-            let _ = fs::rename(&taking, &path);
-            return Err(error);
+        if leftover && opened_since(project, &made, modified_ms(&locked.file)) {
+            // The stop came after the lines went into the list: only the file is left to remove.
+            tickets.truncate(first);
+            order = order_before;
+        } else {
+            if let Err(error) = append(project, &made.iter().map(open_event).collect::<Vec<_>>()) {
+                // The file goes back: the next read tries again. A leftover file keeps its name.
+                if !leftover {
+                    let _ = fs::rename(&taking, &path);
+                }
+                errors.push(error);
+                break;
+            }
+            crate::core::plangroups::sort_new_tickets(project, &made.iter().map(|ticket| ticket.id.clone()).collect::<Vec<_>>());
         }
-        count += made.len();
-        crate::core::plangroups::sort_new_tickets(project, &made.iter().map(|ticket| ticket.id.clone()).collect::<Vec<_>>());
-        fs::remove_file(&taking).map_err(|e| format!("{}: {e}", taking.display()))?;
+        if let Err(error) = fs::remove_file(&taking) {
+            errors.push(format!("{}: {error}", taking.display()));
+        }
+        // The handle is closed here, before the folder goes.
+        drop(locked);
     }
     // A folder that still holds another file stays.
     let _ = fs::remove_dir(&dir);
-    if errors.is_empty() { Ok(count) } else { Err(errors.join("; ")) }
+    (unread, if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) })
+}
+
+/// A ticket file that a read renamed: its name ends in `.md.taking`.
+fn is_taking(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".md.taking"))
+}
+
+/// The claim of one ticket file of the drop folder: its handle with the exclusive lock, which stays
+/// until the file is removed, its `.taking` name and its text. A `.taking` file whose lock is free
+/// is a leftover of a stopped read; with a held lock another read runs (the app and `dispatch-host`
+/// are two processes). A new file is read before its rename, so a file that is no UTF-8 keeps its
+/// name. None: another read has the file, it is gone, or a leftover file still has the `.taking`
+/// name, which the rename would replace. The error names the file as it stands on the disk.
+fn claim_ticket_file(path: &Path) -> Result<Option<(Locked, std::path::PathBuf, String)>, (std::path::PathBuf, std::io::Error)> {
+    let gone = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let taking = if is_taking(path) {
+        path.to_path_buf()
+    } else {
+        match fs::read_to_string(path) {
+            Ok(_) => {}
+            Err(error) if gone(&error) => return Ok(None),
+            Err(error) => return Err((path.to_path_buf(), error)),
+        }
+        let mut taking = path.as_os_str().to_os_string();
+        taking.push(".taking");
+        let taking = std::path::PathBuf::from(taking);
+        // A failed rename: another read took the file.
+        if taking.exists() || fs::rename(path, &taking).is_err() {
+            return Ok(None);
+        }
+        taking
+    };
+    let file = match fs::File::open(&taking) {
+        Ok(file) => file,
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err((taking, error)),
+    };
+    let Some(mut locked) = Locked::try_exclusive(file) else { return Ok(None) };
+    // Another read can end between the open and the lock: it removed the file.
+    if !taking.exists() {
+        return Ok(None);
+    }
+    // On Windows the lock refuses the reads of each other handle: the text comes through this one.
+    let mut text = String::new();
+    match locked.file.read_to_string(&mut text) {
+        Ok(_) => Ok(Some((locked, taking, text))),
+        Err(error) => Err((taking, error)),
+    }
+}
+
+/// The change time of an open file in milliseconds; the largest number when the system gives none.
+fn modified_ms(file: &fs::File) -> u64 {
+    let time = file.metadata().and_then(|meta| meta.modified()).ok();
+    time.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(u64::MAX, |time| time.as_millis() as u64)
+}
+
+/// Whether the tickets file has an open line for each ticket of `made`, with its title and its
+/// summary, not older than `since`. The raw lines count, not the board: the user can rename or
+/// delete a ticket after a stop.
+fn opened_since(project: &Project, made: &[Ticket], since: u64) -> bool {
+    let text = locked_text(project);
+    let lines: Vec<Value> = text.lines().filter_map(|line| serde_json::from_str(line.trim().trim_start_matches('\u{feff}')).ok()).collect();
+    made.iter().all(|ticket| {
+        lines.iter().any(|line| {
+            let is = |key: &str, value: &str| line.get(key).and_then(Value::as_str) == Some(value);
+            is("op", "open") && is("title", &ticket.title) && is("summary", &ticket.summary) && parse_ts(line.get("ts")).is_some_and(|ts| ts >= since)
+        })
+    })
 }
 
 /// The list `after` of each item of a file of the drop folder (ticket
@@ -1145,13 +1262,20 @@ fn open_event(ticket: &Ticket) -> Value {
 /// The tickets of a project for `task_list`: the planned messages of the old layout become tickets
 /// first. A failure of the migration is logged; the next task read tries again.
 pub(crate) fn list(project: &Project) -> Vec<Ticket> {
+    list_with_unread(project).0
+}
+
+/// The tickets as `list` gives them, and the names of the files of the drop folder that it could not
+/// read (ticket the-ticket-list-survives-a-stop-during-a). The next call tries these files again.
+pub(crate) fn list_with_unread(project: &Project) -> (Vec<Ticket>, Vec<String>) {
     if let Err(error) = migrate_backlog(project) {
         eprintln!("planned messages not moved into tickets: {error}");
     }
-    if let Err(error) = take_new_tickets(project) {
+    let (unread, taken) = take_new_tickets(project);
+    if let Err(error) = taken {
         eprintln!("new tickets of the chats not taken: {error}");
     }
-    read(project)
+    (read(project), unread)
 }
 
 /// What the task read knows of a task, for `follow`.
@@ -2365,13 +2489,106 @@ mod tests {
         let _ = fs::remove_dir_all(base);
     }
 
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a stop in the read of a ticket file leaves its
+    /// `.taking` file, and the next read takes it.
     #[test]
-    fn new_tickets_leave_a_stale_taking_file_alone() {
+    fn a_taking_file_of_an_ended_read_is_read_again() {
         let (project, base) = scratch("new-tickets-stale");
         let stale = project.new_tickets_dir().join("old.md.taking");
-        write_file(&stale, "1. Taken already\n- Goal: Another read took it.\n").unwrap();
+        write_file(&stale, "1. Left behind\n- Goal: A read that ended took it.\n").unwrap();
+        let tickets = list(&project);
+        assert_eq!(tickets.iter().map(|t| (t.title.as_str(), t.status.as_str())).collect::<Vec<_>>(), [("Left behind", NEW)]);
+        assert!(!project.new_tickets_dir().exists(), "the file and the folder go");
+        assert_eq!(list(&project).len(), 1, "a second read takes nothing");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a held lock means that another read runs.
+    #[test]
+    fn a_taking_file_that_another_read_holds_stays() {
+        let (project, base) = scratch("new-tickets-held");
+        let taking = project.new_tickets_dir().join("a.md.taking");
+        write_file(&taking, "1. Held\n- Goal: Another read has it.\n").unwrap();
+        let held = fs::File::open(&taking).unwrap();
+        held.lock().unwrap();
+        assert_eq!(list_with_unread(&project), (Vec::new(), Vec::new()), "a running read is no unread file");
+        assert!(taking.is_file());
+        held.unlock().unwrap();
+        drop(held);
+        assert_eq!(list(&project).len(), 1, "the lock is free: the read ended");
+        assert!(!project.new_tickets_dir().exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a stop between the lines of the list and the
+    /// remove of the file adds no ticket twice, also when the user renamed one and deleted one.
+    #[test]
+    fn a_taking_file_whose_tickets_are_in_the_list_adds_nothing() {
+        let (project, base) = scratch("new-tickets-twice");
+        let text = "1. First\n- Goal: Do the first.\n\n2. Second\n- Goal: Do the second.\n";
+        let taking = project.new_tickets_dir().join("a.md.taking");
+        write_file(&taking, text).unwrap();
+        let written = fs::metadata(&taking).unwrap().modified().unwrap();
+        let ids: Vec<String> = list(&project).into_iter().map(|t| t.id).collect();
+        assert_eq!(ids, ["first", "second"]);
+        ticket_edit(cwd(&project), ids[0].clone(), Some("Other name".into()), None, None, None, None).unwrap();
+        ticket_delete(cwd(&project), ids[1].clone()).unwrap();
+        let before = fs::read_to_string(project.tickets_file()).unwrap();
+        let again = |time: SystemTime| {
+            write_file(&taking, text).unwrap();
+            OpenOptions::new().write(true).open(&taking).unwrap().set_modified(time).unwrap();
+            list(&project).len()
+        };
+        assert_eq!(again(written), 1);
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), before, "no line is added");
+        assert!(!project.new_tickets_dir().exists(), "the file goes");
+        // A file written after these lines is a new wish of the user: its tickets are added.
+        assert_eq!(again(SystemTime::now() + Duration::from_secs(60)), 3);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a new file with the name of a leftover one
+    /// replaces it at no time.
+    #[test]
+    fn a_new_ticket_file_takes_no_place_of_a_leftover_taking_file() {
+        let (project, base) = scratch("new-tickets-place");
+        let (new, taking) = (project.new_tickets_dir().join("a.md"), project.new_tickets_dir().join("a.md.taking"));
+        write_file(&taking, "1. Older\n- Goal: The older file.\n").unwrap();
+        write_file(&new, "1. Newer\n- Goal: The newer file.\n").unwrap();
+        let held = fs::File::open(&taking).unwrap();
+        held.lock().unwrap();
         assert!(list(&project).is_empty());
-        assert!(stale.is_file(), "a claimed file stays, and so does its folder");
+        assert!(new.is_file() && taking.is_file(), "the new file waits while another read has the old one");
+        held.unlock().unwrap();
+        drop(held);
+        assert_eq!(list(&project).iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Older", "Newer"]);
+        assert!(!project.new_tickets_dir().exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a file that is no UTF-8 (Windows PowerShell
+    /// writes UTF-16) keeps its name, is named at each read, and comes in after its repair.
+    #[test]
+    fn a_ticket_file_that_is_no_utf8_is_named_and_read_after_its_repair() {
+        let (project, base) = scratch("new-tickets-utf16");
+        let dir = project.new_tickets_dir();
+        let text = "1. From PowerShell\n- Goal: Written with an arrow.\n";
+        write_file(&dir.join("b.md"), "1. Good\n- Goal: A good file.\n").unwrap();
+        let bytes: Vec<u8> = [0xff, 0xfe].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        fs::write(dir.join("a.md"), &bytes).unwrap();
+        for _ in 0..2 {
+            let (tickets, unread) = list_with_unread(&project);
+            assert_eq!(tickets.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Good"], "the other file comes in");
+            assert_eq!(unread, ["a.md"]);
+            assert_eq!(fs::read(dir.join("a.md")).unwrap(), bytes, "the file keeps its name and its bytes");
+        }
+        fs::write(dir.join("a.md"), text).unwrap();
+        // A leftover file of an older version has the other name; it is named and stays too.
+        fs::write(dir.join("old.md.taking"), &bytes).unwrap();
+        let (tickets, unread) = list_with_unread(&project);
+        assert_eq!(tickets.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Good", "From PowerShell"]);
+        assert_eq!(unread, ["old.md.taking"]);
+        assert!(!dir.join("a.md").exists() && dir.join("old.md.taking").is_file());
         let _ = fs::remove_dir_all(base);
     }
 
@@ -3590,6 +3807,72 @@ mod tests {
         assert_eq!(text.lines().count(), new.lines().count() + 1, "{text}");
         let list = read(&project);
         assert_eq!(list.iter().map(|t| (t.id.clone(), t.title.clone())).collect::<Vec<_>>(), vec![(two.id.clone(), "two again".to_string())]);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a stop in the write of the bak file leaves the
+    /// tickets file whole and the bak file cut; the cut text does not go back.
+    #[test]
+    fn a_cut_backup_is_not_put_back() {
+        let (project, base) = scratch("cut-bak");
+        let one = ticket_add(cwd(&project), "one".into(), None, None, None).unwrap();
+        ticket_add(cwd(&project), "two".into(), None, None, None).unwrap();
+        let whole = fs::read_to_string(project.tickets_file()).unwrap();
+        let first_line = whole.find('\n').unwrap() + 1;
+        for cut in [0, first_line, whole.len() / 2, whole.len() - 1] {
+            fs::write(bak_file(&project), &whole[..cut]).unwrap();
+            assert_eq!(read(&project).len(), 2, "a cut at {cut}");
+            assert!(!bak_file(&project).exists(), "the cut bak file stayed");
+            assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), whole, "a cut at {cut}");
+        }
+        // A line that came in after the stop stays too.
+        fs::write(bak_file(&project), &whole[..first_line]).unwrap();
+        ticket_add(cwd(&project), "three".into(), None, None, None).unwrap();
+        assert_eq!(read(&project).iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["One", "Two", "Three"]);
+        // A rewrite does not take the cut text for the old text.
+        fs::write(bak_file(&project), "").unwrap();
+        assert_eq!(take_lines(&project, std::slice::from_ref(&one.id), |_| Ok(())).unwrap().len(), 1);
+        assert_eq!(read(&project).iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["Two", "Three"]);
+        assert!(!bak_file(&project).exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: the way back makes the text longer, so a cut
+    /// new text can be longer than the whole bak file; the bak file still goes back.
+    #[test]
+    fn a_whole_backup_goes_back_over_a_cut_longer_text() {
+        let (project, base) = scratch("whole-bak");
+        ticket_add(cwd(&project), "one".into(), None, None, None).unwrap();
+        ticket_add(cwd(&project), "two".into(), None, None, None).unwrap();
+        let whole = fs::read_to_string(project.tickets_file()).unwrap();
+        let block = "{\"op\":\"open\",\"id\":\"back\",\"title\":\"Back\",\"status\":\"triage\"}\n".repeat(10);
+        let new = format!("{block}{whole}");
+        let cut = &new[..new.len() - 20];
+        assert!(cut.len() > whole.len());
+        fs::write(bak_file(&project), &whole).unwrap();
+        fs::write(project.tickets_file(), cut).unwrap();
+        assert_eq!(read(&project).len(), 2);
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), whole);
+        assert!(!bak_file(&project).exists());
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-ticket-list-survives-a-stop-during-a: a stop before the rename of the bak file
+    /// leaves its temp file; the next read removes it, and a rewrite leaves none.
+    #[test]
+    fn a_leftover_temp_file_of_the_backup_goes() {
+        let (project, base) = scratch("temp-bak");
+        let one = ticket_add(cwd(&project), "one".into(), None, None, None).unwrap();
+        ticket_add(cwd(&project), "two".into(), None, None, None).unwrap();
+        let whole = fs::read_to_string(project.tickets_file()).unwrap();
+        fs::write(bak_temp_file(&project), &whole[..10]).unwrap();
+        assert_eq!(read(&project).len(), 2);
+        assert!(!bak_temp_file(&project).exists(), "the temp file stayed");
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), whole);
+        fs::write(bak_temp_file(&project), &whole[..10]).unwrap();
+        assert_eq!(take_lines(&project, std::slice::from_ref(&one.id), |_| Ok(())).unwrap().len(), 1);
+        assert!(!bak_temp_file(&project).exists() && !bak_file(&project).exists());
+        assert_eq!(read(&project).len(), 1);
         let _ = fs::remove_dir_all(base);
     }
 

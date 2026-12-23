@@ -196,7 +196,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
 import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, OTHER_BRANCH, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, OTHER_BRANCH, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
@@ -1945,6 +1945,8 @@ interface TaskListReply {
   workerFlags?: { plan: RunChoice; work: RunChoice } | null;
   /** Why Dispatch cannot watch the project for changes; absent or null when it can (ticket a-project-that-dispatch-cannot-watch). Absent from an older host. */
   notWatched?: string | null;
+  /** The files of `.dispatch/new-tickets` that Dispatch could not read (ticket the-ticket-list-survives-a-stop-during-a). Absent from an older host. */
+  unreadTicketFiles?: string[];
 }
 
 /** The tasks of one project, from its last `task_list` reply. Each task carries it, so a click acts on its own project. */
@@ -2014,6 +2016,8 @@ interface ProjectTasks {
   workerFlags: { plan: RunChoice; work: RunChoice } | null;
   /** Why Dispatch cannot watch the project for changes, or null: the sign after the name (`watchSign`). */
   notWatched: string | null;
+  /** The files of `.dispatch/new-tickets` that Dispatch could not read: the sign after the name (`watchSign`). */
+  unreadTicketFiles: string[];
 }
 
 /** The record of a project of a host from a reply of `task_list`. */
@@ -2054,6 +2058,7 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     archiveDue: reply.archiveDue ?? false,
     workerFlags: reply.workerFlags ?? null,
     notWatched: reply.notWatched ?? null,
+    unreadTicketFiles: reply.unreadTicketFiles ?? [],
   };
 }
 
@@ -5461,16 +5466,18 @@ function watchSign(key: string): HTMLElement {
   return sign;
 }
 
-/** Sets every sign of an unwatched project from the task list of its project, and of a project whose last read failed; else the sign is hidden. */
+/** Sets every sign of an unwatched project from the task list of its project, of a project whose last read failed, and of a project with a ticket file that Dispatch could not read; else the sign is hidden. */
 function showWatchSigns(): void {
   for (const sign of document.querySelectorAll<HTMLElement>(".watch-sign[data-project]")) {
     const key = sign.dataset.project ?? "";
-    const label = watchSignLabel(projectTasks.get(key)?.notWatched, projectReadFailed.has(key));
-    sign.hidden = !label;
-    if (!label) continue;
-    sign.textContent = label.text;
-    sign.title = label.title;
-    sign.setAttribute("aria-label", label.title);
+    const tasks = projectTasks.get(key);
+    const labels = [watchSignLabel(tasks?.notWatched, projectReadFailed.has(key)), ticketFileSign(tasks?.unreadTicketFiles ?? [])].filter((label) => label !== null);
+    sign.hidden = labels.length === 0;
+    if (labels.length === 0) continue;
+    const title = labels.map((label) => label.title).join("\n\n");
+    sign.textContent = labels.map((label) => label.text).join(" ");
+    sign.title = title;
+    sign.setAttribute("aria-label", title);
   }
 }
 

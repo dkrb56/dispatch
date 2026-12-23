@@ -177,7 +177,7 @@ The limits:
 
 The app and `dispatch-host` are two processes, and both write the tickets file. Each write and each read of the tickets file takes a lock of the file that every process obeys: an append and a rewrite take the exclusive lock, a read takes the shared lock. On Windows a locked file refuses the reads and writes of each other handle, so each read of Dispatch goes through the shared lock.
 
-A rewrite (the move in and the way back) works in place through its locked handle: it writes the whole old text to `tickets.jsonl.bak`, writes the new text, and removes the bak file. A bak file at a read means a stop in the middle of a rewrite: the read puts the bak file back first.
+A rewrite (the move in and the way back) works in place through its locked handle: it writes the whole old text to `tickets.jsonl.bak.tmp`, renames that file to `tickets.jsonl.bak`, writes the new text, and removes the bak file. So a bak file is always whole; a leftover temp file means a stop before the rename, and the next read removes it. A bak file at a read means a stop in the middle of a rewrite: the read puts the bak file back first. One case is different: when the tickets file starts with the whole text of the bak file, it has every line of it, and the read only removes the bak file. So a cut bak file of an older version never replaces the full list.
 
 ## The files of a task
 

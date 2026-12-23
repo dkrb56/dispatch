@@ -10340,11 +10340,16 @@ body:not(.map-mode):not(.overview-mode) #stale-alert {
 }
 
 /* The sign of a project that Dispatch cannot watch (ticket a-project-that-dispatch-cannot-watch). */
+/* The sign can hold a file name: a long text ends in an ellipsis, and the title has all of it. */
 .watch-sign {
   flex: none;
+  max-width: min(240px, 40%);
+  overflow: hidden;
   color: var(--wait);
   font-size: 12px;
-  line-height: 1;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: help;
 }
 
