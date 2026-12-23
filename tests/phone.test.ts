@@ -14,7 +14,7 @@ import { countsMerged, mergeWait } from "../src/mergewait.ts";
 import { isConnectionError } from "../src/errorstop.ts";
 import { NOTHING, nowText, phoneLine } from "../src/nowline.ts";
 import { waitName } from "../src/stuck.ts";
-import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneNeedsSteps, phoneReplan, phoneApproval, phoneFirstPicks, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
+import { addedKeyText, pathKey, allRows, approvalQueued, hostFromText, hostsFromAddress, hostsFromText, hostsToText, inChoice, newPlanRow, PLAN_CHANGED, PLAN_NEW_TEXT, keyHost, normalKey, phoneLabel, phoneProjectKey, type PhoneProject, startHosts, homeScreenHint, inProgressPlace, keyAddress, keyBytes, pasteBytes, PHONE_KEYS, terminalLabel, keyFromAddress, keyFromHash, keyFromText, oldKeyText, phoneAnswer, PIN_ERRORS, pinMessage, phoneNeedsSteps, phoneReplan, phoneApproval, phoneFirstPicks, phoneBoards, phoneCards, phoneLost, phoneNumbers, phonePhase, phonePlan, phoneReply, phoneStatus, phoneTasks, type PhoneTicket, planMark, reportMark, rowAction, rowTile, screenRow, showAllKey, shownRoots, ticketProjects, ticketTask, toggleColumn, toggleRoot, viewFromText, viewToText, type PhoneRow, type PhoneTask, type PhoneTaskInfo, type PhoneTools, type PhoneWorker, workerInProject } from "../src/phonemodel.ts";
 import { boardTickets, type BoardColumn, columnCards, type InProgressView, COLUMNS, countText, type Ticket } from "../src/tickets.ts";
 import { taskTldr } from "../src/tldr.ts";
 import { groupCount } from "../src/topbar.ts";
@@ -674,6 +674,7 @@ test("the approval: a tapped option or own words per decision, and the checked c
   const plan = phonePlan(task(READY), tools, new Set())!;
   const checked = new Set(["lint", "unit"]);
   assert.deepEqual(phoneApproval(plan, new Map([[1, "Red"], [2, "Large"]]), new Map(), checked), {
+    time: 5,
     decisions: [{ number: 1, answer: "Red", own: false }, { number: 2, answer: "Large", own: false }],
     checks: ["unit", "lint"],
   });
@@ -681,7 +682,29 @@ test("the approval: a tapped option or own words per decision, and the checked c
   assert.equal(phoneApproval(plan, new Map([[1, "Red"], [2, "Large"]]), new Map([[1, "Green"]]), new Set())?.decisions[0].answer, "Green", "words win over the tapped option");
   assert.equal(phoneApproval(plan, new Map([[1, "Red"]]), new Map([[2, "  "]]), new Set()), null, "a decision without an answer");
   assert.equal(phoneApproval(plan, new Map([[1, "Red"], [2, "Huge"]]), new Map(), new Set()), null, "an option that the plan does not have");
-  assert.deepEqual(phoneApproval({ ...plan, decisions: [] }, new Map(), new Map(), new Set()), { decisions: [], checks: [] }, "a plan without decisions");
+  assert.deepEqual(phoneApproval({ ...plan, decisions: [] }, new Map(), new Map(), new Set()), { time: 5, decisions: [], checks: [] }, "a plan without decisions");
+});
+
+// Ticket approve-on-the-phone-counts-only-for-the.
+test("the approval carries the time of the plan that the phone showed", () => {
+  const picks = new Map([[1, "Red"], [2, "Large"]]);
+  const at = (modified: number) => phonePlan(task({ ...READY, plan: { modified } }), tools, new Set())!;
+  assert.equal(phoneApproval(at(5), picks, new Map(), new Set())?.time, 5);
+  assert.equal(phoneApproval(at(6), picks, new Map(), new Set())?.time, 6);
+  assert.ok(read("../src/phone/main.ts").includes('call(link, "task_approve_queue", { cwd: root, id: plan.task, ...approval,'), "the page sends the whole approval");
+  assert.ok(read("../src-tauri/src/host/calls.rs").includes('a.opt::<u64>("time")'), "the host reads it under the same name");
+});
+
+test("a changed plan: the phone finds the new plan of the task and says that it is new", () => {
+  const rows = (...tasks: PhoneTaskInfo[]) => allRows(phoneCards([project({ list: { tasks, tickets: [] }, error: "" })], tools));
+  const fresh = info("t", { ...READY, plan: { modified: 6 } });
+  assert.equal(newPlanRow(rows(info("t-1", READY), fresh), "t:plan:5")?.plan?.mark, "t:plan:6");
+  assert.equal(newPlanRow(rows(fresh), "t:plan:6"), null, "the plan on the screen is no new plan");
+  assert.equal(newPlanRow(rows(info("t-1", READY)), "t:plan:5"), null, "the plan of another task");
+  assert.equal(newPlanRow(rows({ ...fresh, approved: 6 }), "t:plan:5"), null, "an approved plan waits no more");
+  assert.equal(newPlanRow(rows({ ...fresh, state: "working" }), "t:plan:5"), null, "the task left planning");
+  assert.ok(read("../src-tauri/src/core/pipeline.rs").includes(`const PLAN_CHANGED: &str = "${PLAN_CHANGED}";`), "the refusal of the host, word for word");
+  assert.match(PLAN_NEW_TEXT, /^The plan is new: .* Nothing started\./);
 });
 
 // Ticket the-decisions-window-and-the-card-mark: the phone starts with the answers that stand in the plan.

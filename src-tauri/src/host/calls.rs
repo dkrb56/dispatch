@@ -285,7 +285,11 @@ pub fn run(
         "ticket_parts" => json(tickets::ticket_parts(a.req("cwd")?, a.req("parent")?, a.req("ids")?)?),
         "ticket_night" => json(tickets::ticket_night(a.req("cwd")?, a.req("id")?, a.req("on")?)?),
         "task_approve" => json(pipeline::task_approve(a.req("cwd")?, a.req("id")?)?),
-        "task_approve_queue" => json(pipeline::task_approve_queue(a.req("cwd")?, a.req("id")?, a.req("decisions")?, a.req("checks")?, a.opt("model")?, a.opt("effort")?)?),
+        "task_approve_queue" => {
+            // A page from before this argument cannot say which plan it showed.
+            let time = a.opt::<u64>("time")?.ok_or("this phone page is too old to approve a plan: update Dispatch and open the page again")?;
+            json(pipeline::task_approve_queue(a.req("cwd")?, a.req("id")?, time, a.req("decisions")?, a.req("checks")?, a.opt("model")?, a.opt("effort")?)?)
+        }
         "task_approve_cancel" => json(pipeline::task_approve_cancel(a.req("cwd")?, a.req("id")?)?),
         "task_approve_mark" => json(pipeline::task_approve_mark(a.req("cwd")?, a.req("id")?, a.req("time")?)?),
         "task_reply_cancel" => json(pipeline::task_reply_cancel(a.req("cwd")?, a.req("id")?)?),

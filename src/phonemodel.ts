@@ -201,6 +201,8 @@ export const PHONE_EFFORTS: readonly string[] = ["", "low", "medium", "high", "x
 export interface PhonePlan {
   task: string;
   mark: string;
+  /** The change time of the plan: Approve counts only for this plan. */
+  time: number;
   summary: string[];
   tldr: string[];
   decisions: PhoneDecision[];
@@ -211,6 +213,7 @@ export interface PhonePlan {
 
 /** What Approve on the phone sends with `task_approve_queue`. */
 export interface PhoneApproval {
+  time: number;
   decisions: { number: number; answer: string; own: boolean }[];
   checks: string[];
 }
@@ -500,6 +503,12 @@ export const PIN_ERRORS = {
   wrong: "the PIN is wrong",
   locked: "the phone is locked after 5 wrong PINs: unlock it on the computer in Options, tab Phone",
 } as const;
+/** The refusal of Approve for another plan than the one that the page showed (`src-tauri/src/core/pipeline.rs`), word for word. */
+export const PLAN_CHANGED = "the plan changed after the phone showed it";
+/** What the plan screen says when the plan changed after it opened. */
+export const PLAN_NEW_TEXT = "The plan is new: it changed after you opened it. Nothing started. Read the new plan and choose your answers again.";
+/** What the plan screen says when its plan waits no more and no new plan is ready. */
+export const PLAN_GONE_TEXT = "This plan does not wait for Approve any more.";
 /** The unlock token of the host in `sessionStorage`: it lives while the app lives. The page never stores the PIN. */
 export const UNLOCK_STORE = "dispatch-phone-unlock";
 
@@ -1178,6 +1187,7 @@ export function phonePlan(task: PhoneTask, tools: Pick<PhoneTools, "defaultChoic
   return {
     task: task.name,
     mark,
+    time: info.plan?.modified ?? 0,
     summary: info.summary,
     tldr: info.tldr ?? [],
     decisions: info.decisions ?? [],
@@ -1219,7 +1229,7 @@ export function phoneApproval(plan: PhonePlan, picks: ReadonlyMap<number, string
     else if (pick !== undefined && decision.options.some((option) => option.choice === pick)) decisions.push({ number: decision.number, answer: pick, own: false });
     else return null;
   }
-  return { decisions, checks: plan.checks.filter((check) => checked.has(check.name)).map((check) => check.name) };
+  return { time: plan.time, decisions, checks: plan.checks.filter((check) => checked.has(check.name)).map((check) => check.name) };
 }
 
 /**
@@ -1482,6 +1492,11 @@ export function allRows(shown: readonly (PhoneCard | PhoneBoard)[]): PhoneRow[] 
 /** The row whose plan or answer has the mark of an open screen; null when it is gone. */
 export function screenRow(rows: readonly PhoneRow[], mark: string): PhoneRow | null {
   return rows.find((row) => row.plan?.mark === mark || row.answer?.mark === mark) ?? null;
+}
+
+/** The row of the same task whose new plan waits for Approve, for the plan mark of an open screen; null without one. */
+export function newPlanRow(rows: readonly PhoneRow[], mark: string): PhoneRow | null {
+  return rows.find(({ plan }) => plan?.state === "ready" && plan.mark !== mark && mark.startsWith(`${plan.task}:plan:`)) ?? null;
 }
 
 /**

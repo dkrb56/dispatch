@@ -9238,6 +9238,10 @@ pub(crate) fn decision_name(title: &str) -> &str {
     title[..end].strip_suffix('.').unwrap_or(&title[..end])
 }
 
+/// The refusal of an Approve of the phone for another plan than the one that it showed. The phone page
+/// compares it word for word (`PLAN_CHANGED` in `src/phonemodel.ts`).
+const PLAN_CHANGED: &str = "the plan changed after the phone showed it";
+
 /// Approve from the phone (ticket approve-or-reject-a-plan-from-the-phone): writes the decisions of
 /// the user, the chosen checks and the model and the effort of the work run as the desktop Approve
 /// does, then the marker `<ticket>.approved` with the plan time. It starts no work run: the driver
@@ -9245,19 +9249,23 @@ pub(crate) fn decision_name(title: &str) -> &str {
 /// needs one answer: one of its options, or the user's own words. Without `model` and `effort`
 /// the advice of the plan applies. Gives the plan time of the marker. With a choice that the plan has
 /// no steps for it calls the plan run at once and writes no such marker (`send_plan_update`).
-pub fn task_approve_queue(cwd: String, id: String, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>) -> Result<u64, String> {
-    task_approve_queue_with(cwd, id, decisions, checks, model, effort, &|project, args| run_script(project, args))
+/// `time` is the change time of the plan that the phone showed: a plan with another time gives
+/// `PLAN_CHANGED`, and nothing is written.
+pub fn task_approve_queue(cwd: String, id: String, time: u64, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>) -> Result<u64, String> {
+    task_approve_queue_with(cwd, id, time, decisions, checks, model, effort, &|project, args| run_script(project, args))
 }
 
 /// `task_approve_queue` with the call of the script as an argument; a test gives a fake.
-fn task_approve_queue_with(cwd: String, id: String, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<u64, String> {
-    approve_queue_from(QueueFrom::Phone, cwd, id, decisions, Some(checks), model, effort, start)
+#[allow(clippy::too_many_arguments)]
+fn task_approve_queue_with(cwd: String, id: String, time: u64, decisions: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<String>, effort: Option<String>, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<u64, String> {
+    approve_queue_from(QueueFrom::Phone { time }, cwd, id, decisions, Some(checks), model, effort, start)
 }
 
-/// Who puts an approval into the queue: the phone, or a chat that the user told to (`chat_approve_queue`).
+/// Who puts an approval into the queue: the phone with the time of the plan that it showed, or a chat
+/// that the user told to (`chat_approve_queue`).
 #[derive(Clone, Copy, PartialEq)]
 enum QueueFrom {
-    Phone,
+    Phone { time: u64 },
     Chat,
 }
 
@@ -9273,6 +9281,12 @@ fn approve_queue_from(from: QueueFrom, cwd: String, id: String, decisions: Vec<D
     let plan = fs::read_to_string(&path).map_err(|error| format!("no plan at {}: {error}", path.display()))?;
     if fs::read_to_string(project.reports.join(format!("{id}.state"))).unwrap_or_default().trim() != "planning" {
         return Err(format!("the plan of {id} does not wait for Approve"));
+    }
+    if let QueueFrom::Phone { time } = from {
+        // The time comes after the text: a write between the two reads gives a refusal, never a wrong yes.
+        if file_entry(&path).map(|entry| entry.modified) != Some(time) {
+            return Err(PLAN_CHANGED.to_string());
+        }
     }
     let wanted = parse_decisions(&plan);
     for answer in &decisions {
@@ -17451,7 +17465,7 @@ pub(crate) mod tests {
         write_file(&project.checks_file(), "unit | cargo test\nlint | npx tsc\n").unwrap();
         let queue = |answers: Vec<DecisionAnswer>, checks: Vec<String>, model: Option<&str>, effort: Option<&str>| {
             let planner = |_: &Project, args: &[&str]| -> Result<String, String> { if args[0] == "reply" { Ok("sent".to_string()) } else { Err(format!("no call {args:?}")) } };
-            task_approve_queue_with(cwd.clone(), "t-1".into(), answers, checks, model.map(str::to_string), effort.map(str::to_string), &planner)
+            task_approve_queue_with(cwd.clone(), "t-1".into(), modified_ms(&plan_path), answers, checks, model.map(str::to_string), effort.map(str::to_string), &planner)
         };
         // A task that does not wait in planning is refused.
         assert!(queue(vec![phone_answer(1, "Red", false)], Vec::new(), None, None).unwrap_err().contains("does not wait for Approve"));
@@ -17462,7 +17476,7 @@ pub(crate) mod tests {
         assert!(queue(vec![phone_answer(1, "Green", false)], Vec::new(), None, None).unwrap_err().contains("has no option \"Green\""));
         assert!(queue(vec![phone_answer(2, "Red", false)], Vec::new(), None, None).unwrap_err().contains("has no decision 2"));
         assert!(queue(vec![phone_answer(1, " ", true)], Vec::new(), None, None).unwrap_err().contains("has no answer"));
-        assert!(task_approve_queue(cwd.clone(), "t-2".into(), Vec::new(), Vec::new(), None, None).unwrap_err().contains("no plan at"));
+        assert!(task_approve_queue(cwd.clone(), "t-2".into(), 0, Vec::new(), Vec::new(), None, None).unwrap_err().contains("no plan at"));
         assert_eq!(read(&plan_path), QUEUE_PLAN);
         assert!(!project.approved_file("t-1").exists());
 
@@ -17617,6 +17631,42 @@ pub(crate) mod tests {
         clean(&project);
     }
 
+    /// Ticket approve-on-the-phone-counts-only-for-the: an Approve with an older or a newer plan time than
+    /// that of the plan file gives `PLAN_CHANGED`, writes nothing and calls no script, also for a choice
+    /// that would call the plan run.
+    #[test]
+    fn a_phone_approval_of_another_plan_time_writes_nothing() {
+        let project = scratch("approve-queue-time");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let plan_path = project.plans().join("t-1.md");
+        write_file(&plan_path, QUEUE_PLAN).unwrap();
+        write_file(&project.checks_file(), "unit | cargo test\nlint | npx tsc\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        set_modified_ms(&plan_path, 1_790_000_000_000);
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let script = |_: &Project, args: &[&str]| -> Result<String, String> {
+            calls.borrow_mut().push(args.join(" "));
+            Ok("ok".to_string())
+        };
+        let approve = |time: u64, answer: &str, own: bool| task_approve_queue_with(cwd.clone(), "t-1".into(), time, vec![phone_answer(1, answer, own)], vec!["unit".into()], None, None, &script);
+        for time in [1_789_999_999_999, 1_790_000_000_001, 0] {
+            for (answer, own) in [("Blue", false), ("Green, please", true)] {
+                assert_eq!(approve(time, answer, own).unwrap_err(), PLAN_CHANGED);
+            }
+        }
+        assert_eq!(read(&plan_path), QUEUE_PLAN);
+        assert_eq!(modified_ms(&plan_path), 1_790_000_000_000);
+        for file in [project.approved_file("t-1"), project.update_file("t-1"), project.task_checks_file("t-1"), project.models_file("t-1")] {
+            assert!(!file.exists(), "{}", file.display());
+        }
+        assert!(calls.borrow().is_empty());
+
+        let time = approve(1_790_000_000_000, "Blue", false).unwrap();
+        assert!(read(&project.approved_file("t-1")).starts_with(&format!("approved: {time} ")));
+        assert!(calls.borrow().is_empty());
+        clean(&project);
+    }
+
     /// The phone sends the plan back at once, for it does not wait for a free project.
     #[test]
     fn choice_steps_on_the_phone_go_to_the_plan_run_at_once() {
@@ -17628,7 +17678,8 @@ pub(crate) mod tests {
             calls.borrow_mut().push(args[0].to_string());
             Ok("ok".to_string())
         };
-        let queue = |answer: &str| task_approve_queue_with(cwd.clone(), "t-1".into(), vec![phone_answer(1, answer, false)], Vec::new(), None, None, &ok).unwrap();
+        let plan_path = project.plans().join("t-1.md");
+        let queue = |answer: &str| task_approve_queue_with(cwd.clone(), "t-1".into(), modified_ms(&plan_path), vec![phone_answer(1, answer, false)], Vec::new(), None, None, &ok).unwrap();
         // The recommended option waits for the project as before.
         queue("Link them");
         assert!(calls.borrow().is_empty());
@@ -17671,7 +17722,7 @@ pub(crate) mod tests {
         choice_plan(&project, COPY_OPTIONS, "1. Copy the add-ons?: Copy them");
         assert_eq!(task_approve_with(&project, "t-1", &refused).unwrap_err(), "refused");
         assert!(!marker.exists());
-        assert!(task_approve_queue_with(cwd.clone(), "t-1".into(), vec![phone_answer(1, "Copy them", false)], Vec::new(), None, None, &refused).is_err());
+        assert!(task_approve_queue_with(cwd.clone(), "t-1".into(), modified_ms(&project.plans().join("t-1.md")), vec![phone_answer(1, "Copy them", false)], Vec::new(), None, None, &refused).is_err());
         assert!(!marker.exists() && !project.approved_file("t-1").exists());
 
         task_approve_with(&project, "t-1", &ok).unwrap();
@@ -17697,7 +17748,7 @@ pub(crate) mod tests {
         let cwd = project.root.to_string_lossy().into_owned();
         write_file(&project.plans().join("t-1.md"), QUEUE_PLAN).unwrap();
         write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
-        let time = task_approve_queue(cwd.clone(), "t-1".into(), vec![phone_answer(1, "Blue", false)], Vec::new(), None, None).unwrap();
+        let time = task_approve_queue(cwd.clone(), "t-1".into(), modified_ms(&project.plans().join("t-1.md")), vec![phone_answer(1, "Blue", false)], Vec::new(), None, None).unwrap();
         let marker = project.approved_file("t-1");
         // The planner rewrote the plan: the time of the marker is not the plan time.
         write_file(&marker, &format!("approved: {} 2026-11-21T00:00:00Z\n", time - 1)).unwrap();

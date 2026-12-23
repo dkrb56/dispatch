@@ -55,6 +55,10 @@ import {
   hostsToText,
   HOSTS_STORE,
   inChoice,
+  newPlanRow,
+  PLAN_CHANGED,
+  PLAN_GONE_TEXT,
+  PLAN_NEW_TEXT,
   keyAddress,
   keyFromAddress,
   keyFromHash,
@@ -989,7 +993,14 @@ function planSend(link: Link, state: PlanState, sent: () => Promise<unknown>, do
       readSoon(link);
     })
     .catch((error) => {
-      state.error = `Not sent: ${error}`;
+      if (String(error) !== PLAN_CHANGED) {
+        state.error = `Not sent: ${error}`;
+        return;
+      }
+      state.error = PLAN_NEW_TEXT;
+      // An answer box that keeps the focus holds the old plan on the screen; the message must show.
+      if (document.activeElement instanceof HTMLElement && screenEl.contains(document.activeElement)) document.activeElement.blur();
+      readSoon(link);
     })
     .finally(() => {
       state.busy = false;
@@ -1530,8 +1541,9 @@ function drawTicketScreen(shown: readonly ShownProject[]): void {
 }
 
 /**
- * The open screen after a draw: the plan or the answer of its row, the New ticket screen, or the word
- * that the task moved on. The row comes only from the card of the computer and the project of the screen.
+ * The open screen after a draw: the plan or the answer of its row, the New ticket screen, the message
+ * that the plan is new with the button that shows it, or the word that the task moved on.
+ * The row comes only from the card of the computer and the project of the screen.
  */
 function drawScreen(shown: readonly (PhoneCard | PhoneBoard)[], projects: readonly ShownProject[]): void {
   if (!screen) return;
@@ -1541,9 +1553,22 @@ function drawScreen(shown: readonly (PhoneCard | PhoneBoard)[], projects: readon
   }
   const { kind, host, key, root, mark } = screen;
   const link = linkOf(host);
-  const row = link ? screenRow(allRows(shown.filter((one) => one.key === key)), mark) : null;
+  const rows = allRows(shown.filter((one) => one.key === key));
+  const own = link ? screenRow(rows, mark) : null;
+  // While a call of the old plan runs, its own write can be the change.
+  const fresh = link && !own && kind === "plan" && !planStates.get(markKey(link, mark))?.busy ? newPlanRow(rows, mark) : null;
   screenSub.textContent = link ? phoneLabel(root, hostName(link), manyHosts()) : "";
+  const row = own ?? fresh;
   screenTitle.textContent = row ? row.title || row.about || row.name : "Task";
+  if (fresh?.plan) {
+    const { mark: newMark } = fresh.plan;
+    const show = element("button", "primary", "Show the new plan");
+    show.type = "button";
+    show.addEventListener("click", () => openScreen({ kind: "plan", host, key, root, mark: newMark }));
+    screenBody.replaceChildren(element("p", "screen-note", PLAN_NEW_TEXT));
+    screenBar.replaceChildren(show);
+    return;
+  }
   const bar = element("div", "screen-bar");
   const block =
     link && row && kind === "plan" && row.plan?.state === "ready"
@@ -1555,7 +1580,7 @@ function drawScreen(shown: readonly (PhoneCard | PhoneBoard)[], projects: readon
     const done = element("button", "primary", "Done");
     done.type = "button";
     done.addEventListener("click", closeScreen);
-    screenBody.replaceChildren(element("p", "screen-note", "This task moved on. The computer has your answer."));
+    screenBody.replaceChildren(element("p", "screen-note", kind === "plan" ? PLAN_GONE_TEXT : "This task moved on. The computer has your answer."));
     screenBar.replaceChildren(done);
     return;
   }
