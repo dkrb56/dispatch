@@ -296,6 +296,47 @@ export function projectFolderOf(cwd: string): string {
 }
 
 /**
+ * The project root of each terminal folder, by host and folder, as the host gave it (ticket
+ * a-project-has-one-record-in-the-window). Only good answers stay, so a lost connection never makes a
+ * folder below the root a project of its own.
+ */
+export class TerminalRoots {
+  private readonly roots = new Map<string, string>();
+  private readonly asked = new Map<string, Promise<string | null>>();
+
+  /** The kept root of the folder, or null while the host gave none. */
+  known(host: HostId, cwd: string): string | null {
+    return this.roots.get(projectKey(host, cwd)) ?? null;
+  }
+
+  /**
+   * The root of the folder: the kept one, else the answer of `ask`. Calls at the same time share one
+   * question. After a failed question a work folder still gives its project; any other folder gives null.
+   */
+  of(host: HostId, cwd: string, ask: () => Promise<string>): Promise<string | null> {
+    const key = projectKey(host, cwd);
+    const kept = this.roots.get(key);
+    if (kept !== undefined) return Promise.resolve(kept);
+    const running = this.asked.get(key);
+    if (running) return running;
+    const question = this.question(key, cwd, ask).finally(() => this.asked.delete(key));
+    this.asked.set(key, question);
+    return question;
+  }
+
+  private async question(key: string, cwd: string, ask: () => Promise<string>): Promise<string | null> {
+    try {
+      const root = await ask();
+      this.roots.set(key, root);
+      return root;
+    } catch {
+      const project = projectFolderOf(cwd);
+      return project === cwd ? null : project;
+    }
+  }
+}
+
+/**
  * The merged list of the replies of every host (`chat_list`, `worker_list`), each item with its
  * host, newest first by `time`. A host whose read failed (null) keeps its items of `previous`, so
  * a lost host does not blank the list.

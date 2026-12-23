@@ -153,7 +153,7 @@ test("the merge card uses the module, and actionError is unchanged", () => {
   const error = MAIN.slice(MAIN.indexOf("function actionError("), MAIN.indexOf("\n}\n", MAIN.indexOf("function actionError(")));
   assert.equal(
     error.replace(/\s+/g, " "),
-    'function actionError(task: Task): HTMLElement | null { const error = actionErrors.get(task.name); if (!error) return null; const reason = document.createElement("div"); reason.className = "card-reason"; reason.textContent = labelledText(error, task.project?.tickets ?? []); return reason;',
+    'function actionError(task: Task): HTMLElement | null { const error = actionErrors.get(task); if (!error) return null; const reason = document.createElement("div"); reason.className = "card-reason"; reason.textContent = labelledText(error, task.project?.tickets ?? []); return reason;',
   );
 });
 
@@ -393,7 +393,7 @@ test("main.ts: the poll starts a group, and each result of it goes to its own ca
   assert.equal(MAIN.split(" mergeTogether(").length - 1, 2, "only the poll starts a group: a click merges one task");
   const group = fn("mergeTogether");
   const call = group.indexOf('"task_merge_group"');
-  assert.ok(group.indexOf("nightDone.add(mergeTryKey(task));") < call && group.indexOf("busyTasks.add(task.name);") < call, "each task counts as tried and busy before the call");
+  assert.ok(group.indexOf("nightDone.add(mergeTryKey(task));") < call && group.indexOf("busyTasks.add(task);") < call, "each task counts as tried and busy before the call");
   assert.ok(group.indexOf('"task_pick_choice"') < call, "the choice of the picked checks goes first");
   // Without the mark taken away a waiting task never merges by itself; without `mergesAlone` the same group comes again at each poll.
   assert.match(group, /\} else \{[^}]*?again\(task\);\s*const holders = folderRefusal\(result\?\.text \?\? ""\);/);

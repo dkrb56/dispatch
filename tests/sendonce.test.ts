@@ -49,8 +49,8 @@ function page(kind: "night" | "merge", results: string[]) {
   const queuedReplies = new Map<string, QueuedReply>();
   const answeredReports = new Map<string, AnsweredReport>();
   const sendingReplies = new Map<string, { modified: number; sentAt: number | null }>();
-  const busyTasks = new Set<string>();
-  const actionErrors = new Map<string, string>();
+  const busyTasks = new Set<TestTask>();
+  const actionErrors = new Map<TestTask, string>();
   const queueKey = (one: TestTask) => `${project.cwd}\n${one.name}`;
   /** The report waits: no reply to it waits, goes out or went, and no worker runs (`reportWaits`, `mergeWaitOf`). */
   const waits = (one: TestTask): boolean => {
@@ -90,13 +90,13 @@ function page(kind: "night" | "merge", results: string[]) {
     // The call of the worker script: the next result, "" for a send that went. As in main.ts it reads the
     // lists before it returns, and that read runs the poll.
     taskAction: async (one: TestTask, _command: string, args: { text: string }) => {
-      busyTasks.add(one.name);
-      actionErrors.delete(one.name);
+      busyTasks.add(one);
+      actionErrors.delete(one);
       sends.push(args.text);
       const error = results.shift() ?? "";
       await null;
-      if (error) actionErrors.set(one.name, error);
-      busyTasks.delete(one.name);
+      if (error) actionErrors.set(one, error);
+      busyTasks.delete(one);
       poll();
       return !error;
     },
@@ -110,7 +110,7 @@ function page(kind: "night" | "merge", results: string[]) {
     if (kind === "night") main.nightDefaults(project, [task]);
     main.continueMergeWaits(project, [task]);
     const reply = queuedReplies.get(queueKey(task));
-    if (reply && !world.otherBranch && !busyTasks.has(task.name) && !main.startRefused(task)) void main.sendQueuedReply(task, reply);
+    if (reply && !world.otherBranch && !busyTasks.has(task) && !main.startRefused(task)) void main.sendQueuedReply(task, reply);
   }
   /** `after` ms later: a check with fresh lists, and with every call ended. */
   const check = async (after: number, fresh = true): Promise<void> => {
@@ -128,10 +128,10 @@ function page(kind: "night" | "merge", results: string[]) {
 }
 
 test("the Continue after a merge that failed goes out again at the first check after the pause", async () => {
-  const { sends, check, actionErrors } = page("merge", [LOST]);
+  const { sends, check, actionErrors, task } = page("merge", [LOST]);
   await check(0);
   assert.deepEqual(sends, ["Continue"]);
-  assert.equal(actionErrors.get("t-1"), LOST, "the card shows the error");
+  assert.equal(actionErrors.get(task), LOST, "the card shows the error");
   await check(MINUTE - 1);
   assert.deepEqual(sends, ["Continue"], "the pause holds");
   await check(1);

@@ -34,6 +34,7 @@ import {
   readDue,
   splitSavedProjects,
   strayItems,
+  TerminalRoots,
   type WaitingProject,
   withWaiting,
 } from "./hosts";
@@ -184,6 +185,7 @@ import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, ty
 import { groupCount } from "./topbar";
 import { badgeText, moveUp, railDrop, type RailGroup, railItems, railLetters, railDetails, railMenu, railTags, railWideButton, removeProjectTexts } from "./rail";
 import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText } from "./pause";
+import { TaskMap, TaskSet } from "./taskstate";
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
 import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
@@ -2008,16 +2010,17 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
   // A read that began before the last click on Run queue, or while its save is in flight, keeps the switch (ticket it-takes-couple-of-seconds-after-i-click).
   if (before && holdPause(readAt, pauseChangedAt.get(key), pauseSaving(key))) record = { ...record, paused: before.paused };
   for (const info of record.infos) {
+    const task: TaskRef = { name: info.name, project: record };
     // A refusal for a missing plan or branch file goes when the file is back (ticket merge-issue).
-    const missing = actionErrors.get(info.name);
-    if (missing && missingFileGone(missing, { plan: Boolean(info.plan), branchFile: Boolean(info.branch) })) actionErrors.delete(info.name);
+    const missing = actionErrors.get(task);
+    if (missing && missingFileGone(missing, { plan: Boolean(info.plan), branchFile: Boolean(info.branch) })) actionErrors.delete(task);
     const branch = info.branch;
     if (!branch) continue;
     // A merged branch needs no re-gate, no place and no conflict follow-up (ticket the-host-keeps-the-re-gate-the-old-gate).
     const card = `${key}\n${info.name}`;
     if (branch.merge && (regated.has(card) || mergeRanks.has(card) || conflictSent.has(card)) && writesQueue(record.host)) changeCard(card, { regate: null, rank: null, conflict: null });
-    const error = actionErrors.get(info.name);
-    if (error && refusalGoes(error, { merged: Boolean(branch.merge), dirty: info.leftovers ?? record.dirty })) actionErrors.delete(info.name);
+    const error = actionErrors.get(task);
+    if (error && refusalGoes(error, { merged: Boolean(branch.merge), dirty: info.leftovers ?? record.dirty })) actionErrors.delete(task);
   }
   // An older reply that came after a newer one keeps the end of a run (ticket actions-panel-stays-on-running-after-a).
   record = { ...record, actions: keepEndedRuns(before?.actions, record.actions) };
@@ -2046,8 +2049,8 @@ let autoMerge = false;
 /** An agent picks the checks after the work run in that project, and whether they run at the merge (ticket test-picker-an-agent-picks-the-checks). */
 let pickChecksOn = false;
 let checksAtMergeOn = false;
-/** The plans that Dispatch approved itself, or tried to: the task name and the time of the plan file. One try per plan. */
-const autoApproved = new Map<string, number>();
+/** The plans that Dispatch approved itself, or tried to: the time of the plan file. One try per plan. */
+const autoApproved = new TaskMap<TaskRef, number>(queueKey);
 /**
  * The plans that the user approved while their work run could not start yet (another work run
  * edited the project, or it had uncommitted changes), by `queueKey`: the time of the plan file with
@@ -2115,7 +2118,7 @@ function loadQueuedReplies(): Map<string, QueuedReply> {
   }
 }
 
-function queueKey(task: Task): string {
+function queueKey(task: TaskRef): string {
   return `${projectKey(taskHost(task), taskCwd(task))}\n${task.name}`;
 }
 
@@ -2147,12 +2150,12 @@ function queuedNamesOf(project: string): string[] {
 }
 
 /** The host of a task: the host of its project, else the host of the focused terminal's task list. */
-function taskHost(task: Task): HostId {
+function taskHost(task: TaskRef): HostId {
   return task.project?.host ?? tasksHost;
 }
 
 /** The folder of a task: the folder of its project, else the focused terminal's folder. */
-function taskCwd(task: Task): string {
+function taskCwd(task: TaskRef): string {
   return task.project?.cwd ?? tasksCwd;
 }
 
@@ -2194,7 +2197,9 @@ function loadQueued(): void {
 }
 
 let tasksShown = "";
-/** The key of the folder of the terminal for which `taskInfos` is, and that folder. */
+/** The project root of each terminal folder: a terminal below the root uses the record of its project (ticket a-project-has-one-record-in-the-window). */
+const terminalRoots = new TerminalRoots();
+/** The key of the project of the terminal for which `taskInfos` is, and its root folder. */
 let tasksFolder = "";
 let tasksCwd = "";
 /** The host of that folder. */
@@ -2740,9 +2745,9 @@ const permissionStopArmed = new Map<string, number>();
 /** Plan cards whose Cancel waits for its second click: the task name and the plan time; a new plan file disarms it. */
 const planCancelArmed = new Map<string, number>();
 /** The tasks whose click runs now. Their buttons stay grey across re-renders. */
-const busyTasks = new Set<string>();
+const busyTasks = new TaskSet<TaskRef>(queueKey);
 /** The last failure of a click per task, shown in its card until the next click. */
-const actionErrors = new Map<string, string>();
+const actionErrors = new TaskMap<TaskRef, string>(queueKey);
 /** A render was skipped while the user typed in a card. The box's blur renders then. */
 let renderSkipped = false;
 /** A mouse or pen button is down (ticket send-back-on-a-plan-card-loses-the-first). */
@@ -2841,8 +2846,10 @@ function addUnverifiedChip(row: HTMLElement, text: string, title: string): void 
  */
 async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Promise<void> {
   const focused = focusedPane();
-  const cwd = focused?.cwd ?? null;
+  const folder = focused?.cwd ?? null;
   const host = focused?.host ?? firstBackend();
+  // The root of the project of the terminal, not its folder: one project has one record (ticket a-project-has-one-record-in-the-window).
+  let cwd = folder ? (terminalRoots.known(host, folder) ?? folder) : null;
   // A pushing host gets a poll read only at the safety repeat; this skip does not count as a skipped read (ticket the-window-takes-the-messages-of-the).
   if (poll && cwd && !taskReadDue(readFacts(host, projectKey(host, cwd)), Date.now())) return;
   if (poll && cwd && !readIsDue(host, `tasks:${projectKey(host, cwd)}`)) return;
@@ -2851,14 +2858,20 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
   // A read of the round that the views sent first keeps the start time of that read.
   let readAt = Date.now();
   let failed = false;
-  if (cwd) {
-    try {
-      const read = roundRead(round, projectKey(host, cwd), () => call<TaskListReply>(host, "task_list", { cwd, from: poll ? "poll-tasks" : "refresh-tasks" }));
-      readAt = read.readAt;
-      reply = await read.reply;
-      taskReadTimes.set(projectKey(host, cwd), readAt);
-    } catch {
-      failed = true;
+  if (folder) {
+    const root = await terminalRoots.of(host, folder, async () => (await call<ProjectRoot>(host, "project_root", { cwd: folder })).root);
+    // Without a root no list is read: the folder must not become a project of its own.
+    if (root === null) failed = true;
+    else {
+      cwd = root;
+      try {
+        const read = roundRead(round, projectKey(host, root), () => call<TaskListReply>(host, "task_list", { cwd: root, from: poll ? "poll-tasks" : "refresh-tasks" }));
+        readAt = read.readAt;
+        reply = await read.reply;
+        taskReadTimes.set(projectKey(host, root), readAt);
+      } catch {
+        failed = true;
+      }
     }
   }
   const key = projectKey(host, cwd);
@@ -2992,7 +3005,7 @@ function approvePlans(): void {
       continue;
     }
     if (step?.kind !== "start" || !task?.info?.plan) continue;
-    autoApproved.set(task.name, task.info.plan.modified);
+    autoApproved.set(task, task.info.plan.modified);
     if (step.start === "queued") {
       const key = queueKey(task);
       const approval = queuedApprovals.get(key);
@@ -3006,8 +3019,8 @@ function approvePlans(): void {
         // the-page-lets-more-than-one-work-run): the approval waits at the end of the queue again.
         if (started || !approval) return;
         // Or the running work run of another task (ticket an-approval-waits-while-a-running-work).
-        if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
-        actionErrors.delete(task.name);
+        if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
+        actionErrors.delete(task);
         queueApproval(key, approval.planTime, approval.at);
         markApproval(task, approval.planTime);
         renderChats();
@@ -3069,7 +3082,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
     }),
     replies: [...queuedReplies].flatMap(([key, reply]) => {
       const task = named(key);
-      return task && replyStands(task, reply) ? [{ task: task.name, at: reply.at, folder: replyHolder(task, busy.runs), waits: busyTasks.has(task.name) || startRefused(task), refused: startRefused(task) && !busyTasks.has(task.name) }] : [];
+      return task && replyStands(task, reply) ? [{ task: task.name, at: reply.at, folder: replyHolder(task, busy.runs), waits: busyTasks.has(task) || startRefused(task), refused: startRefused(task) && !busyTasks.has(task) }] : [];
     }),
     starts: tasks.map((task) => ({
       name: task.name,
@@ -3077,9 +3090,9 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
       ready: planReady(task) && !task.info?.planUpdate,
       hold: !!task.info?.hold,
       // A start that the worker script refused for a work folder waits 60 s.
-      busy: busyTasks.has(task.name) || startRefused(task) || startingOf(task) !== null,
+      busy: busyTasks.has(task) || startRefused(task) || startingOf(task) !== null,
       planTime: task.info?.plan?.modified ?? null,
-      tried: autoApproved.get(task.name),
+      tried: autoApproved.get(task),
       auto: !!task.info?.auto,
       blocked: taskLeftovers(project, task.info).length > 0,
       plain: !!task.info?.plain,
@@ -3092,7 +3105,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
             name: task.name,
             waits: mergeWaits(task),
             state: task.info?.header?.state ?? null,
-            busy: busyTasks.has(task.name),
+            busy: busyTasks.has(task),
             tried: mergeTried(task),
             // A wait for a git command names no task, so `mergeHeld` does not see it.
             held: mergeHeld(task) || startRefused(task),
@@ -3226,7 +3239,7 @@ function cancelKeptReply(task: Task): void {
   if (!kept) return;
   keptCancelled.set(queueKey(task), kept.at);
   call(taskHost(task), "task_reply_cancel", { cwd: taskCwd(task), id: task.name }).catch((error) => {
-    actionErrors.set(task.name, String(error));
+    actionErrors.set(task, String(error));
     renderChats();
   });
 }
@@ -3258,7 +3271,7 @@ async function leasedStart(task: Task, start: () => Promise<boolean>): Promise<b
   const project = projectKey(host, taskCwd(task));
   if (!startLeases.claim(project, task.name, leaseReads(host, project))) {
     const holder = startHolder(host, taskCwd(task));
-    actionErrors.set(task.name, `Not started: the work run of ${holder ? labelIn(task.project, holder) : "another task"} starts in this project now.`);
+    actionErrors.set(task, `Not started: the work run of ${holder ? labelIn(task.project, holder) : "another task"} starts in this project now.`);
     renderChats();
     return false;
   }
@@ -3278,10 +3291,10 @@ async function leasedStart(task: Task, start: () => Promise<boolean>): Promise<b
  * false for any other error, which stays on the card.
  */
 function folderOrFilesRefusal(task: Task): boolean {
-  const holders = folderRefusal(actionErrors.get(task.name) ?? "");
+  const holders = folderRefusal(actionErrors.get(task) ?? "");
   if (!holders) return false;
-  folderWaits.set(task.name, { holders, at: Date.now() });
-  actionErrors.delete(task.name);
+  folderWaits.set(task, { holders, at: Date.now() });
+  actionErrors.delete(task);
   return true;
 }
 
@@ -3291,9 +3304,9 @@ function folderOrFilesRefusal(task: Task): boolean {
  * false for any other error, which stays on the card.
  */
 function otherBranchRefusal(task: Task): boolean {
-  if (!(actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH)) return false;
-  folderWaits.set(task.name, { holders: [], at: Date.now() });
-  actionErrors.delete(task.name);
+  if (!(actionErrors.get(task) ?? "").includes(OTHER_BRANCH)) return false;
+  folderWaits.set(task, { holders: [], at: Date.now() });
+  actionErrors.delete(task);
   return true;
 }
 
@@ -3303,8 +3316,8 @@ function otherBranchRefusal(task: Task): boolean {
  * "Merge folder" on or off. False for any other error, which stays on the card.
  */
 function ownMergeRefusal(task: Task): boolean {
-  if (mergeRefusal(actionErrors.get(task.name) ?? "") === null) return false;
-  actionErrors.delete(task.name);
+  if (mergeRefusal(actionErrors.get(task) ?? "") === null) return false;
+  actionErrors.delete(task);
   return true;
 }
 
@@ -3314,10 +3327,10 @@ function ownMergeRefusal(task: Task): boolean {
  * approval waits in the queue again. Gives the other task, or null for any other error.
  */
 function workRunRefusal(task: Task): string | null {
-  const holder = runRefusal(actionErrors.get(task.name) ?? "");
+  const holder = runRefusal(actionErrors.get(task) ?? "");
   if (holder === null) return null;
-  runWaits.set(task.name, { holder, at: Date.now() });
-  actionErrors.delete(task.name);
+  runWaits.set(task, { holder, at: Date.now() });
+  actionErrors.delete(task);
   return holder;
 }
 
@@ -3326,19 +3339,19 @@ function workRunRefusal(task: Task): string | null {
  * (`runWaitHolds`); else null, and the wait is gone.
  */
 function runWaitOf(task: Task): string | null {
-  const wait = runWaits.get(task.name);
+  const wait = runWaits.get(task);
   if (!wait) return null;
   const tasks = task.project ? projectTaskList(task.project, false) : taskList(workerList, taskInfos, undefined, false);
   const holder = tasks.find((other) => other.name === wait.holder);
   const info = holder?.info;
   if (holder && runWaitHolds({ state: info?.state ?? null, reportModified: info?.report?.modified ?? null, lost: workLostOf(holder), at: wait.at })) return wait.holder;
-  runWaits.delete(task.name);
+  runWaits.delete(task);
   return null;
 }
 
 /** The worker script refused a start or a reply of the task for a work folder in the last 60 s. */
 function startRefused(task: Task): boolean {
-  const wait = folderWaits.get(task.name);
+  const wait = folderWaits.get(task);
   return !!wait && Date.now() - wait.at < 60_000;
 }
 
@@ -3352,8 +3365,8 @@ function startRefused(task: Task): boolean {
 function queueRefused(task: Task, started: boolean, written: number | null): void {
   // A running work run of another task in the files of this task holds it too (ticket an-approval-waits-while-a-running-work).
   if (started || written === null) return;
-  if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
-  actionErrors.delete(task.name);
+  if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
+  actionErrors.delete(task);
   queueApproval(queueKey(task), written, Date.now());
   markApproval(task, written);
   renderChats();
@@ -3390,9 +3403,9 @@ function approvalHolds(project: ProjectTasks, task: Task, planTime: number): { b
     blocked: (task.info?.plan?.modified ?? 0) !== planTime || !(planReady(task) || awayPlan(task)) || taskLeftovers(project, task.info).length > 0,
     // A fresh refusal for a work folder keeps it queued for 60 s too (ticket the-page-lets-more-than-one-work-run).
     // A running work run of another task in the files of the task keeps it queued until it has ended (ticket an-approval-waits-while-a-running-work).
-    waits: busyTasks.has(task.name) || startRefused(task) || runWaitOf(task) !== null,
+    waits: busyTasks.has(task) || startRefused(task) || runWaitOf(task) !== null,
     // Only that refusal: the approval keeps its turn before the answers below it (ticket small-faults-of-the-start-and-merge).
-    refused: startRefused(task) && !busyTasks.has(task.name) && runWaitOf(task) === null,
+    refused: startRefused(task) && !busyTasks.has(task) && runWaitOf(task) === null,
   };
 }
 
@@ -3457,7 +3470,7 @@ function waitingReplies(project: ProjectTasks, tasks: Task[]): QueuedReply[] {
       continue;
     }
     // A reply that the worker script refused for a work folder waits 60 s (ticket the-page-lets-more-than-one-work-run).
-    if (!busyTasks.has(task.name) && !startRefused(task)) due.push(reply);
+    if (!busyTasks.has(task) && !startRefused(task)) due.push(reply);
   }
   return due;
 }
@@ -3518,10 +3531,10 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     mergeDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
-  } else if ((actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task) || ownMergeRefusal(task)) {
+  } else if ((actionErrors.get(task) ?? "").includes(OTHER_BRANCH) || folderOrFilesRefusal(task) || ownMergeRefusal(task)) {
     // The checkout, a work folder (ticket
     // the-page-lets-more-than-one-work-run) or the merge of the task in the merge folder: the reply waits in its place again.
-    actionErrors.delete(task.name);
+    actionErrors.delete(task);
     changeCard(reply.key, { reply });
     sendingReplies.delete(reply.key);
   } else {
@@ -3616,7 +3629,7 @@ function userAnswers(task: Task, modified: number): void {
 function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
-    if (busyTasks.has(task.name)) continue;
+    if (busyTasks.has(task)) continue;
     const questions = openQuestions(task);
     const report = task.info?.report;
     if (questions.length === 0 || !report) continue;
@@ -3642,7 +3655,7 @@ function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
 function confirmDefaults(project: ProjectTasks, tasks: Task[]): void {
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
-    if (busyTasks.has(task.name)) continue;
+    if (busyTasks.has(task)) continue;
     const report = task.info?.report;
     if (!report) continue;
     const question = confirmQuestion(task.info?.checkResult ?? [], openQuestions(task));
@@ -3663,7 +3676,7 @@ function confirmDefaults(project: ProjectTasks, tasks: Task[]): void {
 function continueMergeWaits(project: ProjectTasks, tasks: Task[]): void {
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
-    if (busyTasks.has(task.name)) continue;
+    if (busyTasks.has(task)) continue;
     const report = task.info?.report;
     const wait = mergeWaitOf(task);
     if (!report || !wait || wait.kind !== "ready") continue;
@@ -3682,7 +3695,7 @@ function continueMergeWaits(project: ProjectTasks, tasks: Task[]): void {
 function continueErrorStops(project: ProjectTasks, tasks: Task[]): void {
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
-    if (busyTasks.has(task.name)) continue;
+    if (busyTasks.has(task)) continue;
     const stop = errorStopOf(task);
     if (stop?.step !== "send" || queuedReplyOf(task) || replySendingOf(task)) continue;
     nightDone.add(errorTryKey(folder, task));
@@ -4108,13 +4121,18 @@ function readFacts(host: HostId, key: string): { pushes: boolean; known: boolean
   return { pushes: pushes(host), known: keptPushes.has(key), lastList: taskReadTimes.get(key) };
 }
 
-/** The folders of `host` that the window shows: the shown projects and the folder of the focused pane. */
+/**
+ * The project roots of `host` that the window shows: the shown projects and the project of the focused
+ * pane, once its root is known. Each project once, with the text of the shown one: two texts of one
+ * folder give two push series under one key.
+ */
 function watchedCwds(host: HostId, roots: Map<string, ProjectRef>): string[] {
-  const cwds = new Set<string>();
-  for (const ref of roots.values()) if (ref.host === host) cwds.add(ref.root);
+  const cwds = new Map<string, string>();
+  for (const ref of roots.values()) if (ref.host === host) cwds.set(projectKey(host, ref.root), ref.root);
   const focused = focusedPane();
-  if (focused?.cwd && focused.host === host) cwds.add(focused.cwd);
-  return [...cwds];
+  const root = focused?.cwd && focused.host === host ? terminalRoots.known(host, focused.cwd) : null;
+  if (root !== null && !cwds.has(projectKey(host, root))) cwds.set(projectKey(host, root), root);
+  return [...cwds.values()];
 }
 
 /** Forgets the kept pushes of `host`, apart from the project keys of `keep`. */
@@ -4180,7 +4198,8 @@ function applyTaskPush(host: HostId, push: TaskPush<TaskListReply>): void {
   taskReadTimes.set(key, readAt);
   focusReplies.set(key, JSON.stringify(reply));
   const focused = focusedPane();
-  if (focused?.cwd && focused.host === host && projectKey(host, focused.cwd) === key) showPanelTasks(host, focused.cwd, reply);
+  const root = focused?.cwd && focused.host === host ? terminalRoots.known(host, focused.cwd) : null;
+  if (root !== null && projectKey(host, root) === key) showPanelTasks(host, root, reply);
   requestDraw();
   approvePlans();
   updateAlerts();
@@ -5125,6 +5144,9 @@ interface Task {
   project?: ProjectTasks;
 }
 
+/** The part of a task that names it: two projects can have a task of the same name. */
+type TaskRef = Pick<Task, "name" | "project">;
+
 /** The user approved the plan while the project was not free: its work run waits for the project. */
 function approvalQueued(task: Task): boolean {
   return (planReady(task) || awayPlan(task)) && queuedApprovals.has(queueKey(task));
@@ -5530,8 +5552,8 @@ function taskRank(task: Task): number {
  * Runs a verb of the worker script for a task. Gives `true` when the command succeeded. The card shows a failure until the next click.
  */
 async function taskAction(task: Task, command: string, args: Record<string, string>): Promise<boolean> {
-  busyTasks.add(task.name);
-  actionErrors.delete(task.name);
+  busyTasks.add(task);
+  actionErrors.delete(task);
   renderChats();
   let done = false;
   try {
@@ -5540,9 +5562,9 @@ async function taskAction(task: Task, command: string, args: Record<string, stri
     await call(host, command, { cwd, ...args });
     done = true;
   } catch (error) {
-    actionErrors.set(task.name, String(error));
+    actionErrors.set(task, String(error));
   } finally {
-    busyTasks.delete(task.name);
+    busyTasks.delete(task);
     tasksShown = "";
     try {
       await refreshTasks();
@@ -5556,7 +5578,7 @@ async function taskAction(task: Task, command: string, args: Record<string, stri
 
 /** The last failure of a click of a task, as an element for its card, or null. */
 function actionError(task: Task): HTMLElement | null {
-  const error = actionErrors.get(task.name);
+  const error = actionErrors.get(task);
   if (!error) return null;
   const reason = document.createElement("div");
   reason.className = "card-reason";
@@ -5715,7 +5737,7 @@ function planCard(task: Task): HTMLElement {
   // A start that prepares a work folder holds the card like a running click, also after a restart.
   const starting = startingOf(task);
   const shown = starting ? startingText(starting.folder, starting.line) : null;
-  const busy = busyTasks.has(task.name) || starting !== null;
+  const busy = busyTasks.has(task) || starting !== null;
   const queued = queuedApprovals.has(queueKey(task));
   // An approval that waits locks the card; only Cancel approval stays (the ticket pencil is outside).
   const locked = busy || queued;
@@ -5877,7 +5899,7 @@ function planCard(task: Task): HTMLElement {
   }
   // What the set-up of the new work folder does now, or the error of the last failed set-up
   // (ticket approve-in-the-decisions-window-stays-on): both come from the disk, so a restart keeps them.
-  const setupLine = shown?.line ?? (actionErrors.has(task.name) ? "" : (task.info?.setupError ?? ""));
+  const setupLine = shown?.line ?? (actionErrors.has(task) ? "" : (task.info?.setupError ?? ""));
   if (setupLine) {
     const note = document.createElement("div");
     note.className = "card-reason";
@@ -5977,10 +5999,10 @@ async function writeDecisions(task: Task, choices: DecisionAnswer[]): Promise<nu
     try {
       written = await call<number>(taskHost(task), "task_checks", { cwd: taskCwd(task), id: task.name, names });
       // The written plan is the same plan: an automatic approval tries it once, not again.
-      autoApproved.set(task.name, written);
+      autoApproved.set(task, written);
       seenStamp(alertMarks, `${projectKey(taskHost(task), taskCwd(task))}|${task.name}`, String(written));
     } catch (error) {
-      actionErrors.set(task.name, String(error));
+      actionErrors.set(task, String(error));
       renderChats();
       return null;
     }
@@ -6008,11 +6030,11 @@ async function writeDecisionLines(task: Task, choices: DecisionAnswer[]): Promis
   try {
     const written = await call<number>(taskHost(task), "task_decide", { cwd: taskCwd(task), id: task.name, text });
     // The written plan is the same plan: an automatic approval tries it once, not again.
-    autoApproved.set(task.name, written);
+    autoApproved.set(task, written);
     seenStamp(alertMarks, `${projectKey(taskHost(task), taskCwd(task))}|${task.name}`, String(written));
     return written;
   } catch (error) {
-    actionErrors.set(task.name, String(error));
+    actionErrors.set(task, String(error));
     renderChats();
     return null;
   }
@@ -6038,11 +6060,11 @@ function needsPlanSteps(task: Task, choices: DecisionAnswer[]): boolean {
  * holds the steps and no decision is open; then the queue starts the work run.
  */
 async function approveForSteps(task: Task, choices: DecisionAnswer[], saved?: () => void): Promise<boolean> {
-  busyTasks.add(task.name);
-  actionErrors.delete(task.name);
+  busyTasks.add(task);
+  actionErrors.delete(task);
   renderChats();
   const written = await writeDecisions(task, choices);
-  busyTasks.delete(task.name);
+  busyTasks.delete(task);
   if (written === null) return false;
   saved?.();
   return taskAction(task, "task_approve", { id: task.name });
@@ -6056,7 +6078,7 @@ async function approveForSteps(task: Task, choices: DecisionAnswer[], saved?: ()
  * plan (ticket approve-in-the-decisions-window-stays-on): the Decisions window closes then.
  */
 async function approveOrQueue(task: Task, choices: DecisionAnswer[], saved?: () => void): Promise<boolean> {
-  if (busyTasks.has(task.name) || startingOf(task)) return false;
+  if (busyTasks.has(task) || startingOf(task)) return false;
   if (needsPlanSteps(task, choices)) return approveForSteps(task, choices, saved);
   const wait = approveWait(task);
   if (!wait) {
@@ -6068,30 +6090,30 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], saved?: () 
       saved?.();
     };
     if (await approveWithDecisions(task, choices, wrote)) return true;
-    const merge = mergeRefusal(actionErrors.get(task.name) ?? "");
+    const merge = mergeRefusal(actionErrors.get(task) ?? "");
     // A work folder refused it (ticket the-page-lets-more-than-one-work-run): it waits in the queue too.
     // So does the running work run of another task in the files of this task (ticket an-approval-waits-while-a-running-work).
     if (written === null) return false;
     if (!otherBranchRefusal(task) && merge === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return false;
-    actionErrors.delete(task.name);
+    actionErrors.delete(task);
     queueApproval(queueKey(task), written, Date.now());
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
     markApproval(task, written);
-    autoApproved.set(task.name, written);
+    autoApproved.set(task, written);
     renderChats();
     return true;
   }
-  busyTasks.add(task.name);
-  actionErrors.delete(task.name);
+  busyTasks.add(task);
+  actionErrors.delete(task);
   renderChats();
   const written = await writeDecisions(task, choices);
-  busyTasks.delete(task.name);
+  busyTasks.delete(task);
   if (written === null) return false;
   saved?.();
   queueApproval(queueKey(task), written, Date.now());
   holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
   markApproval(task, written);
-  autoApproved.set(task.name, written);
+  autoApproved.set(task, written);
   // The plan file changed: the next refresh reads it again.
   tasksShown = "";
   await refreshTasks();
@@ -6114,7 +6136,7 @@ function cancelQueued(task: Task): void {
   call(taskHost(task), "task_approve_cancel", { cwd: taskCwd(task), id: task.name }).catch((error) => {
     // An older host without markers knows no such call: the approval was only in this window.
     if (!shown) return console.warn("the host marker of the approval was not removed", task.name, error);
-    actionErrors.set(task.name, String(error));
+    actionErrors.set(task, String(error));
     renderChats();
   });
   renderChats();
@@ -6200,7 +6222,7 @@ function nightPlanOf(task: Task) {
     auto: project.autoApprove || !!task.info?.auto || (project.startPlain && !!task.info?.plain),
     blocked: taskLeftovers(project, task.info).length > 0,
     blockedBy: several ? null : changesOfRun(task.info?.leftoversSince, runs.map((run) => ({ task: run.task, started: started(run.task) }))),
-    tried: autoApproved.get(task.name) === plan.modified,
+    tried: autoApproved.get(task) === plan.modified,
     merging: merge ? label(merge) : null,
     folders: several ? folderHolders(task, runs).map(label) : [],
     pipeline: { tasks: pipelineWait(task, runs).map(label), limit: project.pipelineFolders },
@@ -6614,7 +6636,7 @@ async function askInChat(task: Task, text: string): Promise<void> {
     askImages = images;
   } else freeImages(images);
   showAskImages();
-  actionErrors.set(task.name, "The terminal was not ready in time. Your question is still in the Ask box.");
+  actionErrors.set(task, "The terminal was not ready in time. Your question is still in the Ask box.");
   if (decisionsTask === task) updateDecisionsFooter();
 }
 
@@ -6660,10 +6682,10 @@ function decisionAnswers(task: Task): DecisionAnswer[] {
 function updateDecisionsFooter(): void {
   if (!decisionsTask || !decisionsDialog.open) return;
   const starting = startingOf(decisionsTask);
-  const busy = busyTasks.has(decisionsTask.name) || decisionsSending || starting !== null;
+  const busy = busyTasks.has(decisionsTask) || decisionsSending || starting !== null;
   const picks = new Map(decisionAnswers(decisionsTask).filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer]));
   const wait = (holdWaitOf(decisionsTask, picks)?.full ?? "").replace(/^Its work run starts/, "Approve now: the work run starts");
-  const error = labelledText(actionErrors.get(decisionsTask.name) ?? "", decisionsTask.project?.tickets ?? []);
+  const error = labelledText(actionErrors.get(decisionsTask) ?? "", decisionsTask.project?.tickets ?? []);
   // A start that prepares a work folder says what it waits for (ticket approve-in-the-decisions-window-stays-on).
   const shown = starting ? startingText(starting.folder, starting.line) : null;
   const running = shown ? `${shown.title}. ${shown.line}` : "A click of this task is still running.";
@@ -6735,7 +6757,7 @@ let commitOpening = 0;
  * the user has not typed yet (user decision 1).
  */
 function openCommit(task: Task): void {
-  if (busyTasks.has(task.name)) return;
+  if (busyTasks.has(task)) return;
   const opening = ++commitOpening;
   commitTask = task;
   commitLines = [];
@@ -7185,7 +7207,7 @@ function initDecisions(): void {
   approveButton.addEventListener("click", () => {
     const task = decisionsTask;
     if (decisionsSending) return;
-    if (!task || busyTasks.has(task.name) || startingOf(task)) return updateDecisionsFooter();
+    if (!task || busyTasks.has(task) || startingOf(task)) return updateDecisionsFooter();
     // The window closes when the choices are in the plan (ticket approve-in-the-decisions-window-stays-on,
     // user decision 1): the start, with the set-up of a new work folder, goes on and the plan card shows it.
     // A failure before that keeps the window open with the choices.
@@ -7203,9 +7225,9 @@ function initDecisions(): void {
     send(reviseButton, "Sending…", async () => {
       // A changed earlier answer goes into the plan first, else the old one comes back with the new plan.
       if (changed.length > 0) {
-        busyTasks.add(task.name);
+        busyTasks.add(task);
         const written = await writeDecisionLines(task, changed);
-        busyTasks.delete(task.name);
+        busyTasks.delete(task);
         if (written === null) return false;
       }
       const done = await taskAction(task, "task_reject", { id: task.name, reason });
@@ -7254,7 +7276,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
           ? "Chooses this answer. The answers go to the worker when every question has one"
           : "Sends this answer to the worker, which goes on");
       button.textContent = option;
-      button.disabled = busyTasks.has(task.name);
+      button.disabled = busyTasks.has(task);
       button.addEventListener("click", () => {
         choices.set(question.number, option);
         // A question without a choice: the click only marks the choice.
@@ -7269,7 +7291,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
   // The box for the user's own words, with pasted pictures (ticket worker-questions-no-text-box-refused).
   // The Questions window shows the same draft.
   const draft = answerDraft(task);
-  const busy = busyTasks.has(task.name);
+  const busy = busyTasks.has(task);
   const words = document.createElement("textarea");
   words.className = "answer-words";
   words.placeholder = WORDS_PLACEHOLDER;
@@ -7299,7 +7321,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
     if (pictures.isConnected) refresh();
     else renderChats();
   }, (error) => {
-    actionErrors.set(task.name, error);
+    actionErrors.set(task, error);
     renderChats();
   });
   wordsOnly.addEventListener("click", () => void sendOwnWords(task, questions, modified, draft));
@@ -7311,7 +7333,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
   const open = document.createElement("button");
   open.textContent = "Answer in a window";
   open.title = "Show every question with its options in a window; the recommended options are selected";
-  open.disabled = busyTasks.has(task.name);
+  open.disabled = busyTasks.has(task);
   open.addEventListener("click", () => openQuestionWindow(task));
   more.append(open);
   card.append(more);
@@ -7334,7 +7356,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
  */
 function confirmCard(task: Task, question: Question): HTMLElement {
   const modified = task.info?.report?.modified ?? 0;
-  const busy = busyTasks.has(task.name);
+  const busy = busyTasks.has(task);
   const card = document.createElement("div");
   card.className = "task-card";
   const title = document.createElement("div");
@@ -7365,7 +7387,7 @@ function confirmCard(task: Task, question: Question): HTMLElement {
     if (pictures.isConnected) showPictures();
     else renderChats();
   }, (error) => {
-    actionErrors.set(task.name, error);
+    actionErrors.set(task, error);
     renderChats();
   });
   const actions = document.createElement("div");
@@ -7419,8 +7441,8 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
     return "sent";
   }
   sendingReplies.delete(sendKey);
-  if (!(actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH) && !folderOrFilesRefusal(task) && !ownMergeRefusal(task)) return false;
-  actionErrors.delete(task.name);
+  if (!(actionErrors.get(task) ?? "").includes(OTHER_BRANCH) && !folderOrFilesRefusal(task) && !ownMergeRefusal(task)) return false;
+  actionErrors.delete(task);
   queueReply(task, record, text, line);
   return "queued";
 }
@@ -7488,7 +7510,7 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
   const back = document.createElement("button");
   back.textContent = "Take back";
   back.title = afterError ? ERROR_TAKE_BACK_TIP : "Keep the reply here: the questions show again with your choices";
-  back.disabled = busyTasks.has(task.name);
+  back.disabled = busyTasks.has(task);
   back.addEventListener("click", () => takeBackReply(task));
   actions.append(back);
   card.append(title, text, why, actions);
@@ -7570,7 +7592,7 @@ const questionsImagesEl = document.querySelector<HTMLElement>("#questions-images
 function showQuestionsDraft(): void {
   const draft = questionsDraft;
   if (!draft) return;
-  const busy = questionsSending || (questionsTask !== null && busyTasks.has(questionsTask.name));
+  const busy = questionsSending || (questionsTask !== null && busyTasks.has(questionsTask));
   showPastedImages(questionsImagesEl, draft.images, (image) => {
     draft.images = draft.images.filter((other) => other !== image);
     showQuestionsDraft();
@@ -7720,8 +7742,8 @@ function updateQuestionsWindow(): void {
     questionsDialog.close();
     return;
   }
-  const busy = busyTasks.has(task.name) || questionsSending;
-  const error = labelledText(actionErrors.get(task.name) ?? "", task.project?.tickets ?? []);
+  const busy = busyTasks.has(task) || questionsSending;
+  const error = labelledText(actionErrors.get(task) ?? "", task.project?.tickets ?? []);
   document.querySelector("#questions-reason")!.textContent = [busy ? "A click of this task is still running." : "", error].filter(Boolean).join("\n");
   document.querySelector<HTMLButtonElement>("#questions-send")!.disabled = busy;
   questionsWordsEl.disabled = busy;
@@ -7923,7 +7945,7 @@ function initQuestions(): void {
   sendButton.addEventListener("click", () => {
     if (!questionsTask || questionsSending) return;
     const task = currentTask(questionsTask);
-    if (busyTasks.has(task.name)) return updateQuestionsWindow();
+    if (busyTasks.has(task)) return updateQuestionsWindow();
     const questions = openQuestions(task);
     const answers = questionAnswers();
     if (replyText(questions, answers) === null) {
@@ -7962,7 +7984,7 @@ function initQuestions(): void {
   wordsButton.addEventListener("click", () => {
     if (!questionsTask || questionsSending || !questionsDraft) return;
     const task = currentTask(questionsTask);
-    if (busyTasks.has(task.name)) return updateQuestionsWindow();
+    if (busyTasks.has(task)) return updateQuestionsWindow();
     const draft = questionsDraft;
     if (!hasOwnWords(draft.text, draft.images.map((image) => image.path))) return;
     questionsSending = true;
@@ -7983,7 +8005,7 @@ function initQuestions(): void {
  */
 function permissionStopControls(task: Task, actions: HTMLElement): HTMLElement | null {
   const modified = task.info?.report?.modified ?? 0;
-  const busy = busyTasks.has(task.name);
+  const busy = busyTasks.has(task);
   const button = (text: string, title: string, click: () => void) => {
     const made = document.createElement("button");
     made.textContent = text;
@@ -8035,7 +8057,7 @@ function permissionCard(task: Task): HTMLElement {
   button.className = "primary";
   button.textContent = "Continue";
   button.title = "Tell the worker to go on, after you changed the rule";
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
@@ -8068,7 +8090,7 @@ function emptyDecisionCard(task: Task): HTMLElement {
   button.className = "primary";
   button.textContent = "Continue";
   button.title = "Tell the worker to go on";
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
@@ -8164,7 +8186,7 @@ function mergeWaitCard(task: Task, wait: MergeWait): HTMLElement {
   if (wait.kind === "problem") button.className = "primary";
   button.textContent = "Go on now";
   button.title = "Tell the worker to go on now, without the wait";
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
@@ -8361,7 +8383,7 @@ function takeDoneCard(task: Task): HTMLElement {
   button.className = "primary";
   button.textContent = "Take as done";
   button.title = "Close the task by hand: it shows as done and its ticket goes to Done. The report and the worker stay as they are.";
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
     void taskAction(task, "task_take_done", { id: task.name });
   });
@@ -8410,7 +8432,7 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
     const made = document.createElement("button");
     made.textContent = label;
     made.title = tip;
-    made.disabled = busyTasks.has(task.name);
+    made.disabled = busyTasks.has(task);
     made.addEventListener("click", click);
     actions.append(made);
     return made;
@@ -8462,18 +8484,18 @@ function mergeTryKey(task: Task): string {
 
 /**
  * The merges, starts and replies that the worker script refused because other tasks used the work
- * folders (ticket merge-in-the-work-folder, user decision 2), by task name: those tasks and when. For 60 s
+ * folders (ticket merge-in-the-work-folder, user decision 2), by task: those tasks and when. For 60 s
  * the merge counts as held and the start or the reply waits, so the poll does not run the script into
  * one wait after another.
  */
-const folderWaits = new Map<string, { holders: string[]; at: number }>();
+const folderWaits = new TaskMap<TaskRef, { holders: string[]; at: number }>(queueKey);
 
 /**
  * The starts that the worker script refused because the running work run of another task changed files
- * of the task (ticket an-approval-waits-while-a-running-work), by task name: that task and when. The
+ * of the task (ticket an-approval-waits-while-a-running-work), by task: that task and when. The
  * approval waits while `runWaitHolds` says so; memory only, as `folderWaits`.
  */
-const runWaits = new Map<string, { holder: string; at: number }>();
+const runWaits = new TaskMap<TaskRef, { holder: string; at: number }>(queueKey);
 
 /**
  * The other tasks that use the work folders of the project, or an empty list: with one work folder
@@ -8500,7 +8522,7 @@ function folderHolders(task: Task, runs?: readonly WorkRun[]): string[] {
 
 /** The tasks of a folder refusal of the last 60 s, or an empty list. */
 function refusedHolders(task: Task): string[] {
-  const wait = folderWaits.get(task.name);
+  const wait = folderWaits.get(task);
   return wait && Date.now() - wait.at < 60_000 ? wait.holders : [];
 }
 
@@ -8552,7 +8574,7 @@ function autoMergeComes(task: Task): boolean {
 }
 
 /** When the user clicked Merge in this window, by task name: the card says since when it merges. */
-const mergeStarts = new Map<string, number>();
+const mergeStarts = new TaskMap<TaskRef, number>(queueKey);
 
 /**
  * The place group (`taskRank`) of a task when its merge started, by `queueKey` (ticket
@@ -8597,7 +8619,7 @@ function recheckOf(task: Task): string | null {
   const record = recheckMarks.get(queueKey(task));
   if (!base || !record) return null;
   const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
-  const active = live || regateWaits(task) || replySendingOf(task) || (busyTasks.has(task.name) && !mergeRunning(task));
+  const active = live || regateWaits(task) || replySendingOf(task) || (busyTasks.has(task) && !mergeRunning(task));
   return recheckShown(record, task.info?.report?.modified ?? 0, active) ? recheckText(record, base, (name) => labelIn(task.project, name)) : null;
 }
 
@@ -8709,7 +8731,7 @@ function commitPair(task: Task): CommitPair {
  * commits did not change; undefined without a conflict refusal or a follow-up for these commits.
  */
 function conflictState(task: Task): "joining" | "again" | undefined {
-  if (!conflictFiles(actionErrors.get(task.name) ?? "")) return undefined;
+  if (!conflictFiles(actionErrors.get(task) ?? "")) return undefined;
   const sent = conflictSent.get(queueKey(task));
   const pair = commitPair(task);
   if (!sent || sent.base !== pair.base || sent.branch !== pair.branch) return undefined;
@@ -8821,7 +8843,7 @@ function mergeCheckOf(task: Task): { command: string; started: string } | null {
 
 /** The merge of the task runs now: clicked in this window, or the merge lock of its project names it, alone or in a group. */
 function mergeRunning(task: Task): boolean {
-  return mergeStarts.has(task.name) || (task.project ? task.project.merging : mergingTask) === task.name || !!task.project?.mergeGroup.includes(task.name);
+  return mergeStarts.has(task) || (task.project ? task.project.merging : mergingTask) === task.name || !!task.project?.mergeGroup.includes(task.name);
 }
 
 /**
@@ -8858,14 +8880,14 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
   groupStarts.set(groupKey, names);
   for (const task of tasks) {
     nightDone.add(mergeTryKey(task));
-    busyTasks.add(task.name);
+    busyTasks.add(task);
   }
   for (const task of tasks) {
     const key = queueKey(task);
     const asked = regated.get(key);
     changeCard(key, { rank: { rank: taskRank(task), at: Date.now() }, ...(asked && { regate: { head: asked.head, at: asked.at } }) });
-    mergeStarts.set(task.name, Date.now());
-    actionErrors.delete(task.name);
+    mergeStarts.set(task, Date.now());
+    actionErrors.delete(task);
   }
   renderChats();
   const merged = new Set<string>();
@@ -8884,17 +8906,17 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
       const key = queueKey(task);
       if (result?.state === "merged") {
         merged.add(task.name);
-        folderWaits.delete(task.name);
+        folderWaits.delete(task);
         if (recheckMarks.has(key)) changeCard(key, { recheck: null });
       } else if (result?.state === "refused") {
-        folderWaits.delete(task.name);
+        folderWaits.delete(task);
         refused.set(task.name, result.text);
-        actionErrors.set(task.name, result.text);
+        actionErrors.set(task, result.text);
       } else {
         // No try: the task left the group, and the poll takes it again. A work folder in use holds it for 60 s.
         again(task);
         const holders = folderRefusal(result?.text ?? "");
-        if (holders) folderWaits.set(task.name, { holders, at: Date.now() });
+        if (holders) folderWaits.set(task, { holders, at: Date.now() });
         held ||= holders !== null;
       }
     }
@@ -8904,7 +8926,8 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
       if (!groupRefusal(error)) continue;
       const whole = groupRefusedWith(error, tested.filter((one) => one !== name));
       refused.set(name, whole);
-      actionErrors.set(name, whole);
+      const task = tasks.find((one) => one.name === name);
+      if (task) actionErrors.set(task, whole);
     }
     // Only waits, and none that ends by itself: the same group would come again at each poll.
     if (merged.size === 0 && refused.size === 0 && !held) {
@@ -8917,8 +8940,8 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
   } finally {
     groupStarts.delete(groupKey);
     for (const task of tasks) {
-      busyTasks.delete(task.name);
-      mergeStarts.delete(task.name);
+      busyTasks.delete(task);
+      mergeStarts.delete(task);
       changeCard(queueKey(task), merged.has(task.name) ? { rank: null, regate: null, conflict: null } : { rank: null });
     }
     tasksShown = "";
@@ -8945,15 +8968,15 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
  */
 async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): Promise<void> {
   const branch = task.info?.branch;
-  if (!branch || busyTasks.has(task.name)) return;
-  busyTasks.add(task.name);
+  if (!branch || busyTasks.has(task)) return;
+  busyTasks.add(task);
   // The place before the merge: a running merge no longer counts as a wait for the user. The new try takes
   // the old refusal away; its base commit stays, so the same commit gets no second re-gate reply.
   const key = queueKey(task);
   const asked = regated.get(key);
   changeCard(key, { rank: { rank: taskRank(task), at: Date.now() }, ...(asked && { regate: { head: asked.head, at: asked.at } }) });
-  mergeStarts.set(task.name, Date.now());
-  actionErrors.delete(task.name);
+  mergeStarts.set(task, Date.now());
+  actionErrors.delete(task);
   renderChats();
   // A refusal only for "fresh" with the switch on, after a click too (user decision 2): the re-gate
   // reply goes out after the `finally`, because `taskAction` takes `busyTasks` itself.
@@ -8973,7 +8996,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // judge-files-need-the-user-s-click); the refusal names the file on the card.
     await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
     merged = true;
-    folderWaits.delete(task.name);
+    folderWaits.delete(task);
     if (recheckMarks.has(key)) changeCard(key, { recheck: null });
   } catch (error) {
     // Another task used the work folder (ticket merge-in-the-work-folder, user decision 2): that is no
@@ -8985,13 +9008,13 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // Another merge that runs is no try either; the output of a failed gate can hold the same words.
     const waits = holders !== null || (refusal === null && mergeRefusal(refused) !== null);
     if (waits) nightDone.delete(mergeTryKey(task));
-    if (holders) folderWaits.set(task.name, { holders, at: Date.now() });
-    else folderWaits.delete(task.name);
-    if (!waits || by === "click") actionErrors.set(task.name, String(error));
+    if (holders) folderWaits.set(task, { holders, at: Date.now() });
+    else folderWaits.delete(task);
+    if (!waits || by === "click") actionErrors.set(task, String(error));
     if (refusal && freshOnly(refusal.tail) && autoMergeFacts(task).on) regate = { refusal, error: String(error) };
   } finally {
-    busyTasks.delete(task.name);
-    mergeStarts.delete(task.name);
+    busyTasks.delete(task);
+    mergeStarts.delete(task);
     changeCard(key, merged ? { rank: null, regate: null, conflict: null } : { rank: null });
     tasksShown = "";
     try {
@@ -9012,7 +9035,7 @@ function mergeCard(task: Task): HTMLElement {
   const gate = task.project ? task.project.gate : gateCommand;
   const push = task.project ? task.project.pushAfterMerge : pushAfterMerge;
   const running = mergeRunning(task);
-  const started = mergeStarts.get(task.name);
+  const started = mergeStarts.get(task);
   const card = document.createElement("div");
   card.className = "task-card";
   const title = document.createElement("div");
@@ -9032,14 +9055,14 @@ function mergeCard(task: Task): HTMLElement {
   button.className = "primary";
   button.textContent = `Merge into ${branch.base}`;
   button.title = `Merge ${branch.name} into ${branch.base}${gate ? " after the gate command" : ""}; a failed gate or a conflict merges nothing`;
-  button.disabled = busyTasks.has(task.name) || running || branch.checkedOut;
+  button.disabled = busyTasks.has(task) || running || branch.checkedOut;
   button.addEventListener("click", () => void mergeTask(task));
   actions.append(button);
   card.append(title, text);
   // The picked checks that the merge runs before the gate, with their reasons (ticket
   // test-picker-an-agent-picks-the-checks); after a run the pick card shows them with the results.
   if (pickOn(task) && task.info?.picked && !task.info.checked) {
-    card.append(pickBlock(task, busyTasks.has(task.name) || running, "Checks that Merge runs on the merged code"));
+    card.append(pickBlock(task, busyTasks.has(task) || running, "Checks that Merge runs on the merged code"));
   }
   card.append(actions);
   // What "Auto-merge finished tasks" does with this branch (ticket create-project-settings-option-to-auto).
@@ -9059,7 +9082,7 @@ function mergeCard(task: Task): HTMLElement {
   }
   // A merge that stopped halfway and that Dispatch undid (ticket title-auto-merge-left-the-main-checkout);
   // a click error of this window is newer and says more.
-  if (branch.aborted && !actionErrors.has(task.name)) {
+  if (branch.aborted && !actionErrors.has(task)) {
     const note = document.createElement("div");
     note.className = "card-reason";
     note.textContent = branch.aborted;
@@ -9067,9 +9090,9 @@ function mergeCard(task: Task): HTMLElement {
   }
   // A failed gate: the first line, one line per failed check, and the whole log behind a click
   // (ticket merge-fail-list). Every other refusal keeps its one text.
-  const refusal = gateRefusal(actionErrors.get(task.name) ?? "");
-  const again = checkAgainRefusal(actionErrors.get(task.name) ?? "");
-  const failedNow = groupRefusal(actionErrors.get(task.name) ?? "");
+  const refusal = gateRefusal(actionErrors.get(task) ?? "");
+  const again = checkAgainRefusal(actionErrors.get(task) ?? "");
+  const failedNow = groupRefusal(actionErrors.get(task) ?? "");
   const group = failedNow ?? (refusal || again || running ? null : oldGroupOf(task));
   // The group of this task could not run, so it merges alone (ticket dispatch-starts-the-groups-and-the-cards, user decision 2).
   const alone = mergesAlone.get(mergeTryKey(task));
@@ -9105,7 +9128,7 @@ function mergeCard(task: Task): HTMLElement {
  * the words go to the worker word for word as a follow-up. Words only, no pictures (user decision 2).
  */
 function mergeMessageBox(task: Task): HTMLElement[] {
-  const blocked = busyTasks.has(task.name) || mergeRunning(task);
+  const blocked = busyTasks.has(task) || mergeRunning(task);
   const words = document.createElement("textarea");
   words.className = "merge-message";
   words.placeholder = MERGE_MESSAGE_PLACEHOLDER;
@@ -9299,7 +9322,7 @@ function startPicks(project: ProjectTasks, tasks: Task[]): void {
     if (!info?.report || !info.checksOpen || info.taken) continue;
     if (info.picked && info.picked.report === info.report.modified) continue;
     if (task.workers.some((worker) => worker.state === "working" || worker.state === "blocked")) continue;
-    if (info.elsewhere || busyTasks.has(task.name) || pickTried.has(pickKey(task))) continue;
+    if (info.elsewhere || busyTasks.has(task) || pickTried.has(pickKey(task))) continue;
     pickTried.add(pickKey(task));
     void pickTask(task);
   }
@@ -9388,7 +9411,7 @@ function nightRunPicks(project: ProjectTasks, tasks: Task[]): void {
   if (!project.pickChecks) return;
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
-    if (busyTasks.has(task.name) || taskPickState(task) !== "picked") continue;
+    if (busyTasks.has(task) || taskPickState(task) !== "picked") continue;
     const key = `checks:${folder}:${task.name}:${task.info?.report?.modified ?? ""}`;
     if (nightDone.has(key)) continue;
     nightDone.add(key);
@@ -9398,15 +9421,15 @@ function nightRunPicks(project: ProjectTasks, tasks: Task[]): void {
 
 /** Asks the host to pick the checks of a task; a failure stays in the card until the next click. */
 async function pickTask(task: Task): Promise<void> {
-  busyTasks.add(task.name);
-  actionErrors.delete(task.name);
+  busyTasks.add(task);
+  actionErrors.delete(task);
   renderChats();
   try {
     await call(taskHost(task), "task_pick_checks", { cwd: taskCwd(task), id: task.name });
   } catch (error) {
-    actionErrors.set(task.name, String(error));
+    actionErrors.set(task, String(error));
   } finally {
-    busyTasks.delete(task.name);
+    busyTasks.delete(task);
     tasksShown = "";
     try {
       await refreshTasks();
@@ -9423,10 +9446,10 @@ async function pickTask(task: Task): Promise<void> {
  * after.
  */
 async function runPicked(task: Task): Promise<void> {
-  if (busyTasks.has(task.name)) return;
+  if (busyTasks.has(task)) return;
   const names = choiceNames(task.info?.checks ?? [], pickChoice(task));
-  busyTasks.add(task.name);
-  actionErrors.delete(task.name);
+  busyTasks.add(task);
+  actionErrors.delete(task);
   renderChats();
   try {
     const host = taskHost(task);
@@ -9434,9 +9457,9 @@ async function runPicked(task: Task): Promise<void> {
     await call(host, "task_pick_choice", { cwd, id: task.name, names });
     await call<string>(host, "task_run_checks", { cwd, id: task.name });
   } catch (error) {
-    actionErrors.set(task.name, String(error));
+    actionErrors.set(task, String(error));
   } finally {
-    busyTasks.delete(task.name);
+    busyTasks.delete(task);
     tasksShown = "";
     try {
       await refreshTasks();
@@ -9496,7 +9519,7 @@ function pickBlock(task: Task, busy: boolean, heading: string): HTMLElement {
 function pickCard(task: Task, state: PickState): HTMLElement {
   const info = task.info!;
   const atMerge = pickAtMerge(task);
-  const busy = busyTasks.has(task.name);
+  const busy = busyTasks.has(task);
   const card = document.createElement("div");
   card.className = "task-card";
   const title = document.createElement("div");
@@ -9651,7 +9674,7 @@ function stopRow(task: Task): HTMLElement | null {
     stopArmed.delete(task.name);
     return null;
   }
-  const busy = busyTasks.has(task.name);
+  const busy = busyTasks.has(task);
   const run = workerRun(task, live) === "work" ? "work run" : "plan run";
   const row = document.createElement("div");
   row.className = "task-stop";
@@ -9665,7 +9688,7 @@ function stopRow(task: Task): HTMLElement | null {
   };
   // A refused stop shows its reason under the row until the next click. A merge refusal is about the
   // old commits of a new run, so it goes (ticket the-old-merge-refusal-shows-under-stop, user decision 1).
-  if (isMergeRefusal(actionErrors.get(task.name) ?? "")) actionErrors.delete(task.name);
+  if (isMergeRefusal(actionErrors.get(task) ?? "")) actionErrors.delete(task);
   const error = actionError(task);
   if (!stopArmed.has(task.name)) {
     const what = document.createElement("span");
@@ -9713,7 +9736,7 @@ function resumeRow(task: Task): HTMLElement | null {
   const button = document.createElement("button");
   button.textContent = "Resume";
   button.title = `Start the stopped ${run} of ${labelOf(task)} again where it stopped`;
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
     void taskAction(task, "task_resume", { id: task.name });
   });
@@ -9841,7 +9864,7 @@ function replanRow(task: Task): HTMLElement | null {
   const button = document.createElement("button");
   button.textContent = "Plan again";
   button.title = `Start a new plan run of ${labelOf(task)} from its brief`;
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
     void taskAction(task, "task_replan", { id: task.name });
   });
@@ -9913,7 +9936,7 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
   model.value = shown.model;
   effort.value = shown.effort;
   for (const select of [model, effort]) {
-    select.disabled = busyTasks.has(task.name);
+    select.disabled = busyTasks.has(task);
     select.addEventListener("change", () => {
       continueChoices.set(choiceKey, { model: model.value, effort: effort.value });
       select.blur();
@@ -9927,9 +9950,9 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
   button.title = idle
     ? `Tell the ${run} run of ${labelOf(task)} to go on; its turn ended without a ${run === "plan" ? "plan" : "report"}`
     : `Tell the ${run} run of ${labelOf(task)} to go on where it ${failed ? "failed" : worker?.error ? "stopped" : "ended"}`;
-  button.disabled = busyTasks.has(task.name);
+  button.disabled = busyTasks.has(task);
   button.addEventListener("click", async () => {
-    if (replySendingOf(task) || queuedReplyOf(task) || busyTasks.has(task.name)) return;
+    if (replySendingOf(task) || queuedReplyOf(task) || busyTasks.has(task)) return;
     button.disabled = true;
     // Continue without a change leaves the file as it is, and the run keeps its model.
     const chosen = { model: model.value, effort: effort.value };
@@ -9937,7 +9960,7 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
       try {
         await call(taskHost(task), "task_run_choice", { cwd: taskCwd(task), id: task.name, run, model: chosen.model, effort: chosen.effort });
       } catch (error) {
-        actionErrors.set(task.name, String(error));
+        actionErrors.set(task, String(error));
         renderChats();
         return;
       }
@@ -10028,7 +10051,7 @@ function stuckRow(task: Task): HTMLElement | null {
   const worker = stuckWorker(task.workers);
   const wait = worker?.stuck ?? quietWorker(task.workers)?.quiet;
   if (!wait) return null;
-  const busy = busyTasks.has(task.name);
+  const busy = busyTasks.has(task);
   const row = document.createElement("div");
   row.className = "task-stop";
   const facts = `Command: ${wait.command}
@@ -10259,13 +10282,13 @@ function taskNow(task: Task, state: NowState): NowFacts {
       const off = !!info?.branch?.checkedOut;
       if (info?.state === "stopped") return { state: "stopped", at: ended, resume: task.workers.length > 0, merge: off ? null : base };
       const auto = autoMergeFacts(task);
-      const failed = (auto.tried || isMergeRefusal(actionErrors.get(task.name) ?? "")) && auto.conflict !== "joining";
+      const failed = (auto.tried || isMergeRefusal(actionErrors.get(task) ?? "")) && auto.conflict !== "joining";
       const comes = auto.on && auto.gate && auto.done && !mergeStuck(task);
       return { state, at: report, base, step: off ? "blocked" : failed ? "failed" : comes ? "auto" : "click" };
     }
     case "merge-runs": {
       const check = mergeCheckOf(task);
-      return { state, base, since: mergeStarts.get(task.name) ?? null, check: check && { command: check.command, since: Date.parse(check.started) || null }, together: groupOf(task).filter((name) => name !== task.name).map((name) => labelIn(task.project, name)) };
+      return { state, base, since: mergeStarts.get(task) ?? null, check: check && { command: check.command, since: Date.parse(check.started) || null }, together: groupOf(task).filter((name) => name !== task.name).map((name) => labelIn(task.project, name)) };
     }
     case "checks-run":
       return { state, since: Date.parse(info?.checked?.started ?? "") || null };
@@ -15426,7 +15449,7 @@ function currentWaits(): { waits: Wait[]; scopes: string[] } {
     for (const task of projectTaskList(project)) {
       const info = task.info;
       const base = { key: `${key}|${task.name}`, scope, name: task.name, title: ticketTitle(project.tickets, task.name), project: projectName({ host: project.host, root: project.cwd }), text: taskStatus(task).text };
-      if (planReady(task) && !approvalQueued(task) && info?.plan && !nightPlanOf(task)?.approves && !busyTasks.has(task.name) && startHolder(project.host, project.cwd) !== task.name) {
+      if (planReady(task) && !approvalQueued(task) && info?.plan && !nightPlanOf(task)?.approves && !busyTasks.has(task) && startHolder(project.host, project.cwd) !== task.name) {
         // A part without the night box waits for the click of the user at night (ticket subtickets).
         const holds = info.hold || (!!info.nightHold && nightOf(project.host, project.cwd));
         waits.push({ ...base, kind: holds ? "hold" : "plan", stamp: String(info.plan.modified) });
@@ -18175,7 +18198,7 @@ function usualTimesOf(project: ProjectTasks, tasks: readonly Task[]): UsualTimes
 /** The start of the running merge of a task: from the merge lock, else from the click in this window; null: not known. */
 function mergeStartOf(task: Task): number | null {
   const since = task.project?.merging === task.name || task.project?.mergeGroup.includes(task.name) ? task.project.mergingSince : null;
-  return (since && Date.parse(since)) || (mergeStarts.get(task.name) ?? null);
+  return (since && Date.parse(since)) || (mergeStarts.get(task) ?? null);
 }
 
 /** The times of the merge or of the live run of a task, or of its last run while none is live, and the command that the run waits on. */

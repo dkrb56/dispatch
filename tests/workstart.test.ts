@@ -556,11 +556,11 @@ test("main.ts: an Approve click and a queued approval that a merge refuses wait 
   const click = fn("approveOrQueue");
   const direct = click.slice(0, click.indexOf("busyTasks.add("));
   assert.match(direct, /approveWithDecisions\(/);
-  assert.match(direct, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
+  assert.match(direct, /mergeRefusal\(actionErrors\.get\(task\)/);
   assert.match(direct, /queueApproval\(queueKey\(task\), written, Date\.now\(\)\);/);
   const poll = fn("approvePlans");
   const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
-  assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\.name\)/);
+  assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\)/);
   assert.match(queued, /queueApproval\(key, approval\.planTime, approval\.at\);/, "it keeps its click time and goes to the end");
 });
 
@@ -631,9 +631,9 @@ test("main.ts: a start that a running work run refuses waits in the queue, and t
   // `body` (below) cuts one function out of main.ts.
   const fn = body;
   const refusal = fn("workRunRefusal");
-  assert.match(refusal, /runRefusal\(actionErrors\.get\(task\.name\) \?\? ""\)/);
+  assert.match(refusal, /runRefusal\(actionErrors\.get\(task\) \?\? ""\)/);
   assert.match(refusal, /runWaits\.set\(/);
-  assert.match(refusal, /actionErrors\.delete\(task\.name\)/);
+  assert.match(refusal, /actionErrors\.delete\(task\)/);
   assert.match(fn("runWaitOf"), /runWaitHolds\(\{[^}]*lost: workLostOf\(holder\)/);
   const click = fn("approveOrQueue");
   const direct = click.slice(0, click.indexOf("busyTasks.add("));
@@ -770,28 +770,28 @@ test("main.ts: the poll counts the runs against the work folders and holds no ta
   assert.match(poll, /startFullRun\(project, busy\.merging !== null \|\| projectBusy\(busy\) \|\| busy\.runs\.length > 0\);/, "the full run waits until no work run runs (user decision 2)");
   const step = body("stepFacts");
   assert.doesNotMatch(poll + step, /planFiles/, "no candidate and no reply carries the files of its plan");
-  assert.match(step, /\{ task: task\.name, at: reply\.at, folder: replyHolder\(task, busy\.runs\), waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\), refused: startRefused\(task\) && !busyTasks\.has\(task\.name\) \}/, "the folder of a reply");
+  assert.match(step, /\{ task: task\.name, at: reply\.at, folder: replyHolder\(task, busy\.runs\), waits: busyTasks\.has\(task\) \|\| startRefused\(task\), refused: startRefused\(task\) && !busyTasks\.has\(task\) \}/, "the folder of a reply");
   assert.doesNotMatch(step, /changeCard\(|\.delete\(|\.set\(|nextQueued\(|waitingReplies\(/, "a draw of the Queue view removes no approval and no reply");
-  assert.match(step, /busy: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
+  assert.match(step, /busy: busyTasks\.has\(task\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
   const facts = body("runFacts");
   assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name, held: errorHeld\(task\) \}\)\)/);
   assert.match(facts, /slots: slotsOf\(project\)/);
   assert.match(body("slotsOf"), /project\?\.workFolders \? Math\.max\(1, project\.workFolderCount\) : 1/);
   assert.match(MAIN, /workFolderCount: reply\.workFolderCount \?\? 1,\n\s*workFolderUsers: reply\.workFolderUsers \?\? \[\],/);
   assert.doesNotMatch(MAIN, /function workRun\(/, "the one run is a list now");
-  assert.match(body("approvalHolds"), /waits: busyTasks\.has\(task\.name\) \|\| startRefused\(task\) \|\| /);
-  assert.match(body("waitingReplies"), /!busyTasks\.has\(task\.name\) && !startRefused\(task\)/);
+  assert.match(body("approvalHolds"), /waits: busyTasks\.has\(task\) \|\| startRefused\(task\) \|\| /);
+  assert.match(body("waitingReplies"), /!busyTasks\.has\(task\) && !startRefused\(task\)/);
   assert.ok(body("sessionFolder").includes(String.raw`/[\\/]\.dispatch[\\/]work[\\/](\d+)[\\/]?$/i`), "the number of the work folder in the folder of the session");
 });
 
 test("main.ts: a start or a reply that the script refuses for a folder goes back into the queue", () => {
   const refusal = body("folderOrFilesRefusal");
-  assert.match(refusal, /folderRefusal\(actionErrors\.get\(task\.name\) \?\? ""\)/);
+  assert.match(refusal, /folderRefusal\(actionErrors\.get\(task\) \?\? ""\)/);
   assert.match(refusal, /folderWaits\.set\(/);
-  assert.match(refusal, /actionErrors\.delete\(task\.name\)/);
+  assert.match(refusal, /actionErrors\.delete\(task\)/);
   const poll = body("approvePlans");
   const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
-  assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\.name\) \?\? ""\) === null && !folderOrFilesRefusal\(task\)/);
+  assert.match(queued, /mergeRefusal\(actionErrors\.get\(task\) \?\? ""\) === null && !folderOrFilesRefusal\(task\)/);
   const later = poll.slice(poll.indexOf('step.start === "night"'));
   assert.equal(later.split("queueRefused(task, started, written)").length - 1, 3, "night, plain and auto starts go into the queue on a refusal");
   const back = body("queueRefused");
@@ -918,6 +918,7 @@ const taskReader = () => {
     const projectReadFailed = world.failed;
     const taskReadTimes = new Map();
     const focusedPane = () => ({ cwd: world.cwd, host: "local" });
+    const terminalRoots = { known: (host, cwd) => cwd, of: async (host, cwd) => cwd };
     const firstBackend = () => "local";
     const projectKey = (host, cwd) => host + "\\n" + cwd;
     const call = async () => {
@@ -1576,8 +1577,8 @@ test("the order of the user: a start or a first answer that was refused for a wo
     assert.equal(nextStep({ ...first, replies: [{ task: "f", at: 1, folder: "x", waits: true }, first.replies[1]] })?.task, "r", `${label}: a click that runs`);
     assert.deepEqual(names(takeOrder(first)), ["f", "r"], label);
   }
-  assert.match(body("approvalHolds"), /refused: startRefused\(task\) && !busyTasks\.has\(task\.name\) && runWaitOf\(task\) === null,/);
-  assert.match(body("stepFacts"), /refused: startRefused\(task\) && !busyTasks\.has\(task\.name\) \}/);
+  assert.match(body("approvalHolds"), /refused: startRefused\(task\) && !busyTasks\.has\(task\) && runWaitOf\(task\) === null,/);
+  assert.match(body("stepFacts"), /refused: startRefused\(task\) && !busyTasks\.has\(task\) \}/);
 });
 
 test("the order of the user: the Continue of a run that keeps its folder goes before every place", () => {
@@ -1885,9 +1886,12 @@ test("mergeRefusal and folderRefusal: another merge and another pick of a work f
   assert.equal(folderRefusal("another full check run of this project runs (task t-2)"), null);
 });
 
+/** The task of `refusedStart`. */
+const REFUSED = { name: "t-9" };
+
 /** `queueRefused` of main.ts with the helpers that it asks, after a start that the script refused with `error`. */
 const refusedStart = (error: string) => {
-  const world = { queued: [] as unknown[][], marked: [] as unknown[][], actionErrors: new Map([["t-9", error]]), folderWaits: new Map<string, unknown>() };
+  const world = { queued: [] as unknown[][], marked: [] as unknown[][], actionErrors: new Map([[REFUSED, error]]), folderWaits: new Map<typeof REFUSED, unknown>() };
   const helpers = MAIN.slice(MAIN.indexOf("function folderOrFilesRefusal("), MAIN.indexOf("function runWaitOf("));
   const stubs: Record<string, unknown> = {
     ...world, runWaits: new Map(), folderRefusal, runRefusal, mergeRefusal, OTHER_BRANCH: workstart.OTHER_BRANCH, renderChats: () => {},
@@ -1897,7 +1901,7 @@ const refusedStart = (error: string) => {
   };
   const code = stripTypeScriptTypes(`${helpers.slice(0, helpers.lastIndexOf("\n}\n") + 3)}${body("queueRefused")}\n}`);
   const run = new Function(...Object.keys(stubs), `${code}\nreturn queueRefused;`)(...Object.values(stubs)) as (task: unknown, started: boolean, written: number | null) => void;
-  return { ...world, run: (written: number | null) => run({ name: "t-9" }, false, written) };
+  return { ...world, run: (written: number | null) => run(REFUSED, false, written) };
 };
 
 test("queueRefused: a start that the script refused with a wait text waits in the queue, without an error on the card", () => {
@@ -1913,7 +1917,7 @@ test("queueRefused: a start that the script refused with a wait text waits in th
   // The checkout on another branch pauses the start for 60 s and names no holder.
   const other = refusedStart("refused: the checkout is on task/t-1, the branch of another task; Dispatch switches back");
   other.run(100);
-  assert.deepEqual((other.folderWaits.get("t-9") as { holders: string[] } | undefined)?.holders, []);
+  assert.deepEqual((other.folderWaits.get(REFUSED) as { holders: string[] } | undefined)?.holders, []);
   const real = refusedStart("refused: the checkout has an unfinished merge");
   real.run(100);
   assert.deepEqual([real.queued, real.marked, real.actionErrors.size], [[], [], 1], "a text that is no wait stays on the card");
@@ -1928,7 +1932,7 @@ test("main.ts: each start, answer and automatic merge asks the rules of the wait
   assert.match(queued, /if \(!otherBranchRefusal\(task\) && mergeRefusal\(/);
   assert.equal(poll.split("queueRefused(task, started, written)").length - 1, 3, "the night, plain and automatic starts");
   assert.match(body("approveOrQueue"), /if \(!otherBranchRefusal\(task\) && merge === null && /);
-  assert.match(body("ownMergeRefusal"), /if \(mergeRefusal\(actionErrors\.get\(task\.name\) \?\? ""\) === null\) return false;/, "an answer waits for a merge without a merge folder too");
+  assert.match(body("ownMergeRefusal"), /if \(mergeRefusal\(actionErrors\.get\(task\) \?\? ""\) === null\) return false;/, "an answer waits for a merge without a merge folder too");
   const merge = body("mergeTask");
   assert.match(merge, /const waits = holders !== null \|\| \(refusal === null && mergeRefusal\(refused\) !== null\);/);
   assert.match(merge, /if \(waits\) nightDone\.delete\(mergeTryKey\(task\)\);/, "a wait is no try of auto-merge");

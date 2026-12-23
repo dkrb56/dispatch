@@ -230,7 +230,7 @@ test("autoMergeNote: with the merge folder the note names it, and no work run ho
 test("main.ts: a refusal for the work folder is no try of auto-merge", () => {
   const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
   assert.match(body, /const holders = folderRefusal\(String\(error\)\);/);
-  assert.match(body, /folderWaits\.set\(task\.name, \{ holders, at: Date\.now\(\) \}\)/);
+  assert.match(body, /folderWaits\.set\(task, \{ holders, at: Date\.now\(\) \}\)/);
   assert.match(body, /nightDone\.delete\(mergeTryKey\(task\)\)/);
   const held = MAIN.slice(MAIN.indexOf("function mergeHeld("), MAIN.indexOf("function autoMergeFacts("));
   assert.match(held, /folderHolders\(task\)\.length > 0/);
@@ -383,7 +383,7 @@ test("isMergeRefusal: the merge refusals are true, a refused Stop and a start or
 test("main.ts: stopRow drops a merge refusal before it shows the reason of the row", () => {
   const start = MAIN.indexOf("function stopRow(");
   const body = MAIN.slice(start, MAIN.indexOf("\n}\n", start));
-  assert.match(body, /if \(isMergeRefusal\(actionErrors\.get\(task\.name\) \?\? ""\)\) actionErrors\.delete\(task\.name\);\n\s*const error = actionError\(task\);/);
+  assert.match(body, /if \(isMergeRefusal\(actionErrors\.get\(task\) \?\? ""\)\) actionErrors\.delete\(task\);\n\s*const error = actionError\(task\);/);
 });
 
 test("styles.css: the reason under the Stop row wraps inside the card", () => {
