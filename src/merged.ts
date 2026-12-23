@@ -157,13 +157,21 @@ export function isMergeRefusal(error: string): boolean {
  * `the work folder of this project is in use (task <name>)`, `the work folder <n> of this project,
  * where the session of this task runs, is in use (task <name>)` or `all <n> work folders of this
  * project are in use (tasks <a>, <b>)`. With "Merge folder" on (ticket a-work-folder-that-only-merges)
- * a merge can also name `the merge folder of this project`. Else null.
+ * a merge can also name `the merge folder of this project`. A git command that still runs in a folder
+ * ends by itself, so its two texts are a wait too: `a git command still runs in the work folder ... of
+ * this project; the run starts when it ends` gives no task, and `none of the <n> work folders of this
+ * project is free. ... starts when one is free` gives the tasks that it names. Else null.
  */
 export function folderRefusal(text: string): string[] | null {
   const one = /the (?:work folder (?:\d+ )?|merge folder )of this project(?:, where the session of this task runs,)? is in use \(task ([^)]+)\)/.exec(text);
   if (one) return [one[1]];
   const all = /all \d+ work folders of this project are in use \(tasks ([^)]*)\)/.exec(text);
-  return all ? all[1].split(", ").map((name) => name.trim()).filter(Boolean) : null;
+  if (all) return all[1].split(", ").map((name) => name.trim()).filter(Boolean);
+  if (/a git command still runs in the (?:work folder (?:\d+ )?|merge folder )of this project; the (?:run|merge) starts when it ends/.test(text)) return [];
+  if (/none of the \d+ work folders of this project is free\. [\s\S]*starts when one is free/.test(text)) {
+    return [...text.matchAll(/Work folder \d+ is used by task (\S+?)\.(?= |$)/g)].map((match) => match[1]);
+  }
+  return null;
 }
 
 /** The refusal of a merge that conflicts with the base in a file, with one file per line after it. */

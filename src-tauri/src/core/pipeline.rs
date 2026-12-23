@@ -7380,7 +7380,10 @@ pub(crate) fn report_state(text: &str) -> Option<String> {
 
 /// Reads the header and the questions of a report. The header is lenient: title lines and empty
 /// lines may come first, the four keys may come in any order, and the header ends at the first
-/// empty line after its first key. A report without a `state` line has no header.
+/// empty line after its first key. A report without a `state` line has no header. A worker can
+/// write a key in bold (`**state:** done`) and the word of `state` or `needs` in another case, in
+/// backticks or with a full stop: these read as the plain word, so the card and the phone show a
+/// question as a question (the fault search of 2026-12-23).
 fn parse_report(text: &str) -> (Option<ReportHeader>, Vec<Question>) {
     let mut header = ReportHeader::default();
     let mut has_state = false;
@@ -7388,15 +7391,19 @@ fn parse_report(text: &str) -> (Option<ReportHeader>, Vec<Question>) {
     while lines.peek().is_some_and(|line| line.is_empty() || line.starts_with('#')) {
         lines.next();
     }
+    let word = |value: &str| value.trim_matches(['`', '*', ' ']).trim_end_matches('.').trim_end_matches(['`', '*']).to_ascii_lowercase();
     for line in lines.take_while(|line| !line.is_empty()) {
         let Some((key, value)) = line.split_once(':') else { break };
+        let key = key.trim();
+        // The end of a bold key stands before the value: `**files:** src/a.ts`.
+        let value = if key.starts_with('*') { value.trim().trim_start_matches('*') } else { value };
         let value = value.trim().to_string();
-        match key.trim().to_ascii_lowercase().as_str() {
+        match key.trim_start_matches('*').to_ascii_lowercase().as_str() {
             "state" => {
-                header.state = value;
+                header.state = word(&value);
                 has_state = true;
             }
-            "needs" => header.needs = value,
+            "needs" => header.needs = word(&value),
             "files" => header.files = value,
             "plan" => header.plan = value,
             _ => break,
@@ -16131,6 +16138,20 @@ pub(crate) mod tests {
         // A title with an empty line after it, then the header: the header still counts.
         let (header, _) = parse_report("# Report t-9\n\nstate: failed\nneeds: nothing\n\nThe build broke.\n");
         assert_eq!(header.map(|h| h.state), Some("failed".to_string()));
+        // The words of `state` and `needs` in another case, in bold, in backticks or with a full stop
+        // read as the plain words; the files and the plan keep their text.
+        for text in [
+            "state: Needs-decision\nneeds: Decision\nfiles: src/A.ts\nplan: .dispatch/plans/T-1.md\n",
+            "**state:** needs-decision\n**needs:** decision\n**files:** src/A.ts\n**plan:** .dispatch/plans/T-1.md\n",
+            "state: `needs-decision`\nneeds: `decision`\nfiles: src/A.ts\nplan: .dispatch/plans/T-1.md\n",
+            "state: needs-decision.\nneeds: decision.\nfiles: src/A.ts\nplan: .dispatch/plans/T-1.md\n",
+            "state: **needs-decision**\nneeds: **decision**.\nfiles: src/A.ts\nplan: .dispatch/plans/T-1.md\n",
+        ] {
+            let (header, _) = parse_report(text);
+            let header = header.unwrap_or_else(|| panic!("no header: {text}"));
+            assert_eq!((header.state.as_str(), header.needs.as_str()), ("needs-decision", "decision"), "{text}");
+            assert_eq!((header.files.as_str(), header.plan.as_str()), ("src/A.ts", ".dispatch/plans/T-1.md"), "{text}");
+        }
         // Wrapped lines join the option above them, or the question before its first option.
         let (_, questions) = parse_report(
             "state: needs-decision\nneeds: permission\n\n## Questions\n\n1. How should the run get\n   its permissions?\n   - Change the flags, then reply. Recommended. A reply in the \"working\"\n     state takes the flags.\n   - Stop the ticket.\n",

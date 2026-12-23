@@ -1155,6 +1155,17 @@ test("nextStep: with the merge folder a merge goes while every work folder is in
   assert.equal(projectBusy({ merging: null, leased: null, slots: 2, runs: [runOf("a"), runOf("b")], mergeFolder: true }), true, "no work run starts in the merge folder");
 });
 
+// The fault search of 2026-12-23: a queued approval of the task that merges held each other approval and reply.
+test("nextStep: with the merge folder the approval of the merging task holds no other approval and no reply", () => {
+  const facts = stepFacts({ mergeFolder: true, merging: "m", approvals: [approved("m", 1), approved("b", 2)], replies: [{ task: "r", at: 3 }] });
+  assert.deepEqual(nextStep(facts), { kind: "start", task: "b", start: "queued" });
+  assert.deepEqual(nextStep({ ...facts, approvals: [approved("m", 1)] }), { kind: "reply", task: "r" }, "the reply does not wait for the approval of the merging task");
+  assert.deepEqual(nextStep({ ...facts, replies: [] }), { kind: "start", task: "b", start: "queued" });
+  assert.deepEqual(nextStep(stepFacts({ mergeFolder: true, merging: "m", mergeGroup: ["m", "g"], approvals: [approved("g", 1), approved("b", 2)] })), { kind: "start", task: "b", start: "queued" }, "a task of the merging group");
+  assert.equal(nextStep({ ...facts, approvals: [approved("m", 1)], replies: [] }), null, "the approval of the merging task itself waits");
+  assert.deepEqual(names(takeOrder(facts)), ["b", "r", "m"], "the Queue view shows the same order; the merging task starts after its merge");
+});
+
 // Ticket new-tasks-and-answers-start-while-a.
 test("a merge in the merge folder holds only its own task: a plan starts and an answer of another task goes", () => {
   for (const slots of [1, 2]) {

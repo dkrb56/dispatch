@@ -817,7 +817,8 @@ function ruleStep(facts: StepFacts): Step | null {
   const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
   if (merge !== null) return { kind: "merge", task: merge };
   // The first approval with no hold. While the project is busy no approval can start, so none holds a reply.
-  const approval = projectBusy(busy) ? undefined : facts.approvals.find((one) => !one.blocked && !one.waits && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
+  // The approval of a task whose merge runs in the merge folder waits for that merge and holds no other one.
+  const approval = projectBusy(busy) ? undefined : facts.approvals.find((one) => !one.blocked && !one.waits && mergeHolder(busy, one.task) === null && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
   const reply = chooseQueued({ ...busy, checkout, approval: approval ? { task: approval.task, at: approval.at } : null, replies: facts.replies.filter((one) => !one.waits) });
   if (reply !== null) return { kind: "reply", task: reply };
   const start = chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: [...facts.starts] });

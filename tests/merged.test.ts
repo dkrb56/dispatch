@@ -72,6 +72,21 @@ test("folderRefusal reads the refusals of several work folders: (task X) and (ta
   assert.equal(folderRefusal(""), null);
 });
 
+// The fault search of 2026-12-23: a git command that still runs in a folder ends by itself (Refuse-Blocked
+// and Enter-WorkFolder of the worker script), so its texts are a wait and no failed try.
+test("folderRefusal takes a running git command in a folder as a wait", () => {
+  for (const what of ["run", "merge"]) {
+    assert.deepEqual(folderRefusal(`refused: a git command still runs in the work folder of this project; the ${what} starts when it ends`), [], what);
+    assert.deepEqual(folderRefusal(`refused: a git command still runs in the work folder 2 of this project; the ${what} starts when it ends`), [], what);
+    assert.deepEqual(folderRefusal(`refused: none of the 2 work folders of this project is free. Work folder 1 is used by task t-1. A git command still runs in work folder 2. The ${what} starts when one is free`), ["t-1"], what);
+  }
+  assert.deepEqual(folderRefusal("refused: a git command still runs in the merge folder of this project; the merge starts when it ends"), []);
+  assert.deepEqual(folderRefusal("refused: none of the 3 work folders of this project is free. Work folder 1 is used by task fix.login. Work folder 2 is used by task t-9. A git command still runs in work folder 3. The run starts when one is free; Dispatch keeps this reply and sends it then"), ["fix.login", "t-9"]);
+  // Changes that a stopped git command left need the user: no wait.
+  assert.equal(folderRefusal("refused: none of the 2 work folders of this project is free. Work folder 1 is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\1, then delete index.lock. Work folder 2 is used by task t-1."), null);
+  assert.equal(folderRefusal("refused: the work folder of this project is blocked: a stopped git command left 1 changed file there that git does not hold (a.txt); keep or undo it in D:\\p\\.dispatch\\work\\1, then delete index.lock"), null);
+});
+
 // Ticket a-work-folder-that-only-merges: the refusals of a merge with "Merge folder" on.
 const MERGE_FOLDER = "refused: the merge folder of this project is in use (task t-1); the merge starts when it is free";
 const TASK_FOLDER = "refused: the work folder 2 of this project is in use (task t-8); the merge starts when it is free";

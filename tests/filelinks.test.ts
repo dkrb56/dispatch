@@ -22,6 +22,10 @@ test("the files line: none, no header, a title line first", () => {
   assert.deepEqual(reportFiles("# Report t\n\nstate: done\nfiles: `src/a.ts`, README.md\n"), ["src/a.ts", "README.md"]);
   // The header ends at the first empty line.
   assert.deepEqual(reportFiles("state: done\n\nfiles: src/a.ts\n"), []);
+  // The fault search of 2026-12-23: a full stop at the end of the list is no part of the last file.
+  assert.deepEqual(reportFiles("state: done\nneeds: nothing\nfiles: src/a.ts, src/b.ts.\nplan: .dispatch/plans/x.md\n"), ["src/a.ts", "src/b.ts"]);
+  assert.deepEqual(reportFiles("state: done\nfiles: src/a.ts (see Deviations).\n"), ["src/a.ts"]);
+  assert.deepEqual(reportFiles("state: failed\nfiles: none.\n"), []);
 });
 
 test("a code span that is a path becomes a link", () => {

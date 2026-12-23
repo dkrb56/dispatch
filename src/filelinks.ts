@@ -30,8 +30,8 @@ export function isPictureName(path: string): boolean {
 /**
  * The files of the `files:` line of a report: the header at its top (title lines and empty lines
  * first, then `key: value` lines up to the first empty line, as `parse_report` reads it). A note in
- * parentheses goes, `none` and an item that is not a path give nothing. A text without a `state`
- * line has no header.
+ * parentheses goes, and so does the full stop at the end of the list; `none` and an item that is not a
+ * path give nothing. A text without a `state` line has no header.
  */
 export function reportFiles(text: string): string[] {
   const lines = text.split(/\r?\n/).map((line) => line.trim());
@@ -51,6 +51,7 @@ export function reportFiles(text: string): string[] {
   if (!state) return [];
   return files
     .replace(/\([^)]*\)/g, "")
+    .replace(/\.\s*$/, "")
     .split(",")
     .map((item) => item.trim().replace(/^`(.*)`$/, "$1"))
     .filter((item) => item !== "" && item.toLowerCase() !== "none")
