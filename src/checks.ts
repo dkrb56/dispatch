@@ -48,13 +48,6 @@ export function choiceNames(checks: readonly CheckInfo[], choice: ReadonlySet<st
   return checks.filter((check) => choice.has(check.name)).map((check) => check.name);
 }
 
-/** The sentence about the chosen checks for the line to triage; empty for a project without a list. */
-export function checksSentence(checks: readonly CheckInfo[], choice: ReadonlySet<string>): string {
-  if (checks.length === 0) return "";
-  const names = choiceNames(checks, choice);
-  return names.length > 0 ? ` Checks chosen: ${names.join(", ")}.` : " No check chosen.";
-}
-
 /** A model and an effort of the work run (`Choice` in pipeline.rs). Empty: the choice above Workers applies. */
 export interface WorkChoice {
   model: string;

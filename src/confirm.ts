@@ -31,13 +31,6 @@ export function confirmChoice(question: ConfirmQuestion, changes: string): strin
   return `${question.options[1]}: ${words}`;
 }
 
-/** The line for the triage chat after a confirm, by a click or by the project setting. */
-export function confirmLine(task: string, choice: string, auto: boolean): string {
-  return auto
-    ? `Check result of ${task} confirmed automatically in Dispatch (project setting): ${choice}`
-    : `Check result of ${task} confirmed in Dispatch: ${choice}`;
-}
-
 /** The title of the confirm card. */
 export const CONFIRM_TITLE = "A check step waits for your confirmation";
 

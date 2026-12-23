@@ -1,12 +1,11 @@
 // Tests of an answered question that comes back (src/repeat.ts, ticket answered-question-repeat): a
 // newer report with the same questions as the answered report is a repeat, not a new question; a
-// changed question or a new question shows as before; the triage lines of the repeat card are no
-// "answered" lines; the stored records survive a restart. Run: node --test tests/
+// changed question or a new question shows as before; the stored records survive a restart. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answeredLine, replyText } from "../src/answers.ts";
-import { type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, type QueuedReply, repeatCardText, repeatedQuestions, repeatLine, sentRecord, serializeAnswered, serializeQueuedReplies } from "../src/repeat.ts";
+import { replyText } from "../src/answers.ts";
+import { type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, type QueuedReply, repeatCardText, repeatedQuestions, sentRecord, serializeAnswered, serializeQueuedReplies } from "../src/repeat.ts";
 import { errorStop, isConnectionError } from "../src/errorstop.ts";
 import { nowLine } from "../src/nowline.ts";
 import { workLost } from "../src/overview.ts";
@@ -75,15 +74,6 @@ test("a Continue for a permission keeps no questions, so nothing repeats", () =>
   assert.equal(repeatedQuestions(record, REWRITTEN_REPORT, GATE), null);
 });
 
-test("triage hears one answered line per answer; the lines of the repeat card are other lines", () => {
-  // The click of the user sends answeredLine once. A rewritten report sends nothing by itself.
-  const choices = new Map([[1, "Stop here; I run the gate myself later"]]);
-  const lines = [answeredLine(TASK, GATE, choices)];
-  for (const kind of ["continue", "again", "stop"] as const) lines.push(repeatLine(TASK, kind));
-  assert.equal(lines.filter((line) => / answered in Dispatch/.test(line)).length, 1);
-  for (const kind of ["continue", "again", "stop"] as const) assert.ok(repeatLine(TASK, kind).includes(TASK), kind);
-});
-
 test("the repeat card says what the user answered and that the worker kept the question", () => {
   const card = repeatCardText(repeatedQuestions(answered(), REWRITTEN_REPORT, GATE) ?? []);
   assert.match(card.title, /answered/i);
@@ -143,10 +133,6 @@ test("an armed Stop of the permission card holds for its report only, and Contin
   assert.ok(card.indexOf("permissionStopArmed.delete(task.name)") < card.indexOf("replyOrQueue("), "Continue clears the armed click first");
 });
 
-test("the line of the Stop of the permission card has the form of a stopped task", () => {
-  assert.match(mainFunction("permissionStopControls"), /`Task \$\{task\.name\} stopped in Dispatch: the worker waited for a permission and the user stopped the task\. The task is ended until the user clicks Resume\.`/);
-});
-
 test("the Help says that a task that needs a permission can be stopped", () => {
   const start = HTML.indexOf("<h3>Tasks and chats of a column</h3>");
   const item = HTML.slice(start, HTML.indexOf("<h3>Where the work runs</h3>", start));
@@ -159,7 +145,7 @@ test("the Help says that a task that needs a permission can be stopped", () => {
 test("a report that needs a decision but asks no question gets a card with Continue and Stop", () => {
   const card = mainFunction("emptyDecisionCard");
   assert.ok(card.includes('"Continue"'));
-  assert.ok(card.includes("permissionStopControls(\n    task,\n    actions,") || card.includes("permissionStopControls(task, actions,"));
+  assert.ok(card.includes("permissionStopControls(task, actions)"));
   assert.ok(!card.includes("task_stop"));
   assert.ok(card.indexOf("permissionStopArmed.delete(task.name)") < card.indexOf("replyOrQueue("), "Continue clears the armed click first");
   const waits = mainFunction("emptyDecisionWaits");
@@ -217,8 +203,7 @@ test("a kept reply of the host becomes a queued reply once", () => {
   const key = "local\nD:/dev/starminer\nmeasure-rocks";
   const kept: KeptReply = { text: "Answer to question 1: Keep it", at: 1_700_000_000_000, report: 3_000 };
   const queued = keptToQueue(key, kept, 3_000, new Map(), new Map());
-  assert.deepEqual(queued && { ...queued, line: "" }, { key, record: { modified: 3_000, questions: [], reply: kept.text }, text: kept.text, line: "", at: kept.at });
-  assert.match(queued!.line, /^The user replied to measure-rocks in a chat or on the phone while the project was busy/);
+  assert.deepEqual(queued, { key, record: { modified: 3_000, questions: [], reply: kept.text }, text: kept.text, line: "", at: kept.at });
   // The record survives a restart of Dispatch.
   assert.deepEqual(parseQueuedReplies(serializeQueuedReplies([queued!])), [queued]);
   // A reply of the card of the same task waits already: it stays, and the kept one is not added.
@@ -368,5 +353,5 @@ test("the page asks the stop before the answered rule, and Continue sends the an
   assert.ok(waits.indexOf("if (workLostOf(task)) return false;") >= 0);
   assert.ok(waits.indexOf("workLostOf(task)") < waits.indexOf("answerStands("));
   assert.ok(mainFunction("continueParts").includes('run === "work" && answerKeptOf(task) === "again" ? answeredReports.get(queueKey(task)) : undefined'));
-  assert.ok(mainFunction("continueParts").includes("replyOrQueue(task, record, record.reply, line)"));
+  assert.ok(mainFunction("continueParts").includes("replyOrQueue(task, record, record.reply)"));
 });

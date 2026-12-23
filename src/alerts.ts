@@ -130,8 +130,6 @@ export interface WorkerEnd {
   state: string;
   /** The project folder name, for the notification. */
   project: string;
-  /** The project has the switch "No triage" on (ticket no-triage-a-project-switch-no-triage-in). */
-  noTriage: boolean;
   /** Why the job stopped in the words of Claude Code, or empty (ticket a-work-run-that-ended-without-a-report). */
   reason?: string;
   /** The ticket title, or empty. */
@@ -144,8 +142,8 @@ export interface WorkerEnd {
  * The notices for the ends of one poll (ticket no-triage-a-project-switch-no-triage-in, point 3):
  * one per work run that is done, per plan or work run that failed, per plan run that ended
  * without a plan (ticket a-plan-run-that-ends-without-a-plan) and per work run that ended without a
- * report, with the reason of Claude Code (ticket a-work-run-that-ended-without-a-report), only for a project with "No
- * triage" on. A done work run gives a notice by the state of its report: done, failed or waiting;
+ * report, with the reason of Claude Code (ticket a-work-run-that-ended-without-a-report).
+ * A done work run gives a notice by the state of its report: done, failed or waiting;
  * `needs-decision` gives none (the wait alerts). A done plan run gives the wait "plan", which alerts already. Night mode gives none
  * (user decision 5): it alerts only what waits for the user.
  */
@@ -153,7 +151,6 @@ export function endNotices(ends: readonly WorkerEnd[], night: boolean): Notice[]
   if (night) return [];
   const notices: Notice[] = [];
   for (const end of ends) {
-    if (!end.noTriage) continue;
     const title = end.title ?? "";
     if (end.state === "done" && end.run === "work") {
       // The state line of the report decides; the question and permission waits alert by themselves.

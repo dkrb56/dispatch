@@ -10,7 +10,6 @@ import {
   type PickInfo,
   checkResultLines,
   checkRows,
-  checksSentence,
   checksText,
   choiceNames,
   defaultChoice,
@@ -59,10 +58,6 @@ test("a choice of the user replaces the recommendation", () => {
   assert.deepEqual(checkRows(THREE, choice).map((row) => row.checked), [true, false, true]);
   // The names keep the order of the list; a name that is not in the list is left out.
   assert.deepEqual(choiceNames(THREE, new Set(["net", "gone", "unit"])), ["unit", "net"]);
-  assert.equal(checksSentence(THREE, choice), " Checks chosen: unit, net.");
-  assert.equal(checksSentence(THREE, new Set()), " No check chosen.");
-  // A project without a list says nothing.
-  assert.equal(checksSentence([], choice), "");
 });
 
 test("after Approve the choice of the plan starts checked and the row names it", () => {

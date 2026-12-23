@@ -161,11 +161,11 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, repairLine, type Ticket, ticketGroups, ticketMatches, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
+import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, type Ticket, ticketGroups, ticketMatches, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
 import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
-import { MENU_ABOVE_LINES, menuScreen, parseMenu, parseReview, SUBMIT_QUESTION } from "./menu";
+import { MENU_ABOVE_LINES, menuScreen, parseMenu } from "./menu";
 import { registerOsc52 } from "./osc52";
 import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurecord";
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
@@ -186,12 +186,12 @@ import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, ty
 import { groupCount } from "./topbar";
 import { badgeText, moveUp, railDrop, type RailGroup, railItems, railLetters, railDetails, railMenu, railTags, railWideButton, removeProjectTexts } from "./rail";
 import { pasteSkipsPane } from "./chattabs";
-import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText, pauseLine } from "./pause";
+import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText } from "./pause";
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
 import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
 import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
-import { autoContinueLine, autoContinueQueued, countsMerged, goOnLine, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, stopLine, type WaitTask } from "./mergewait";
+import { autoContinueLine, countsMerged, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
@@ -201,16 +201,15 @@ import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
-import { checkAgainHeadline, checkAgainLine, checkAgainQueued, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupFailedQueued, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isCheckAgain, isGroupFailed, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
+import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
-import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, pushWords, refusalGoes } from "./merged";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
   type CheckInfo,
   type CheckRunInfo,
   checkResultLines,
   checkRows,
-  checksSentence,
   checksText,
   choiceNames,
   defaultChoice,
@@ -243,13 +242,13 @@ import { initRules, openRules } from "./rules";
 import { claudeTest, initStatusBar, redrawStatusBar } from "./statusbar";
 import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
-import { nightButton, nightChanges, nightLines } from "./night";
+import { nightButton, nightChanges } from "./night";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
 import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
-import { answerable, answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsLine, wordsReply } from "./answers";
+import { answerable, chosenCount, hasOwnWords, holdReason, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
-import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmLine, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
-import { ANSWERED_KEY, type AnsweredQuestion, type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, QUEUED_REPLIES_KEY, type QueuedReply, type RepeatAction, repeatCardText, repeatedQuestions, repeatLine, sentRecord, serializeAnswered, serializeQueuedReplies } from "./repeat";
+import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
+import { ANSWERED_KEY, type AnsweredQuestion, type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, QUEUED_REPLIES_KEY, type QueuedReply, repeatCardText, repeatedQuestions, sentRecord, serializeAnswered, serializeQueuedReplies } from "./repeat";
 
 type Shell = "powershell" | "cmd";
 
@@ -1894,8 +1893,6 @@ interface TaskListReply {
   autoMerge?: boolean;
   /** The setting of the project: Dispatch starts the plan run of a New ticket itself (ticket simpler-process-tickets). Absent from an older host. */
   ticketsStartPlans?: boolean;
-  /** The setting of the project: no triage runs (ticket no-triage-a-project-switch-no-triage-in). Absent from an older host. */
-  noTriage?: boolean;
   /** The setting of the project: Dispatch starts nothing new for it (ticket pause-tasks). Absent from an older host. */
   paused?: boolean;
   /** The setting of the project: Dispatch confirms the result of a check step itself (ticket confirm-a-check-step-s-result-on-the). Absent from an older host. */
@@ -1937,8 +1934,6 @@ interface TaskListReply {
   gate?: string;
   /** The actions of the Actions panel and their last runs (ticket project-actions). Absent from an older host. */
   actions?: ActionList;
-  /** What the read repaired in task files with git conflict markers, one note per file (ticket board-in-progress). Absent from an older host. */
-  repairs?: string[];
   /** The `HEAD` file of the git folder is empty or zero-filled (ticket damaged-task-files-no-commit-and-a). Absent from an older host. */
   headDamaged?: boolean;
   /** The project has the folder `.dispatch/archive` (ticket the-archive-list-in-the-window). Absent from an older host, which does not know the calls of the archive. */
@@ -1949,11 +1944,6 @@ interface TaskListReply {
   workerFlags?: { plan: RunChoice; work: RunChoice } | null;
   /** Why Dispatch cannot watch the project for changes; absent or null when it can (ticket a-project-that-dispatch-cannot-watch). Absent from an older host. */
   notWatched?: string | null;
-}
-
-/** The repair notes of a task list reply go into one line of the triage chat of the project (ticket board-in-progress, user decision 4). */
-function tellRepairs(host: HostId, cwd: string, reply: TaskListReply): void {
-  if (reply.repairs && reply.repairs.length > 0) tellTriage(projectFor(host, cwd), repairLine(reply.repairs));
 }
 
 /** The tasks of one project, from its last `task_list` reply. Each task carries it, so a click acts on its own project. */
@@ -1972,8 +1962,6 @@ interface ProjectTasks {
   autoMerge: boolean;
   /** Dispatch writes the brief of a New ticket and starts its plan run itself (ticket simpler-process-tickets). */
   ticketsStartPlans: boolean;
-  /** No triage runs: Dispatch starts the plan of every New ticket and tells no triage chat (ticket no-triage-a-project-switch-no-triage-in). */
-  noTriage: boolean;
   /** Run queue is off: Dispatch takes no New ticket; work on tasks goes on (ticket when-project-has-run-queue-disabled-it). */
   paused: boolean;
   /** Dispatch confirms the result of a check step with its first option (ticket confirm-a-check-step-s-result-on-the). */
@@ -2039,7 +2027,6 @@ function tasksRecord(host: HostId, cwd: string, reply: TaskListReply): ProjectTa
     pushAfterMerge: reply.pushAfterMerge ?? false,
     autoMerge: reply.autoMerge ?? false,
     ticketsStartPlans: reply.ticketsStartPlans ?? false,
-    noTriage: reply.noTriage ?? false,
     paused: reply.paused ?? false,
     confirmResults: reply.confirmResults ?? false,
     pickChecks: reply.pickChecks ?? false,
@@ -2089,9 +2076,7 @@ function projectLoad(key: string): ProjectLoad {
 
 /**
  * Keeps a new task list of a project, after a look at what changed since the list before it
- * (ticket merged-outside): an old refusal of the Merge button goes by the rule of `refusalGoes`, and
- * a branch that the task read found merged outside Dispatch gets one line for triage. The first list
- * of a project after the start says nothing. A read that began (`readAt`) before the last ticket move
+ * (ticket merged-outside): an old refusal of the Merge button goes by the rule of `refusalGoes`. A read that began (`readAt`) before the last ticket move
  * of the board, or while a drop saves, keeps the tickets of the board (`keepTickets`); a read that
  * began before the last click on Run queue, or while its save runs, keeps the switch (`holdPause`).
  */
@@ -2111,9 +2096,6 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
     if (branch.merge && (regated.has(card) || mergeRanks.has(card) || conflictSent.has(card)) && writesQueue(record.host)) changeCard(card, { regate: null, rank: null, conflict: null });
     const error = actionErrors.get(info.name);
     if (error && refusalGoes(error, { merged: Boolean(branch.merge), dirty: info.leftovers ?? record.dirty })) actionErrors.delete(info.name);
-    const old = before?.infos.find((one) => one.name === info.name);
-    const line = old && !old.branch?.merge ? outsideLine(info.name, branch) : null;
-    if (line) tellTriage(projectFor(record.host, record.cwd), line);
   }
   // An older reply that came after a newer one keeps the end of a run (ticket actions-panel-stays-on-running-after-a).
   record = { ...record, actions: keepEndedRuns(before?.actions, record.actions) };
@@ -2784,11 +2766,6 @@ function checkChoice(task: Task): Set<string> {
   return defaultChoice(task.info?.checks ?? []);
 }
 
-/** The sentence about the chosen checks for a line to triage; empty with "Pick the checks after the work run" on: the checks come later. */
-function checksLine(task: Task): string {
-  return pickOn(task) ? "" : checksSentence(task.info?.checks ?? [], checkChoice(task));
-}
-
 /**
  * The checkboxes of the pick cards that the user changed (ticket test-picker-an-agent-picks-the-checks),
  * by project key and task name: the time of the report file they belong to and the ticked names. A
@@ -2957,8 +2934,6 @@ async function refreshTasks(poll = false, round?: ReadRound<TaskListReply>): Pro
       readAt = read.readAt;
       reply = await read.reply;
       taskReadTimes.set(projectKey(host, cwd), readAt);
-      // Only the caller that sent tells the repairs, so triage hears them once.
-      if (!read.joined) tellRepairs(host, cwd, reply);
     } catch {
       // A folder that is no project has no tasks.
     }
@@ -3065,7 +3040,7 @@ function approvePlans(): void {
       // With "Merge finished tasks together" on, the other finished tasks merge with it (ticket dispatch-starts-the-groups-and-the-cards).
       const group = mergeGroupOf(stepFacts(project, tasks, busy), task.name).flatMap((name) => tasks.find((one) => one.name === name) ?? []);
       if (group.length > 1) {
-        void mergeTogether(project, group, night ? "night" : "auto");
+        void mergeTogether(project, group);
         continue;
       }
       nightDone.add(mergeTryKey(task));
@@ -3086,10 +3061,10 @@ function approvePlans(): void {
       const key = queueKey(task);
       const approval = queuedApprovals.get(key);
       changeCard(key, { approval: null });
-      const where = phoneApprovals.delete(key) ? "on the phone" : "in Dispatch";
+      phoneApprovals.delete(key);
       // The start uses the host marker up: the next read must not take its absence for a Cancel.
       markedApprovals.delete(key);
-      void leasedStart(task, () => taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name}, approved earlier by the user ${where}: the project is free now, and the work run started.`)).then((started) => {
+      void leasedStart(task, () => taskAction(task, "task_approve", { id: task.name })).then((started) => {
         // A merge that the list did not show refused the start (ticket
         // approve-during-a-merge-is-refused-by-the), or a work folder (ticket
         // the-page-lets-more-than-one-work-run): the approval waits at the end of the queue again.
@@ -3105,27 +3080,22 @@ function approvePlans(): void {
       // Night mode: every decision keeps the earlier answer of the user, else it takes its recommended option, and the plan records it.
       const decisions = task.info.decisions ?? [];
       const choices = approvalChoices(decisions);
-      const taken = answerCount(decisions) ? "the earlier answers of the user stay, and the recommended option of each open decision is taken" : "the recommended option of each is taken";
       let written = null as number | null;
-      void approveWithDecisions(task, choices, `by night mode (DEFAULT DECISION: all its decisions have a default; ${taken})`, (time) => (written = time)).then((started) => queueRefused(task, started, written));
+      void approveWithDecisions(task, choices, (time) => (written = time)).then((started) => queueRefused(task, started, written));
     } else if (step.start === "plain") {
       // A plan without decisions with "Start plans without decisions" on (ticket simpler-process):
       // the recommended checks go into the plan, as with "Approve plans automatically".
-      const checks = checksLine(task);
       let written = null as number | null;
       void leasedStart(task, async () => {
         if ((written = await writeDecisions(task, [])) === null) return false;
-        return taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name} has no decisions: Dispatch started the work run by itself.${checks}`);
+        return taskAction(task, "task_approve", { id: task.name });
       }).then((started) => queueRefused(task, started, written));
     } else {
       // The checks of the plan with their default choice go into the plan first (ticket task-checks).
-      const checks = checksLine(task);
-      // A Claude step of an action with "Approve the plan by itself" (ticket project-actions).
-      const by = task.info.auto && !project.autoApprove ? "by the action in Dispatch" : "automatically in Dispatch";
       let written = null as number | null;
       void leasedStart(task, async () => {
         if ((written = await writeDecisions(task, [])) === null) return false;
-        return taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name} approved ${by}.${checks} The work run started.`);
+        return taskAction(task, "task_approve", { id: task.name });
       }).then((started) => queueRefused(task, started, written));
     }
   }
@@ -3579,10 +3549,9 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
     sendingReplies.delete(reply.key);
     return requestDraw();
   }
-  const line = isAutoContinue(reply.line) || isConflictFollowUp(reply.line) || isCheckAgain(reply.line) || isGroupFailed(reply.line) || isMergeMessage(reply.line) ? reply.line : `${reply.line} (Dispatch sent this reply now: the user gave it earlier, while the checkout was on the branch of another task or its work folder was in use.)`;
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
-  if (await taskAction(task, "task_reply", { id: task.name, text: reply.text }, line)) {
+  if (await taskAction(task, "task_reply", { id: task.name, text: reply.text })) {
     changeCard(reply.key, {
       answered: { ...sentRecord(answeredReports.get(reply.key), reply.record, reply.text, workers) },
       sent: { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined },
@@ -3613,11 +3582,9 @@ function taskLeftovers(project: ProjectTasks, info: TaskInfo | null | undefined)
 }
 
 // ---------------------------------------------------------------------------------------------
-// Night mode (the `nightmode` skill of the user): work goes on while the user is away. The triage
-// chats get `/nightmode start` and `/nightmode end` and keep the defaults file and the morning
-// file. Dispatch takes the defaults that wait in its cards: a plan whose decisions all have a
-// default is approved (above), a question of a worker gets its recommended option. A HOLD plan and
-// a report that needs a permission stay for the user; triage hears of them once.
+// Night mode: work goes on while the user is away. Dispatch takes the defaults that wait in its
+// cards: a plan whose decisions all have a default is approved (above), a question of a worker gets
+// its recommended option. A HOLD plan and a report that needs a permission stay for the user.
 // Each project has its own switch, the Night button next to Pause (ticket
 // i-need-per-project-nightmode-option): a click in one window never turns on a project that it
 // does not show. The texts and rules are in src/night.ts.
@@ -3649,8 +3616,7 @@ function nightAny(): boolean {
 
 /**
  * Takes the night mode of each project of one backend from its shared file: a project missing in
- * the file is off. Gives true when a project turned on. Sends no line to triage: the window of the
- * click sends the lines.
+ * the file is off. Gives true when a project turned on.
  */
 function takeNights(host: HostId, saved: Readonly<Record<string, true>>): boolean {
   const { on, off } = nightChanges(nightStates.get(host) ?? new Set(), saved);
@@ -3659,58 +3625,24 @@ function takeNights(host: HostId, saved: Readonly<Record<string, true>>): boolea
   showNightButtons();
   return on.length > 0;
 }
-/** The questions and held points that night mode handled, by task and report or plan time. */
+/** The points that Dispatch handled by itself, by task and report or plan time. */
 const nightDone = new Set<string>();
 
 function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
-  const triage = projectFor(project.host, project.cwd);
   const folder = projectKey(project.host, project.cwd);
   for (const task of tasks) {
     if (busyTasks.has(task.name)) continue;
     const questions = openQuestions(task);
     const report = task.info?.report;
-    if (questions.length > 0 && report) {
-      const key = `q:${folder}:${task.name}:${report.modified}`;
-      if (nightDone.has(key)) continue;
-      nightDone.add(key);
-      // Every question takes its recommended option; one reply carries all answers.
-      const choices = new Map(questions.map((question) => [question.number, question.options[0] ?? ""]));
-      const answers = replyText(questions, choices) ?? "";
-      const options = questions.map((question) => `question ${question.number} (${question.text}): ${question.options.join(" | ")}`);
-      const line = `DEFAULT DECISION (night mode): Dispatch answered ${task.name} with the recommended option. ${answers} The options were: ${options.join("; ")}.`;
-      // While the checkout is on the branch of another task the answers wait in the queue (ticket an-answer-waits-in-the-queue-while).
-      void replyOrQueue(task, answeredRecord(report.modified, questions, choices, answers), answers, line);
-      continue;
-    }
-    // A worker that left an answered question in its report: night mode does not answer again (ticket answered-question-repeat).
-    if (repeatedQuestionsOf(task) && report) {
-      const key = `repeat:${folder}:${task.name}:${report.modified}`;
-      if (nightDone.has(key)) continue;
-      nightDone.add(key);
-      tellTriage(triage, `Night mode: the worker of ${task.name} left the answered question in its report. It waits for the user; put it under Reminders in the morning file.`);
-      continue;
-    }
-    if (planReady(task) && task.info?.hold && task.info.plan && !queuedApprovals.has(queueKey(task))) {
-      const key = `hold:${folder}:${task.name}:${task.info.plan.modified}`;
-      if (nightDone.has(key)) continue;
-      nightDone.add(key);
-      tellTriage(triage, `Night mode: the plan of ${task.name} has a HOLD decision. It waits for the user; put it under Reminders in the morning file.`);
-      continue;
-    }
-    // A recommended option that the planner guessed waits too (ticket a-recommended-option-shows-where-it).
-    if (planReady(task) && task.info?.plan && guessedDefaults(task.info.decisions ?? []).length > 0 && !queuedApprovals.has(queueKey(task))) {
-      const key = `guess:${folder}:${task.name}:${task.info.plan.modified}`;
-      if (nightDone.has(key)) continue;
-      nightDone.add(key);
-      tellTriage(triage, `Night mode: the plan of ${task.name} has a recommended option that the planner guessed. It waits for the user; put it under Reminders in the morning file.`);
-      continue;
-    }
-    if (permissionWaits(task) && report) {
-      const key = `perm:${folder}:${task.name}:${report.modified}`;
-      if (nightDone.has(key)) continue;
-      nightDone.add(key);
-      tellTriage(triage, `Night mode: ${task.name} needs a permission. It waits for the user; put it under Reminders in the morning file.`);
-    }
+    if (questions.length === 0 || !report) continue;
+    const key = `q:${folder}:${task.name}:${report.modified}`;
+    if (nightDone.has(key)) continue;
+    nightDone.add(key);
+    // Every question takes its recommended option; one reply carries all answers.
+    const choices = new Map(questions.map((question) => [question.number, question.options[0] ?? ""]));
+    const answers = replyText(questions, choices) ?? "";
+    // While the checkout is on the branch of another task the answers wait in the queue (ticket an-answer-waits-in-the-queue-while).
+    void replyOrQueue(task, answeredRecord(report.modified, questions, choices, answers), answers);
   }
 }
 
@@ -3731,7 +3663,7 @@ function confirmDefaults(project: ProjectTasks, tasks: Task[]): void {
     if (nightDone.has(key)) continue;
     nightDone.add(key);
     const choice = question.options[0];
-    void sendAnswers(task, [question], new Map([[question.number, choice]]), report.modified, confirmLine(task.name, choice, true));
+    void sendAnswers(task, [question], new Map([[question.number, choice]]), report.modified);
   }
 }
 
@@ -3770,13 +3702,6 @@ function continueErrorStops(project: ProjectTasks, tasks: Task[]): void {
   }
 }
 
-/** The projects of a backend whose triage chat takes part: every project of it with a workspace. */
-function nightProjects(host: HostId): string[] {
-  const keys = new Set<string>();
-  for (const pane of panes.values()) if (pane.role === "triage" && pane.project && pane.host === host) keys.add(paneKey(pane));
-  return [...keys];
-}
-
 /** The Night button of each project: its text, tooltip and pressed state. */
 function showNightButtons(): void {
   for (const button of document.querySelectorAll<HTMLButtonElement>(".project-night")) {
@@ -3801,7 +3726,7 @@ function showNightButtons(): void {
 
 /**
  * Sets night mode of one project. Only this project changes, also on a host that other windows
- * use; a project that has it already gets no line.
+ * use.
  */
 function setProjectNight(ref: ProjectRef, on: boolean): void {
   if (nightOf(ref.host, ref.root) === on) return;
@@ -3812,13 +3737,6 @@ function setProjectNight(ref: ProjectRef, on: boolean): void {
   nightStates.set(ref.host, keys);
   // The switch is kept in the shared file of the host, so every window shows it (remote-shared-state).
   void call(ref.host, "shared_set", { nights: { [path]: on } }).catch((error) => console.error("save of the night switch failed", error));
-  const project = refKey(ref);
-  if (nightProjects(ref.host).includes(project)) {
-    // Triage knows only its rule "only the Approve click of the user starts a work run" (2026-11-09:
-    // it told the user that nothing gets built overnight). The line after the skill command says
-    // what Dispatch does itself while night mode is on.
-    for (const line of nightLines(on)) tellTriage(project, line);
-  }
   showNightButtons();
   if (on) approvePlans();
 }
@@ -3882,7 +3800,7 @@ function projectTaskList(project: ProjectTasks, sort = true): Task[] {
 // their task ended or after a newer run took over. The rule is in src/stale.ts; this part gives it
 // the tasks of the projects that the window reads, and shows the rows in the window "Old sessions"
 // behind the button in the top bar. End runs `claude stop` on the host of the session; the files of
-// the task do not change, and the triage chat gets no line. Since ticket old-sessions-auto-end the
+// the task do not change. Since ticket old-sessions-auto-end the
 // window that drives the host of a row ends it by itself after the delay (`autoEndStale`); End stays
 // for a session whose end failed.
 
@@ -4080,7 +3998,7 @@ async function endSession(worker: Worker): Promise<void> {
  * hosts that this window drives (the driver lease), so two windows never end one session twice. The
  * ends run one after the other; a failed one is logged, shown in its row, and tried again after the
  * retry wait of `autoEndCandidates`. The caller does not wait for it: the task poll never blocks.
- * Like End, an ended session is quiet for triage (`endingSessions`) and the task files do not change.
+ * Like End, an ended session is quiet (`endingSessions`) and the task files do not change.
  */
 async function autoEndStale(): Promise<void> {
   if (autoEnding) return;
@@ -4271,7 +4189,6 @@ function applyTaskPush(host: HostId, push: TaskPush<TaskListReply>): void {
   }
   const reply = result.reply;
   keptPushes.set(key, { seq: result.seq, reply });
-  tellRepairs(host, cwd, reply);
   storeProjectTasks(key, tasksRecord(host, cwd, reply), readAt);
   taskReadTimes.set(key, readAt);
   focusReplies.set(key, JSON.stringify(reply));
@@ -4304,7 +4221,6 @@ function ticketSent(key: string, id: string): boolean {
 async function readProjectTasks(host: HostId, cwd: string, from: string): Promise<void> {
   const readAt = Date.now();
   const reply = await call<TaskListReply>(host, "task_list", { cwd, from });
-  tellRepairs(host, cwd, reply);
   storeProjectTasks(projectKey(host, cwd), tasksRecord(host, cwd, reply), readAt);
   taskReadTimes.set(projectKey(host, cwd), readAt);
 }
@@ -4397,8 +4313,8 @@ async function ticketAction(project: string, command: string, args: Record<strin
 }
 
 /**
- * Pauses or resumes a project (ticket pause-tasks): writes the setting, reads the task list again,
- * draws the views and tells triage. At Resume the queue goes on at once: the next New ticket and
+ * Pauses or resumes a project (ticket pause-tasks): writes the setting, reads the task list again
+ * and draws the views. At Resume the queue goes on at once: the next New ticket and
  * the next approved plan. The sent tickets and the start lease keep anything from going twice.
  */
 async function setPaused(ref: ProjectRef, on: boolean): Promise<void> {
@@ -4432,7 +4348,6 @@ async function setPaused(ref: ProjectRef, on: boolean): Promise<void> {
       if (pauseQueue.get(key) === done) pauseQueue.delete(key);
     }
     await readProjectTasks(ref.host, ref.root, "set-paused");
-    tellTriage(key, pauseLine(on));
   } catch (error) {
     ticketError = `The project could not be ${on ? "paused" : "resumed"}: ${error}`;
     console.error("set_paused failed", error);
@@ -4455,11 +4370,6 @@ async function setPaused(ref: ProjectRef, on: boolean): Promise<void> {
 /** Whether a project (by its key) is paused, from its last task list. */
 function projectPaused(key: string): boolean {
   return projectTasks.get(key)?.paused ?? false;
-}
-
-/** The project (by its key) has "No triage" on in its last task list (ticket no-triage-a-project-switch-no-triage-in). */
-function projectNoTriage(key: string): boolean {
-  return projectTasks.get(key)?.noTriage ?? false;
 }
 
 /** The queue ids of a project (by its key) without one ticket: the queue of New after that ticket left it. */
@@ -4704,7 +4614,6 @@ async function startTicketPlan(key: string, record: ProjectTasks): Promise<void>
       renderTickets();
       return;
     }
-    tellTriage(key, `Ticket ${ticket.id}: ${ticket.title} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card.`);
   } finally {
     if (started) planStarts.set(key, Date.now());
     else planStarts.delete(key);
@@ -4761,7 +4670,6 @@ async function planTicketNow(key: string, id: string): Promise<void> {
       planErrors.set(mark, String(error));
       return;
     }
-    tellTriage(key, `Ticket ${ticket.id}: ${ticket.title} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card.`);
     // The ticket moves to In progress at the task read, from the state `planning`; this read takes the new tickets.
     ticketsChangedAt.set(key, Date.now());
     savingTickets.delete(mark);
@@ -4873,84 +4781,9 @@ function menuLines(term: Terminal): string[] {
   return menuScreen(terminalLines(term), scrollbackLines(term, MENU_ABOVE_LINES));
 }
 
-/**
- * The question menu that each triage chat shows on its screen, by project key, in localStorage
- * `open-questions`. Claude Code writes a question into its session file only after the answer
- * (measured 2026-11-09: the Rockhoppers file ended before an open question). A question that is
- * open when Dispatch closes is gone from the resumed chat, so the next start asks triage to ask it again.
- */
-const OPEN_QUESTIONS_KEY = "open-questions";
-const OPEN_QUESTIONS_MS = 2000;
-
-/** Records the question menus on the screens of the triage chats now. */
-function recordOpenQuestions(): void {
-  const open: Record<string, string> = {};
-  for (const pane of panes.values()) {
-    if (pane.role !== "triage" || !pane.project) continue;
-    const screen = menuLines(pane.term);
-    const menu = parseMenu(screen, pane.term.cols);
-    if (!menu || menu.length === 0) continue;
-    open[paneKey(pane)] = lostQuestionLine(menu, screen);
-  }
-  try {
-    const text = JSON.stringify(open);
-    if (localStorage.getItem(OPEN_QUESTIONS_KEY) !== text) localStorage.setItem(OPEN_QUESTIONS_KEY, text);
-  } catch {
-    // The record holds only for this run of the app.
-  }
-}
-
-/**
- * The line for triage about a menu that a restart loses. At the submit step of a form the line
- * gives the answers that the user picked (the "Review your answers" list), not the submit question.
- */
-function lostQuestionLine(menu: NonNullable<ReturnType<typeof parseMenu>>, screen: string[]): string {
-  const picked = SUBMIT_QUESTION.test(menu[0].question) ? parseReview(screen) : [];
-  if (picked.length > 0) {
-    const answers = picked.map((item) => `"${item.question}" → ${item.answer || "(no answer)"}`).join("; ");
-    return (
-      `Dispatch: Dispatch closed while your form was at its last step: the user had picked these answers, but they were not sent, and Claude Code did not keep the form in the chat: ${answers}. ` +
-      "Ask the user once with the question tool to confirm them: options \"Confirm\" and \"Change\" (Change: ask which). Then go on with the confirmed answers, unless the user already answered in the chat after the restart."
-    );
-  }
-  const questions = menu
-    // The text of a question keeps its line breaks (ticket question-card-text); the line to triage stays one line.
-    .map((question) => `"${question.question.replace(/\s+/g, " ").trim()}" (options: ${(question.options ?? []).map((option) => option.label).join(" | ")})`)
-    .join("; ");
-  return lostLine(questions);
-}
-
-/** The line for triage about a lost question, given as `"question" (options: a | b)`. */
-function lostLine(questions: string): string {
-  return (
-    `Dispatch: Dispatch closed while this question of yours was open, and Claude Code did not keep it in the chat, so the user could not answer it: ${questions}. ` +
-    "Ask it again with the same options, unless the user already answered it in the chat after the restart."
-  );
-}
-
-/**
- * At start: the questions that were open when the app closed go to their triage chats as a line,
- * which waits until the resumed chat can take it. Then the record follows the screens again.
- */
-function askLostQuestions(): void {
-  let lost: Record<string, string> = {};
-  try {
-    lost = JSON.parse(localStorage.getItem(OPEN_QUESTIONS_KEY) ?? "{}") ?? {};
-    localStorage.removeItem(OPEN_QUESTIONS_KEY);
-  } catch {
-    // No record: nothing to ask again.
-  }
-  for (const [project, line] of Object.entries(lost)) {
-    if (typeof line !== "string" || !line) continue;
-    // A record of 0.1.35-0.1.37 holds only the question; a newer one the whole line.
-    tellTriage(hostedKey(project), line.startsWith("Dispatch:") ? line : lostLine(line));
-  }
-  setInterval(recordOpenQuestions, OPEN_QUESTIONS_MS);
-}
-
 // ---------------------------------------------------------------------------------------------
-// The driver lease (remote-shared-state): in the mode "Use a host" one window at a time writes the
-// lines of Dispatch into the triage chats, approves plans by itself and sends the New tickets.
+// The driver lease (remote-shared-state): in the mode "Use a host" one window at a time
+// approves plans by itself and sends the New tickets.
 // The host gives the lease to the window that the user used last (`driver_state`). In the mode
 // "This PC does the work" the one window always drives. The alerts are not part of the lease.
 
@@ -5001,7 +4834,6 @@ function readIsDue(host: HostId, read: string): boolean {
 function gainDriver(host: HostId): void {
   drivers.add(host);
   approvePlans();
-  void flushTriageQueue();
 }
 
 /**
@@ -5067,9 +4899,8 @@ function claimDriver(): void {
 
 /**
  * The shared state of a host that another window may have changed: the Night buttons show the new
- * state of each project without a line for triage (the window of the click sends the lines), and
- * each triage chat of the shared file replaces the one of this window. `began`: the board writes of
- * this window that had ended when the read began.
+ * state of each project, and each triage chat of the shared file replaces the one of this window.
+ * `began`: the board writes of this window that had ended when the read began.
  */
 function applyShared(host: HostId, state: SharedState, began: number): void {
   takeNights(host, state.nights);
@@ -5123,89 +4954,9 @@ async function pollShared(): Promise<void> {
   );
 }
 
-/** A line for the triage chat of a project. It waits until triage can take it. */
-interface TriageLine {
-  project: string;
-  text: string;
-  /** When the line was made. An older line than the limit is dropped. */
-  since: number;
-}
-
 /**
- * The lines that wait for a triage chat, oldest first, and the lines that were dropped. The queue
- * is in localStorage `triage-queue` too: a line that waited while triage showed a question was
- * lost when an update restarted the app (2026-11-09: "Worker match-clock [work] is done." never
- * reached triage, which then told the user the worker still ran).
- */
-const triageQueue: TriageLine[] = [];
-const droppedLines: TriageLine[] = [];
-const TRIAGE_QUEUE_KEY = "triage-queue";
-/** A line keeps waiting this long (it was 15 minutes, which dropped facts like a finished worker). */
-const TRIAGE_LINE_MAX_AGE_MS = 24 * 3_600_000;
-/** A line that waited longer than this gets the time it was made, so triage knows it is late news. */
-const TRIAGE_LINE_LATE_MS = 2 * 60_000;
-const DROPPED_LINES_SHOWN = 3;
-
-function saveTriageQueue(): void {
-  try {
-    localStorage.setItem(TRIAGE_QUEUE_KEY, JSON.stringify(triageQueue));
-  } catch {
-    // The queue holds only for this run of the app.
-  }
-}
-
-/** At start, before any line is sent: the lines that waited when the app closed. */
-function loadTriageQueue(): void {
-  try {
-    const saved: unknown = JSON.parse(localStorage.getItem(TRIAGE_QUEUE_KEY) ?? "[]");
-    if (!Array.isArray(saved)) return;
-    for (const line of saved) {
-      if (line && typeof line.project === "string" && typeof line.text === "string" && typeof line.since === "number") {
-        triageQueue.push({ ...line, project: hostedKey(line.project) });
-      }
-    }
-  } catch {
-    // A broken record holds no line.
-  }
-}
-
-/** Puts a line for the triage chat of a project into the queue, and sends what can be sent now. */
-function tellTriage(project: string, text: string): void {
-  // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 2): no chat waits for the line.
-  if (projectNoTriage(project)) return;
-  triageQueue.push({ project, text, since: Date.now() });
-  saveTriageQueue();
-  void flushTriageQueue();
-}
-
-/** The text that goes to triage: a late line starts with the time it was made. */
-function lineText(line: TriageLine): string {
-  if (Date.now() - line.since < TRIAGE_LINE_LATE_MS) return line.text;
-  const made = new Date(line.since);
-  const time = made.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const day = made.toDateString() === new Date().toDateString() ? "" : `${made.toLocaleDateString()} `;
-  return `[${day}${time}] ${line.text}`;
-}
-
-/** The triage pane of a project (by its key) that has a chat view, or null. */
-function triagePane(project: string): Pane | null {
-  return [...panes.values()].find((pane) => pane.role === "triage" && paneKey(pane) === project && pane.chat) ?? null;
-}
-
-/**
- * Triage can take a line when its session file exists and does not say waiting, and its terminal
- * shows no menu: Enter in a question menu or a permission prompt would select the highlighted
- * option. A busy session queues typed input, so a line may go to it.
- */
-async function triageReady(pane: Pane): Promise<boolean> {
-  const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd });
-  if (!info.session || info.session.status === "waiting") return false;
-  return parseMenu(menuLines(pane.term)) === null;
-}
-
-/**
- * The user types in the terminal of a triage pane: a key came a moment ago, or the typed text still
- * stands on the screen. A paste of a line would join that text, and its Enter would send both
+ * The user types in the terminal of a chat that is in a meeting: a key came a moment ago, or the typed
+ * text still stands on the screen. A paste of a note would join that text, and its Enter would send both
  * (typing-sent-by-line). A typed text that the screen no longer shows is forgotten.
  */
 function userTypes(pane: Pane): boolean {
@@ -5213,49 +4964,6 @@ function userTypes(pane: Pane): boolean {
   const state = typingState(pane.typed, terminalLines(pane.term), Date.now());
   if (state === "reset") pane.typed = undefined;
   return state === "types";
-}
-
-let flushingTriage = false;
-
-/** Sends the queued lines whose triage can take them. The rest wait for the next poll. */
-async function flushTriageQueue(): Promise<void> {
-  if (flushingTriage) return;
-  flushingTriage = true;
-  try {
-    for (const line of [...triageQueue]) {
-      // A line of a project that got "No triage" since leaves the queue without the note of a dropped line.
-      if (projectNoTriage(line.project)) {
-        triageQueue.splice(triageQueue.indexOf(line), 1);
-        saveTriageQueue();
-        continue;
-      }
-      if (Date.now() - line.since > TRIAGE_LINE_MAX_AGE_MS) {
-        triageQueue.splice(triageQueue.indexOf(line), 1);
-        saveTriageQueue();
-        droppedLines.push(line);
-        if (droppedLines.length > DROPPED_LINES_SHOWN) droppedLines.shift();
-        console.warn("triage did not take this line within the limit", line.text);
-        renderChats();
-        continue;
-      }
-      // The lines for a host that this window does not drive wait in its queue (remote-shared-state).
-      if (!driverOf(keyHost(line.project, firstBackend()))) continue;
-      const pane = triagePane(line.project);
-      if (!pane?.chat) continue;
-      try {
-        if (!(await triageReady(pane))) continue;
-        // The user types in the terminal of triage: the line waits for the next poll.
-        if (userTypes(pane)) continue;
-        await pane.chat.say(lineText(line));
-        triageQueue.splice(triageQueue.indexOf(line), 1);
-        saveTriageQueue();
-      } catch (error) {
-        console.warn("triage line waits", error);
-      }
-    }
-  } finally {
-    flushingTriage = false;
-  }
 }
 
 /**
@@ -5266,14 +4974,9 @@ async function flushTriageQueue(): Promise<void> {
  */
 const WORKER_STATES_KEY = "worker-states";
 let lastWorkerStates: Map<string, string | null> | null = loadWorkerStates();
-/** True until the first poll after the start: its changes happened while Dispatch was closed. */
-let workerStatesFromLastRun = lastWorkerStates !== null;
-/** The jobs whose end triage heard about, also saved: the end of a job is told once (done-line-repeats). */
+/** The jobs whose end was told, also saved: the end of a job is told once (done-line-repeats). */
 const WORKER_ENDS_KEY = "worker-ends-told";
 let toldWorkerEnds: Set<string> = loadWorkerEnds(WORKER_ENDS_KEY);
-/** The jobs whose stop without their plan or report triage heard about, also saved (early-done-line). */
-const WORKER_EARLY_KEY = "worker-early-told";
-let toldWorkerEarly: Set<string> = loadWorkerEnds(WORKER_EARLY_KEY);
 
 function loadWorkerEnds(storageKey: string): Set<string> {
   try {
@@ -5292,11 +4995,10 @@ function loadWorkerStates(): Map<string, string | null> | null {
   }
 }
 
-function saveWorkerStates(states: Map<string, string | null>, ends: Set<string>, early: Set<string>): void {
+function saveWorkerStates(states: Map<string, string | null>, ends: Set<string>): void {
   try {
     localStorage.setItem(WORKER_STATES_KEY, JSON.stringify(Object.fromEntries(states)));
     localStorage.setItem(WORKER_ENDS_KEY, serializeEnded(ends));
-    localStorage.setItem(WORKER_EARLY_KEY, serializeEnded(early));
   } catch (error) {
     console.warn("worker states not saved", error);
   }
@@ -5308,13 +5010,11 @@ function saveWorkerStates(states: Map<string, string | null>, ends: Set<string>,
  */
 let lastAnnounceAt: number | null = null;
 
-/** Tells the triage chat of each project which of its workers changed to a state that needs it. */
+/** Alerts the ends of the workers that changed since the previous poll. */
 function announceWorkerChanges(workers: Worker[]): void {
-  const whileClosed = workerStatesFromLastRun;
-  workerStatesFromLastRun = false;
   const since = lastAnnounceAt;
   lastAnnounceAt = Date.now();
-  // Every window records the states; only the window that drives a host tells triage (remote-shared-state).
+  // Every window records the states; only the window that drives a host alerts their ends (remote-shared-state).
   // An old session that the user ended in the list of old sessions is quiet too: its task ended long ago.
   // The rule is in src/announce.ts: the end of a job is told once, a prompt each time, and a run
   // that is done without its plan or report is no end yet (early-done-line).
@@ -5330,44 +5030,18 @@ function announceWorkerChanges(workers: Worker[]): void {
     fresh: RUN_NAME.exec(worker.name ?? worker.id)?.[2] === "work" && since !== null && (worker.startedAt ?? -Infinity) >= since,
     worker,
   }));
-  const { told, states, ended, early, earlyTold } = announcements(lastWorkerStates, polled, toldWorkerEnds, toldWorkerEarly);
-  const lines = new Map<string, string[]>();
-  // A run that stopped without its result can go on by itself, for example when its background commands end.
-  for (const { worker } of early) {
-    const name = worker.name ?? worker.id;
-    const file = RUN_NAME.exec(name)?.[2] === "plan" ? "plan" : "report";
-    const when = whileClosed ? " (this happened while Dispatch was closed)" : "";
-    const project = projectFor(worker.host, worker.cwd);
-    if (!lines.has(project)) lines.set(project, []);
-    lines.get(project)!.push(`Worker ${name} paused without its ${file}${when}; Dispatch tells its end when the ${file} is there.`);
-  }
-  for (const { worker } of told) {
-    const now = worker.state;
-    const name = worker.name ?? worker.id;
-    const when = whileClosed ? " (this happened while Dispatch was closed)" : "";
-    const empty = states.get(workerKey(worker)) === DONE_EMPTY;
-    const file = RUN_NAME.exec(name)?.[2] === "work" ? "report" : "plan";
-    const line = empty
-      ? `Worker ${name} ended without its ${file}${when}.`
-      : now === "blocked"
-        ? `Worker ${name} is blocked${when}${worker.waitingFor ? `: ${worker.waitingFor}` : ""}.`
-        : `Worker ${name} is ${now}${when}.`;
-    const project = projectFor(worker.host, worker.cwd);
-    if (!lines.has(project)) lines.set(project, []);
-    lines.get(project)!.push(line);
-  }
-  for (const [project, text] of lines) tellTriage(project, text.join(" "));
-  // "No triage" (ticket no-triage-a-project-switch-no-triage-in, point 3): a done work run and a
-  // failed run alert, since no triage chat tells the user. `told` holds each end once, and a done run
-  // only with its result (early-done-line).
+  const { told, states, ended } = announcements(lastWorkerStates, polled, toldWorkerEnds);
+  // A done work run and a failed run alert (ticket no-triage-a-project-switch-no-triage-in, point 3).
+  // `told` holds each end once, and a done run only with its result (early-done-line). A project that
+  // this window has not read stays quiet (ticket dispatch-writes-no-lines-for-a-triage, user decision 1).
   const ends: WorkerEnd[] = told
     .filter(({ worker }) => worker.state === "done" || worker.state === "failed")
+    .filter(({ worker }) => projectTasks.has(projectFor(worker.host, worker.cwd)))
     .map(({ worker }) => ({
       ticket: workerTask(worker),
       run: RUN_NAME.exec(worker.name ?? worker.id)?.[2] ?? "",
       state: states.get(workerKey(worker)) === DONE_EMPTY ? DONE_EMPTY : (worker.state ?? ""),
       project: projectName({ host: worker.host, root: projectFolderOf(worker.cwd ?? "") }),
-      noTriage: projectNoTriage(projectFor(worker.host, worker.cwd)),
       reason: worker.reason ?? "",
       reportState: worker.reportState ?? undefined,
       title: ticketTitle(projectTickets(projectFor(worker.host, worker.cwd)), workerTask(worker)),
@@ -5379,8 +5053,7 @@ function announceWorkerChanges(workers: Worker[]): void {
   }
   lastWorkerStates = states;
   toldWorkerEnds = ended;
-  toldWorkerEarly = earlyTold;
-  saveWorkerStates(states, ended, earlyTold);
+  saveWorkerStates(states, ended);
 }
 
 /** The script names a worker `<ticket> [plan]` or `<ticket> [work]`; an older script used the bare ticket id. */
@@ -5886,11 +5559,9 @@ function taskRank(task: Task): number {
 }
 
 /**
- * Runs a verb of the worker script for a task, then queues one line for triage. The result of the
- * command stands on its own: a line that waits does not undo a click. Gives `true` when the
- * command succeeded. The card shows a failure until the next click.
+ * Runs a verb of the worker script for a task. Gives `true` when the command succeeded. The card shows a failure until the next click.
  */
-async function taskAction(task: Task, command: string, args: Record<string, string>, line: string): Promise<boolean> {
+async function taskAction(task: Task, command: string, args: Record<string, string>): Promise<boolean> {
   busyTasks.add(task.name);
   actionErrors.delete(task.name);
   renderChats();
@@ -5900,7 +5571,6 @@ async function taskAction(task: Task, command: string, args: Record<string, stri
     const host = taskHost(task);
     await call(host, command, { cwd, ...args });
     done = true;
-    tellTriage(projectFor(host, cwd), line);
   } catch (error) {
     actionErrors.set(task.name, String(error));
   } finally {
@@ -6200,8 +5870,7 @@ function planCard(task: Task): HTMLElement {
     now.disabled = busy;
     now.addEventListener("click", () => {
       planCancelArmed.delete(task.name);
-      const line = `Task ${task.name} canceled in Dispatch: the user canceled it at Plan ready. The task is ended.`;
-      void taskAction(task, "task_stop", { id: task.name }, line);
+      void taskAction(task, "task_stop", { id: task.name });
     });
     const keep = document.createElement("button");
     keep.textContent = "Keep the plan";
@@ -6250,7 +5919,7 @@ function planCard(task: Task): HTMLElement {
     if (queued) return cancelQueued(task);
     // Every decision keeps the earlier answer of the user, else it takes its recommended option. The plan
     // records that, so a HOLD is not left open.
-    void approveOrQueue(task, approvalChoices(decisions), count ? "with the earlier answers of the user and the recommended option of each open decision" : decisions.length > 0 ? "with the recommended decisions" : "");
+    void approveOrQueue(task, approvalChoices(decisions));
   });
   reject.addEventListener("click", () => {
     if (!rejectDrafts.has(task.name)) rejectDrafts.set(task.name, "");
@@ -6271,8 +5940,7 @@ function planCard(task: Task): HTMLElement {
     send.disabled = locked;
     send.addEventListener("click", () => {
       const text = reason.value.trim();
-      const line = `Plan ${task.name} rejected in Dispatch${text ? `: ${text}` : "."}`;
-      void taskAction(task, "task_reject", { id: task.name, reason: text }, line).then((sent) => {
+      void taskAction(task, "task_reject", { id: task.name, reason: text }).then((sent) => {
         if (sent) rejectDrafts.delete(task.name);
       });
     });
@@ -6307,18 +5975,16 @@ function decisionLines(choices: DecisionAnswer[]): string[] {
 }
 
 /**
- * Writes the decisions into the plan, then approves it. `how` goes into the line for triage.
+ * Writes the decisions into the plan, then approves it.
  * Without decisions it only approves.
  */
-async function approveWithDecisions(task: Task, choices: DecisionAnswer[], how: string, wrote?: (time: number) => void): Promise<boolean> {
+async function approveWithDecisions(task: Task, choices: DecisionAnswer[], wrote?: (time: number) => void): Promise<boolean> {
   // The start counts from here: the lease holds the project for this work run (ticket one-work-run-race).
   return leasedStart(task, async () => {
-    const checks = checksLine(task);
     const written = await writeDecisions(task, choices);
     if (written === null) return false;
     wrote?.(written);
-    const line = `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}.${checks} The work run started.`;
-    return taskAction(task, "task_approve", { id: task.name }, line);
+    return taskAction(task, "task_approve", { id: task.name });
   });
 }
 
@@ -6402,7 +6068,7 @@ function needsPlanSteps(task: Task, choices: DecisionAnswer[]): boolean {
  * this takes no start lease and no place in the queue. The task list gives the plan as approved when it
  * holds the steps and no decision is open; then the queue starts the work run.
  */
-async function approveForSteps(task: Task, choices: DecisionAnswer[], how: string, saved?: () => void): Promise<boolean> {
+async function approveForSteps(task: Task, choices: DecisionAnswer[], saved?: () => void): Promise<boolean> {
   busyTasks.add(task.name);
   actionErrors.delete(task.name);
   renderChats();
@@ -6410,7 +6076,7 @@ async function approveForSteps(task: Task, choices: DecisionAnswer[], how: strin
   busyTasks.delete(task.name);
   if (written === null) return false;
   saved?.();
-  return taskAction(task, "task_approve", { id: task.name }, `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}. The plan has no steps for a choice of the user: its plan run adds them first. Dispatch starts the work run then; do not start it yourself.`);
+  return taskAction(task, "task_approve", { id: task.name });
 }
 
 /**
@@ -6420,9 +6086,9 @@ async function approveForSteps(task: Task, choices: DecisionAnswer[], how: strin
  * Gives `true` when the plan is approved or queued. `saved` runs once the choices are in the
  * plan (ticket approve-in-the-decisions-window-stays-on): the Decisions window closes then.
  */
-async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string, saved?: () => void): Promise<boolean> {
+async function approveOrQueue(task: Task, choices: DecisionAnswer[], saved?: () => void): Promise<boolean> {
   if (busyTasks.has(task.name) || startingOf(task)) return false;
-  if (needsPlanSteps(task, choices)) return approveForSteps(task, choices, how, saved);
+  if (needsPlanSteps(task, choices)) return approveForSteps(task, choices, saved);
   const wait = approveWait(task);
   if (!wait) {
     // A merge that the list did not show yet refuses the start (ticket
@@ -6432,27 +6098,23 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
       written = time;
       saved?.();
     };
-    if (await approveWithDecisions(task, choices, how, wrote)) return true;
+    if (await approveWithDecisions(task, choices, wrote)) return true;
     const merge = mergeRefusal(actionErrors.get(task.name) ?? "");
     // A work folder refused it (ticket the-page-lets-more-than-one-work-run): it waits in the queue too.
     // So does the running work run of another task in the files of this task (ticket an-approval-waits-while-a-running-work).
     if (written === null) return false;
-    let runner = null as string | null;
-    if (merge === null && !folderOrFilesRefusal(task) && (runner = workRunRefusal(task)) === null) return false;
+    if (merge === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return false;
     actionErrors.delete(task.name);
     queueApproval(queueKey(task), written, Date.now());
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
     markApproval(task, written);
     autoApproved.set(task.name, written);
-    const why = merge !== null ? `Its work run starts when the merge of ${merge} ends.` : runner !== null ? `Its work run starts when the work run of ${runner} ends.` : approveWait(task).replace(/:\n[\s\S]*$/, ".") || "Its work run starts when a work folder is free.";
-    tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}. ${why} Dispatch starts its work run then; do not start it yourself.`);
     renderChats();
     return true;
   }
   busyTasks.add(task.name);
   actionErrors.delete(task.name);
   renderChats();
-  const checks = checksLine(task);
   const written = await writeDecisions(task, choices);
   busyTasks.delete(task.name);
   if (written === null) return false;
@@ -6461,7 +6123,6 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], how: string
   holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
   markApproval(task, written);
   autoApproved.set(task.name, written);
-  tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name} approved in Dispatch${how ? ` ${how}` : ""}.${checks} ${wait.replace(/:\n[\s\S]*$/, ".")} Dispatch starts its work run then; do not start it yourself.`);
   // The plan file changed: the next refresh reads it again.
   tasksShown = "";
   await refreshTasks();
@@ -6487,7 +6148,6 @@ function cancelQueued(task: Task): void {
     actionErrors.set(task.name, String(error));
     renderChats();
   });
-  tellTriage(projectFor(taskHost(task), taskCwd(task)), `Plan ${task.name}: the user took back the approval in Dispatch. The plan waits for Approve again.`);
   renderChats();
 }
 
@@ -6514,7 +6174,7 @@ let askTask: string | null = null;
  * Why the work run of a task cannot start now, or an empty text: another work run that edits the
  * project, or uncommitted changes in files of the task. An Approve then waits for it (`approveOrQueue`). The running
  * work run comes first: the changes during it are its own, and it commits them. The text has the task
- * names, for triage; the card takes `shownFacts`.
+ * names; the card takes `shownFacts`.
  */
 function approveWait(task: Task): string {
   return waitReason(waitFacts(task))?.full ?? "";
@@ -7559,7 +7219,7 @@ function initDecisions(): void {
     // user decision 1): the start, with the set-up of a new work folder, goes on and the plan card shows it.
     // A failure before that keeps the window open with the choices.
     send(approveButton, "Approving…", () => new Promise<boolean>((resolve) => {
-      approveOrQueue(task, decisionAnswers(task), "with the decisions of the user", () => resolve(true)).then(resolve, () => resolve(false));
+      approveOrQueue(task, decisionAnswers(task), () => resolve(true)).then(resolve, () => resolve(false));
     }));
   });
   const reviseButton = document.querySelector<HTMLButtonElement>("#decisions-revise")!;
@@ -7569,8 +7229,6 @@ function initDecisions(): void {
     const changed = changedAnswers(decisionAnswers(task));
     const given = givenAnswers(decisionAnswers(task));
     const reason = reviseReason(decisionLines(given), askBoxText(), askDecision);
-    const sent = [given.length > 0 ? "the answers" : "", questionPending(askBoxText()) ? "the words" : ""].filter(Boolean).join(" and ");
-    const line = `Plan ${task.name} sent back in Dispatch with ${sent} of the user.`;
     send(reviseButton, "Sending…", async () => {
       // A changed earlier answer goes into the plan first, else the old one comes back with the new plan.
       if (changed.length > 0) {
@@ -7579,7 +7237,7 @@ function initDecisions(): void {
         busyTasks.delete(task.name);
         if (written === null) return false;
       }
-      const done = await taskAction(task, "task_reject", { id: task.name, reason }, line);
+      const done = await taskAction(task, "task_reject", { id: task.name, reason });
       if (done) {
         clearAskBox();
         askDecision = undefined;
@@ -7630,7 +7288,7 @@ function questionCard(task: Task, questions: Question[]): HTMLElement {
         choices.set(question.number, option);
         // A question without a choice: the click only marks the choice.
         if (replyText(questions, choices) === null) return renderChats();
-        void sendAnswers(task, questions, choices, modified, undefined, answerDraft(task));
+        void sendAnswers(task, questions, choices, modified, answerDraft(task));
       });
       actions.append(button);
     });
@@ -7747,7 +7405,7 @@ function confirmCard(task: Task, question: Question): HTMLElement {
   confirm.disabled = busy;
   confirm.addEventListener("click", () => {
     const choice = confirmChoice(question, ownAnswer(changes.value, (confirmImages.get(task.name) ?? []).map((image) => image.path)));
-    void sendAnswers(task, [question], new Map([[question.number, choice]]), modified, confirmLine(task.name, choice, false)).then((result) => {
+    void sendAnswers(task, [question], new Map([[question.number, choice]]), modified).then((result) => {
       // A Confirm that waits in the queue keeps the box for Take back.
       if (result === "sent") confirmDrafts.delete(task.name);
     });
@@ -7771,8 +7429,9 @@ const OTHER_BRANCH = "the branch of another task";
  * an-answer-waits-in-the-queue-while): `approvePlans` sends it word for word when the checkout is back
  * on the base. A refusal of the script for that reason (an older list) queues it too. Work folders
  * that are all in use, with its own among them, hold it the same way, also after a refusal of the script. `record` is kept as answered only when the reply went.
+ * `line` is the mark of a reply that Dispatch wrote itself (`isAutoContinue` and the others); a reply of the user has none.
  */
-async function replyOrQueue(task: Task, record: AnsweredReport, text: string, line: string): Promise<ReplyResult> {
+async function replyOrQueue(task: Task, record: AnsweredReport, text: string, line = ""): Promise<ReplyResult> {
   const tasks = task.project ? projectTaskList(task.project) : taskList(workerList, taskInfos);
   // Work folders that are all in use hold it too (ticket a-waiting-answer-goes-out-in-any-free).
   // The merge of the task in the merge folder holds it too: a commit of the run now would miss the merge.
@@ -7784,7 +7443,7 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
   sendingReplies.set(sendKey, { modified: record.modified, sentAt: null });
   // The workers before the send: a new id after it is the run of this reply (ticket continue-comes-back-on-the-task-card).
   const workers = task.workers.map((worker) => worker.id);
-  if (await taskAction(task, "task_reply", { id: task.name, text }, line)) {
+  if (await taskAction(task, "task_reply", { id: task.name, text })) {
     markAnswered(task, sentRecord(answeredReports.get(sendKey), record, text, workers));
     sendingReplies.set(sendKey, { modified: record.modified, sentAt: Date.now() });
     return "sent";
@@ -7796,21 +7455,10 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
   return "queued";
 }
 
-/** Puts a reply into the queue of the project of its task, and tells triage that Dispatch sends it later. */
-function queueReply(task: Task, record: AnsweredReport, text: string, line: string): void {
+/** Puts a reply into the queue of the project of its task: Dispatch sends it later. `line` as in `replyOrQueue`. */
+function queueReply(task: Task, record: AnsweredReport, text: string, line = ""): void {
   const key = queueKey(task);
   changeCard(key, { reply: { key, record, text, line, at: Date.now() }, sent: null });
-  const wait = replyWait(task, false).replace(/:\n[\s\S]*$/, ".");
-  const said = isAutoContinue(line)
-    ? autoContinueQueued(task.name, wait, isErrorContinue(line))
-    : isConflictFollowUp(line)
-      ? conflictFollowUpQueued(task.name, wait)
-      : isCheckAgain(line)
-        ? checkAgainQueued(task.name, wait)
-        : isGroupFailed(line)
-          ? groupFailedQueued(task.name, wait)
-        : `The user replied to ${task.name} in Dispatch while the project was not free for the reply. ${wait} Dispatch sends the reply then; do not send it yourself.`;
-  tellTriage(projectFor(taskHost(task), taskCwd(task)), said);
   renderChats();
 }
 
@@ -7820,12 +7468,9 @@ function queuedReplyOf(task: Task): QueuedReply | undefined {
   return reply && reply.record.modified === (task.info?.report?.modified ?? 0) ? reply : undefined;
 }
 
-/**
- * Why the waiting reply of a task does not go out yet, in full. Uncommitted changes hold no reply.
- * With `shown` false the text has the task names, for triage.
- */
-function replyWait(task: Task, shown = true): string {
-  return replyReason(task, shown)?.full ?? (autoContinueOf(task) ? "Dispatch sends Continue to the worker at the next check of the project." : "Your answers go to the worker at the next check of the project.");
+/** Why the waiting reply of a task does not go out yet, in full. Uncommitted changes hold no reply. */
+function replyWait(task: Task): string {
+  return replyReason(task)?.full ?? (autoContinueOf(task) ? "Dispatch sends Continue to the worker at the next check of the project." : "Your answers go to the worker at the next check of the project.");
 }
 
 /** The waiting reply of a task is the Continue that Dispatch sends by itself after the merges. */
@@ -7834,9 +7479,9 @@ function autoContinueOf(task: Task): boolean {
   return !!reply && isAutoContinue(reply.line);
 }
 
-/** Why the waiting reply of a task does not go out yet, in two lengths, or null. `shown` as in `replyWait`. */
-function replyReason(task: Task, shown = true): WaitReason | null {
-  return answerWait({ ...(shown ? shownFacts(task) : waitFacts(task)), dirty: [], autoContinue: autoContinueOf(task) });
+/** Why the waiting reply of a task does not go out yet, in two lengths, or null. */
+function replyReason(task: Task): WaitReason | null {
+  return answerWait({ ...shownFacts(task), dirty: [], autoContinue: autoContinueOf(task) });
 }
 
 /** Take back: the reply leaves the queue, and the questions show again with the choices of the user. */
@@ -7845,7 +7490,6 @@ function takeBackReply(task: Task): void {
   changeCard(queueKey(task), { reply: null });
   // A reply that the worker script kept goes on the host too, or the next read queues it again (ticket keep-a-reply-that-the-worker-script).
   cancelKeptReply(task);
-  tellTriage(projectFor(taskHost(task), taskCwd(task)), `${task.name}: the user took back the waiting reply in Dispatch. The report waits for an answer again.`);
   renderChats();
 }
 
@@ -7900,19 +7544,18 @@ function sentReplyLine(at: number, auto: boolean, message?: string): HTMLElement
 
 /**
  * Sends the answers of a report to the worker in one reply, from the card or from the window: one
- * `Answer to question N: <option>` per question and one line for triage. It marks the report as
+ * `Answer to question N: <option>` per question. It marks the report as
  * answered and drops the kept choices. A reply that waits in the queue keeps them, for Take back. A
  * failed send keeps them; the card shows the error.
  */
-async function sendAnswers(task: Task, questions: Question[], choices: ReadonlyMap<number, string>, modified: number, line?: string, words?: { text: string; images: PastedImage[] }): Promise<ReplyResult> {
+async function sendAnswers(task: Task, questions: Question[], choices: ReadonlyMap<number, string>, modified: number, words?: { text: string; images: PastedImage[] }): Promise<ReplyResult> {
   const options = replyText(questions, choices);
   if (options === null) return false;
   // The words and pictures of the answer box go after the answers (ticket worker-questions-no-text-box-refused).
   const text = words?.text ?? "";
   const paths = (words?.images ?? []).map((image) => image.path);
   const reply = replyWithWords(options, text, paths);
-  const said = lineWithWords(line ?? answeredLine(task.name, questions, choices), text, paths);
-  const result = await replyOrQueue(task, answeredRecord(modified, questions, choices, reply), reply, said);
+  const result = await replyOrQueue(task, answeredRecord(modified, questions, choices, reply), reply);
   if (result === "sent") {
     questionChoices.delete(task.name);
     dropAnswerDrafts(task.name);
@@ -7932,7 +7575,7 @@ async function sendOwnWords(task: Task, questions: Question[], modified: number,
   if (reply === null) return false;
   const answer = ownAnswer(words.text, paths);
   const choices = new Map(questions.map((question) => [question.number, answer]));
-  const result = await replyOrQueue(task, answeredRecord(modified, questions, choices, reply), reply, wordsLine(task.name, questions, words.text, paths));
+  const result = await replyOrQueue(task, answeredRecord(modified, questions, choices, reply), reply);
   if (result === "sent") {
     questionChoices.delete(task.name);
     dropAnswerDrafts(task.name);
@@ -8124,7 +7767,7 @@ function labelIn(project: ProjectTasks | undefined, name: string): string {
   return taskLabel(project?.tickets ?? [], name);
 }
 
-/** The name of a task in a text for the user, as `labelIn`. Keys, commands and the lines to triage and workers take `task.name`. */
+/** The name of a task in a text for the user, as `labelIn`. Keys, commands and the lines to workers take `task.name`. */
 function labelOf(task: Task): string {
   return labelIn(task.project, task.name);
 }
@@ -8326,7 +7969,7 @@ function initQuestions(): void {
       if (sent) questionsDialog.close();
       else updateQuestionsWindow();
     };
-    sendAnswers(task, questions, answers, questionsModified, undefined, questionsDraft ?? undefined).then((result) => end(!!result), () => end(false));
+    sendAnswers(task, questions, answers, questionsModified, questionsDraft ?? undefined).then((result) => end(!!result), () => end(false));
   });
   // The box for the user's own words (ticket worker-questions-no-text-box-refused): the draft of the card.
   questionsWordsEl.addEventListener("input", () => {
@@ -8366,7 +8009,7 @@ function initQuestions(): void {
  * The Stop controls of a card that waits for the user. Not armed: adds the button Stop to the actions
  * row and gives null. Armed for the report on show: gives the row with the warning, Stop now and Keep waiting.
  */
-function permissionStopControls(task: Task, actions: HTMLElement, stopped?: string): HTMLElement | null {
+function permissionStopControls(task: Task, actions: HTMLElement): HTMLElement | null {
   const modified = task.info?.report?.modified ?? 0;
   const busy = busyTasks.has(task.name);
   const button = (text: string, title: string, click: () => void) => {
@@ -8385,8 +8028,7 @@ function permissionStopControls(task: Task, actions: HTMLElement, stopped?: stri
     text.textContent = "Stop this task? It no longer waits for you. Resume in its card starts it again.";
     const stop = button("Stop now", "End this task now", () => {
       permissionStopArmed.delete(task.name);
-      const line = stopped ?? `Task ${task.name} stopped in Dispatch: the worker waited for a permission and the user stopped the task. The task is ended until the user clicks Resume.`;
-      void taskAction(task, "task_stop", { id: task.name }, line);
+      void taskAction(task, "task_stop", { id: task.name });
     });
     stop.className = "danger";
     const keep = button("Keep waiting", "Keep this task and its card", () => {
@@ -8425,8 +8067,7 @@ function permissionCard(task: Task): HTMLElement {
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
-    const line = `Permission for ${task.name} changed in Dispatch. The worker continues.`;
-    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue", line).then((result) => {
+    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue").then((result) => {
       if (result) renderChats();
     });
   });
@@ -8459,17 +8100,12 @@ function emptyDecisionCard(task: Task): HTMLElement {
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
-    const line = `Continue for ${task.name} sent in Dispatch: the report needed a decision and asked no question.`;
-    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue", line).then((result) => {
+    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue").then((result) => {
       if (result) renderChats();
     });
   });
   actions.append(button);
-  const armed = permissionStopControls(
-    task,
-    actions,
-    `Task ${task.name} stopped in Dispatch: the worker waited with no question and the user stopped the task. The task is ended until the user clicks Resume.`,
-  );
+  const armed = permissionStopControls(task, actions);
   card.append(title, text, actions);
   if (armed) card.append(armed);
   const error = actionError(task);
@@ -8560,12 +8196,12 @@ function mergeWaitCard(task: Task, wait: MergeWait): HTMLElement {
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
-    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue", goOnLine(task.name)).then((result) => {
+    void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue").then((result) => {
       if (result) renderChats();
     });
   });
   actions.append(button);
-  const armed = permissionStopControls(task, actions, stopLine(task.name));
+  const armed = permissionStopControls(task, actions);
   card.append(title, list, text, actions);
   if (armed) card.append(armed);
   const error = actionError(task);
@@ -8755,8 +8391,7 @@ function takeDoneCard(task: Task): HTMLElement {
   button.title = "Close the task by hand: it shows as done and its ticket goes to Done. The report and the worker stay as they are.";
   button.disabled = busyTasks.has(task.name);
   button.addEventListener("click", () => {
-    const line = `Task ${task.name} taken as done in Dispatch; its report check found no command, or a chosen check that did not run.`;
-    void taskAction(task, "task_take_done", { id: task.name }, line);
+    void taskAction(task, "task_take_done", { id: task.name });
   });
   actions.append(button);
   card.append(title, text, actions);
@@ -8769,7 +8404,7 @@ function takeDoneCard(task: Task): HTMLElement {
  * The card of a report that asks again what the user answered (ticket answered-question-repeat):
  * each question with the answer of the user, and three buttons (decision 3 of the plan). Continue
  * tells the worker to go on, Send the answer again sends the first reply word for word, Stop ends
- * the task. None of them sends an "answered" line to triage.
+ * the task.
  */
 function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
   const texts = repeatCardText(repeats);
@@ -8792,10 +8427,10 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
   actions.className = "actions";
   const modified = task.info?.report?.modified ?? 0;
   const record = answeredReports.get(queueKey(task));
-  const send = (action: RepeatAction, text: string) => {
+  const send = (text: string) => {
     if (!record) return;
     // The same answers for this report: a third report with the same questions is a repeat again.
-    void replyOrQueue(task, { ...record, modified }, text, repeatLine(task.name, action)).then((result) => {
+    void replyOrQueue(task, { ...record, modified }, text).then((result) => {
       if (result) renderChats();
     });
   };
@@ -8808,8 +8443,8 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
     actions.append(made);
     return made;
   };
-  button("Continue", "Tell the worker to go on with the answers it has", () => send("continue", "Continue")).className = "primary";
-  const again = button("Send the answer again", "Send your answer to the worker again, word for word", () => send("again", record?.reply ?? ""));
+  button("Continue", "Tell the worker to go on with the answers it has", () => send("Continue")).className = "primary";
+  const again = button("Send the answer again", "Send your answer to the worker again, word for word", () => send(record?.reply ?? ""));
   if (!record?.reply) again.disabled = true;
   // Like the Stop row: the first click arms, the second click stops.
   const armed = repeatStopArmed.has(task.name);
@@ -8819,7 +8454,7 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
       return renderChats();
     }
     repeatStopArmed.delete(task.name);
-    void taskAction(task, "task_stop", { id: task.name }, repeatLine(task.name, "stop"));
+    void taskAction(task, "task_stop", { id: task.name });
   }).className = armed ? "danger" : "";
   card.append(note, actions);
   const error = actionError(task);
@@ -9035,10 +8670,9 @@ async function regateTask(task: Task, base: string, refusal: GateRefusal, error:
     logTime = sentAt;
   }
   changeCard(key, { regate: { head, at: sentAt, old: { error, logTime, choice } } });
-  const line = `Auto-merge: the gate of ${task.name} was older than ${base}; Dispatch asked the work run for a new gate run.`;
   const before = recheckMarks.get(key) ?? null;
   changeCard(key, { recheck: recheckRecord(task, base) });
-  if (await taskAction(task, "task_reply", { id: task.name, text: regateText(base) }, line)) return;
+  if (await taskAction(task, "task_reply", { id: task.name, text: regateText(base) })) return;
   // The script keeps a request that finds every folder in use, and the queue sends it later: that is a new check run too.
   const now = currentTask(task);
   const kept = now.info?.kept;
@@ -9240,12 +8874,12 @@ const mergesAlone = new Map<string, string>();
 
 /**
  * Merges several finished tasks with one test run (ticket dispatch-starts-the-groups-and-the-cards) through the
- * worker script, which gives one result per task. A merged task gets its line for triage; a refused one keeps
+ * worker script, which gives one result per task. A refused task keeps
  * its refusal on the card, as after `mergeTask`; a waiting one is no try, and the poll takes it again. When the
  * group cannot run at all, or no task of it can go on, tasks merge alone next (`mergesAlone`), so the poll does
  * not repeat the same group without an end. Only the poll starts a group: a click merges its one task.
  */
-async function mergeTogether(project: ProjectTasks, tasks: Task[], by: "night" | "auto"): Promise<void> {
+async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void> {
   const { host, cwd } = project;
   const groupKey = projectKey(host, cwd);
   const names = tasks.map((task) => task.name);
@@ -9275,17 +8909,11 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[], by: "night" |
     let held = false;
     for (const task of tasks) {
       const result = results.find((one) => one.ticket === task.name);
-      const branch = task.info!.branch!;
       const key = queueKey(task);
       if (result?.state === "merged") {
         merged.add(task.name);
         folderWaits.delete(task.name);
         if (recheckMarks.has(key)) changeCard(key, { recheck: null });
-        const [first = "", pushed = ""] = result.text.split(/\r?\n/);
-        const commit = first.split(": ").pop()?.trim() ?? "";
-        const push = pushed.trim() ? `${pushed.trim().replace(/\.$/, "")}.` : "No push.";
-        const who = by === "night" ? "Night mode" : "Auto-merge";
-        tellTriage(projectFor(host, cwd), `${who} merged branch ${branch.name} of ${task.name} into ${branch.base} in Dispatch after the test of the joined code passed (merge ${commit}). ${push}`);
       } else if (result?.state === "refused") {
         folderWaits.delete(task.name);
         refused.set(task.name, result.text);
@@ -9338,11 +8966,10 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[], by: "night" |
 }
 
 /**
- * Merges the branch of a task through the worker script, then queues one line for triage with the
- * merge commit. The gate can run for hours; the card says "merging" meanwhile. A refusal stays in
+ * Merges the branch of a task through the worker script. The gate can run for hours; the card says "merging" meanwhile. A refusal stays in
  * the card until the next click, or until `storeProjectTasks` takes it away (ticket merged-outside).
  * `by`: who started it, the click of the user, night mode (ticket task-branches-blocked-work) or
- * "Auto-merge finished tasks" (ticket create-project-settings-option-to-auto); the line for triage says so.
+ * "Auto-merge finished tasks" (ticket create-project-settings-option-to-auto).
  */
 async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): Promise<void> {
   const branch = task.info?.branch;
@@ -9372,21 +8999,10 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     }
     // Night mode and auto-merge leave a task that changed a judge file to the click (ticket
     // judge-files-need-the-user-s-click); the refusal names the file on the card.
-    const result = await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
+    await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
     merged = true;
     folderWaits.delete(task.name);
     if (recheckMarks.has(key)) changeCard(key, { recheck: null });
-    // The first line names the merge commit; with "Push after the merge" a second line says what the
-    // push did (ticket simpler-process).
-    const [first = "", pushed = ""] = result.split(/\r?\n/);
-    const commit = first.split(": ").pop()?.trim() ?? "";
-    const push = pushed.trim() ? `${pushed.trim().replace(/\.$/, "")}.` : "No push.";
-    const line = by === "night"
-      ? `Night mode merged branch ${branch.name} of ${task.name} into ${branch.base} in Dispatch after the merge check passed (merge ${commit}). ${push}`
-      : by === "auto"
-        ? `Auto-merge merged branch ${branch.name} of ${task.name} into ${branch.base} in Dispatch after the gate passed (merge ${commit}). ${push}`
-        : `Branch ${branch.name} of ${task.name} merged into ${branch.base} in Dispatch (merge ${commit}). ${push}`;
-    tellTriage(projectFor(host, cwd), line);
   } catch (error) {
     // Another task used the work folder (ticket merge-in-the-work-folder, user decision 2): that is no
     // try of auto-merge; the card says that it waits, and the poll tries again when the folder is free.
@@ -9805,7 +9421,7 @@ function nightRunPicks(project: ProjectTasks, tasks: Task[]): void {
     const key = `checks:${folder}:${task.name}:${task.info?.report?.modified ?? ""}`;
     if (nightDone.has(key)) continue;
     nightDone.add(key);
-    void runPicked(task, "night");
+    void runPicked(task);
   }
 }
 
@@ -9833,9 +9449,9 @@ async function pickTask(task: Task): Promise<void> {
 /**
  * Writes the choice of the card into the checks file of the task and runs the ticked checks through
  * the verb `check` of the script; the card says "checks running" meanwhile and shows the results
- * after. `by`: the click of the user or night mode; the line for triage says so.
+ * after.
  */
-async function runPicked(task: Task, by: "click" | "night" = "click"): Promise<void> {
+async function runPicked(task: Task): Promise<void> {
   if (busyTasks.has(task.name)) return;
   const names = choiceNames(task.info?.checks ?? [], pickChoice(task));
   busyTasks.add(task.name);
@@ -9845,10 +9461,7 @@ async function runPicked(task: Task, by: "click" | "night" = "click"): Promise<v
     const host = taskHost(task);
     const cwd = taskCwd(task);
     await call(host, "task_pick_choice", { cwd, id: task.name, names });
-    const result = await call<string>(host, "task_run_checks", { cwd, id: task.name });
-    const lines = result.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const summary = lines.length > 0 ? lines.join(", ") : "no check was ticked";
-    tellTriage(projectFor(host, cwd), by === "night" ? `Night mode ran the picked checks of ${task.name} in Dispatch: ${summary}.` : `The picked checks of ${task.name} ran in Dispatch: ${summary}.`);
+    await call<string>(host, "task_run_checks", { cwd, id: task.name });
   } catch (error) {
     actionErrors.set(task.name, String(error));
   } finally {
@@ -10102,8 +9715,7 @@ function stopRow(task: Task): HTMLElement | null {
   text.textContent = `Stop the ${run} of ${labelOf(task)}? The task ends. Resume in its card starts it again.`;
   const stop = button("Stop now", `End the ${run} now`, () => {
     stopArmed.delete(task.name);
-    const line = `Task ${task.name} stopped in Dispatch: the user stopped its ${run}. The task is ended until the user clicks Resume.`;
-    void taskAction(task, "task_stop", { id: task.name }, line);
+    void taskAction(task, "task_stop", { id: task.name });
   });
   stop.className = "danger";
   const keep = button("Keep running", "Let the worker go on", () => {
@@ -10132,8 +9744,7 @@ function resumeRow(task: Task): HTMLElement | null {
   button.title = `Start the stopped ${run} of ${labelOf(task)} again where it stopped`;
   button.disabled = busyTasks.has(task.name);
   button.addEventListener("click", () => {
-    const line = `Task ${task.name} resumed in Dispatch: the user resumed its ${run}.`;
-    void taskAction(task, "task_resume", { id: task.name }, line);
+    void taskAction(task, "task_resume", { id: task.name });
   });
   row.append(button);
   // A refused resume shows its reason under the row until the next click.
@@ -10261,8 +9872,7 @@ function replanRow(task: Task): HTMLElement | null {
   button.title = `Start a new plan run of ${labelOf(task)} from its brief`;
   button.disabled = busyTasks.has(task.name);
   button.addEventListener("click", () => {
-    const line = `Task ${task.name}: the user started its plan run again in Dispatch.`;
-    void taskAction(task, "task_replan", { id: task.name }, line);
+    void taskAction(task, "task_replan", { id: task.name });
   });
   row.append(button);
   // A refused start shows its reason under the row until the next click.
@@ -10362,13 +9972,11 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
       }
     }
     continueChoices.delete(choiceKey);
-    const how = idle ? "went idle with no turn" : failed ? "failed" : worker?.error ? "stopped at an error" : "ended without a report";
     // The session of this run does not have the answer: the click sends the answer in place of Continue
     // (ticket an-answer-stays-given-when-its-run-loses, user decision 2).
     const stored = run === "work" && answerKeptOf(task) === "again" ? answeredReports.get(queueKey(task)) : undefined;
-    const line = `Task ${task.name}: the user sent ${stored ? "the same answer again" : "Continue"} in Dispatch after its ${run} run ${how}.`;
     const record = stored ?? answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue");
-    void replyOrQueue(task, record, record.reply, line).then((result) => {
+    void replyOrQueue(task, record, record.reply).then((result) => {
       if (result) renderChats();
     });
   });
@@ -10474,8 +10082,7 @@ Background task: ${wait.task}`;
     return made;
   };
   const stopCommand = button("Stop the command", "End this background command. The run gets its end notice and goes on", () => {
-    const note = `Task ${task.name}: the user ended the hung background command ${stuck.task} of its run in Dispatch; the run goes on.`;
-    void taskAction(task, "worker_stop_command", { job: worker.id, task: stuck.task }, note);
+    void taskAction(task, "worker_stop_command", { job: worker.id, task: stuck.task });
   });
   const what = document.createElement("span");
   what.className = "task-stop-text";
@@ -15998,10 +15605,9 @@ async function installUpdate(): Promise<void> {
   updateAlertEl.disabled = true;
   updateAlertEl.textContent = "Downloading…";
   try {
-    // The installer closes the app and starts the new version, which restores the tabs and screens
-    // and asks triage again what was open on its screen: all of it is saved first. A host of this
-    // PC stops first and starts again with the new version (update_install, hostrun.rs).
-    recordOpenQuestions();
+    // The installer closes the app and starts the new version, which restores the tabs and screens:
+    // all of it is saved first. A host of this PC stops first and starts again with the new version
+    // (update_install, hostrun.rs).
     await saveScreens();
     await saveState();
     const version = await windowCall<string>("update_install");
@@ -16049,14 +15655,13 @@ async function publishWorkspaces(): Promise<void> {
   );
 }
 
-/** Refreshes the workers, and sends the lines that wait for triage. It runs again and again. */
+/** Refreshes the workers. It runs again and again. */
 async function pollWorkers(): Promise<void> {
   void publishWorkspaces();
-  // Before the worker list: its changes go to triage only from the window that drives.
+  // Before the worker list: its changes alert only in the window that drives.
   await pollShared();
   try {
     await refreshWorkers(true);
-    await flushTriageQueue();
   } catch (error) {
     console.error("worker list refresh failed", error);
   }
@@ -17679,9 +17284,9 @@ function workspacePanes(ref: ProjectRef): { agents?: Pane } {
   return { agents: [...panes.values()].find((pane) => pane.role === "agents" && paneKey(pane) === key) };
 }
 
-/** The panes that the window shows: the columns of focus mode, or the active tab. In the Overview, the hidden triage panes: the lines that wait for a chat need its reads. */
+/** The panes that the window shows: the columns of focus mode, or the active tab. The Overview shows none. */
 function shownPanes(): Pane[] {
-  if (overviewOn) return overviewProjects().flatMap((ref) => triagePane(refKey(ref)) ?? []);
+  if (overviewOn) return [];
   if (!focusOn) return tabPanes(activeId ?? "");
   return focusProjects.flatMap((ref) => {
     const { agents } = workspacePanes(ref);
@@ -19533,7 +19138,7 @@ function showProjectAttention(): void {
  */
 async function ensureWorkspace(ref: ProjectRef): Promise<void> {
   const { agents } = workspacePanes(ref);
-  if (agents && projectNoTriage(refKey(ref))) return;
+  if (agents && projectTasks.has(refKey(ref))) return;
   const back = activeId;
   await openWorkspace(ref.host, ref.root);
   // The new tab hides behind focus mode; the tab that was active stays active.
@@ -19649,8 +19254,6 @@ async function refreshFocusTasks(onlyWhenChanged = false, round?: ReadRound<Task
         const read = roundRead(round, key, () => call<TaskListReply>(host, "task_list", { cwd: root, from: onlyWhenChanged ? "poll-focus" : "refresh-focus" }));
         const readAt = read.readAt;
         const reply = await read.reply;
-        // Only the caller that sent tells the repairs, so triage hears them once.
-        if (!read.joined) tellRepairs(host, root, reply);
         storeProjectTasks(key, tasksRecord(host, root, reply), readAt);
         taskReadTimes.set(key, readAt);
         const text = JSON.stringify(reply);
@@ -24072,7 +23675,6 @@ async function start(): Promise<void> {
 
   await getCurrentWindow().onCloseRequested(async () => {
     try {
-      recordOpenQuestions();
       await saveScreens();
       await saveState();
     } catch (error) {
@@ -24260,9 +23862,6 @@ async function start(): Promise<void> {
   void pollTasks();
   // The New tickets start their plan one at a time (ticket tickets, auto-todo).
   setInterval(() => void dispatchTickets(), TICKET_TICK_MS);
-  // Before any poll: the record of the last run says which questions were open at its close.
-  loadTriageQueue();
-  askLostQuestions();
   // The time of the last input: the reads of the hosts and the redraws while the user types go by it.
   for (const type of ["keydown", "pointerdown"]) {
     document.addEventListener(
@@ -24362,7 +23961,7 @@ async function start(): Promise<void> {
   // Focus needs no tab: a start without tabs opens none (ticket no-details-mode).
   if (loaded?.active && tabs.has(loaded.active)) activate(loaded.active);
   await saveState();
-  // A window of hosts asks each host for its lease: only the driver sends the lines of Dispatch.
+  // A window of hosts asks each host for its lease: only the driver approves plans by itself and sends the New tickets.
   if (usesHosts()) {
     await Promise.all(leaseHosts().map((host) => reportDriver(host, false).catch((error) => console.warn("report for the lease failed", backendName(host), error))));
   }

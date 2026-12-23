@@ -168,7 +168,6 @@ test("main.ts: the button, the panel, the driver and the approval of an action",
   // approvePlans passes the flag of the task and moves the runs on at its end.
   const approve = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("const startLeases"));
   assert.match(approve, /auto: !!task\.info\?\.auto/);
-  assert.match(approve, /by the action in Dispatch/);
   assert.match(approve, /advanceActions\(\);\n\}/);
   assert.match(MAIN, /actions: reply\.actions \?\? EMPTY_ACTIONS/);
   // A click on Run clears the old run at once and shows a spinner with "Starting…".

@@ -1,10 +1,10 @@
 // Tests of a task branch that the user merged with git outside Dispatch (src/merged.ts, ticket
 // merged-outside): the words of the branch row, the rule that takes an old merge refusal from the
-// card, and the line for triage. The page checks read src/main.ts as text. Run: node --test tests/
+// card. The page checks read src/main.ts as text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, outsideLine, pushWords, refusalGoes } from "../src/merged.ts";
+import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -115,24 +115,12 @@ test("an error of another card is no merge refusal and stays", () => {
   assert.equal(refusalGoes("Not started: the work run of x starts in this project now.", { merged: true, dirty: [] }), false);
 });
 
-test("the line for triage names the ticket, the branch, the base and the merge commit", () => {
-  const branch = { name: "task/nest", base: "main", merge: "outside 5cb18fc 2026-11-14T18:10:05Z" };
-  assert.equal(outsideLine("nest", branch), "Branch task/nest of nest is merged into main outside Dispatch (merge 5cb18fc). Its card shows it as merged; nothing to click.");
-  assert.equal(
-    outsideLine("nest", { ...branch, merge: "outside same-changes 2026-11-14T18:10:05Z" }),
-    "Branch task/nest of nest is merged into main outside Dispatch (its changes are in the base (squash or rebase)). Its card shows it as merged; nothing to click.",
-  );
-  assert.equal(outsideLine("nest", { ...branch, merge: "done 5cb18fc 2026-11-14T18:10:00" }), null);
-  assert.equal(outsideLine("nest", { ...branch, merge: "" }), null);
-});
-
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpQueued, conflictFollowUpText, folderRefusal, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, outsideLine, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, folderRefusal, isMergeRefusal, mergedWords, mergeOffered, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
   assert.match(store, /refusalGoes\(error, \{ merged: Boolean\(branch\.merge\), dirty: info\.leftovers \?\? record\.dirty \}\)/);
-  assert.match(store, /outsideLine\(info\.name, branch\)/);
   // Every place that keeps a task list goes through the check.
   assert.equal(MAIN.match(/projectTasks\.set\(/g)?.length, 1);
   assert.equal(MAIN.match(/storeProjectTasks\(/g)?.length, 5);
@@ -172,7 +160,7 @@ test("main.ts: the card takes the leftovers of the task for an old refusal", () 
 });
 
 // Ticket simpler-process, change 4: the push line of the branch file in the words of the branch row,
-// the triage line after the merge, and the switches of the Setup dialog.
+// and the switches of the Setup dialog.
 test("the push line gives the words of the branch row", () => {
   assert.deepEqual(pushWords("pushed origin/main 2026-11-17T10:00:00"), { words: "pushed to origin/main", failed: false });
   assert.deepEqual(pushWords("no-upstream"), { words: "no upstream branch, not pushed", failed: false });
@@ -187,11 +175,7 @@ test("a push line of the merge verb is no merge refusal", () => {
   }
 });
 
-test("main.ts: the merge line for triage reads the commit from the first line and the push from the second", () => {
-  const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
-  assert.match(body, /const \[first = "", pushed = ""\] = result\.split\(\/\\r\?\\n\/\);/);
-  assert.match(body, /const commit = first\.split\(": "\)\.pop\(\)/);
-  assert.match(body, /: "No push\.";/);
+test("main.ts: the branch row shows the push line", () => {
   assert.match(MAIN, /pushWords\(branch\.push \?\? ""\)/);
 });
 
@@ -252,11 +236,6 @@ test("main.ts: a refusal for the work folder is no try of auto-merge", () => {
   assert.match(held, /folderHolders\(task\)\.length > 0/);
   const facts = MAIN.slice(MAIN.indexOf("function autoMergeFacts("));
   assert.match(facts.slice(0, facts.indexOf("\n}\n")), /folders: holders\.length > 1 \? holders : \[\]/, "the card names every task that uses a work folder");
-});
-
-test("main.ts: the line for triage says that auto-merge merged", () => {
-  const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
-  assert.match(body, /`Auto-merge merged branch \$\{branch\.name\} of \$\{task\.name\} into \$\{branch\.base\} in Dispatch after the gate passed \(merge \$\{commit\}\)\. \$\{push\}`/);
 });
 
 test("main.ts: night mode and auto-merge merge through task_auto_merge, the click through task_merge", () => {
@@ -334,7 +313,6 @@ test("the follow-up asks the run to join, commit, report done, or ask the user",
   const line = conflictFollowUpLine("t-1", "main", ["src/a.ts"]);
   assert.ok(isConflictFollowUp(line), line);
   assert.ok(!isConflictFollowUp("The user replied to t-1 in Dispatch."));
-  assert.match(conflictFollowUpQueued("t-1", "The checkout is on task/t-2."), /^The merge of t-1 had a conflict\. The checkout is on task\/t-2\. Dispatch sends the follow-up then by itself/);
 });
 
 test("autoMergeNote: the conflict texts of the merge card say what Dispatch does, and no click Merge", () => {
@@ -380,9 +358,6 @@ test("main.ts: mergeTask sends the conflict follow-up after the finally, through
   // The pair falls back to the report time without the hashes of a newer host.
   assert.match(MAIN, /base: task\.info\?\.branch\?\.baseHead \|\| report, branch: task\.info\?\.branch\?\.branchHead \|\| report/);
   assert.match(MAIN, /conflict: conflictState\(task\),/);
-  // A queued follow-up gets its own words for triage, not "The user replied".
-  const queue = MAIN.slice(MAIN.indexOf("function queueReply("), MAIN.indexOf("function queuedReplyOf("));
-  assert.match(queue, /isConflictFollowUp\(line\)\s*\? conflictFollowUpQueued\(task\.name, wait\)/);
 });
 
 // Ticket the-old-merge-refusal-shows-under-stop: the Stop row of a new run drops an old merge

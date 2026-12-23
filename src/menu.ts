@@ -121,39 +121,7 @@ function questionBelowTabs(screen: string[], first: number, width?: number): str
 }
 
 /** The question of the last step of a form with several questions. */
-export const SUBMIT_QUESTION = /Ready to submit your answers\?/;
-
-/** One question of a form and the answer that the user picked, from its submit step. */
-export interface PickedAnswer {
-  question: string;
-  answer: string;
-}
-
-/**
- * The questions and picked answers that the submit step of a form lists under "Review your
- * answers": `● question` (it may wrap) and `→ answer` below it. Empty when the screen has none.
- */
-export function parseReview(screen: string[]): PickedAnswer[] {
-  let start = -1;
-  let end = -1;
-  for (let row = screen.length - 1; row >= 0; row--) {
-    if (end < 0 && SUBMIT_QUESTION.test(screen[row])) end = row;
-    if (end >= 0 && /Review your answers/.test(screen[row])) {
-      start = row;
-      break;
-    }
-  }
-  if (start < 0) return [];
-  const picked: PickedAnswer[] = [];
-  for (const raw of screen.slice(start + 1, end)) {
-    const line = raw.replace(/^\s*[│┃║]?\s*/, "").trimEnd();
-    const last = picked[picked.length - 1];
-    if (line.startsWith("●")) picked.push({ question: line.slice(1).trim(), answer: "" });
-    else if (line.startsWith("→") && last) last.answer = line.slice(1).trim();
-    else if (line && last && !last.answer) last.question = `${last.question} ${line}`;
-  }
-  return picked.filter((item) => item.question);
-}
+const SUBMIT_QUESTION = /Ready to submit your answers\?/;
 
 /**
  * The row after the last option of the submit step of a form (`1. Submit answers`, `2. Cancel`),

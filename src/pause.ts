@@ -47,13 +47,6 @@ export const PAUSED_NEW_EMPTY = "No tickets. The project is paused: Dispatch sta
 /** The word of the pill and of the Overview line of a paused project. */
 export const PAUSED_WORD = "paused";
 
-/** The line for the triage chat when the user pauses or resumes the project in Dispatch. */
-export function pauseLine(on: boolean): string {
-  return on
-    ? "Dispatch: the user paused this project in Dispatch. Dispatch takes no New ticket: it sends none to you and starts no plan from New. Approved plans, answers, night mode, merges and actions go on. Tell the user this when they ask why a New ticket waits."
-    : "Dispatch: the user resumed this project in Dispatch. Dispatch takes the New tickets again, one by one.";
-}
-
 /** The tickets line of an Overview card: the counts, and "paused" while the project is paused. */
 export function pausedCountText(count: string, paused: boolean): string {
   return paused ? `${count} · ${PAUSED_WORD}` : count;

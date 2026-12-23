@@ -1,10 +1,10 @@
 // Tests of the confirm card of a check step (src/confirm.ts, ticket
-// confirm-a-check-step-s-result-on-the): when the card shows, the option that goes back, the triage
-// line, and the Setup switch, the window and the Help text of index.html. Run: node --test tests/
+// confirm-a-check-step-s-result-on-the): when the card shows, the option that goes back,
+// and the Setup switch, the window and the Help text of index.html. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { confirmChoice, confirmLine, confirmQuestion } from "../src/confirm.ts";
+import { confirmChoice, confirmQuestion } from "../src/confirm.ts";
 
 const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -31,14 +31,6 @@ test("an empty box keeps the result with the first option", () => {
 test("words in the box give the second option with the words, line breaks as spaces", () => {
   assert.equal(confirmChoice(KEEP, "add net-chat"), "Change the cases: add net-chat");
   assert.equal(confirmChoice(KEEP, " add net-chat\r\n\ndrop net-join \n"), "Change the cases: add net-chat drop net-join");
-});
-
-test("the triage line of a click and of the project setting", () => {
-  assert.equal(confirmLine("T-1", "Keep the cases", false), "Check result of T-1 confirmed in Dispatch: Keep the cases");
-  assert.equal(
-    confirmLine("T-1", "Keep the cases", true),
-    "Check result of T-1 confirmed automatically in Dispatch (project setting): Keep the cases",
-  );
 });
 
 test("index.html has the Setup switch, the result window and the Help line", () => {

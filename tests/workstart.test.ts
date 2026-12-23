@@ -320,7 +320,7 @@ test("night mode without the switch ignores held", () => {
   assert.equal(chooseNightMerge(mergeNight([waiting("a", { held: true })])), "a");
 });
 
-test("main.ts: approvePlans merges at night before a start, and the line for triage says night mode", () => {
+test("main.ts: approvePlans merges at night before a start", () => {
   const body = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("function nextQueued("));
   // `nextStep` puts the merge before a reply and a start (its own test).
   const merge = body.indexOf('step?.kind === "merge"');
@@ -328,7 +328,6 @@ test("main.ts: approvePlans merges at night before a start, and the line for tri
   assert.match(body, /gate: project\.gate\.trim\(\) !== ""/);
   assert.match(body, /reportTime: task\.info\?\.report\?\.modified \?\? null/, "the order of the done reports (ticket auto-merge-keep-finish-order-and-re-gate)");
   assert.match(body, /void mergeTask\(task, night \? "night" : "auto"\);\n\s*continue;/);
-  assert.match(MAIN, /`Night mode merged branch \$\{branch\.name\} of \$\{task\.name\}/);
   assert.doesNotMatch(MAIN, /Night mode never merges/);
 });
 
@@ -363,7 +362,7 @@ test("main.ts: approvePlans passes the plain facts and starts a plain plan with 
   assert.match(body, /plain: !!task\.info\?\.plain,/);
   const plain = body.slice(body.indexOf('step.start === "plain"'));
   assert.match(plain, /writeDecisions\(task, \[\]\)/);
-  assert.match(plain, /`Plan \$\{task\.name\} has no decisions: Dispatch started the work run by itself\.\$\{checks\}`/);
+  assert.match(plain, /return taskAction\(task, "task_approve", \{ id: task\.name \}\);/);
   assert.match(MAIN, /startPlain: reply\.startPlainPlans \?\? false,/);
 });
 
@@ -568,7 +567,7 @@ test("needsPlanSteps: only a choice without steps in a plan of a new host goes t
 test("main.ts: a choice without steps takes no lease and no queue, and its plan does not start by itself", () => {
   const click = body("approveOrQueue");
   assert.ok(click.indexOf("needsPlanSteps(task, choices)) return approveForSteps(") < click.indexOf("approveWait(task)"), "before the wait for the project");
-  assert.match(click, /needsPlanSteps\(task, choices\)\) return approveForSteps\(task, choices, how, saved\);/);
+  assert.match(click, /needsPlanSteps\(task, choices\)\) return approveForSteps\(task, choices, saved\);/);
   const steps = body("approveForSteps");
   assert.doesNotMatch(steps, /leasedStart\(|queueApproval\(|markApproval\(|approveWait\(/);
   assert.ok(steps.indexOf("writeDecisions(task, choices)") < steps.indexOf("saved?.()"));
@@ -619,7 +618,6 @@ test("main.ts: a start that a running work run refuses waits in the queue, and t
   const click = fn("approveOrQueue");
   const direct = click.slice(0, click.indexOf("busyTasks.add("));
   assert.match(direct, /workRunRefusal\(task\)/);
-  assert.match(direct, /Its work run starts when the work run of \$\{runner\} ends\./);
   const poll = fn("approvePlans");
   const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
   assert.match(queued, /workRunRefusal\(task\) === null\) return;/);
@@ -781,12 +779,10 @@ test("main.ts: a start or a reply that the script refuses for a folder goes back
   assert.match(back, /queueApproval\(queueKey\(task\), written, Date\.now\(\)\);/);
   const click = body("approveOrQueue");
   assert.match(click.slice(0, click.indexOf("busyTasks.add(")), /merge === null && !folderOrFilesRefusal\(task\)/);
-  assert.match(click, /approveWait\(task\)\.replace\(/, "the triage line names the wait");
   assert.match(body("sendQueuedReply"), /\.includes\(OTHER_BRANCH\) \|\| folderOrFilesRefusal\(task\)/);
   const reply = body("replyOrQueue");
   assert.match(reply, /otherCheckout\(tasks, task\.name\) \|\| \(task\.project && replyFolderHolder\(task\) && foldersFull\(\{ merging: null, leased: null, \.\.\.runFacts\(task\.project, tasks\) \}, task\.name\)\)\) \{/);
   assert.match(reply, /\.includes\(OTHER_BRANCH\) && !folderOrFilesRefusal\(task\)/);
-  assert.match(body("queueReply"), /while the project was not free for the reply/);
   assert.match(body("taskStatus"), /"answered · goes out when the project is free for it"/);
 });
 

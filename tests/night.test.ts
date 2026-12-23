@@ -1,10 +1,10 @@
 // Tests of night mode (src/night.ts, ticket nightmode-switch-sync): the Night button of a project
-// and the read of the shared file (ticket i-need-per-project-nightmode-option), the lines Dispatch sends at a change, and the
+// and the read of the shared file (ticket i-need-per-project-nightmode-option), and the
 // Help text of index.html. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { NIGHT_OFF_LINE, NIGHT_ON_LINE, nightButton, nightChanges, nightLines } from "../src/night.ts";
+import { nightButton, nightChanges } from "../src/night.ts";
 
 const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -14,13 +14,6 @@ test("the Night button of a project says its state", () => {
   assert.equal(nightButton(false).text, "Night");
   assert.match(nightButton(true).title, /Click to end it/);
   assert.match(nightButton(false).title, /Other projects stay as they are/);
-});
-
-test("a change sends the skill command, then the Dispatch line", () => {
-  assert.deepEqual(nightLines(true), ["/nightmode start", NIGHT_ON_LINE]);
-  assert.deepEqual(nightLines(false), ["/nightmode end", NIGHT_OFF_LINE]);
-  assert.ok(NIGHT_ON_LINE.startsWith("Dispatch: night mode is on in Dispatch"));
-  assert.ok(NIGHT_OFF_LINE.startsWith("Dispatch: night mode is off in Dispatch"));
 });
 
 test("the Help text says the switch is kept over a restart, and names no triage chat", () => {
@@ -38,7 +31,7 @@ test("the Help text says the switch is kept over a restart, and names no triage 
 
 /** The body of `pollShared` in main.ts: the poll that rereads the shared files. */
 function pollBody(): string {
-  return MAIN.slice(MAIN.indexOf("async function pollShared("), MAIN.indexOf("/** A line for the triage chat of a project."));
+  return MAIN.slice(MAIN.indexOf("async function pollShared("), MAIN.indexOf("function userTypes("));
 }
 
 /** Whether the poll rereads the shared file of this PC, also without hosts (before the early return). */

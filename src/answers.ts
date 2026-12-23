@@ -50,17 +50,6 @@ export function replyText(questions: AnswerQuestion[], choices: ReadonlyMap<numb
   return answers.join(" ");
 }
 
-/** The line for the triage chat: one line per report, with each question and its option. */
-export function answeredLine(task: string, questions: AnswerQuestion[], choices: ReadonlyMap<number, string>): string {
-  const real = answerable(questions);
-  if (real.length === 1) {
-    const question = real[0];
-    return `Question ${question.number} of ${task} answered in Dispatch: ${choices.get(question.number) ?? ""}`;
-  }
-  const parts = real.map((question) => `question ${question.number}: ${choices.get(question.number) ?? ""}`);
-  return `Questions of ${task} answered in Dispatch: ${parts.join("; ")}`;
-}
-
 /** How many questions have a choice, for the title of the card: `1 of 2 chosen`. */
 export function chosenCount(questions: AnswerQuestion[], choices: ReadonlyMap<number, string>): string {
   const real = answerable(questions);
@@ -184,17 +173,6 @@ export function wordsReply(questions: readonly AnswerQuestion[], words: string, 
   const answer = ownAnswer(words, pictures);
   if (answer === "" || questions.length === 0) return null;
   return `Answer to ${numbersText(questions)}: ${answer}`;
-}
-
-/** The line for the triage chat after a reply of the words only. */
-export function wordsLine(task: string, questions: readonly AnswerQuestion[], words: string, pictures: readonly string[]): string {
-  const of = questions.length === 1 ? `Question ${questions[0].number} of ${task}` : `Questions of ${task}`;
-  return `${of} answered in Dispatch with the user's own words: ${ownAnswer(words, pictures)}`;
-}
-
-/** The triage line of the answers of the options, with the words and pictures of the box after it. */
-export function lineWithWords(line: string, words: string, pictures: readonly string[]): string {
-  return line + ownWordsSuffix(words, pictures);
 }
 
 /** The placeholder of the box for the user's own words. */

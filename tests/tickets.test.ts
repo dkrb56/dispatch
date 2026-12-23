@@ -69,7 +69,6 @@ import {
   partText,
   queueOrder,
   reentersNew,
-  repairLine,
   splitImages,
   ticketGroups,
   ticketMatches,
@@ -636,7 +635,6 @@ test("tickets start their plan: only the dispatcher and Plan now start a plan", 
   assert.match(lane, /nextPlanTicket\(record\.tickets, sent, record\.paused, liveWorkers\(record\), planStarting\(key\)\)/);
   assert.match(lane, /"ticket_claim", \{ cwd, id: ticket\.id, release: false \}/);
   assert.match(lane, /await call<string>\(record\.host, "ticket_plan", \{ cwd, id: ticket\.id \}\);/);
-  assert.match(lane, /tellTriage\(key, `Ticket \$\{ticket\.id\}: \$\{ticket\.title\} — Dispatch wrote the brief from the ticket and started the plan run itself; the plan will show in the task card\.`\);/);
   assert.match(MAIN, /ticketsStartPlans: reply\.ticketsStartPlans \?\? false,/);
 });
 
@@ -724,26 +722,15 @@ test("board in progress: a running task without a ticket gets one, a linked or s
   assert.deepEqual(orphanTasks([], tickets), []);
 });
 
-test("board in progress: the repair line of the triage chat names each file", () => {
-  assert.equal(
-    repairLine([".dispatch/t-1.md: kept the task branch side of 1 conflict block"]),
-    "Dispatch removed broken merge text (git conflict markers) from 1 task file; no ticket was reopened. .dispatch/t-1.md: kept the task branch side of 1 conflict block.",
-  );
-  const two = repairLine(["a: x", "b: y"]);
-  assert.ok(two.includes("from 2 task files") && two.endsWith("a: x; b: y."), two);
-});
-
-test("board in progress: the dispatcher adopts running tasks after the plan lane, and each reply tells its repairs", () => {
+test("board in progress: the dispatcher adopts running tasks after the plan lane", () => {
   const dispatch = MAIN.slice(MAIN.indexOf("async function dispatchTickets("));
   const body = dispatch.slice(0, dispatch.indexOf("\n}\n"));
   assert.match(body, /await adoptTasks\(key, record\);/);
   assert.ok(body.indexOf("startTicketPlan(") < body.indexOf("adoptTasks("));
   assert.equal(MAIN.split('"ticket_adopt"').length - 1, 1);
-  // A pushed list (ticket the-window-takes-the-messages-of-the) tells its repairs like a read.
-  assert.equal(MAIN.split('call<TaskListReply>').length - 1 + MAIN.split("applyPush(").length - 1, MAIN.split("tellRepairs(host, ").length - 1, "each task list read tells its repairs");
 });
 
-// Ticket no-triage-a-project-switch-no-triage-in: the switch "No triage".
+// Ticket no-triage-a-project-switch-no-triage-in: no project has a triage chat.
 const dispatchBody = () => {
   const dispatch = MAIN.slice(MAIN.indexOf("async function dispatchTickets("));
   return dispatch.slice(0, dispatch.indexOf("\n}\n"));
@@ -753,7 +740,6 @@ test("no triage: the dispatcher starts plans without a triage chat and sends no 
   const body = dispatchBody();
   assert.match(body, /if \(!driverOf\(record\.host\)\) continue;\s*await startTicketPlan\(key, record\);\s*await adoptTasks\(key, record\);/);
   assert.doesNotMatch(body, /deliver|triagePane|pane/, "no ticket goes to triage");
-  assert.match(MAIN, /noTriage: reply\.noTriage \?\? false,/);
 });
 
 test("no triage: a failed plan start stays in New with its error and a Retry button", () => {
@@ -769,13 +755,14 @@ test("no triage: a failed plan start stays in New with its error and a Retry but
   assert.match(CSS, /\.ticket-error \{[^}]*color: var\(--danger\);/);
 });
 
-test("no triage: no line goes to a triage chat, and a queued line leaves the queue quietly", () => {
-  const tell = MAIN.slice(MAIN.indexOf("function tellTriage("), MAIN.indexOf("/** The text that goes to triage"));
-  assert.match(tell, /if \(projectNoTriage\(project\)\) return;\s*triageQueue\.push/);
-  const flush = MAIN.slice(MAIN.indexOf("async function flushTriageQueue("));
-  const loop = flush.slice(0, flush.indexOf("TRIAGE_LINE_MAX_AGE_MS"));
-  assert.match(loop, /if \(projectNoTriage\(line\.project\)\) \{\s*triageQueue\.splice\(triageQueue\.indexOf\(line\), 1\);\s*saveTriageQueue\(\);\s*continue;\s*\}/);
-  assert.doesNotMatch(loop, /droppedLines/);
+test("no triage: main.ts writes, saves and sends no line for a triage chat (ticket dispatch-writes-no-lines-for-a-triage)", () => {
+  for (const name of [/tellTriage/, /[tT]riageQueue/, /recordOpenQuestions/, /[nN]oTriage/, /droppedLines/, /askLostQuestions/, /triagePane/, /triageReady/, /tellRepairs/, /toldWorkerEarly/]) {
+    assert.doesNotMatch(MAIN, name);
+  }
+  // The six marks of who sent a queued reply stay.
+  for (const mark of ["autoContinueLine", "errorContinueLine", "conflictFollowUpLine", "checkAgainLine", "groupFailedLine", "mergeMessageLine"]) {
+    assert.equal(MAIN.split(`${mark}(`).length - 1, 1, mark);
+  }
 });
 
 test("no triage: the workspace opens with the agent view only and starts no triage chat", () => {
@@ -793,7 +780,7 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.ok(restored.indexOf("withoutTriage<SavedNode>(saved)") < restored.indexOf("await call"), "the strip stands before the call");
   assert.match(restored, /catch \(error\) \{[\s\S]*?return \{ layout, starts: undefined \};/);
   assert.doesNotMatch(restored.slice(restored.indexOf("if (!layout)")), /\bsaved\b/);
-  assert.match(MAIN, /if \(agents && projectNoTriage\(refKey\(ref\)\)\) return;/);
+  assert.match(MAIN, /if \(agents && projectTasks\.has\(refKey\(ref\)\)\) return;/);
   // The old triage chat stays out of the Chats list.
   assert.match(MAIN, /const remembered = rememberedTriage\(column\.host, column\.root\);/);
   assert.match(MAIN, /&& chat\.id !== remembered && chat\.title !== OLD_CHAT_TITLE\)/);
@@ -891,6 +878,7 @@ test("focus board: a search box in the head narrows the columns (ticket add-sear
 test("no triage: the done and failed alerts come from the announcements of a poll", () => {
   const announce = MAIN.slice(MAIN.indexOf("function announceWorkerChanges("), MAIN.indexOf("/** The script names a worker `<ticket> [plan]`"));
   assert.match(announce, /const ends: WorkerEnd\[\] = told\s*\.filter/);
+  assert.match(announce, /\.filter\(\(\{ worker \}\) => projectTasks\.has\(projectFor\(worker\.host, worker\.cwd\)\)\)/, "a project that this window has not read stays quiet");
   assert.match(announce, /fireAlerts\(endNotices\(ends, nightAny\(\)\)\);/);
   assert.doesNotMatch(announce, /workerList/, "never from the worker list directly");
   assert.match(MAIN, /function fireAlerts\(found: Notice\[\]\): void \{/);

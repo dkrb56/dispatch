@@ -392,19 +392,18 @@ test("namedFacts puts the title of each task into the reasons, and keeps the bra
   const facts: WaitFacts = { ...none, dirty: [" M a"], checkout };
   const named = namedFacts(facts, label);
   assert.deepEqual(named, { ...facts, checkout: { ...checkout, task: "Title a" } });
-  assert.equal(checkout.task, "a", "the facts keep the id for triage");
+  assert.equal(checkout.task, "a", "the facts keep the id");
   assert.deepEqual(namedFacts(none, label), none, "no fact stays no fact");
 });
 
-test("main.ts: the card names a task by its title, the lines for triage by its id", () => {
+test("main.ts: the card names a task by its title, the wait of an approval by its id", () => {
   const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`), MAIN.indexOf("\n}\n", MAIN.indexOf(`function ${name}(`)));
   const card = body("taskElement");
   assert.ok(card.includes("title.textContent = labelOf(task);"));
   assert.ok(card.includes("made.dataset.task = task.name;"));
   assert.ok(!card.includes("textContent = task.name"));
   assert.match(body("holdWaitOf"), /holdWait\(shownFacts\(task\),/);
-  assert.match(body("approveWait"), /waitReason\(waitFacts\(task\)\)/, "the id form for triage");
-  assert.match(body("queueReply"), /replyWait\(task, false\)/, "the id form for triage");
+  assert.match(body("approveWait"), /waitReason\(waitFacts\(task\)\)/, "the id form");
   assert.match(body("waitingReplyCard"), /replyWait\(task\);/, "the title form for the card");
   for (const name of ["openTokenConsumer", "openFirstLimitStop"]) assert.match(body(name), /dataset\.task === /, `${name} finds the card by its id`);
 });

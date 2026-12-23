@@ -411,8 +411,8 @@ test("pickTab: the wanted tab when the list has it, else the first", () => {
   assert.equal(pickTab([], "work"), "");
 });
 
-// Ticket no-triage-a-project-switch-no-triage-in: with "No triage" on, a done or failed task alerts.
-const end = (ticket: string, run: string, state: string, noTriage = true): WorkerEnd => ({ ticket, run, state, project: "app", noTriage });
+// Ticket no-triage-a-project-switch-no-triage-in: a done or failed task alerts.
+const end = (ticket: string, run: string, state: string): WorkerEnd => ({ ticket, run, state, project: "app" });
 
 test("no triage: a done work run and a failed run alert, a done plan run does not", () => {
   assert.deepEqual(endNotices([end("t-1", "work", "done")], false), [{ name: "t-1", project: "app", text: "the task is done", title: "", event: "done" }]);
@@ -440,7 +440,6 @@ test("no triage: a plan run that ended without a plan and a work run that ended 
   assert.deepEqual(endNotices([end("t-2", "work", "done-empty")], false), [{ name: "t-2", project: "app", text: "the work run ended without a report", title: "", event: "work-empty" }]);
   assert.deepEqual(endNotices([end("t-3", "", "done-empty")], false), [], "a worker of an older script names no run");
   assert.deepEqual(endNotices([end("t-4", "plan", "done-empty")], true), [], "night mode stays quiet");
-  assert.deepEqual(endNotices([end("t-5", "plan", "done-empty", false)], false), [], "triage tells it");
 });
 
 // Ticket a-work-run-that-ended-without-a-report: the alert names the reason of Claude Code when it has one.
@@ -453,13 +452,11 @@ test("no triage: a work run that ended without a report alerts with the reason o
   // The plan text stays, also with a reason.
   assert.deepEqual(endNotices([{ ...end("t-3", "plan", "done-empty"), reason: login }], false), [{ name: "t-3", project: "app", text: "the plan run ended without a plan", title: "", event: "plan-empty" }]);
   assert.deepEqual(endNotices([{ ...end("t-4", "work", "done-empty"), reason: login }], true), [], "night mode stays quiet");
-  assert.deepEqual(endNotices([{ ...end("t-5", "work", "done-empty", false), reason: login }], false), [], "triage tells it");
 });
 
-test("no triage: night mode and a project without the switch give no end alert", () => {
+test("no triage: night mode gives no end alert, by day each end alerts", () => {
   const ends = [end("t-1", "work", "done"), end("t-2", "plan", "failed")];
   assert.deepEqual(endNotices(ends, true), [], "user decision 5: night mode stays quiet");
-  assert.deepEqual(endNotices(ends.map((one) => ({ ...one, noTriage: false })), false), []);
   const notices = endNotices(ends, false);
   assert.equal(notices.length, 2);
   assert.deepEqual(notificationText([notices[0]]), { title: "Dispatch", body: "t-1 (app): the task is done" });

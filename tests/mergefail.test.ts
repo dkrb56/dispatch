@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkAgainHeadline, checkAgainLine, checkAgainQueued, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText, groupAloneText, groupFailedLine, groupFailedQueued, groupHeadline, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isGroupFailed } from "../src/mergefail.ts";
+import { checkAgainHeadline, checkAgainLine, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText, groupAloneText, groupFailedLine, groupHeadline, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isGroupFailed } from "../src/mergefail.ts";
 import { autoContinueLine } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -168,7 +168,7 @@ test("main.ts: a fresh-only refusal sends the re-gate reply once per base commit
   assert.ok(headWrite > 0 && headWrite < regate.indexOf("await "), "the commit stands on the board before the first await");
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("\n}\n", MAIN.indexOf("function storeProjectTasks(")));
   assert.match(store, /if \(branch\.merge && \(regated\.has\(card\)[^;]*writesQueue\(record\.host\)\) changeCard\(card, \{ regate: null, rank: null, conflict: null \}\);/);
-  assert.match(regate, /taskAction\(task, "task_reply", \{ id: task\.name, text: regateText\(base\) \}, line\)/);
+  assert.match(regate, /taskAction\(task, "task_reply", \{ id: task\.name, text: regateText\(base\) \}\)/);
   const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
   assert.ok(card.includes("function refusalBlock("), "refusalBlock stands between mergeCard and branchRow");
   assert.match(card, /Refused before the new gate run/);
@@ -250,7 +250,7 @@ test("the script still holds the fixed start and end of the missing-log sentence
   assert.ok(rs.includes(' The file .claude\\state\\session-log names the log $($pointer.Rel), and the merged code has no such file: the task $Id added no log of its own in that folder, so the gate had no log of this task to write into."'));
 });
 
-test("the message from the Merge card: its triage line, its test and its sent line", () => {
+test("the message from the Merge card: its mark, its test and its sent line", () => {
   const line = mergeMessageLine("t-1", "Fix the gate, then commit.");
   assert.equal(line, "The user sent a message from the Merge card of t-1 in Dispatch: Fix the gate, then commit.");
   assert.equal(isMergeMessage(line), true);
@@ -310,11 +310,10 @@ test("the message stays short enough for a command line: 20 lines, 200 character
   assert.ok(checkAgainText("main", { code: 1, command: "y".repeat(7000), log: AGAIN_LOG, tail: long }).length < 6000);
 });
 
-test("the lines for triage: sent by Dispatch, and waiting in the queue", () => {
+test("the mark of a failed check that Dispatch sent", () => {
   const line = checkAgainLine("t-1", "main", "npm test");
   assert.ok(isCheckAgain(line) && line.includes("npm test"), line);
   assert.equal(isCheckAgain("The user replied to t-1 in Dispatch."), false);
-  assert.match(checkAgainQueued("t-1", "The checkout is on task/t-2."), /^A check command of t-1 failed after its base changed\. The checkout is on task\/t-2\. Dispatch sends it to the work run then by itself/);
 });
 
 test("main.ts: a failed check goes to the worker after the finally, once per pair of commits, through the queue", () => {
@@ -326,8 +325,6 @@ test("main.ts: a failed check goes to the worker after the finally, once per pai
   assert.ok(send.indexOf("failedCheckSent(") < send.indexOf("checkAgainSent.set(") && send.indexOf("saveOwnFacts();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
   assert.match(MAIN, /return `again:\$\{projectKey\(/, "its own key, so a conflict of the same commits still goes out");
   assert.match(MAIN, /return !!sent && sent\.base === pair\.base && sent\.branch === pair\.branch;/);
-  const queue = MAIN.slice(MAIN.indexOf("function queueReply("), MAIN.indexOf("function queuedReplyOf("));
-  assert.match(queue, /isCheckAgain\(line\)\s*\? checkAgainQueued\(task\.name, wait\)/);
   const card = MAIN.slice(MAIN.indexOf("function mergeCard("), MAIN.indexOf("function branchRow("));
   assert.match(card, /checkAgainBlock\(task, again\)/);
   assert.match(card, /"Check log"/);
@@ -373,12 +370,11 @@ test("the card of a failed joined test names the other tasks, and the worker get
   assert.ok(groupText("main", { ...refusal, command: "y".repeat(7000), tail: Array.from({ length: 40 }, () => "x".repeat(900)) }).length < 6000);
 });
 
-test("the lines for triage of a failed joined test have a start of their own", () => {
+test("the mark of a failed joined test has a start of its own", () => {
   const line = groupFailedLine("t-3", "main", "npm test");
   assert.ok(isGroupFailed(line) && line.includes("npm test"), line);
   assert.equal(isCheckAgain(line), false);
   assert.equal(isGroupFailed(checkAgainLine("t-3", "main", "npm test")), false);
-  assert.match(groupFailedQueued("t-3", "The checkout is on task/t-2."), /^t-3 broke the joined test of several finished tasks\. The checkout is on task\/t-2\. Dispatch sends it to the work run then by itself/);
 });
 
 test("the card says why the tasks of a group merge one at a time", () => {
@@ -393,7 +389,7 @@ test("main.ts: the poll starts a group, and each result of it goes to its own ca
   const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
   const poll = fn("approvePlans");
   assert.match(poll, /const group = mergeGroupOf\(stepFacts\(project, tasks, busy\), task\.name\)/);
-  assert.match(poll, /if \(group\.length > 1\) \{\s*void mergeTogether\(project, group, night \? "night" : "auto"\);\s*continue;/);
+  assert.match(poll, /if \(group\.length > 1\) \{\s*void mergeTogether\(project, group\);\s*continue;/);
   assert.equal(MAIN.split(" mergeTogether(").length - 1, 2, "only the poll starts a group: a click merges one task");
   const group = fn("mergeTogether");
   const call = group.indexOf('"task_merge_group"');
@@ -418,8 +414,6 @@ test("main.ts: the failed joined test goes to the worker once per pair of commit
   assert.ok(send.indexOf("groupFailedSent(") < send.indexOf("checkAgainSent.set(") && send.indexOf("saveOwnFacts();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
   assert.ok(send.indexOf("old: { error, logTime") < send.indexOf("groupFailedSent("), "the refusal is kept also without a message");
   assert.match(fn("groupFailedKey"), /`group:\$\{projectKey\(/);
-  assert.match(fn("queueReply"), /isGroupFailed\(line\)\s*\? groupFailedQueued\(task\.name, wait\)/);
-  assert.match(fn("sendQueuedReply"), /\|\| isGroupFailed\(reply\.line\) \|\|[^?]*\? reply\.line :/, "the line goes word for word");
   assert.match(fn("mergeCard"), /groupBlock\(task, group\)/);
   assert.match(fn("mergeCard"), /const error = failedNow \? null : actionError\(task\);/, "an error of the message stands below the failed test, not in its place");
   assert.match(fn("groupBlock"), /groupTestedWith\(titles\)/);

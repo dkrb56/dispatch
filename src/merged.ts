@@ -1,7 +1,7 @@
 // A task branch that the user merged with git outside Dispatch (ticket merged-outside): the task read
 // writes the merge line `outside <what> <time>` into the branch file, where `<what>` is the short
 // hash of the merge commit, `fast-forward` or `same-changes`. This file gives the words of the
-// branch row, the rule that takes an old merge refusal from the card, and the line for triage.
+// branch row and the rule that takes an old merge refusal from the card.
 // No imports and no access to the page, so a test can load this file with Node (tests/merged.test.ts).
 
 /** The parts of a merge line: who merged, by what, and when. Null for an empty or unknown line. */
@@ -206,10 +206,10 @@ export function conflictFollowUp(error: string, pair: CommitPair, sent: CommitPa
   return files;
 }
 
-/** The start of each line of triage of the conflict follow-up: no click of the user made it. */
+/** The start of the mark of a queued conflict follow-up: no click of the user made it. */
 export const CONFLICT_FOLLOW_UP = "Dispatch sent a conflict follow-up by itself";
 
-/** Whether a reply line is the line of the conflict follow-up. */
+/** Whether the mark of a reply is that of the conflict follow-up. */
 export function isConflictFollowUp(line: string): boolean {
   return line.startsWith(CONFLICT_FOLLOW_UP);
 }
@@ -219,14 +219,9 @@ export function conflictFollowUpText(base: string, files: readonly string[]): st
   return `The merge into ${base} stopped: these files changed on both sides: ${files.join(", ")}. Join ${base} into the task branch as the note after this message says. Keep the intent of both sides, and commit the merge on the task branch. Then write the report again with state: done, and name the joined files. When the two sides want different results for the same thing, ask the user under ## Questions.`;
 }
 
-/** The line for triage when the conflict follow-up goes to the worker. */
+/** The mark of the reply of the conflict follow-up. */
 export function conflictFollowUpLine(task: string, base: string, files: readonly string[]): string {
   return `${CONFLICT_FOLLOW_UP} to ${task}: its merge into ${base} had a conflict in ${files.join(", ")}. The work run joins ${base} into its branch; the merge runs again after its new report.`;
-}
-
-/** The line for triage when the conflict follow-up waits in the queue of the project. */
-export function conflictFollowUpQueued(task: string, wait: string): string {
-  return `The merge of ${task} had a conflict. ${wait} Dispatch sends the follow-up then by itself; do not send it yourself.`;
 }
 
 /** The refusal of uncommitted changes of an older host, which a commit or a stash ends. */
@@ -264,15 +259,4 @@ export function missingFileGone(error: string, facts: { plan: boolean; branchFil
   if (NO_PLAN.test(error)) return facts.plan;
   if (NO_BRANCH_FILE.test(error)) return facts.branchFile;
   return false;
-}
-
-/**
- * The line for triage when Dispatch finds an outside merge (user decision 4 of the plan), or null
- * for a branch without an outside merge line.
- */
-export function outsideLine(task: string, branch: { name: string; base: string; merge: string }): string | null {
-  const parts = mergeParts(branch.merge);
-  if (!parts || parts.by !== "outside") return null;
-  const what = parts.what === "fast-forward" || parts.what === "same-changes" ? byWhat(parts.what) : `merge ${parts.what}`;
-  return `Branch ${branch.name} of ${task} is merged into ${branch.base} outside Dispatch (${what}). Its card shows it as merged; nothing to click.`;
 }

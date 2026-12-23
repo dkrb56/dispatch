@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { errorContinueLine } from "../src/errorstop.ts";
-import { autoContinueLine, autoContinueQueued, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "../src/mergewait.ts";
+import { autoContinueLine, countsMerged, isAutoContinue, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -125,11 +125,9 @@ test("the line of the automatic Continue says that Dispatch sent it, not the use
   assert.ok(!isAutoContinue("Permission for t-wait changed in Dispatch. The worker continues."));
 });
 
-test("the Continue after a connection error is automatic too, and its queue line names no merge", () => {
+test("the Continue after a connection error is automatic too", () => {
   // Ticket a-work-run-that-ends-on-an-api-error.
   assert.ok(isAutoContinue(errorContinueLine("t-wait", 1)));
-  assert.equal(autoContinueQueued("t-wait", "It waits."), "Every task that t-wait waited for is merged. It waits. Dispatch sends Continue then by itself; do not send it yourself.");
-  assert.equal(autoContinueQueued("t-wait", "It waits.", true), "The work run of t-wait stopped at a connection error. It waits. Dispatch sends Continue then by itself; do not send it yourself.");
 });
 
 test("main.ts: the poll sends the automatic Continue at all times through the reply queue", () => {
@@ -159,8 +157,8 @@ test("main.ts: a wait for a task is no wait for the user; a problem is", () => {
 test("main.ts and index.html: the card ends the wait by hand, and Help names the wait", () => {
   const card = MAIN.slice(MAIN.indexOf("function mergeWaitCard("), MAIN.indexOf("\n}\n", MAIN.indexOf("function mergeWaitCard(")));
   assert.match(card, /"Go on now"/);
-  assert.match(card, /replyOrQueue\(task, answeredRecord\(modified, \[\], new Map\(\), "Continue"\), "Continue", goOnLine\(task\.name\)\)/);
-  assert.match(card, /permissionStopControls\(task, actions, stopLine\(task\.name\)\)/);
+  assert.match(card, /replyOrQueue\(task, answeredRecord\(modified, \[\], new Map\(\), "Continue"\), "Continue"\)/);
+  assert.match(card, /permissionStopControls\(task, actions\)/);
   assert.match(MAIN, /else if \(mergeWait\) made\.append\(mergeWaitCard\(task, mergeWait\)\);/);
   assert.match(HTML, /waits for the merge of other tasks/);
 });

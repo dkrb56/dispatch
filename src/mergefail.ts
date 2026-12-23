@@ -118,15 +118,15 @@ export function logName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
-/** The start of the triage line of a message from the Merge card (ticket a-task-card-that-waits-for-merge-has-a). */
+/** The start of the mark of a message from the Merge card (ticket a-task-card-that-waits-for-merge-has-a). */
 export const MERGE_MESSAGE = "The user sent a message from the Merge card";
 
-/** The triage line of a message that the user typed on the Merge card of `task`. */
+/** The mark of a message that the user typed on the Merge card of `task`. */
 export function mergeMessageLine(task: string, text: string): string {
   return `${MERGE_MESSAGE} of ${task} in Dispatch: ${text}`;
 }
 
-/** True for the triage line of a message from the Merge card. */
+/** True for the mark of a message from the Merge card. */
 export function isMergeMessage(line: string): boolean {
   return line.startsWith(MERGE_MESSAGE);
 }
@@ -206,22 +206,17 @@ export function checkAgainText(base: string, refusal: CheckAgainRefusal): string
   ).replace(/"/g, "'");
 }
 
-/** The start of each line of triage of this follow-up: no click of the user made it. */
+/** The start of the mark of this follow-up: no click of the user made it. */
 const CHECK_AGAIN = "Dispatch sent a failed check by itself";
 
-/** Whether a reply line is the line of the follow-up after a failed check-again command. */
+/** Whether the mark of a reply is that of the follow-up after a failed check-again command. */
 export function isCheckAgain(line: string): boolean {
   return line.startsWith(CHECK_AGAIN);
 }
 
-/** The line for triage when the failed command goes to the worker. */
+/** The mark of the reply with the failed command. */
 export function checkAgainLine(task: string, base: string, command: string): string {
   return `${CHECK_AGAIN} to ${task}: ${base} changed after its gate, and this check command failed on the merged code: ${command}. The work run repairs it; the merge runs again after its new report.`;
-}
-
-/** The line for triage when the failed command waits in the queue of the project. */
-export function checkAgainQueued(task: string, wait: string): string {
-  return `A check command of ${task} failed after its base changed. ${wait} Dispatch sends it to the work run then by itself; do not send it yourself.`;
 }
 
 /**
@@ -296,20 +291,15 @@ export function groupAloneText(reason: string): string {
   return `Dispatch merges the finished tasks one at a time now, because they could not merge together: ${first}.`;
 }
 
-/** The start of each line of triage of this follow-up: no click of the user made it. */
+/** The start of the mark of this follow-up: no click of the user made it. */
 const GROUP_FAILED = "Dispatch sent a failed joined test by itself";
 
-/** Whether a reply line is the line of the follow-up after a failed joined test. */
+/** Whether the mark of a reply is that of the follow-up after a failed joined test. */
 export function isGroupFailed(line: string): boolean {
   return line.startsWith(GROUP_FAILED);
 }
 
-/** The line for triage when the failed joined test goes to the worker. */
+/** The mark of the reply with the failed joined test. */
 export function groupFailedLine(task: string, base: string, command: string): string {
   return `${GROUP_FAILED} to ${task}: this command failed on the joined code of several finished tasks, and ${task} broke it: ${command}. The work run repairs it; Dispatch merges it into ${base} after its new report.`;
-}
-
-/** The line for triage when the failed joined test waits in the queue of the project. */
-export function groupFailedQueued(task: string, wait: string): string {
-  return `${task} broke the joined test of several finished tasks. ${wait} Dispatch sends it to the work run then by itself; do not send it yourself.`;
 }

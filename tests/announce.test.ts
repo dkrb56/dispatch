@@ -1,8 +1,8 @@
-// Tests of the rule of the triage lines about workers (src/announce.ts, ticket done-line-repeats).
+// Tests of the rule that tells the ends of the workers (src/announce.ts, ticket done-line-repeats).
 // The polls are modelled on job afe0099f (`release-0.1.56 [plan]`) of 2026-11-13: its plan run
 // ended at 10:40 UTC, and later its session was used as a chat (prompts at 20:57, 21:11 and 21:15).
 // Each chat turn made the job busy and then idle again, so `settle` in chats.rs showed it as done
-// after each turn, and triage got "Worker release-0.1.56 [plan] is done." four times.
+// after each turn, and its end was told four times.
 // Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -15,18 +15,14 @@ function replay(polls: Poll[], before: Map<string, string | null> | null = new M
   const lines: string[] = [];
   let states = before;
   let ends = ended;
-  let early = new Set<string>();
   for (const poll of polls) {
     const workers: PolledWorker[] = poll.map(([key, state, result]) => (result === undefined ? { key, state } : { key, state, result }));
-    const result = announcements(states, workers, ends, early);
-    // An early stop (ticket early-done-line) is the line `key early`.
-    lines.push(...(result.early ?? []).map((worker) => `${worker.key} early`));
+    const result = announcements(states, workers, ends);
     lines.push(...result.told.map((worker) => `${worker.key} ${worker.state}`));
     states = result.states;
     ends = result.ended;
-    early = result.earlyTold ?? early;
   }
-  return { lines, states, ended: ends, early };
+  return { lines, states, ended: ends };
 }
 
 test("job afe0099f: the end of its plan run is told once, its later chat turns are not", () => {
@@ -94,23 +90,23 @@ test("a missing or broken stored value gives an empty set", () => {
 });
 
 // Ticket early-done-line: Starminer, 2026-11-17. The work run of t-netflakes ended its turn while two
-// of its own test runs still ran in the background, without its report. Triage got "Worker
-// t-netflakes [work] is done." then, and nothing when the session went on and ended for real.
-test("t-netflakes: a stop without the report is an early line, and the real end is told", () => {
+// of its own test runs still ran in the background, without its report. That stop
+// was told as the end, and nothing was told when the session went on and ended for real.
+test("t-netflakes: a stop without the report is not told, and the real end is told once", () => {
   const job = "t-netflakes [work]";
   const polls: Poll[] = [[[job, "working"]], [[job, "done", false]], [[job, "working"]], [[job, "done", true]]];
-  assert.deepEqual(replay(polls).lines, [`${job} early`, `${job} done`]);
+  assert.deepEqual(replay(polls).lines, [`${job} done`]);
 });
 
 test("the report that appears after the stop gives the end, also without a working poll between", () => {
   const polls: Poll[] = [[["w", "working"]], [["w", "done", false]], [["w", "done", true]]];
-  assert.deepEqual(replay(polls).lines, ["w early", "w done"]);
+  assert.deepEqual(replay(polls).lines, ["w done"]);
   // A chat turn after the real end gives no second line.
   const chat: Poll[] = [...polls, [["w", "working"]], [["w", "done", true]]];
-  assert.deepEqual(replay(chat).lines, ["w early", "w done"]);
+  assert.deepEqual(replay(chat).lines, ["w done"]);
 });
 
-test("a saved done state of the version before gives no early line", () => {
+test("a saved done state of the version before is not told", () => {
   // The session ended before the update; its run wrote no report, so the host now gives false.
   const { lines } = replay([[["old", "done", false]], [["old", "done", false]]], new Map([["old", "done"]]), new Set(["old"]));
   assert.deepEqual(lines, []);
@@ -118,10 +114,10 @@ test("a saved done state of the version before gives no early line", () => {
 
 test("an early stop that then stops is told as stopped", () => {
   const polls: Poll[] = [[["s", "working"]], [["s", "done", false]], [["s", "stopped"]]];
-  assert.deepEqual(replay(polls).lines, ["s early", "s stopped"]);
+  assert.deepEqual(replay(polls).lines, ["s stopped"]);
 });
 
-test("a second early stop of one job is not told again", () => {
+test("two early stops of one job are not told, and its real end is told once", () => {
   const polls: Poll[] = [
     [["e", "working"]],
     [["e", "done", false]],
@@ -130,14 +126,10 @@ test("a second early stop of one job is not told again", () => {
     [["e", "working"]],
     [["e", "done", true]],
   ];
-  const run = replay(polls);
-  assert.deepEqual(run.lines, ["e early", "e done"]);
-  // The told early stops leave the set with the job.
-  const gone = announcements(run.states, [], run.ended, run.early);
-  assert.deepEqual([...gone.earlyTold], []);
-  // A quiet worker gives no early line, but its early stop counts as told.
-  const quiet = announcements(new Map([["q", "working"]]), [{ key: "q", state: "done", result: false, quiet: true }], new Set(), new Set());
-  assert.deepEqual([quiet.early, [...quiet.earlyTold], [...quiet.ended]], [[], ["q"], []]);
+  assert.deepEqual(replay(polls).lines, ["e done"]);
+  // An early stop of a quiet worker is no end either.
+  const quiet = announcements(new Map([["q", "working"]]), [{ key: "q", state: "done", result: false, quiet: true }], new Set());
+  assert.deepEqual([quiet.told, [...quiet.ended]], [[], []]);
 });
 
 // Ticket a-plan-run-that-ends-without-a-plan: the plan run of title-task-card-shows-working-after-the
@@ -148,14 +140,11 @@ function replayFinished(polls: FinishedPoll[]) {
   const lines: string[] = [];
   let states: Map<string, string | null> = new Map();
   let ends = new Set<string>();
-  let early = new Set<string>();
   for (const [state, result, finished] of polls) {
-    const run = announcements(states, [{ key: "p", state, result, finished }], ends, early);
-    lines.push(...run.early.map((worker) => `${worker.key} early`));
+    const run = announcements(states, [{ key: "p", state, result, finished }], ends);
     lines.push(...run.told.map((worker) => `${worker.key} ${run.states.get(worker.key)}`));
     states = run.states;
     ends = run.ended;
-    early = run.earlyTold;
   }
   return lines;
 }
@@ -163,7 +152,7 @@ function replayFinished(polls: FinishedPoll[]) {
 test("job 6a54e3cc: a plan run that ended for good without its plan is told once as done-empty", () => {
   assert.deepEqual(replayFinished([["working"], ["done", false, true], ["done", false, true]]), ["p done-empty"]);
   // After an early stop, the end without the plan is told once.
-  assert.deepEqual(replayFinished([["working"], ["done", false, false], ["done", false, true], ["done", false, true]]), ["p early", "p done-empty"]);
+  assert.deepEqual(replayFinished([["working"], ["done", false, false], ["done", false, true], ["done", false, true]]), ["p done-empty"]);
   // A chat turn after the end gives no second line.
   assert.deepEqual(replayFinished([["working"], ["done", false, true], ["working"], ["done", false, true]]), ["p done-empty"]);
 });
@@ -192,8 +181,8 @@ test("a fresh work run first seen as done-empty is told once; an old one is not"
 });
 
 test("a run with work in flight or an unknown in-flight count stays done-early", () => {
-  assert.deepEqual(replayFinished([["working"], ["done", false, false], ["done", false, false]]), ["p early"]);
-  assert.deepEqual(replayFinished([["working"], ["done", false, null], ["done", false]]), ["p early"]);
+  assert.deepEqual(replayFinished([["working"], ["done", false, false], ["done", false, false]]), []);
+  assert.deepEqual(replayFinished([["working"], ["done", false, null], ["done", false]]), []);
   // `finished` counts only without the result: a done run with its plan is a plain done.
   assert.deepEqual(replayFinished([["working"], ["done", true, true]]), ["p done"]);
 });

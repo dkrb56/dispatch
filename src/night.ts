@@ -1,24 +1,7 @@
-// Night mode (ticket nightmode-switch-sync): the switch of Dispatch is the one state, and the
-// triage chats follow it. Each project has its own switch, the Night button next to Pause, kept in
-// `shared.json` of the program that does the work (ticket i-need-per-project-nightmode-option).
-// This module holds the texts that Dispatch sends, the look of the button and the
-// rules of a changed shared file. No DOM, no imports: tests/night.test.ts imports it in Node.
-
-/** What Dispatch tells triage when night mode starts: what it approves and answers by itself. */
-export const NIGHT_ON_LINE =
-  "Dispatch: night mode is on in Dispatch. While it is on, Dispatch itself approves each plan that is ready and has no HOLD decision: " +
-  "it takes the recommended option of every decision, writes them into the plan under User decisions, starts the work run, and tells you with a DEFAULT DECISION line. " +
-  "It starts one work run at a time per project, the next when the last one ends, and only while the project has no uncommitted changes. " +
-  "It also answers a worker's question with its recommended option. A plan with a HOLD decision and a worker that needs a permission wait for the user. " +
-  "So a plan you start tonight is built tonight, unless uncommitted changes are left in the project: then the next plan waits until they are committed. " +
-  "Tell the user this when they ask what happens overnight.";
-/** What Dispatch tells triage when night mode ends. */
-export const NIGHT_OFF_LINE = "Dispatch: night mode is off in Dispatch. Plans wait for the user's Approve click again, and questions of workers wait for the user.";
-
-/** The lines for the triage chat at a change of the switch: the skill command, then the Dispatch line. */
-export function nightLines(on: boolean): string[] {
-  return on ? ["/nightmode start", NIGHT_ON_LINE] : ["/nightmode end", NIGHT_OFF_LINE];
-}
+// Night mode (ticket nightmode-switch-sync): the switch of Dispatch is the one state. Each project
+// has its own switch, the Night button next to Pause, kept in `shared.json` of the program that does
+// the work (ticket i-need-per-project-nightmode-option). This module holds the look of the button and
+// the rules of a changed shared file. No DOM, no imports: tests/night.test.ts imports it in Node.
 
 /** The text and the tooltip of the Night button of a project. */
 export function nightButton(on: boolean): { text: string; title: string } {

@@ -159,25 +159,6 @@ export function repeatCardText(repeats: readonly AnsweredQuestion[]): RepeatCard
   };
 }
 
-/** The buttons of the repeat card (decision 3 of the plan). */
-export type RepeatAction = "continue" | "again" | "stop";
-
-/**
- * The line for the triage chat of a click in the repeat card. It is no "answered in Dispatch"
- * line: triage hears about an answer once, at the first click.
- */
-export function repeatLine(task: string, action: RepeatAction): string {
-  const kept = `The worker of ${task} left the answered question in its report.`;
-  switch (action) {
-    case "continue":
-      return `${kept} The user clicked Continue in Dispatch: the worker goes on with the answers it has.`;
-    case "again":
-      return `${kept} The user sent the same answer again in Dispatch.`;
-    case "stop":
-      return `Task ${task} stopped in Dispatch: the worker left the answered question in its report and the user stopped the task. The task is ended until the user clicks Resume.`;
-  }
-}
-
 /** The stored records, by task name. A missing or broken value gives an empty map; a broken record is left out. */
 export function parseAnswered(stored: string | null | undefined): Map<string, AnsweredReport> {
   const records = new Map<string, AnsweredReport>();
@@ -226,7 +207,7 @@ export interface QueuedReply {
   record: AnsweredReport;
   /** The text that goes to the worker, word for word. */
   text: string;
-  /** The line for triage of the click. */
+  /** The mark of a reply that Dispatch wrote itself (`isAutoContinue` and the others); empty for a reply of the user. */
   line: string;
   /** The time of the click: its place among the queued approvals. */
   at: number;
@@ -287,12 +268,11 @@ export function keptToQueue(
   cancelled: ReadonlyMap<string, number>,
 ): QueuedReply | null {
   if (!kept || !kept.text.trim() || kept.report !== report || queued.has(key) || cancelled.get(key) === kept.at) return null;
-  const task = key.slice(key.lastIndexOf("\n") + 1);
   return {
     key,
     record: { modified: kept.report, questions: [], reply: kept.text },
     text: kept.text,
-    line: `The user replied to ${task} in a chat or on the phone while the project was busy, and the worker script kept the reply: ${kept.text}`,
+    line: "",
     at: kept.at,
   };
 }

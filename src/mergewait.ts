@@ -145,10 +145,10 @@ export function mergeWaitShort(wait: MergeWait): string {
   return wait.pending.length === 1 ? `waits for the merge of ${wait.pending[0].title}` : `waits for the merge of ${wait.pending.length} tasks`;
 }
 
-/** The start of each line of triage of the automatic Continue: no click of the user made it. */
+/** The start of the mark of the automatic Continue: no click of the user made it. */
 export const AUTO_CONTINUE = "Dispatch sent Continue by itself";
 
-/** The line for triage when the automatic Continue goes to the worker. */
+/** The mark of the automatic Continue after the merges. */
 export function autoContinueLine(task: string, ids: readonly string[]): string {
   return `${AUTO_CONTINUE} to ${task}: every task it waited for is merged (${ids.join(", ")}). The worker continues.`;
 }
@@ -164,23 +164,4 @@ export function isAutoContinue(line: string): boolean {
 /** The line of the task card after a reply went out (ticket the-sent-line-of-an-automatic-continue). */
 export function sentReplyText(time: string, auto: boolean): string {
   return auto ? `Dispatch sent Continue to the worker at ${time}.` : `Your waiting answers went to the worker at ${time}.`;
-}
-
-/**
- * The line for triage when the automatic Continue waits in the queue of the project: after the merges, or
- * with `afterError` after a connection error (ticket a-work-run-that-ends-on-an-api-error).
- */
-export function autoContinueQueued(task: string, wait: string, afterError = false): string {
-  const why = afterError ? `The work run of ${task} stopped at a connection error.` : `Every task that ${task} waited for is merged.`;
-  return `${why} ${wait} Dispatch sends Continue then by itself; do not send it yourself.`;
-}
-
-/** The line for triage when the user ends the wait by hand with Go on now. */
-export function goOnLine(task: string): string {
-  return `${task}: the user ended the wait for the merge of other tasks in Dispatch and clicked Go on now. The worker continues.`;
-}
-
-/** The line for triage when the user stops a task that waits for a merge. */
-export function stopLine(task: string): string {
-  return `Task ${task} stopped in Dispatch: the worker waited for the merge of other tasks and the user stopped the task. The task is ended until the user clicks Resume.`;
 }

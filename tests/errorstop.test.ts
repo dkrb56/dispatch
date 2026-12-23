@@ -148,6 +148,5 @@ test("main.ts and index.html: the card, its row, the waiting reply and the Help 
   assert.ok(status.indexOf("ERROR_STOP_TEXT") < status.indexOf("replySendingOf(task)"), "the text of the waiting reply starts with the stop");
   assert.match(body("continueRow"), /errorStopRow\(/);
   assert.match(body("waitingReplyCard"), /isErrorContinue\(reply\.line\)/);
-  assert.match(body("queueReply"), /autoContinueQueued\(task\.name, wait, isErrorContinue\(line\)\)/);
   assert.match(HTML, /Stopped: connection error/);
 });

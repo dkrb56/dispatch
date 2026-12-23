@@ -1,11 +1,11 @@
 // Tests of Pause tasks (src/pause.ts, ticket pause-tasks): the texts of the switch, and the source
-// checks that main.ts writes the setting, tells triage, and starts the queue again at Resume. The
+// checks that main.ts writes the setting and starts the queue again at Resume. The
 // rules themselves are tested in tests/workstart.test.ts, tests/tickets.test.ts and
 // tests/topbar.test.ts. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoSwitch, holdPause, PAUSE_BANNER, pauseButton, PAUSED_NEW_EMPTY, PAUSED_WORD, pausedCountText, pauseLine } from "../src/pause.ts";
+import { autoSwitch, holdPause, PAUSE_BANNER, pauseButton, PAUSED_NEW_EMPTY, PAUSED_WORD, pausedCountText } from "../src/pause.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -32,19 +32,10 @@ test("the banner, the empty New column, the pill word and the Overview line", ()
   assert.equal(pausedCountText("2 waiting", false), "2 waiting");
 });
 
-test("the lines for triage at a pause and at a resume", () => {
-  assert.match(pauseLine(true), /^Dispatch: the user paused this project in Dispatch\./);
-  assert.match(pauseLine(true), /takes no New ticket/);
-  assert.match(pauseLine(true), /Approved plans, answers, night mode, merges and actions go on/);
-  assert.doesNotMatch(pauseLine(true), /also not in night mode/);
-  assert.match(pauseLine(false), /^Dispatch: the user resumed this project in Dispatch\./);
-});
-
-test("main.ts: setPaused writes the setting, tells triage, and at Resume starts the queue again", () => {
+test("main.ts: setPaused writes the setting, and at Resume starts the queue again", () => {
   const body = MAIN.slice(MAIN.indexOf("async function setPaused("));
   const head = body.slice(0, body.indexOf("\n}\n"));
   assert.match(head, /call<boolean>\(ref\.host, "set_paused", \{ cwd: ref\.root, on \}\)/);
-  assert.match(head, /tellTriage\(key, pauseLine\(on\)\)/);
   assert.match(head, /if \(!on\) \{\s*approvePlans\(\);\s*void dispatchTickets\(\);/);
   assert.doesNotMatch(MAIN, /project-pause/);
   assert.match(MAIN, /el\.append\(tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);

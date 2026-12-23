@@ -1,6 +1,5 @@
-// The rule of the triage lines about workers (ticket done-line-repeats): which workers of a poll
-// of `worker_list` the triage chat hears about. The page keeps the texts of the lines and the
-// sending. No DOM, no imports: tests/announce.test.ts loads this file with Node.
+// The rule of the news about workers (ticket done-line-repeats): which workers of a poll of
+// `worker_list` the page tells about. The page makes its alerts from them (`endNotices`). No DOM, no imports: tests/announce.test.ts loads this file with Node.
 
 /** A worker of one poll, as the rule needs it. */
 export interface PolledWorker {
@@ -8,7 +7,7 @@ export interface PolledWorker {
   key: string;
   /** The state after `settle` in chats.rs: `working`, `blocked`, `done`, `failed` or `stopped`. */
   state: string | null;
-  /** The page does not tell triage about this worker now (another window drives its host, or the user ended it). */
+  /** The page does not tell about this worker now (another window drives its host, or the user ended it). */
   quiet?: boolean;
   /**
    * For a `done` run of the pipeline: true when this run wrote its result (the plan of a plan run,
@@ -29,10 +28,10 @@ export interface PolledWorker {
   fresh?: boolean;
 }
 
-/** The states that triage hears about. `working` is the start, not news. */
+/** The states that the page tells about. `working` is the start, not news. */
 export const ANNOUNCED_STATES: ReadonlySet<string> = new Set(["done", "blocked", "failed", "stopped", "done-empty"]);
 
-/** The end states. Triage hears about the end of a job once (ticket done-line-repeats). */
+/** The end states. The end of a job is told once (ticket done-line-repeats). */
 export const END_STATES: ReadonlySet<string> = new Set(["done", "failed", "stopped", "done-empty"]);
 
 /**
@@ -51,20 +50,16 @@ export const DONE_EMPTY = "done-empty";
 
 /** What one poll gives. */
 export interface Announcement<T extends PolledWorker> {
-  /** The workers that triage hears about, in the order of the list. */
+  /** The workers with news, in the order of the list. */
   told: T[];
   /** The state of each listed worker, for the next poll. */
   states: Map<string, string | null>;
-  /** The keys of the jobs whose end triage heard about, for the next poll. */
+  /** The keys of the jobs whose end was told, for the next poll. */
   ended: Set<string>;
-  /** The workers whose early stop triage hears about, in the order of the list. */
-  early: T[];
-  /** The keys of the jobs whose early stop triage heard about, for the next poll. */
-  earlyTold: Set<string>;
 }
 
 /**
- * The workers of this poll that triage hears about. `before` is the state of each worker at the
+ * The workers of this poll with news. `before` is the state of each worker at the
  * previous poll, or null at the first poll without saved states: that poll fills the states and
  * tells nothing.
  *
@@ -75,39 +70,26 @@ export interface Announcement<T extends PolledWorker> {
  * `ended` keeps the keys of the listed jobs that ended; a job that the list no longer has leaves it.
  *
  * A `done` run without its result is `DONE_EARLY` (ticket early-done-line): no end, so the later
- * `done` with the result is told. Its early stop is told once per job, and only when the poll
- * before showed the worker run or wait: a saved `done` of the version before stays silent.
- * `earlyTold` keeps those keys like `ended`. A `done` run without its result that has nothing left
- * in flight is `DONE_EMPTY`: an end, told once like `done`.
+ * `done` with the result is told. A `done` run without its result that has nothing left in flight
+ * is `DONE_EMPTY`: an end, told once like `done`.
  */
 export function announcements<T extends PolledWorker>(
   before: ReadonlyMap<string, string | null> | null,
   workers: readonly T[],
   ended: ReadonlySet<string>,
-  earlyTold: ReadonlySet<string> = new Set(),
 ): Announcement<T> {
   const inner = (worker: T) =>
     worker.state === "done" && worker.result === false ? (worker.finished === true ? DONE_EMPTY : DONE_EARLY) : worker.state;
   const states = new Map(workers.map((worker) => [worker.key, inner(worker)] as [string, string | null]));
   const told: T[] = [];
-  const early: T[] = [];
   const next = new Set<string>();
-  const nextEarly = new Set<string>();
   for (const worker of workers) {
     const was = before?.get(worker.key);
     const now = inner(worker);
     const isEnd = now !== null && END_STATES.has(now);
     const toldBefore = ended.has(worker.key);
     if (isEnd || toldBefore) next.add(worker.key);
-    if (earlyTold.has(worker.key)) nextEarly.add(worker.key);
-    if (now === DONE_EARLY) {
-      const stopped = before !== null && (was === "working" || was === "blocked");
-      if (stopped && !toldBefore && !earlyTold.has(worker.key)) {
-        nextEarly.add(worker.key);
-        if (!worker.quiet) early.push(worker);
-      }
-      continue;
-    }
+    if (now === DONE_EARLY) continue;
     if (!before || worker.quiet) continue;
     if (was === now || !now || !ANNOUNCED_STATES.has(now)) continue;
     // A finished worker that shows for the first time is old news, unless it waits for the user or
@@ -116,7 +98,7 @@ export function announcements<T extends PolledWorker>(
     if (isEnd && toldBefore) continue;
     told.push(worker);
   }
-  return { told, states, ended: next, early, earlyTold: nextEarly };
+  return { told, states, ended: next };
 }
 
 /** The stored keys of the told ends. A missing or broken value gives an empty set. */

@@ -1,10 +1,10 @@
 // Tests of the answers of a report (src/answers.ts, ticket questions-answer-all): the reply goes to
-// the worker only when every question has a choice, with all answers in one text; the triage line;
+// the worker only when every question has a choice, with all answers in one text;
 // the count of the card; and the Help text of index.html. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answeredLine, chosenCount, hasOwnWords, holdReason, lineWithWords, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_LIMIT_MS, windowChoices, windowTitle, wordsLine, wordsReply } from "../src/answers.ts";
+import { chosenCount, hasOwnWords, holdReason, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_LIMIT_MS, windowChoices, windowTitle, wordsReply } from "../src/answers.ts";
 
 const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -29,14 +29,6 @@ test("the reply with several answers is one text in the order of the questions",
 
 test("the reply of one question is the text of one click as before", () => {
   assert.equal(replyText(ONE, new Map([[1, "No"]])), "Answer to question 1: No");
-});
-
-test("the triage line names each question and its option", () => {
-  assert.equal(answeredLine("T-1", ONE, new Map([[1, "Yes"]])), "Question 1 of T-1 answered in Dispatch: Yes");
-  assert.equal(
-    answeredLine("T-1", TWO, new Map([[1, "Use a file"], [2, "answers"]])),
-    "Questions of T-1 answered in Dispatch: question 1: Use a file; question 2: answers",
-  );
 });
 
 test("the card counts the questions with a choice", () => {
@@ -91,7 +83,6 @@ test("items without options never block the send of the one real question", () =
   assert.equal(chosenCount(SEVEN, choices), "1 of 1 chosen");
   assert.equal(holdReason(SEVEN, choices), null);
   assert.equal(windowTitle("T-1", SEVEN, "alpha"), "alpha · Question of T-1");
-  assert.equal(answeredLine("T-1", SEVEN, choices), "Question 7 of T-1 answered in Dispatch: Done, the mockup is saved");
 });
 
 test("several real questions with one choice give no reply and the hold text names the other", () => {
@@ -138,7 +129,6 @@ test("words and pictures go after the answers of the options", () => {
   assert.equal(replyWithWords(reply, "  but smaller ", []), `${reply} My words: but smaller`);
   assert.equal(replyWithWords(reply, "", ["C:\p\paste-1.png"]), `${reply} My pictures: C:\p\paste-1.png`);
   assert.equal(replyWithWords(reply, "look", ["a.png", "b.png"]), `${reply} My words: look My pictures: a.png b.png`);
-  assert.equal(lineWithWords("Question 1 of T-1 answered in Dispatch: Yes", "go", []), "Question 1 of T-1 answered in Dispatch: Yes My words: go");
 });
 
 test("line breaks of the box become spaces", () => {
@@ -161,9 +151,4 @@ test("the box counts as filled with words or pictures", () => {
   assert.equal(hasOwnWords(" \n", []), false);
   assert.equal(hasOwnWords("x", []), true);
   assert.equal(hasOwnWords("", ["a.png"]), true);
-});
-
-test("the triage line of the words only names the questions and the words", () => {
-  assert.equal(wordsLine("T-1", ONE, "Look B", []), "Question 1 of T-1 answered in Dispatch with the user's own words: Look B");
-  assert.equal(wordsLine("T-1", TWO, "Look B", ["a.png"]), "Questions of T-1 answered in Dispatch with the user's own words: Look B My pictures: a.png");
 });
