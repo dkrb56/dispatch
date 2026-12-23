@@ -223,13 +223,11 @@ pub fn pty_spawn(
     resume: Option<String>,
     attach: Option<String>,
     run: Option<String>,
-    triage: Option<bool>,
-    named: Option<bool>,
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), String> {
     // The start line of the terminal: a plain shell, a chat of Claude Code or the agent view.
-    let start = terminal::start_line(&shell, cwd.as_deref(), resume, attach, run, triage, named, model, effort)?;
+    let start = terminal::start_line(&shell, cwd.as_deref(), resume, attach, run, model, effort)?;
     // Outside Windows both shell names of the frontend start the login shell of the user.
     #[cfg(not(windows))]
     let mut cmd = match shell.as_str() {

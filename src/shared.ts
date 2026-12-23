@@ -349,7 +349,7 @@ function readBoard(value: unknown): SharedBoard {
 /**
  * The shared state from a reply: a missing or broken field takes no project, a night entry that is
  * not the boolean true is off. The old field `night` of the whole PC no longer counts, and the old
- * field `triage`, which the host still sends, is not read.
+ * field `triage`, which an older host sends, is not read.
  */
 export function parseShared(value: unknown): SharedState {
   const saved = (value && typeof value === "object" ? value : {}) as { nights?: unknown; board?: unknown };

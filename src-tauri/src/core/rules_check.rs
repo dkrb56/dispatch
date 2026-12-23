@@ -131,7 +131,7 @@ fn prompt(description: &str, items: &[RuleItem], scope: Scope) -> String {
         "You check the rules that Claude Code sessions get in a software project. {task}
 
 Verdicts:
-- conflict: the rule forbids or contradicts what triage or a worker of the pipeline must do, for example a commit, a run without a permission prompt, a start of a worker only through the worker script, no push, no worktree, a report or a plan file.
+- conflict: the rule forbids or contradicts what a chat or a worker of the pipeline must do, for example a commit, a run without a permission prompt, a start of a worker only through the worker script, no push, no worktree, a report or a plan file.
 - obsolete: the rule names a tool, file, command, version or way of work that the project or the pipeline no longer has, or the pipeline text already says the same.
 - problematic: the rule contradicts another rule in the list, is unclear, or cannot be followed.
 A rule that is fine is not in the answer.

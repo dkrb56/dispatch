@@ -86,8 +86,6 @@ pub fn run(
                 a.opt("resume")?,
                 a.opt("attach")?,
                 a.opt("run")?,
-                a.opt("triage")?,
-                a.opt("named")?,
                 a.opt("model")?,
                 a.opt("effort")?,
             );
@@ -136,7 +134,7 @@ pub fn run(
             let id = format!("phone-term-{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
             let (cols, rows) = PHONE_TERMINAL_SIZE;
             clients.spawn(window, &id)?;
-            let started = pty::pty_spawn(core, id.clone(), "powershell".into(), Some(cwd), cols, rows, None, None, Some("claude".into()), None, None, None, None);
+            let started = pty::pty_spawn(core, id.clone(), "powershell".into(), Some(cwd), cols, rows, None, None, Some("claude".into()), None, None);
             if let Err(error) = started {
                 clients.spawn_failed(&id);
                 return Err(error);
@@ -185,7 +183,6 @@ pub fn run(
         "pane_busy" => json(info::pane_busy(core, a.req("id")?)),
         "file_stat" => json(info::file_stat(a.opt("base")?, a.req("path")?)),
         "night_morning" => json(info::night_morning(a.req("root")?)),
-        "night_state" => json(info::night_state(a.req("root")?)),
         "file_read" => info::file_read(a.req("path")?).map(Reply::Bytes),
         "meeting_note" => json(store::meeting_note(core, a.req("name")?, a.req("text")?)?),
         "image_save" => json(info::image_save(core, body.ok_or("the request has no image bytes")?)?),
@@ -364,9 +361,9 @@ pub fn run(
         "build_folders" => json(builds::build_folders(a.req("cwd")?)?),
         "build_clean" => json(builds::build_clean(a.req("cwd")?)?),
         "dir_list" => json(info::dir_list(core, a.opt("path")?)?),
-        // Night mode of each project, the triage chats and the board that all windows share (remote-shared-state).
+        // Night mode of each project and the board that all windows share (remote-shared-state).
         "shared_load" => json(store::shared_load(core)?),
-        "shared_set" => json(store::shared_set(core, a.opt("nights")?, a.opt("triage")?, a.opt("board")?)?),
+        "shared_set" => json(store::shared_set(core, a.opt("nights")?, a.opt("board")?)?),
         // The merge numbers of one project, for the phone page.
         "merge_numbers" => json(store::merge_numbers(core, &a.req::<String>("cwd")?)?),
         // The open projects of each window: the phone page shows the union of the live windows.

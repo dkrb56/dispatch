@@ -1131,7 +1131,7 @@ fn start_claude(project: &Project, run: &ActionRun, index: usize, start: Start) 
     tickets::open_in_progress(project, ticket, &run.name, &step.text)?;
     let clicked = format!("{} UTC", tickets::iso(run.started)[..16].replace('T', " "));
     let brief = format!(
-        "# {ticket}: {}\n\nDispatch wrote this brief from the action {} of the Actions panel, clicked by the user on {clicked}; the triage chat did not see it.\n\n{}\n",
+        "# {ticket}: {}\n\nDispatch wrote this brief from the action {} of the Actions panel, clicked by the user on {clicked}.\n\n{}\n",
         run.name,
         run.name,
         step.text.trim()

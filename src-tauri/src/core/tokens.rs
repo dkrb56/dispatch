@@ -38,7 +38,7 @@ pub struct TokenRow {
     hour: u64,
     /// The ticket id of a task, or the session id of a chat.
     consumer: String,
-    /// `work`, `plan`, `agent` (an agent of a run) or `triage` (a chat and its agents, user decision 5).
+    /// `work`, `plan`, `agent` (an agent of a run) or `chat` (a chat and its agents, user decision 5).
     kind: &'static str,
     model: String,
     input: u64,
@@ -171,11 +171,11 @@ fn report_in(project: &Project, projects: &Path, since: u64) -> TokenReport {
             consumers.push(Consumer { id: name.clone(), kind: "task", runs: runs.len(), created: None });
         }
     }
-    // The chats of the project folder (user decision 1); their agents count as triage (user decision 5).
+    // The chats of the project folder (user decision 1); their agents count as the chat (user decision 5).
     let mut chats = project_chats(projects, &project.root, since, &known);
     chats.sort();
     for (id, created) in chats {
-        if add_session(projects, &id, since, &id, |_| "triage", &mut seen, &mut sums) {
+        if add_session(projects, &id, since, &id, |_| "chat", &mut seen, &mut sums) {
             consumers.push(Consumer { id, kind: "chat", runs: 0, created });
         }
     }
@@ -432,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn tokens_per_hour_from_two_transcripts_and_a_triage_chat() {
+    fn tokens_per_hour_from_two_transcripts_and_a_chat() {
         let (project, projects, folder) = project_and_transcripts("hours");
         let (plan, work, chat) = ("aaaaaaaa-0000-4000-8000-000000000001", "aaaaaaaa-0000-4000-8000-000000000002", "aaaaaaaa-0000-4000-8000-000000000003");
         fs::write(project.reports.join("t-1.session"), format!("plan {plan}\nwork {work}\n")).unwrap();
@@ -447,7 +447,7 @@ mod tests {
         let a1 = reply("msg_a1", H11, "claude-haiku-5-5", [4, 40, 400, 8], false);
         // The agent file repeats the sidechain line of the session: it counts once.
         fs::write(agents.join("agent-x.jsonl"), format!("{a1}\n{side}\n")).unwrap();
-        // The triage chat of the project folder, with an agent and a reply without a time.
+        // The chat of the project folder, with an agent and a reply without a time.
         let c1 = reply("msg_c1", H10, "claude-fable-5-1", [5, 50, 500, 9], false);
         let untimed = r#"{"type":"assistant","message":{"id":"msg_c0","model":"m","content":[],"usage":{"input_tokens":1}}}"#;
         fs::write(folder.join(format!("{chat}.jsonl")), format!("{c1}\n{untimed}\n")).unwrap();
@@ -472,8 +472,8 @@ mod tests {
             row(h10, "t-1", "plan", "claude-fable-5-1", [1, 10, 100, 5]),
             row(h11, "t-1", "work", "claude-opus-5-5", [2, 20, 200, 6]),
             row(h11, "t-1", "agent", "claude-haiku-5-5", [7, 70, 700, 15]),
-            row(h10, chat, "triage", "claude-fable-5-1", [5, 50, 500, 9]),
-            row(h11, chat, "triage", "claude-haiku-5-5", [6, 60, 600, 10]),
+            row(h10, chat, "chat", "claude-fable-5-1", [5, 50, 500, 9]),
+            row(h11, chat, "chat", "claude-haiku-5-5", [6, 60, 600, 10]),
         ];
         let key = |row: &TokenRow| (row.hour, row.consumer.clone(), row.kind, row.model.clone());
         expected.sort_by_key(key);

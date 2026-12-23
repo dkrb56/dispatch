@@ -41,12 +41,10 @@ pub fn pty_spawn(
     resume: Option<String>,
     attach: Option<String>,
     run: Option<String>,
-    triage: Option<bool>,
-    named: Option<bool>,
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<(), String> {
-    pty::pty_spawn(&core, id, shell, cwd, cols, rows, resume, attach, run, triage, named, model, effort)
+    pty::pty_spawn(&core, id, shell, cwd, cols, rows, resume, attach, run, model, effort)
 }
 
 #[tauri::command]
@@ -120,8 +118,8 @@ pub fn shared_load(core: State<Core>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn shared_set(core: State<Core>, nights: Option<Map<String, Value>>, triage: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
-    store::shared_set(&core, nights, triage, board)
+pub fn shared_set(core: State<Core>, nights: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+    store::shared_set(&core, nights, board)
 }
 
 #[tauri::command(async)]
@@ -154,11 +152,6 @@ pub fn dir_list(core: State<Core>, path: Option<String>) -> Result<DirList, Stri
 #[tauri::command]
 pub fn night_morning(root: String) -> Option<FileEntry> {
     info::night_morning(root)
-}
-
-#[tauri::command]
-pub fn night_state(root: String) -> Option<bool> {
-    info::night_state(root)
 }
 
 #[tauri::command(async)]

@@ -885,7 +885,7 @@ test("no triage: no Setup switch, the Help and the README", () => {
   // Ticket remove-all-instances-of-triage-mentions: nor does any other text of the page.
   assert.doesNotMatch(HTML, /triage/i);
   const readme = read("../README.md");
-  assert.ok(!readme.includes("No triage"), "the README");
+  assert.doesNotMatch(readme, /triage/i);
   // The parts and settings that are gone have no text in the Help and the README.
   const gone = /Sent to triage|Triage reads|temporary card|new chat at|hand-off|\/compact|Start triage|Short reports|Fixed title|Tickets start their plan|to triage|into triage|tells triage|nightmode (start|end)/;
   assert.doesNotMatch(help + readme, gone);

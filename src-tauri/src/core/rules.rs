@@ -438,7 +438,6 @@ fn instruction_files(core: &Core, project: &Project) -> Vec<InstructionFile> {
     files.push(("Agent rules of the project", claude.join("agents-override.md"), None));
     // The file of the mistakes has a list of rules, and then the story of each mistake.
     files.push(("Rules from mistakes", claude.join("mistakes.md"), Some("Rules")));
-    files.push(("Triage role", project.triage_prompt(), None));
     if let Ok(home) = core.home_dir() {
         files.push((USER_FILE, home.join(".claude").join("CLAUDE.md"), None));
     }

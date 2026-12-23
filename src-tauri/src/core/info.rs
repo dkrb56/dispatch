@@ -756,15 +756,6 @@ pub fn night_morning(root: String) -> Option<FileEntry> {
         .max_by_key(|file| file.modified)
 }
 
-/// The state of the triage chat's night mode in a project: the field `on` of `night-mode.json`
-/// (written by the `nightmode` skill), or none when the file is missing or broken. Dispatch only
-/// reads the file; the skill stays its only writer.
-pub fn night_state(root: String) -> Option<bool> {
-    let dir = NIGHT_DIR.iter().fold(PathBuf::from(root), |path, part| path.join(part));
-    let bytes = fs::read(dir.join("night-mode.json")).ok()?;
-    serde_json::from_slice::<serde_json::Value>(&bytes).ok()?.get("on")?.as_bool()
-}
-
 /// The bytes of a file for the viewer, up to `MAX_VIEW_BYTES`.
 pub fn file_read(path: String) -> Result<Vec<u8>, String> {
     let size = fs::metadata(&path).map_err(err)?.len();
@@ -908,22 +899,6 @@ mod tests {
         let found = night_morning(root.to_string_lossy().into_owned()).unwrap();
         assert!(found.path.ends_with("morning-2026-11-09.md"), "{}", found.path);
         assert_eq!(found.kind, "markdown");
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn the_night_state_of_a_project() {
-        let root = std::env::temp_dir().join(format!("dispatch-night-state-{}", std::process::id()));
-        let dir = NIGHT_DIR.iter().fold(root.clone(), |path, part| path.join(part));
-        let state = || night_state(root.to_string_lossy().into_owned());
-        assert_eq!(state(), None, "no night folder");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("night-mode.json"), r#"{ "on": true, "since": "2026-11-11T00:45:14Z" }"#).unwrap();
-        assert_eq!(state(), Some(true), "on");
-        fs::write(dir.join("night-mode.json"), r#"{ "on": false, "ended": "2026-11-11T08:31:24Z" }"#).unwrap();
-        assert_eq!(state(), Some(false), "off");
-        fs::write(dir.join("night-mode.json"), "{ broken").unwrap();
-        assert_eq!(state(), None, "broken file");
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -22,10 +22,6 @@ interface Step {
 
 /** The settings of a project. */
 interface Options {
-  /** Triage gives short messages to the user. */
-  shortReports: boolean;
-  /** A new triage chat gets the name "Triage". */
-  triageName: boolean;
   /** Dispatch approves a plan without a click, unless the plan has a `HOLD` decision. Off at the start. */
   autoApprove: boolean;
   /** The plan run may run the listed measuring commands first. Off at the start. */
@@ -54,10 +50,6 @@ interface Options {
   pushAfterMerge: boolean;
   /** Dispatch merges a task with a done report by itself after the gate passed (ticket create-project-settings-option-to-auto). Off at the start. */
   autoMerge: boolean;
-  /** Dispatch writes the brief from a New ticket and starts its plan run itself; a question goes to triage (ticket simpler-process-tickets). Off at the start. */
-  ticketsStartPlans: boolean;
-  /** No triage runs: Dispatch starts the plan of every New ticket, writes no line to a triage chat, and the cards and alerts tell the user (ticket no-triage-a-project-switch-no-triage-in). Off at the start. */
-  noTriage: boolean;
   /** A check step whose result a worker would show does not stop the work run, and Dispatch confirms a result that still arrives (ticket confirm-a-check-step-s-result-on-the). Off at the start. */
   confirmResults: boolean;
   /** The work run works in the work folder `.dispatch/work/1`, a git worktree on the task branch; needs Task branches (ticket work-run-in-the-work-folder). Off at the start. */

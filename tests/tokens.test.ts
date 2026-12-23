@@ -45,10 +45,10 @@ test("the colours of the four kinds are the ones of the board", () => {
       ["work", "#3987e5"],
       ["plan", "#d95926"],
       ["agent", "#199e70"],
-      ["triage", "#c98500"],
+      ["chat", "#c98500"],
     ],
   );
-  assert.equal(KINDS.find((kind) => kind.kind === "triage")?.name, "Chats");
+  assert.equal(KINDS.find((kind) => kind.kind === "chat")?.name, "Chats");
 });
 
 test("the buckets of the three ranges", () => {
@@ -71,14 +71,14 @@ test("the axis top and the bar heights; the sum of the bars is the total of the 
   const rows = [
     row(at(14, 9), "t-1", "work", "claude-opus-5-5", [0, 0, 2_000_000, 0]),
     row(at(14, 9), "t-1", "plan", "claude-opus-5-5", [0, 0, 1_000_000, 0]),
-    row(at(14, 10), "c", "triage", "claude-fable-5-1", [0, 0, 500_000, 0]),
-    row(at(13, 10), "c", "triage", "claude-fable-5-1", [0, 0, 999, 1]),
+    row(at(14, 10), "c", "chat", "claude-fable-5-1", [0, 0, 500_000, 0]),
+    row(at(13, 10), "c", "chat", "claude-fable-5-1", [0, 0, 999, 1]),
   ];
   const chart = bars(rows, buckets("today", NOW));
   assert.equal(chart.top, 4_000_000);
   assert.deepEqual(chart.axis, ["4M", "2M", "0"]);
   const nine = chart.bars[9];
-  assert.deepEqual([nine.heights.work, nine.heights.plan, nine.heights.agent, nine.heights.triage], [50, 25, 0, 0]);
+  assert.deepEqual([nine.heights.work, nine.heights.plan, nine.heights.agent, nine.heights.chat], [50, 25, 0, 0]);
   assert.equal(nine.tip, "09: 3M tokens: work 2M, plan 1M, agents 0, chats 0");
   assert.equal(chart.bars.reduce((sum, bar) => sum + bar.total, 0), 3_500_000, "the row of yesterday is in no bar of today");
   const week = bars(rows, buckets("7d", NOW));
@@ -96,7 +96,7 @@ const rows = [
   row(at(14, 9), "t-1", "plan", "claude-fable-5-1", [0, 0, 1_300_000, 0]),
   row(at(14, 10), "t-1", "agent", "claude-haiku-5-5", [0, 0, 600_000, 0]),
   row(at(14, 10), "t-2", "work", "claude-opus-5-5", [0, 0, 1_000_000, 0]),
-  row(at(14, 11), "c", "triage", "claude-fable-5-1", [0, 0, 2_400_000, 0]),
+  row(at(14, 11), "c", "chat", "claude-fable-5-1", [0, 0, 2_400_000, 0]),
   // The same id in another project is another consumer.
   row(at(14, 11), "t-1", "work", "claude-opus-5-5", [0, 0, 9, 0], "q"),
 ];
@@ -115,9 +115,9 @@ test("the ranking: biggest first, the widths against the biggest row, the names 
   assert.equal(ranked[1].sub, "name-p · chat · fable");
   assert.equal(ranked[0].mainKind, "work run");
   assert.equal(ranked[1].mainKind, "chats");
-  const sumOfWidths = (one: (typeof ranked)[0]) => one.widths.work + one.widths.plan + one.widths.agent + one.widths.triage;
+  const sumOfWidths = (one: (typeof ranked)[0]) => one.widths.work + one.widths.plan + one.widths.agent + one.widths.chat;
   assert.ok(Math.abs(sumOfWidths(ranked[0]) - 100) < 1e-9);
-  assert.ok(Math.abs(ranked[1].widths.triage - (2_400_000 / 5_301_100) * 100) < 1e-9);
+  assert.ok(Math.abs(ranked[1].widths.chat - (2_400_000 / 5_301_100) * 100) < 1e-9);
   assert.equal(ranked[0].tip, "work 3.4M · plan 1.3M · agents 600k · chats 0");
   // A consumer without tokens has no row.
   assert.equal(ranked.some((one) => one.id === "t-0"), false);

@@ -1,7 +1,7 @@
 //! The files of the window in the data folder: the layout (`state.json`) and the screen text of
 //! each terminal (`screens/<id>.txt`). Also the state that every window of this data folder shares
-//! (`shared.json`, ticket remote-shared-state): the Nightmode switch and the triage chat of each
-//! project. In the mode "Use a host" the host reads and writes that file in its data folder. The
+//! (`shared.json`, ticket remote-shared-state): the Nightmode switch of each project and the
+//! board. In the mode "Use a host" the host reads and writes that file in its data folder. The
 //! switch also drives the power request of the program that owns the file (`power`).
 
 use std::collections::HashSet;
@@ -215,10 +215,10 @@ const SHARED_FILE: &str = "shared.json";
 static SHARED_LOCK: Mutex<()> = Mutex::new(());
 
 /// `nights` as an object of project keys with the value `true` (night mode of each project, ticket
-/// i-need-per-project-nightmode-option) and `triage` as an object of `{ chat, role }` records; a
-/// missing or broken field takes `{}`, an entry that is not `true` and a record without a `chat`
-/// string are dropped. The old switch `night` of the whole data folder no longer counts: it stays
-/// `false`, so that an older window reads it as off. `board` goes through `clean_board`.
+/// i-need-per-project-nightmode-option); a missing or broken field takes `{}`, and an entry that is not
+/// `true` is dropped, as is a field that this version does not know. The old switch `night` of the
+/// whole data folder no longer counts: it stays `false`, so that an older window reads it as off.
+/// `board` goes through `clean_board`.
 fn clean_shared(value: &Value) -> Value {
     let mut nights = Map::new();
     if let Some(entries) = value.get("nights").and_then(Value::as_object) {
@@ -228,15 +228,7 @@ fn clean_shared(value: &Value) -> Value {
             }
         }
     }
-    let mut triage = Map::new();
-    if let Some(records) = value.get("triage").and_then(Value::as_object) {
-        for (key, record) in records {
-            let Some(chat) = record.get("chat").and_then(Value::as_str) else { continue };
-            let role = record.get("role").and_then(Value::as_str).map_or(Value::Null, |role| Value::String(role.into()));
-            triage.insert(key.clone(), json!({ "chat": chat, "role": role }));
-        }
-    }
-    json!({ "night": false, "nights": nights, "triage": triage, "board": clean_board(value.get("board")) })
+    json!({ "night": false, "nights": nights, "board": clean_board(value.get("board")) })
 }
 
 /// The board keeps this number of entries of each kind of a project: the newest by `at`.
@@ -300,21 +292,20 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-/// The shared state of the data folder `dir`. Without `shared.json` it takes `night` and `triage`
-/// of `state.json` (the format before this ticket) and writes them as `shared.json`.
+/// The shared state of the data folder `dir`. Without `shared.json` it writes an empty one.
 fn load_in(dir: &Path) -> Result<Value, String> {
     let path = dir.join(SHARED_FILE);
     if let Some(saved) = read_json(&path) {
         return Ok(clean_shared(&saved));
     }
-    let shared = clean_shared(&read_json(&dir.join("state.json")).unwrap_or(Value::Null));
+    let shared = clean_shared(&Value::Null);
     write_atomic(&path, &serde_json::to_vec_pretty(&shared).map_err(err)?)?;
     Ok(shared)
 }
 
 /// Puts each entry of `nights` (`true` turns night mode of the project on, `false` or `null` turns it
-/// off), each record of `triage` (a `null` record removes the project) and each entry of `board`.
-fn set_in(dir: &Path, nights: Option<Map<String, Value>>, triage: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+/// off) and each entry of `board`.
+fn set_in(dir: &Path, nights: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
     let _guard = SHARED_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut shared = load_in(dir)?;
     for (key, on) in nights.unwrap_or_default() {
@@ -323,14 +314,6 @@ fn set_in(dir: &Path, nights: Option<Map<String, Value>>, triage: Option<Map<Str
             entries.insert(key, Value::Bool(true));
         } else {
             entries.remove(&key);
-        }
-    }
-    for (key, record) in triage.unwrap_or_default() {
-        let records = shared["triage"].as_object_mut().expect("clean_shared gives an object");
-        if record.is_null() {
-            records.remove(&key);
-        } else {
-            records.insert(key, record);
         }
     }
     patch_board(object_at(shared.as_object_mut().expect("clean_shared gives an object"), "board"), board.unwrap_or_default());
@@ -345,7 +328,7 @@ fn awake_wanted(shared: &Value) -> bool {
 }
 
 /// The program keeps the computer awake while a project has night mode on (ticket night-keep-awake).
-/// A failure goes to stderr: the switch must still reach the file and the triage chats.
+/// A failure goes to stderr: the switch must still reach the file.
 fn follow_night(shared: &Value) {
     let on = awake_wanted(shared);
     if let Err(error) = power::keep_awake(on) {
@@ -353,7 +336,7 @@ fn follow_night(shared: &Value) {
     }
 }
 
-/// Night mode of each project, the triage chats and the board that every window of this data folder shares.
+/// Night mode of each project and the board that every window of this data folder shares.
 pub fn shared_load(core: &Core) -> Result<Value, String> {
     let dir = core.data_dir()?;
     let shared = {
@@ -366,7 +349,7 @@ pub fn shared_load(core: &Core) -> Result<Value, String> {
 
 /// The merge numbers of the project `cwd` on the board (ticket the-phone-shows-the-merge-number-of-each): task
 /// name → entry, or an empty object. The phone gets this and not `shared_load`, which also holds the
-/// triage chats and the answers.
+/// answers.
 pub fn merge_numbers(core: &Core, cwd: &str) -> Result<Value, String> {
     merge_numbers_in(&core.data_dir()?, cwd)
 }
@@ -381,8 +364,8 @@ fn merge_numbers_in(dir: &Path, cwd: &str) -> Result<Value, String> {
 }
 
 /// Changes the shared state and gives it back.
-pub fn shared_set(core: &Core, nights: Option<Map<String, Value>>, triage: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
-    let shared = set_in(&core.data_dir()?, nights, triage, board)?;
+pub fn shared_set(core: &Core, nights: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+    let shared = set_in(&core.data_dir()?, nights, board)?;
     follow_night(&shared);
     Ok(shared)
 }
@@ -605,39 +588,43 @@ mod tests {
     }
 
     #[test]
-    fn the_first_load_takes_the_fields_of_an_old_state_json() {
+    fn an_old_state_json_and_an_old_shared_file_load_without_the_old_chat_record() {
         let dir = scratch("migrate");
         let old = r#"{"tabs":[],"active":null,"night":true,"triage":{"d:\\p":{"chat":"X","role":"r1"},"d:\\q":{"chat":"Y"}}}"#;
         fs::write(dir.join("state.json"), old).unwrap();
         let shared = load_in(&dir).unwrap();
-        let triage = json!({ "d:\\p": { "chat": "X", "role": "r1" }, "d:\\q": { "chat": "Y", "role": null } });
-        assert_eq!(shared, json!({ "night": false, "nights": {}, "triage": triage, "board": {} }), "the old switch turns no project on");
+        assert_eq!(shared, json!({ "night": false, "nights": {}, "board": {} }), "the old switch turns no project on");
         assert_eq!(read_json(&dir.join(SHARED_FILE)).unwrap(), shared, "the file is written");
-        // From now on the file counts, not state.json.
-        fs::write(dir.join("state.json"), r#"{"triage":{}}"#).unwrap();
-        assert_eq!(load_in(&dir).unwrap()["triage"], triage);
+        // A shared file of an older version: the rest loads, and the next write drops the old record.
+        fs::write(dir.join(SHARED_FILE), r#"{"night":false,"nights":{"d:\\p":true},"triage":{"d:\\p":{"chat":"X","role":null}},"board":{"d:\\p":{"answered":{"t-1":{"at":1}}}}}"#).unwrap();
+        let old = json!({ "night": false, "nights": { "d:\\p": true }, "board": { "d:\\p": { "answered": { "t-1": { "at": 1 } } } } });
+        assert_eq!(load_in(&dir).unwrap(), old);
+        set_in(&dir, None, None).unwrap();
+        assert_eq!(read_json(&dir.join(SHARED_FILE)).unwrap(), old);
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn without_any_file_the_switch_is_off_and_no_chat_is_known() {
+    fn without_any_file_the_switch_is_off() {
         let dir = scratch("empty");
-        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "triage": {}, "board": {} }));
+        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "board": {} }));
         fs::write(dir.join(SHARED_FILE), "{ broken").unwrap();
-        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "triage": {}, "board": {} }), "a broken file counts as none");
+        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "board": {} }), "a broken file counts as none");
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn a_change_keeps_the_other_field_and_a_null_record_removes_a_project() {
+    fn a_change_of_one_project_keeps_the_other_field_and_the_other_projects() {
         let dir = scratch("merge");
         let records = |value: Value| value.as_object().cloned();
-        set_in(&dir, None, records(json!({ "a": { "chat": "1", "role": null } })), None).unwrap();
-        set_in(&dir, records(json!({ "a": true })), None, None).unwrap();
-        let shared = set_in(&dir, None, records(json!({ "b": { "chat": "2", "role": "m" } })), None).unwrap();
-        assert_eq!(shared, json!({ "night": false, "nights": { "a": true }, "triage": { "a": { "chat": "1", "role": null }, "b": { "chat": "2", "role": "m" } }, "board": {} }));
-        let shared = set_in(&dir, records(json!({ "a": false })), records(json!({ "a": null, "c": { "role": "no chat" } })), None).unwrap();
-        assert_eq!(shared, json!({ "night": false, "nights": {}, "triage": { "b": { "chat": "2", "role": "m" } }, "board": {} }));
+        // Two windows write one after the other: each keeps the entries of the other one.
+        set_in(&dir, records(json!({ "a": true })), None).unwrap();
+        set_in(&dir, None, entry("a", "answered", "t-1", json!({ "at": 1 }))).unwrap();
+        let shared = set_in(&dir, records(json!({ "b": true })), None).unwrap();
+        let board = json!({ "a": { "answered": { "t-1": { "at": 1 } } } });
+        assert_eq!(shared, json!({ "night": false, "nights": { "a": true, "b": true }, "board": board }));
+        let shared = set_in(&dir, records(json!({ "a": false })), None).unwrap();
+        assert_eq!(shared, json!({ "night": false, "nights": { "b": true }, "board": board }));
         assert_eq!(load_in(&dir).unwrap(), shared);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -646,14 +633,14 @@ mod tests {
     fn night_mode_is_set_and_removed_per_project() {
         let dir = scratch("nights");
         let entries = |value: Value| value.as_object().cloned();
-        let shared = set_in(&dir, entries(json!({ "d:\\p": true, "d:\\q": true })), None, None).unwrap();
+        let shared = set_in(&dir, entries(json!({ "d:\\p": true, "d:\\q": true })), None).unwrap();
         assert_eq!(shared["nights"], json!({ "d:\\p": true, "d:\\q": true }));
-        let shared = set_in(&dir, entries(json!({ "d:\\p": false })), None, None).unwrap();
+        let shared = set_in(&dir, entries(json!({ "d:\\p": false })), None).unwrap();
         assert_eq!(shared["nights"], json!({ "d:\\q": true }), "false removes only that project");
-        let shared = set_in(&dir, entries(json!({ "d:\\q": null, "d:\\r": "yes" })), None, None).unwrap();
+        let shared = set_in(&dir, entries(json!({ "d:\\q": null, "d:\\r": "yes" })), None).unwrap();
         assert_eq!(shared["nights"], json!({}), "null removes a project and a value that is not true counts as off");
         fs::write(dir.join(SHARED_FILE), r#"{"night":true,"nights":{"a":true,"b":1,"c":false},"triage":{}}"#).unwrap();
-        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": { "a": true }, "triage": {}, "board": {} }), "only true entries stay");
+        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": { "a": true }, "board": {} }), "only true entries stay");
         fs::write(dir.join(SHARED_FILE), r#"{"night":true,"triage":{}}"#).unwrap();
         assert_eq!(load_in(&dir).unwrap()["nights"], json!({}), "an old file with the switch on turns no project on");
         fs::remove_dir_all(&dir).unwrap();
@@ -668,18 +655,17 @@ mod tests {
     fn a_board_patch_changes_only_its_own_entries() {
         let dir = scratch("board");
         let records = |value: Value| value.as_object().cloned();
-        set_in(&dir, records(json!({ "d:\\p": true })), records(json!({ "d:\\p": { "chat": "1", "role": null } })), None).unwrap();
+        set_in(&dir, records(json!({ "d:\\p": true })), None).unwrap();
         // Two windows write one after the other: each entry of the other window stays.
-        set_in(&dir, None, None, entry("d:\\p", "answered", "t-1", json!({ "at": 1, "modified": 7 }))).unwrap();
-        set_in(&dir, None, None, entry("d:\\p", "replies", "t-2", json!({ "at": 2, "text": "go" }))).unwrap();
-        set_in(&dir, None, None, entry("d:\\p", "answered", "t-3", json!({ "at": 3 }))).unwrap();
-        let shared = set_in(&dir, None, None, entry("d:\\p", "answered", "t-1", json!({ "at": 4, "modified": 8 }))).unwrap();
+        set_in(&dir, None, entry("d:\\p", "answered", "t-1", json!({ "at": 1, "modified": 7 }))).unwrap();
+        set_in(&dir, None, entry("d:\\p", "replies", "t-2", json!({ "at": 2, "text": "go" }))).unwrap();
+        set_in(&dir, None, entry("d:\\p", "answered", "t-3", json!({ "at": 3 }))).unwrap();
+        let shared = set_in(&dir, None, entry("d:\\p", "answered", "t-1", json!({ "at": 4, "modified": 8 }))).unwrap();
         let board = json!({ "d:\\p": { "answered": { "t-1": { "at": 4, "modified": 8 }, "t-3": { "at": 3 } }, "replies": { "t-2": { "at": 2, "text": "go" } } } });
         assert_eq!(shared["board"], board, "an entry replaces the one of its project, kind and key");
         assert_eq!(shared["nights"], json!({ "d:\\p": true }), "night mode stays");
-        assert_eq!(shared["triage"], json!({ "d:\\p": { "chat": "1", "role": null } }), "the triage chat stays");
         // A change of another field keeps the board, also over a new read of the file.
-        assert_eq!(set_in(&dir, records(json!({ "d:\\q": true })), None, None).unwrap()["board"], board);
+        assert_eq!(set_in(&dir, records(json!({ "d:\\q": true })), None).unwrap()["board"], board);
         assert_eq!(load_in(&dir).unwrap()["board"], board);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -687,13 +673,13 @@ mod tests {
     #[test]
     fn a_null_entry_leaves_the_board() {
         let dir = scratch("board-null");
-        set_in(&dir, None, None, entry("a", "replies", "t-1", json!({ "at": 1 }))).unwrap();
-        set_in(&dir, None, None, entry("a", "replies", "t-2", json!({ "at": 2 }))).unwrap();
-        let shared = set_in(&dir, None, None, entry("a", "replies", "t-1", Value::Null)).unwrap();
+        set_in(&dir, None, entry("a", "replies", "t-1", json!({ "at": 1 }))).unwrap();
+        set_in(&dir, None, entry("a", "replies", "t-2", json!({ "at": 2 }))).unwrap();
+        let shared = set_in(&dir, None, entry("a", "replies", "t-1", Value::Null)).unwrap();
         assert_eq!(shared["board"], json!({ "a": { "replies": { "t-2": { "at": 2 } } } }));
-        let shared = set_in(&dir, None, None, entry("a", "replies", "t-2", Value::Null)).unwrap();
+        let shared = set_in(&dir, None, entry("a", "replies", "t-2", Value::Null)).unwrap();
         assert_eq!(shared["board"], json!({}), "a project without entries goes too");
-        assert_eq!(set_in(&dir, None, None, entry("b", "sent", "t-9", Value::Null)).unwrap()["board"], json!({}), "an entry that is not there");
+        assert_eq!(set_in(&dir, None, entry("b", "sent", "t-9", Value::Null)).unwrap()["board"], json!({}), "an entry that is not there");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -706,7 +692,7 @@ mod tests {
             "d:\\work\\beta": { "numbers": { "t-2": { "number": 2, "waits": false, "at": 5 } } },
             "d:\\work\\gamma": { "replies": { "t-3": { "text": "secret", "at": 5 } } },
         });
-        set_in(&dir, None, None, board.as_object().cloned()).unwrap();
+        set_in(&dir, None, board.as_object().cloned()).unwrap();
         assert_eq!(merge_numbers_in(&dir, "D:\\Work\\Alpha\\").unwrap(), json!({ "t-1": one }), "the folder of the call, in any spelling of its key");
         assert_eq!(merge_numbers_in(&dir, "D:\\Work\\Gamma").unwrap(), json!({}), "a project without numbers");
         assert_eq!(merge_numbers_in(&dir, "D:\\Work\\Other").unwrap(), json!({}), "a project that is not on the board");
@@ -718,7 +704,7 @@ mod tests {
         let dir = scratch("board-cap");
         let many = |from: usize| -> Value { Value::Object((from..from + 201).map(|n| (format!("t-{n}"), json!({ "at": n }))).collect()) };
         let patch = json!({ "a": { "answered": many(1), "sent": { "t-1": { "at": 1 } } }, "b": { "answered": many(500) } });
-        let shared = set_in(&dir, None, None, patch.as_object().cloned()).unwrap();
+        let shared = set_in(&dir, None, patch.as_object().cloned()).unwrap();
         let kept = shared["board"]["a"]["answered"].as_object().unwrap();
         assert_eq!(kept.len(), 200);
         assert!(!kept.contains_key("t-1") && kept.contains_key("t-2") && kept.contains_key("t-201"), "the oldest goes");
@@ -738,7 +724,7 @@ mod tests {
         // A patch over a broken level, and a patch with a broken level.
         fs::write(dir.join(SHARED_FILE), r#"{"board":{"a":7}}"#).unwrap();
         let patch = json!({ "a": { "sent": { "t": { "at": 2 }, "bad": { "at": null } }, "replies": "x" }, "b": 4 });
-        assert_eq!(set_in(&dir, None, None, patch.as_object().cloned()).unwrap()["board"], json!({ "a": { "sent": { "t": { "at": 2 } } } }));
+        assert_eq!(set_in(&dir, None, patch.as_object().cloned()).unwrap()["board"], json!({ "a": { "sent": { "t": { "at": 2 } } } }));
         fs::write(dir.join(SHARED_FILE), r#"{"board":[1]}"#).unwrap();
         assert_eq!(load_in(&dir).unwrap()["board"], json!({}));
         fs::remove_dir_all(&dir).unwrap();
@@ -746,8 +732,8 @@ mod tests {
 
     #[test]
     fn the_computer_stays_awake_while_one_project_has_night_mode() {
-        assert!(awake_wanted(&json!({ "night": false, "nights": { "d:\\p": true }, "triage": {} })));
-        assert!(!awake_wanted(&json!({ "night": false, "nights": {}, "triage": {} })));
+        assert!(awake_wanted(&json!({ "night": false, "nights": { "d:\\p": true } })));
+        assert!(!awake_wanted(&json!({ "night": false, "nights": {} })));
         assert!(!awake_wanted(&clean_shared(&json!({ "night": true }))), "the old switch keeps no computer awake");
     }
 

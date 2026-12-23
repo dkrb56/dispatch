@@ -1,7 +1,7 @@
 // The tickets of a project (ticket tickets): one file `.dispatch/tickets.jsonl`, one JSON event per
 // line, in the form of the tickets file of starminer-manager, so its board can read it:
 //   {"op":"open","id":…,"ts":…,"title":…,"type":…,"summary":…,"tags":[],"status":…,"order":…,"level":…,"fields":{…}}
-//   {"op":"status","ref":…,"ts":…,"status":"triage"|"backlog"|"in_progress","order":…}
+//   {"op":"status","ref":…,"ts":…,"status":"new"|"backlog"|"in_progress","order":…}
 //   {"op":"close","ref":…,"ts":…,"resolution":"done"|"wontfix","note":…}
 //   {"op":"update","ref":…,"ts":…,"title":…,"type":…,"order":…,"task":…,"renamed":…,"level":…}
 //   {"op":"delete","ref":…,"ts":…}
@@ -258,7 +258,7 @@ fn file_status(column: &str) -> &'static str {
     match column {
         IN_PROGRESS => "in_progress",
         BACKLOG => BACKLOG,
-        _ => "triage",
+        _ => NEW,
     }
 }
 
@@ -2666,7 +2666,7 @@ mod tests {
         assert_eq!(column(Some("todo")), BACKLOG, "user decision 2");
         assert_eq!(column(None), BACKLOG, "an open line without a status, user decision 1");
         assert_eq!(column(Some("open")), BACKLOG, "an unknown status");
-        assert_eq!(column(Some("triage")), NEW, "Dispatch writes triage for its own New tickets");
+        assert_eq!(column(Some("triage")), NEW, "an older version wrote triage for its New tickets");
         assert_eq!(column(Some("new")), NEW);
         assert_eq!(column(Some("in_progress")), IN_PROGRESS);
         let after = |status: &str| fold(&sample("a", Some("triage"), None, &[json!({"op": "status", "ref": "a", "status": status})]))[0].status.clone();
@@ -2674,7 +2674,7 @@ mod tests {
         assert_eq!(after("todo"), BACKLOG);
         assert_eq!(after("waiting"), NEW, "an unknown status line changes nothing");
         assert_eq!(file_status(BACKLOG), "backlog");
-        assert_eq!(file_status(NEW), "triage");
+        assert_eq!(file_status(NEW), "new");
     }
 
     #[test]
