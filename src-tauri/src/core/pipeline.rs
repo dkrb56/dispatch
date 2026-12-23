@@ -2822,10 +2822,15 @@ function Claude-Stop($JobId) { & claude stop $JobId }
 # wrote its plan or report at or after its start is done. Without that file it is idle: the turn
 # ended with no result and waits for a follow-up, unless its job still has background work in flight
 # (ticket a-worker-that-waits-with-no-turn-does). Busy and shell still run.
+# A blocked run "<ticket> [work]" that is not at a prompt and whose job has background work in flight
+# is working, also with a report: its command still uses the folder (ticket
+# a-run-keeps-its-work-folder-while-its). It needs a process id or a status: after a restart of the
+# computer a dead job can keep its old numbers. The worker list of Dispatch has the same rule.
 function Worker-State($Worker) {
   if ($null -eq $Worker) { return '' }
   $state = "$($Worker.state)"
   if (-not $state) { return "$($Worker.status)" }
+  if ($state -eq 'blocked' -and "$($Worker.status)" -ne 'waiting' -and ("$($Worker.pid)" -or "$($Worker.status)") -and "$($Worker.name)" -match '^.+ \[work\]$' -and (Job-InFlight $Worker)) { return 'working' }
   if ($state -eq 'blocked' -and "$($Worker.status)" -ne 'waiting') { return 'done' }
   if ($state -eq 'working' -and "$($Worker.status)" -eq 'idle' -and "$($Worker.name)" -match '^(.+) \[(plan|work)\]$') {
     $file = if ($Matches[2] -eq 'plan') { Join-Path (Join-Path $Reports 'plans') "$($Matches[1]).md" } else { Join-Path $Reports "$($Matches[1]).md" }
@@ -3419,7 +3424,8 @@ function Listed-Workers {
 
 # The ticket that holds a work folder: the script of the record still runs (a record with the use
 # start holds only then), or the use is work and
-# the work run of that ticket still runs, waits at a prompt or is idle with no turn (a follow-up
+# the work run of that ticket still runs, waits at a prompt, waits for its own background command (also
+# when Claude Code marks it blocked) or is idle with no turn (a follow-up
 # continues it in that folder), or stopped at a connection error in the last 10 minutes (Error-Hold).
 # Else $null: a stale record is
 # overwritten by the next user. No file time and no reflog decides; the time of the record only
@@ -24654,6 +24660,81 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             assert_eq!(code, 0, "{out}");
             assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:work-t-2.txt")]).is_some());
             assert_no_merge_left(&project);
+            clean(&project);
+        }
+
+        /// A home folder with the state file of the job `bg-1`, the job id of the fake worker, with these
+        /// numbers of background work in flight. The variables make the script read it.
+        fn flight_home(project: &Project, tasks: u64, queued: u64) -> String {
+            let home = project.reports.join("scratch-home");
+            let file = home.join(".claude").join("jobs").join("bg-1").join("state.json");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            write_file(&file, &json!({ "state": "blocked", "inFlight": { "tasks": tasks, "queued": queued } }).to_string()).unwrap();
+            home.to_string_lossy().into_owned()
+        }
+
+        /// The script while the work run of t-1 is the listed worker with this state in work folder 1.
+        fn run_in_flight(project: &Project, fake: &Path, state: &str, home: &str, args: &[&str]) -> (i32, String) {
+            let one = project.work_folder_at(1).to_string_lossy().into_owned();
+            run_script_env(project, fake, state, args, &[("FAKE_NAME", "t-1 [work]"), ("FAKE_CWD", one.as_str()), ("USERPROFILE", home), ("HOME", home), ("DISPATCH_FOLDER_WAIT", "2")])
+        }
+
+        /// Ticket a-run-keeps-its-work-folder-while-its: Claude Code marks the work run of t-1 blocked
+        /// while its background command runs. Its folder stays with it, also when its report has a
+        /// question; with nothing in flight the folder is free for t-2.
+        #[test]
+        fn a_blocked_run_with_a_command_in_flight_keeps_its_folder() {
+            let (project, fake, _base) = work_project("work-in-flight");
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            plan_and_approve(&project, &fake, "t-1");
+            plan_only(&project, &fake, "t-2");
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let refused = |tasks: u64, queued: u64| {
+                let home = flight_home(&project, tasks, queued);
+                let (code, out) = run_in_flight(&project, &fake, "blocked/idle", &home, &["approve", "t-2"]);
+                assert_eq!(code, 2, "{tasks} {queued}: {out}");
+                assert!(out.contains("the work folder of this project is in use (task t-1); the run starts when it is free"), "{out}");
+                assert_eq!(folder_branch(&one), "task/t-1");
+            };
+            refused(1, 0);
+            refused(0, 1);
+            // A report with a question ends nothing while the command runs.
+            write_report(&project, "t-1");
+            let question = "state: needs-decision\nneeds: decision\nfiles: none\nplan: p\n\n## Questions\n\n1. Which way?\n   - This way\n   - That way\n";
+            write_file(&project.reports.join("t-1.md"), question).unwrap();
+            refused(1, 0);
+
+            // With 2 work folders t-2 takes the second one.
+            set_work_folder_count(&project, 2);
+            let home = flight_home(&project, 1, 0);
+            let (code, out) = run_in_flight(&project, &fake, "blocked/idle", &home, &["approve", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
+
+            // The command has ended and the question is in the report: the folder is free, as before.
+            set_work_folder_count(&project, 1);
+            plan_only(&project, &fake, "t-3");
+            let home = flight_home(&project, 0, 0);
+            let (code, out) = run_in_flight(&project, &fake, "blocked/idle", &home, &["approve", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-3");
+            clean(&project);
+        }
+
+        /// The worker script gives each case of the table the state that the worker list gives it
+        /// (`a_blocked_run_with_a_command_in_flight_works` of `chats.rs`).
+        #[test]
+        fn a_blocked_run_has_the_state_of_the_table() {
+            let (project, fake, _base) = work_project("work-blocked-table");
+            plan_and_approve(&project, &fake, "t-1");
+            for case in crate::core::claude::BLOCKED_RUNS {
+                let home = flight_home(&project, case.tasks, case.queued);
+                let state = format!("{}/{}", case.state, case.status.unwrap_or_default());
+                let (code, out) = run_in_flight(&project, &fake, &state, &home, &["status"]);
+                assert_eq!(code, 0, "{out}");
+                let expected = format!("t-1\tworking\t{}", case.expected);
+                assert!(out.lines().any(|line| line.trim_end() == expected), "{state} {} {}, not {}: {out}", case.tasks, case.queued, case.expected);
+            }
             clean(&project);
         }
 

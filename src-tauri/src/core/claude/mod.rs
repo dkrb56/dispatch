@@ -116,17 +116,17 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("worker list", "cwd", "chats::workers_of (the project of a run, the next job of the same name), pipeline::worker_runs_in and running_worker_in (the project root or a work folder), archive::old_workers, the worker script block (Own-Worker)."),
     ("worker list", "sessionId", "chats::workers_of (the transcript and the agents of a worker, the transcript of the stuck check), the worker script block (the session of a resume)."),
     ("worker list", "startedAt", "chats::workers_of (milliseconds; the newest job of a name, the result of a run), pipeline::worker_runs_in and running_worker_in (the newest run), archive::old_workers (the age), the worker script block (the order of the runs)."),
-    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), chats::stop_command (only `working`), the worker script block."),
-    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`; the stuck check skips `waiting`), pipeline::worker_runs_in and running_worker_in, the worker script block."),
+    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), chats::stop_command (only `working`, or `blocked` with a status other than `waiting`), the worker script block. A `blocked` work run with background work in flight counts as `working` in chats::workers_of and in Worker-State of the worker script."),
+    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`; the stuck check skips `waiting`; a `blocked` run with background work in flight needs a status or a pid to count as `working`), pipeline::worker_runs_in and running_worker_in, chats::stop_command, the worker script block (the same)."),
     ("worker list", "waitingFor", "chats::workers_of: why a blocked worker waits; `settle` drops it for a worker that is done."),
-    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session; the session process above the open commands whose processor time chats::command_signs samples), archive::old_workers (a session with a process stays), chats::stop_command (the session process above the command)."),
+    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session; the session process above the open commands whose processor time chats::command_signs samples; a `blocked` run with background work in flight and no status), archive::old_workers (a session with a process stays), chats::stop_command (the session process above the command), the worker script block (as chats::workers_of, a `blocked` run)."),
     ("session file", "pid", "session::running_sessions and find_claude_session: the process of the session below the shell of a terminal."),
     ("session file", "sessionId", "session::find_claude_session: the transcript of the side panel and of the chat view."),
     ("session file", "kind", "session::find_claude_session: an `interactive` session comes first."),
     ("session file", "name", "info: the name of the session in the side panel."),
     ("session file", "status", "info and chats::chat_view: the status of the session, for example `idle` or `busy`. session::session_status: `shell` when the turn ended and a background command still runs."),
     ("session file", "bridgeSessionId", "info: Remote Control is connected while the field is there."),
-    ("job state", "inFlight.tasks", "chats::job_finished: 0 with inFlight.queued 0 means nothing left in flight. Job-InFlight of the worker script block, the same."),
+    ("job state", "inFlight.tasks", "chats::job_finished: 0 with inFlight.queued 0 means nothing left in flight; else a `blocked` work run still works and keeps its work folder. Job-InFlight of the worker script block, the same."),
     ("job state", "inFlight.queued", "chats::job_finished and Job-InFlight of the worker script block, as inFlight.tasks."),
     ("job state", "needs", "chats::job_needs: why a job stopped, as text."),
     ("job state", "fan[].id", "chats::job_fan: the id of an open background command, as the transcript names it. chats::stop_command: the command to end."),
@@ -193,6 +193,32 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("transcript", "message.content[].input.edits[].old_string", "flow: the lines that a MultiEdit removes."),
     ("transcript", "message.content[].input.edits[].new_string", "flow: the lines that a MultiEdit adds."),
     ("transcript", "message.content[].input.questions*", "chats::read_chat: the questions of AskUserQuestion, given whole to the chat view."),
+];
+
+/// One case of `BLOCKED_RUNS`: a work run as `claude agents` lists it, the numbers of `inFlight` of
+/// its job, and the state that the worker script and the worker list give it.
+#[cfg(test)]
+pub(crate) struct BlockedRun {
+    pub(crate) state: &'static str,
+    pub(crate) status: Option<&'static str>,
+    pub(crate) tasks: u64,
+    pub(crate) queued: u64,
+    pub(crate) expected: &'static str,
+}
+
+/// The states of a blocked work run (ticket a-run-keeps-its-work-folder-while-its). The test of the
+/// worker script and the test of `chats::workers_of` read this one table, so both sides agree.
+#[cfg(test)]
+pub(crate) const BLOCKED_RUNS: &[BlockedRun] = &[
+    // The turn ended while a background command runs, or while its notice waits: the run goes on.
+    BlockedRun { state: "blocked", status: Some("idle"), tasks: 1, queued: 0, expected: "working" },
+    BlockedRun { state: "blocked", status: Some("idle"), tasks: 0, queued: 1, expected: "working" },
+    // The turn ended with a question and nothing in flight.
+    BlockedRun { state: "blocked", status: Some("idle"), tasks: 0, queued: 0, expected: "done" },
+    // A permission prompt.
+    BlockedRun { state: "blocked", status: Some("waiting"), tasks: 1, queued: 0, expected: "blocked" },
+    // No session any more, for example after a restart of the computer: the old numbers count for nothing.
+    BlockedRun { state: "blocked", status: None, tasks: 1, queued: 0, expected: "done" },
 ];
 
 #[cfg(test)]

@@ -222,6 +222,10 @@ pub struct Worker {
     /// follow-up continues the run. The state stays `working`, so the run still holds its task.
     #[serde(skip_deserializing)]
     idle: bool,
+    /// True for a run that `keep_in_flight` took from `blocked` to `working`: its turn ended while its
+    /// background work goes on. Only for the later steps of `workers_of`.
+    #[serde(skip)]
+    parked: bool,
     /// For a `working` run of the pipeline that is not `idle`: the background command that it waits
     /// on when the wait looks hung (ticket 1-2). The job has an open shell task that started at least
     /// `STUCK_LIMIT_MS` ago, the transcript got no write for that time, and no output file of an open
@@ -291,6 +295,27 @@ impl Worker {
         }
     }
 
+    /// Whether this is a work run that Claude Code marks `blocked` and that is not at a prompt. Its
+    /// background command can still run. A dead job can keep its old numbers after a restart of the
+    /// computer, so the run needs a process or a status.
+    fn can_park(&self) -> bool {
+        self.state.as_deref() == Some("blocked")
+            && self.status.as_deref() != Some("waiting")
+            && (self.pid.is_some() || self.status.is_some())
+            && self.name.as_deref().and_then(run_of).is_some_and(|(_, plan)| !plan)
+    }
+
+    /// Before `settle`: a run of `can_park` with background work in flight (`job_finished` of its job
+    /// is `Some(false)`) is `working` and keeps its work folder (ticket
+    /// a-run-keeps-its-work-folder-while-its). `Worker-State` of the worker script has the same rule.
+    fn keep_in_flight(&mut self, in_flight_done: Option<bool>) {
+        if self.can_park() && in_flight_done == Some(false) {
+            self.state = Some("working".to_string());
+            self.waiting_for = None;
+            self.parked = true;
+        }
+    }
+
     /// The daemon of Claude Code settles a session that it still marks `blocked` as crashed when
     /// it shuts down, hours after the turn ended (late-crash-label: job 653e9fa1, "exit 66 before
     /// init"), and the list then says `failed`. The timeline gets no line for it. A `failed`
@@ -310,9 +335,11 @@ impl Worker {
     /// result (the plan or the report) in this run is done. `busy` and `shell` still run: a
     /// background command can go on by itself. `held` stays: Claude Code still holds the session.
     /// A result of a later job of the same task (`later_result`) ends an older idle run too
-    /// (ticket a-finished-work-run-that-claude-code).
+    /// (ticket a-finished-work-run-that-claude-code). A `parked` run ends only by such a later result:
+    /// its own report can hold a question while its command still runs.
     fn settle_turn_end(&mut self, result_written: bool, later_result: bool) {
-        if self.state.as_deref() == Some("working") && self.status.as_deref() == Some("idle") && (result_written || later_result) {
+        let ended = if self.parked { later_result } else { self.status.as_deref() == Some("idle") && (result_written || later_result) };
+        if self.state.as_deref() == Some("working") && ended {
             self.state = Some("done".to_string());
         }
     }
@@ -1156,6 +1183,11 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
     }
     ended.1.last_call = Some(now);
     for worker in &mut workers {
+        if worker.can_park() {
+            worker_part!("job state");
+            worker.keep_in_flight(claude.and_then(|claude| worker_finished(claude, &worker.id)));
+            worker_part!("rest");
+        }
         worker.settle();
         // Only a session at a permission prompt runs `claude logs`.
         if worker.state.as_deref() == Some("blocked") && worker.status.as_deref() == Some("waiting") {
@@ -1263,8 +1295,9 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
             let (time, _) = listed_stamp(&mut listed, dir, &format!("{ticket}.md"))?;
             Some(time.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
         };
-        // A run that is idle but still `working` ended when it wrote its result in this run.
-        if worker.state.as_deref() == Some("working") && worker.status.as_deref() == Some("idle") {
+        // A run that is idle but still `working` ended when it wrote its result in this run. A parked
+        // run ends only by the result of a later job.
+        if worker.state.as_deref() == Some("working") && (worker.status.as_deref() == Some("idle") || worker.parked) {
             let run = worker.name.as_deref().and_then(run_of).zip(worker.started_at);
             let written = run.is_some_and(|((ticket, plan), start)| from_run(modified(ticket, plan), start, next_start));
             let later = run.is_some_and(|((ticket, plan), _)| from_later_run(modified(ticket, plan), next_start));
@@ -1287,7 +1320,8 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
             worker_part!("job state");
             let text = claude.and_then(|claude| job_state(claude, &worker.id));
             worker_part!("rest");
-            if worker.status.as_deref() == Some("idle") {
+            // A parked run waits for its command: it is never idle.
+            if worker.status.as_deref() == Some("idle") && !worker.parked {
                 worker.settle_idle(text.as_deref().and_then(job_finished));
             }
             if let (Some(text), Some(session_id)) = (text.as_deref(), worker.session_id.as_deref()) {
@@ -1305,7 +1339,8 @@ pub(super) fn workers_of(sessions: Vec<Value>, claude: Option<&Path>, ended: &mu
                     Some((wait, true)) => worker.quiet = Some(wait),
                     Some((wait, false)) => worker.stuck = Some(wait),
                     None => {
-                        let status = || session_status(claude?, worker.pid?);
+                        // The turn of a parked run has ended, as the status `shell` says.
+                        let status = || if worker.parked { Some("shell".to_string()) } else { session_status(claude?, worker.pid?) };
                         if let (Some(task), Some(transcript)) = (waits_on(&fan, now_ms, status), transcript_path(&projects, session_id)) {
                             let command = background_commands(&transcript, &worker.id, std::slice::from_ref(task), &mut stuck_looked).pop();
                             worker.waits = command.zip(modified_ms(&transcript)).map(|(command, since)| wait_of(task, command, since));
@@ -1770,8 +1805,8 @@ fn command_process(parents: &HashMap<u32, u32>, started_ms: impl Fn(u32) -> Opti
 
 /// Ends one background command of a run with its child processes (ticket 1-2): the button "Stop the
 /// command" of a stuck run. Claude Code then sees the command end and sends the run its usual
-/// notice, so the run goes on. Only a `working` background session with a process and a task of its
-/// job state is touched; a process counts only below that session process and near the start of
+/// notice, so the run goes on. Only a background session that is `working`, or `blocked` but not at a
+/// prompt, with a process and a task of its job state is touched; a process counts only below that session process and near the start of
 /// the task.
 pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, String> {
     check_session_id(&job)?;
@@ -1786,7 +1821,12 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
     let entry = sessions.iter().find(|session| {
         session.get("id").and_then(Value::as_str) == Some(job.as_str())
             && session.get("kind").and_then(Value::as_str) == Some("background")
-            && session.get("state").and_then(Value::as_str) == Some("working")
+            && match session.get("state").and_then(Value::as_str) {
+                Some("working") => true,
+                // The run waits for its command (`Worker::keep_in_flight`).
+                Some("blocked") => session.get("status").and_then(Value::as_str) != Some("waiting"),
+                _ => false,
+            }
     });
     let session = entry
         .and_then(|session| session.get("pid")?.as_u64())
@@ -2847,6 +2887,60 @@ mod worker_tests {
         assert_eq!(reason_of("w1"), Some("fresh"));
         assert_eq!(end_of(&bench.wait_fresh(&done), "w1").as_deref(), Some("2026-12-11T10:05:00Z"));
         assert_eq!(reason_of("w1"), Some("quiet"));
+    }
+
+    /// Ticket a-run-keeps-its-work-folder-while-its: a run that Claude Code marks blocked while its
+    /// background command runs works on, with the state that the worker script gives it.
+    #[test]
+    fn a_blocked_run_with_a_command_in_flight_works() {
+        let mut bench = Bench::new("blocked-in-flight");
+        let now = bench.now.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let transcript = bench.claude.join("projects").join("p--one").join("c1-s.jsonl");
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let put = |bench: &Bench, tasks: u64, queued: u64| {
+            let fan = if tasks > 0 { serde_json::json!([{ "id": "bpoosqvm5", "kind": "shell", "label": "npm run visual", "startedAt": now - 5 * 60_000 }]) } else { serde_json::json!([]) };
+            let state = serde_json::json!({ "state": "blocked", "inFlight": { "tasks": tasks, "queued": queued }, "fan": fan });
+            std::fs::write(bench.job("c1").join("state.json"), state.to_string()).unwrap();
+        };
+        let entry = |bench: &Bench, state: &str, status: Option<&str>| {
+            let mut entry = bench.entry("c1", "t-1 [work]", state, 1000);
+            if let Some(status) = status {
+                entry["status"] = serde_json::json!(status);
+            }
+            entry
+        };
+        for case in crate::core::claude::BLOCKED_RUNS {
+            put(&bench, case.tasks, case.queued);
+            let sessions = [entry(&bench, case.state, case.status)];
+            let workers = bench.call(5, &sessions);
+            assert_eq!(find(&workers, "c1").state.as_deref(), Some(case.expected), "{} {:?} {} {}", case.state, case.status, case.tasks, case.queued);
+        }
+
+        // The card names the command, and a report of this run ends nothing.
+        let sessions = [entry(&bench, "blocked", Some("idle"))];
+        put(&bench, 1, 0);
+        for report in [false, true] {
+            if report {
+                bench.report("t-1", "needs-decision");
+            }
+            let workers = bench.call(5, &sessions);
+            let worker = find(&workers, "c1");
+            assert_eq!((worker.state.as_deref(), worker.idle, worker.held, worker.result), (Some("working"), false, true, None), "report: {report}");
+            assert_eq!(worker.waits.as_ref().map(|wait| wait.command.as_str()), Some("npm run visual"), "report: {report}");
+        }
+
+        // The command has ended: the run is done, and the question of its report shows.
+        put(&bench, 0, 0);
+        let workers = bench.call(5, &sessions);
+        let worker = find(&workers, "c1");
+        assert_eq!((worker.state.as_deref(), worker.result, worker.report_state.as_deref()), (Some("done"), Some(true), Some("needs-decision")));
+
+        // The result of a newer job of the same task ends the older run also while its numbers stay.
+        put(&bench, 1, 0);
+        let newer = bench.entry("c2", "t-1 [work]", "done", 2000);
+        let workers = bench.call(5, &[sessions[0].clone(), newer]);
+        assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c1").superseded), (Some("done"), true));
     }
 
     #[test]
