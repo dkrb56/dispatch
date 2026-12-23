@@ -1,6 +1,6 @@
 // The rules of a terminal of Dispatch: what a joined window sends to it, what a pane does when it
 // attaches again, its output on Windows, the terminals that show, and the record of its last output.
-// No imports of the page, so a test can load this file with Node (tests/triageowner.test.ts).
+// No imports of the page, so a test can load this file with Node (tests/terminalrules.test.ts).
 
 /**
  * A report of the terminal: the answer of xterm.js to a query of the program (cursor position,

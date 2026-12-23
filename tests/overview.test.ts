@@ -358,10 +358,6 @@ test("the Overview meets the page", () => {
   // The cards hold no place for a triage chat (ticket the-window-starts-and-shows-no-triage).
   assert.doesNotMatch(MAIN, /overview-chat|overviewChats|chatPlacer/);
   assert.doesNotMatch(CSS, /#overview \.chat-/);
-  // The Chat view of a triage pane writes to the terminal of its own pane, on the pane's host (remote-multi-host).
-  // The paste marks itself as no key of the user (typing-sent-by-line).
-  assert.match(MAIN, /paste: \(text\) => \{\s*pane\.pasting = true;\s*try \{\s*term\.paste\(text\);/);
-  assert.match(MAIN, /write: \(data\) => call\(pane\.host, "pty_write", \{ id: pane\.id, data \}\),/);
   assert.match(MAIN, /savedView\(/);
 });
 

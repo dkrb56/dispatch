@@ -111,7 +111,7 @@ import {
 import { waitName } from "../stuck";
 import { boardTickets, COLUMNS, columnCards, countText, endFailed, endWord, LEVELS, levelOf, partPlace, type BoardColumn, type InProgressView, type Ticket, typeName } from "../tickets";
 import { taskTldr } from "../tldr";
-import { isTerminalReport } from "../triageowner";
+import { isTerminalReport } from "../terminalrules";
 import { groupCount } from "../topbar";
 
 const PROTOCOL = 1;

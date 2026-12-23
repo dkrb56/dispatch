@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { menuScreen, NO_READS, parseMenu, sameMenu, settleMenu } from "../src/menu.ts";
+import { menuScreen, parseMenu } from "../src/menu.ts";
 import { joinRows, type ScreenRow } from "../src/menurecord.ts";
 
 // The message of triage before the question of the screenshot of the ticket, as the chat file has it.
@@ -77,66 +77,6 @@ test("the complete screen reads as the right question with its three options", (
   assert.deepEqual(labels(menu), LABELS);
   assert.equal(menu[0].multiSelect, false);
   assert.equal(menu[0].header, undefined);
-});
-
-// The gate of the Chat view: a menu counts only after two reads that agree.
-const PARTIAL = parseMenu(PARTIAL_SCREEN);
-const COMPLETE = parseMenu(COMPLETE_SCREEN);
-const OTHER = [{ question: "Which store?", multiSelect: false, options: [{ label: "Keep the map" }, { label: "Use a file" }] }];
-
-/** The settled menu after reads at the given times. */
-function settled(reads: [ReturnType<typeof parseMenu>, number][]) {
-  let state = NO_READS;
-  for (const [menu, at] of reads) state = settleMenu(state, menu, at);
-  return state.settled;
-}
-
-test("the case of the screenshot: a partial read, then complete reads one second apart", () => {
-  const t = 10_000;
-  // The partial read and the first complete read count for nothing.
-  assert.equal(settled([[PARTIAL, t]]), null);
-  assert.equal(settled([[PARTIAL, t], [COMPLETE, t + 1000]]), null);
-  // The second complete read gives the complete menu: the right text and three options.
-  const menu = settled([[PARTIAL, t], [COMPLETE, t + 1000], [COMPLETE, t + 2000]]);
-  assert.equal(menu?.[0].question, QUESTION);
-  assert.deepEqual(labels(menu), LABELS);
-});
-
-test("two equal reads 50 ms apart do not count, 300 ms apart they count", () => {
-  const t = 10_000;
-  assert.equal(settled([[COMPLETE, t], [COMPLETE, t + 50]]), null);
-  assert.equal(settled([[COMPLETE, t], [COMPLETE, t + 50], [COMPLETE, t + 100]]), null);
-  assert.equal(settled([[COMPLETE, t], [COMPLETE, t + 300]]), COMPLETE);
-  // Fast reads of the same menu count from the first of them.
-  assert.equal(settled([[COMPLETE, t], [COMPLETE, t + 150], [COMPLETE, t + 300]]), COMPLETE);
-});
-
-test("one empty read keeps the menu that counts, two empty reads end it", () => {
-  const t = 10_000;
-  const start: [ReturnType<typeof parseMenu>, number][] = [[COMPLETE, t], [COMPLETE, t + 1000]];
-  assert.equal(settled([...start, [null, t + 2000]]), COMPLETE);
-  assert.equal(settled([...start, [null, t + 2000], [null, t + 3000]]), null);
-});
-
-test("a different menu takes the place of the counted one after two equal reads", () => {
-  const t = 10_000;
-  const start: [ReturnType<typeof parseMenu>, number][] = [[COMPLETE, t], [COMPLETE, t + 1000]];
-  assert.equal(settled([...start, [OTHER, t + 2000]]), COMPLETE);
-  assert.equal(settled([...start, [OTHER, t + 2000], [OTHER, t + 3000]]), OTHER);
-  // A menu that changes at each read never counts.
-  assert.equal(settled([[PARTIAL, t], [COMPLETE, t + 1000], [PARTIAL, t + 2000], [COMPLETE, t + 3000]]), null);
-});
-
-test("sameMenu: the same menu, a missing option, one side empty, both sides empty", () => {
-  assert.equal(sameMenu(COMPLETE, parseMenu(COMPLETE_SCREEN)), true);
-  assert.equal(sameMenu(PARTIAL, COMPLETE), false);
-  const missing = COMPLETE && [{ ...COMPLETE[0], options: COMPLETE[0].options?.slice(0, 2) }];
-  assert.equal(sameMenu(COMPLETE, missing), false);
-  assert.equal(sameMenu(COMPLETE, null), false);
-  assert.equal(sameMenu(null, COMPLETE), false);
-  assert.equal(sameMenu(null, null), true);
-  assert.equal(sameMenu(COMPLETE, [{ ...COMPLETE![0], header: "Permission" }]), false);
-  assert.equal(sameMenu(COMPLETE, [{ ...COMPLETE![0], multiSelect: true }]), false);
 });
 
 // ---- Ticket chat-question-unseen: a question menu that is taller than the terminal ------------------------

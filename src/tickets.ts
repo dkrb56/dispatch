@@ -1,7 +1,6 @@
 // The tickets of a project (ticket tickets): `task_list` gives them from `.dispatch/tickets.jsonl`.
-// Each message of the user becomes a ticket in New, unless it is a command of Claude Code. New is the
-// queue (ticket auto-todo): Dispatch starts the plan of the first New ticket of a project, unless the
-// project is paused. Backlog holds the tickets that Dispatch never starts (ticket tickets-backlog):
+// New is the queue (ticket auto-todo): Dispatch starts the plan of the first New ticket of a project,
+// unless the project is paused. Backlog holds the tickets that Dispatch never starts (ticket tickets-backlog):
 // the user moves them to New. No imports and no access to the page, so a test can load this file with
 // Node (tests/tickets.test.ts).
 
@@ -542,14 +541,6 @@ export function splitImages(message: string): { paths: string[]; words: string }
   return { paths, words: rest.trim() };
 }
 
-/**
- * A message that goes to triage at once and is no ticket: a command of Claude Code (`/clear`,
- * `/model`). Every other message is a ticket, a question too (ticket auto-todo).
- */
-export function goesStraight(text: string): boolean {
-  return /^\s*\//.test(text);
-}
-
 /** The New tickets in the order of the queue: by `order`, then by creation time, then by id; one without `order` last. */
 export function queueOrder<T extends Pick<Ticket, "id" | "status" | "order" | "created">>(tickets: readonly T[]): T[] {
   return tickets
@@ -667,24 +658,6 @@ export function endFailed(ticket: Pick<Ticket, "status" | "note">): boolean {
 export function endTime(ticket: Pick<Ticket, "status" | "updated" | "moved">): number | null {
   if (ticket.status !== "done" && ticket.status !== "canceled") return null;
   return ticket.moved || ticket.updated;
-}
-
-/** What the state line of the chat says right after the box made a ticket; a paused project holds it. */
-export function addedText(ticket: Pick<Ticket, "title">, paused = false): string {
-  if (paused) return `Ticket "${ticket.title}" is in Scheduled: the project is paused, it waits for Resume.`;
-  return `Ticket "${ticket.title}" is in Scheduled: Dispatch starts its plan.`;
-}
-
-/**
- * What the triage chat says above its message box while New tickets wait: how many, and when they
- * go. No ticket gives an empty text. A paused project says that they wait for Resume (ticket pause-tasks).
- */
-export function waitingText(count: number, paused = false): string {
-  if (count <= 0) return "";
-  if (paused) return count === 1 ? "1 ticket waits: paused, Dispatch sends it when you resume the project." : `${count} tickets wait: paused, Dispatch sends them when you resume the project.`;
-  return count === 1
-    ? "1 ticket waits: Dispatch sends it when triage is free."
-    : `${count} tickets wait: Dispatch sends them one at a time when triage is free.`;
 }
 
 /** The number of the tickets in New (the queue), for the Tickets button and the Overview. */

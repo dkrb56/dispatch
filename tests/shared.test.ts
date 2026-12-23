@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, queuePlaces, SHARED_POLL_MS, type SharedApproval, unsavedPatch } from "../src/shared.ts";
 
-test("a full reply keeps the night mode of each project and each triage chat", () => {
-  const reply = { nights: { "d:\\p": true as const }, triage: { "d:\\p": { chat: "X", role: "r1" }, "d:\\q": { chat: "Y", role: null } }, board: {} };
+test("a full reply keeps the night mode of each project, and the old field `triage` of the host is not read", () => {
+  const reply = { nights: { "d:\\p": true as const }, board: {} };
   assert.deepEqual(parseShared(reply), reply);
+  assert.ok(!("triage" in parseShared({ ...reply, triage: { "d:\\p": { chat: "X", role: "r1" } } })));
 });
 
-test("a reply without fields gives no project in night mode and no chat", () => {
-  for (const reply of [null, undefined, {}, "text", 3]) assert.deepEqual(parseShared(reply), { nights: {}, triage: {}, board: null }, String(reply));
+test("a reply without fields gives no project in night mode", () => {
+  for (const reply of [null, undefined, {}, "text", 3]) assert.deepEqual(parseShared(reply), { nights: {}, board: null }, String(reply));
 });
 
 test("night mode per project: only the boolean true is on, and the old switch of the PC counts no more", () => {
@@ -18,12 +19,6 @@ test("night mode per project: only the boolean true is on, and the old switch of
   assert.deepEqual(parseShared({ nights: ["d:\\p"] }).nights, {}, "a list is no map");
   assert.deepEqual(parseShared({ nights: "d:\\p" }).nights, {}, "a text is no map");
   assert.deepEqual(parseShared({ night: true }).nights, {}, "the old switch turns no project on");
-});
-
-test("a broken record is dropped and a missing role is null", () => {
-  const reply = { night: false, triage: { a: { role: "r" }, b: null, c: "X", d: { chat: 4 }, e: { chat: "E" }, f: { chat: "F", role: 7 } } };
-  assert.deepEqual(parseShared(reply).triage, { e: { chat: "E", role: null }, f: { chat: "F", role: null } });
-  assert.deepEqual(parseShared({ triage: [] }).triage, {}, "a list is no record object");
 });
 
 test("a claim of the lease waits less than one poll", () => {
@@ -37,7 +32,7 @@ const boardOf = (kind: string, entries: unknown) => parseShared({ board: { "d:\\
 const RECORD = { modified: 7, questions: [{ number: 1, text: "Keep it?", options: ["Yes", "No"], answer: "Yes" }], reply: "Answer to question 1: Yes" };
 
 test("the board of an older host is null, and a broken board has no entries", () => {
-  assert.equal(parseShared({ nights: {}, triage: {} }).board, null, "the window keeps these facts itself");
+  assert.equal(parseShared({ nights: {} }).board, null, "the window keeps these facts itself");
   assert.equal(parseShared({ board: null }).board, null);
   for (const board of [{}, [], "text", 3]) assert.deepEqual(parseShared({ board }).board, {}, JSON.stringify(board));
   const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} };

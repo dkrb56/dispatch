@@ -1,5 +1,5 @@
-// Reads the question menu of Claude Code from the lines of the terminal screen. The Chat view and
-// main.ts use it. No imports, so a test can load this file without a browser.
+// Reads the question menu of Claude Code from the lines of the terminal screen. The Meeting room
+// uses it. No imports, so a test can load this file without a browser.
 
 /** One question of Claude Code with options, as its tool `AskUserQuestion` gets it. */
 export interface Question {
@@ -285,48 +285,4 @@ function unnumberedMenu(lines: string[], end: number): Question[] | null {
   }
   if (text.length === 0) return null;
   return [{ question: text.join(" "), header: "Claude Code", multiSelect: false, options }];
-}
-
-/**
- * Two reads of the screen at least this far apart must give the same menu before it counts. A read
- * while Claude Code draws the menu sees a part of it (ticket chat-question-doubled); a draw lasts
- * milliseconds, and the Chat view reads the screen once a second.
- */
-const MENU_SETTLE_MS = 300;
-
-/** The menu reads of the Chat view: the menu of the last read, since when the reads give it, and the menu that counts. */
-export interface MenuReads {
-  last: Question[] | null;
-  since: number;
-  settled: Question[] | null;
-}
-
-/** The reads before the first one. */
-export const NO_READS: MenuReads = { last: null, since: 0, settled: null };
-
-/**
- * Two menus of the screen are the same: the same questions with the same texts, headers, kinds and
- * option labels. No menu on both sides is the same too.
- */
-export function sameMenu(a: Question[] | null, b: Question[] | null): boolean {
-  if (a === null || b === null) return a === b;
-  const labels = (question: Question) => (question.options ?? []).map((option) => option.label).join("\n");
-  return (
-    a.length === b.length &&
-    a.every((one, index) => {
-      const other = b[index];
-      return one.question === other.question && one.header === other.header && Boolean(one.multiSelect) === Boolean(other.multiSelect) && labels(one) === labels(other);
-    })
-  );
-}
-
-/**
- * Takes the menu of one read of the screen (`null` for none) at the time `now`. The menu counts when
- * the reads give it for at least `MENU_SETTLE_MS`; until then the menu that counted before stays. So a
- * part of a menu during its draw never counts, and the end of a menu counts one read later.
- */
-export function settleMenu(reads: MenuReads, menu: Question[] | null, now: number): MenuReads {
-  const since = sameMenu(reads.last, menu) ? reads.since : now;
-  const settled = now - since >= MENU_SETTLE_MS ? menu : reads.settled;
-  return { last: menu, since, settled };
 }

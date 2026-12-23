@@ -78,22 +78,22 @@ pub const FLAGS: &[(&str, &str)] = &[
     ("--version", "cli::VERSION: the version of Claude Code (the bar); a missing program ends with an error code."),
     ("--json", "cli::agents, Claude-Agents of the worker script block: the list of the sessions as JSON."),
     ("--all", "cli::agents, Claude-Agents of the worker script block: the list also holds the ended sessions."),
-    ("--resume", "cli::context: the session to read. Claude-Args of the worker script block resumes a run with it; a worker may not use it. The terminal lines: terminal::start_line and triageLine of src/claude.ts continue a chat with it."),
+    ("--resume", "cli::context: the session to read. Claude-Args of the worker script block resumes a run with it; a worker may not use it. The terminal lines: terminal::start_line continues a chat with it."),
     ("--fork-session", "cli::context: the read of /context does not change the session of the user. Claude-Args of the worker script block: a work run that moves to another work folder goes on as a copy there."),
     ("--no-session-persistence", "cli::context, cli::print, cli::usage_args: no saved chat for the call."),
     ("--strict-mcp-config", "cli::context, cli::print, cli::usage_args: no MCP server starts for the call."),
     ("--output-format", "cli::context, cli::print, cli::usage_args: with json, one JSON reply with the result text and the turn count."),
     ("--settings", "cli::context, cli::print, cli::usage_args: a settings file that turns the hooks off. flags::SETTINGS: the option files name the settings file of the workers."),
-    ("--model", "cli::context, cli::print (the Rules popup, the commit message), cli::usage_args (haiku). flags::MODEL and flags::session_flags: the option files, the Rules popup and the terminal lines of terminal::start_line. choiceFlags of src/claude.ts: the terminal lines of the window."),
-    ("--effort", "cli::print (the Rules popup, the pick of the checks). flags::EFFORT and flags::session_flags: the option files and the terminal lines of terminal::start_line. choiceFlags of src/claude.ts: the terminal lines of the window."),
+    ("--model", "cli::context, cli::print (the Rules popup, the commit message), cli::usage_args (haiku). flags::MODEL and flags::session_flags: the option files, the Rules popup and the terminal lines of terminal::start_line."),
+    ("--effort", "cli::print (the Rules popup, the pick of the checks). flags::EFFORT and flags::session_flags: the option files and the terminal lines of terminal::start_line."),
     ("--tools", "cli::print: an empty value, so no tool runs. flags::TOOLS: the tools of a plan run and a work run in the option files."),
     ("--bg", "Claude-Args of the worker script block: starts a run as a background session and prints its job id. A worker may not use it."),
-    ("--name", "Claude-Args of the worker script block: the name of the run in the list of the sessions; Dispatch finds the run of a ticket by it. The terminal lines: terminal::start_line and triageLine of src/claude.ts name a new triage chat Triage."),
+    ("--name", "Claude-Args of the worker script block: the name of the run in the list of the sessions; Dispatch finds the run of a ticket by it. The terminal lines: terminal::start_line names a new triage chat Triage."),
     ("--permission-mode", "flags::PERMISSION_MODE, option files: the permission mode of a plan run and a work run."),
     ("--allowedTools", "flags::ALLOWED_TOOLS, option files: the allowed tool rules of a plan run."),
     ("--disallowedTools", "flags::DISALLOWED_TOOLS, option files: the refused tools of a plan run and a work run."),
     ("--autocompact", "flags::AUTOCOMPACT, option files: the context size at which a work run compacts. Run-Claude of the worker script block starts claude without CLAUDE_CODE_AUTO_COMPACT_WINDOW when the flag is there."),
-    ("--append-system-prompt-file", "Terminal lines: terminal::start_line and triageLine of src/claude.ts give the triage role file to a terminal."),
+    ("--append-system-prompt-file", "Terminal lines: terminal::start_line gives the triage role file to a terminal."),
     ("--cwd", "Terminal lines: terminal::start_line and agentViewLine of src/claude.ts, the folder of the agent view (claude agents --cwd)."),
     ("--continue", "Refused in a worker: a worker starts and resumes no session."),
     ("-r", "Refused in a worker: the short form of --resume."),
@@ -253,7 +253,8 @@ mod tests {
         let files = [("cli.rs", include_str!("cli.rs")), ("flags.rs", include_str!("flags.rs")), ("terminal.rs", include_str!("terminal.rs")), ("src/claude.ts", window.as_str())];
         for (name, text) in files {
             let words = flag_words(text);
-            assert!(words.contains(&"--model".to_string()) || name == "cli.rs", "the search finds no flag in {name}: {words:?}");
+            let known = if name == "src/claude.ts" { "--cwd" } else { "--model" };
+            assert!(words.contains(&known.to_string()) || name == "cli.rs", "the search finds no flag in {name}: {words:?}");
             let missing: Vec<&String> = words.iter().filter(|word| !FLAGS.iter().any(|(flag, _)| flag == word)).collect();
             assert!(missing.is_empty(), "{name} uses flags that FLAGS lacks: {missing:?}");
         }

@@ -48,7 +48,6 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { onReturn } from "./chatend";
 import { barHost, markedProject, showMark, TEST_NO_TERMINAL, TEST_NOT_STARTED, testFolder, watchArea } from "./focusmark";
 import { removeAnswer, removeTexts } from "./removeproject";
 import { isBareName, missingPictureLine, type PictureSearchReply, searchPictures, type SearchState, withFound } from "./picturesearch";
@@ -161,13 +160,12 @@ import {
   type TokenRow,
   type UsageHistory,
 } from "./tokens";
-import { addedText, boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, goesStraight, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, type Ticket, ticketGroups, ticketMatches, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
+import { boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, type Ticket, ticketGroups, ticketMatches, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
-import { type ChatView, createChatView, type RunLine } from "./chatview";
 import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
 import { MENU_ABOVE_LINES, menuScreen, parseMenu } from "./menu";
 import { registerOsc52 } from "./osc52";
-import { joinRows, type MenuRecord, recordName, type ScreenRow } from "./menurecord";
+import { joinRows, recordName, type ScreenRow } from "./menurecord";
 import { agentListShown, asksAgain, backKey, BACK_TITLE, LIST_TITLE } from "./agentview";
 import { getVersion } from "@tauri-apps/api/app";
 import { agentViewLine } from "./claude.ts";
@@ -185,7 +183,6 @@ import { announcements, DONE_EMPTY, parseEnded, serializeEnded } from "./announc
 import { AUTO_END_MAX_TRIES, autoEndCandidates, type EndedSession, endedText, type FailedEnds, oldButtonText, rowTexts, staleButtonText, staleCounts, staleSessions, type StaleRow } from "./stale";
 import { groupCount } from "./topbar";
 import { badgeText, moveUp, railDrop, type RailGroup, railItems, railLetters, railDetails, railMenu, railTags, railWideButton, removeProjectTexts } from "./rail";
-import { pasteSkipsPane } from "./chattabs";
 import { autoSwitch, holdPause, PAUSED_NEW_EMPTY, pausedCountText } from "./pause";
 import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
@@ -193,8 +190,8 @@ import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReaso
 import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
 import { autoContinueLine, countsMerged, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
-import { withoutTriage, type ProjectLoad } from "./notriage";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
+import { withoutOldRole } from "./savedlayout";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./terminalrules";
 import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, OTHER_BRANCH, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
@@ -261,17 +258,17 @@ interface SavedPane {
   cwd: string | null;
   /** The share of the space in the parent split. The default is 1. */
   size?: number;
-  /** A pane of a workspace: `triage` runs the triage chat, `agents` runs the agent view. */
-  role?: "triage" | "agents";
+  /** A pane of a workspace: `agents` runs the agent view. */
+  role?: "agents";
   /** The project folder of the workspace. */
   project?: string;
-  /** A Commands terminal: it runs the commands of the triage chat of this project folder. */
+  /** A Commands terminal: it runs the commands of this project folder. */
   runs?: string;
   /** The host of the terminal (remote-multi-host); missing for this PC and in files before that ticket. */
   host?: HostId;
   /**
-   * The pane shows the terminal of another window of its host: the one triage chat of the project
-   * (why-are-there-two-chats). Its id is the id of that terminal; a close leaves it running.
+   * The pane shows the terminal of another window of its host (why-are-there-two-chats). Its id is
+   * the id of that terminal; a close leaves it running.
    */
   joined?: boolean;
 }
@@ -296,11 +293,10 @@ interface SavedState {
   tabs: (SavedTab | SavedPane)[];
   active: string | null;
   /**
-   * The Nightmode switch and the triage chat of each project, by project key: in the files of builds
-   * before remote-shared-state. Only the first `shared_load` reads them, to make `shared.json`.
+   * The Nightmode switch: in the files of builds before remote-shared-state. Only the first
+   * `shared_load` reads it, to make `shared.json`.
    */
   night?: boolean;
-  triage?: Record<string, TriageRecord>;
   /** Where the work runs, and the id of this window (remote-client-mode). Missing in older files. */
   host?: HostSettings;
   /** The version whose news the user saw (changelog-window). Missing in files of 0.1.54 and older. */
@@ -311,12 +307,6 @@ interface SavedState {
 
 /** The version for the field `version` of state.json: the old one until the user closes "What's new". */
 let seenVersion: string | null = null;
-
-/** The triage chat that the app continues for a project, and the mark of the role file with which it started. */
-interface TriageRecord {
-  chat: string;
-  role: string | null;
-}
 
 /** One terminal. */
 interface Pane extends SavedPane {
@@ -331,8 +321,6 @@ interface Pane extends SavedPane {
   termEl: HTMLDivElement;
   /** The bar above the terminal of a workspace pane. It has the model and effort selectors. */
   barEl: HTMLElement;
-  /** The chat view of a triage pane. It covers the terminal when it is visible. */
-  chat?: ChatView;
   sideEl: HTMLElement;
   infoEl: HTMLElement;
   /** The Context section of the side panel: its heading and its body. Hidden without a session. */
@@ -366,7 +354,7 @@ interface Pane extends SavedPane {
   sequence?: boolean;
   /** Called at the next prompt of the shell. */
   promptWaiters: (() => void)[];
-  /** What the user typed into the terminal of a triage pane since the last Enter (typing-sent-by-line). */
+  /** What the user typed into the terminal of a chat in a meeting since the last Enter (typing-sent-by-line). */
   typed?: Typed;
   /** Dispatch pastes a text into the terminal now: its `onData` is no key of the user. */
   pasting?: boolean;
@@ -574,8 +562,6 @@ const RC_MENU_MOVES = 5;
 const PATH_PATTERN = /[A-Za-z0-9_.\-~\\/:@+]+\.[A-Za-z0-9]{1,8}(?::\d+)?/g;
 const MAX_PATHS_PER_LINE = 8;
 const CHATS_REFRESH_MS = 10_000;
-/** A new message in the chat view of a triage pane must show quickly. */
-const CHAT_VIEW_REFRESH_MS = 1000;
 /** A worker that waits for the user must show quickly. */
 const WORKERS_REFRESH_MS = 5000;
 const REPORTS_REFRESH_MS = 5000;
@@ -1240,50 +1226,6 @@ async function askTerminal(ref: ProjectRef): Promise<string | undefined> {
   return pane.id;
 }
 
-/**
- * The triage chat of each project, by project key. It is in `shared.json` of the program that does
- * the work (remote-shared-state), so every window of this PC or of the host continues the same chat.
- * Each host keeps its own file (remote-multi-host); this map holds the records of every host.
- * The browser store of a window keeps a second record, for a project that the shared file does not have.
- */
-const triageRecords = new Map<string, TriageRecord>();
-
-/** The id of the triage chat that the app remembers for a project, or null. */
-function rememberedTriage(host: HostId, project: string | null | undefined): string | null {
-  return triageRecords.get(projectKey(host, project))?.chat ?? null;
-}
-
-/** Takes the triage records of the shared file of one host: the host keys them by path. */
-function takeTriageRecords(host: HostId, saved: unknown): void {
-  if (!saved || typeof saved !== "object") return;
-  for (const [key, record] of Object.entries(saved as Record<string, Partial<TriageRecord> | null>)) {
-    if (typeof record?.chat !== "string") continue;
-    triageRecords.set(projectKey(host, key), { chat: record.chat, role: typeof record.role === "string" ? record.role : null });
-  }
-}
-
-/**
- * Reads the triage chats at a start: the records of the shared file of each host, then the browser
- * store of this window for each project that the shared files do not have. A stored key without a
- * host (before remote-multi-host) belongs to the first backend.
- */
-function loadTriageRecords(byHost: readonly (readonly [HostId, unknown])[]): void {
-  for (const [host, saved] of byHost) takeTriageRecords(host, saved);
-  try {
-    for (let index = 0; index < localStorage.length; index++) {
-      const key = localStorage.key(index);
-      if (!key?.startsWith("triage:")) continue;
-      const stored = key.slice("triage:".length);
-      const project = projectKey(keyHost(stored, firstBackend()), keyPath(stored));
-      const chat = localStorage.getItem(key);
-      if (chat === null || triageRecords.has(project)) continue;
-      triageRecords.set(project, { chat, role: localStorage.getItem(`triage-role:${stored}`) });
-    }
-  } catch {
-    // Without the browser store, only the records of state.json count.
-  }
-}
-
 /** A model and an effort for Claude Code. An empty text uses the settings of the user. */
 interface Choice {
   model: string;
@@ -1319,43 +1261,6 @@ function showAgentCount(pane: Pane): void {
   // The number shows only when a worker started an agent; hidden, it leaves no gap in the bar.
   count.textContent = agentsText(sum("agents"), sum("agentsActive"));
   count.hidden = count.textContent === "";
-}
-
-type TriageView = "chat" | "terminal";
-
-/** Shows the chat view or the terminal of a triage pane. */
-function showTriageView(pane: Pane, view: TriageView): void {
-  pane.chat?.setVisible(view === "chat");
-}
-
-/** Shows the chat view or the terminal of a triage pane and gives it the keyboard. */
-function selectTriageView(pane: Pane, view: TriageView): void {
-  showTriageView(pane, view);
-  try {
-    localStorage.setItem("triage-view", view);
-  } catch {
-    // The choice then applies until the app closes.
-  }
-  if (view === "chat") pane.chat?.focus();
-  else pane.term.focus();
-}
-
-/** Puts each triage chat that shows at its newest message: when the window gets the focus again. */
-function showNewest(): void {
-  for (const pane of shownPanes()) pane.chat?.toEnd();
-}
-
-/** Reads the new messages for the chat views of the visible tab. It runs again and again. */
-async function pollChatViews(): Promise<void> {
-  for (const pane of shownPanes()) {
-    if (!pane.chat?.visible() || !readIsDue(pane.host, `chat:${pane.id}`)) continue;
-    try {
-      await pane.chat.refresh();
-    } catch (error) {
-      console.error("chat view refresh failed", error);
-    }
-  }
-  setTimeout(() => void pollChatViews(), CHAT_VIEW_REFRESH_MS);
 }
 
 /** A small label before the selectors of one run of the workers: "plan" or "work". */
@@ -1539,11 +1444,10 @@ async function askFolder(title: string, start?: { host: HostId; path: string | n
   return !folder || Array.isArray(folder) ? null : { host: LOCAL, folder };
 }
 
-/** Whether a project has a workspace: an open one, or a triage chat that the app remembers. */
+/** Whether a project has an open workspace. */
 function hasWorkspace(host: HostId, project: string): boolean {
   const key = projectKey(host, project);
-  if ([...panes.values()].some((pane) => pane.role && paneKey(pane) === key)) return true;
-  return triageRecords.has(key);
+  return [...panes.values()].some((pane) => pane.role && paneKey(pane) === key);
 }
 
 /**
@@ -1553,7 +1457,7 @@ function hasWorkspace(host: HostId, project: string): boolean {
  * not answer; the layout is `null` when no pane is left.
  */
 async function restoredStarts(saved: SavedNode): Promise<{ layout: SavedNode | null; starts: Map<string, StartCommand> | undefined }> {
-  const layout = withoutTriage<SavedNode>(saved);
+  const layout = withoutOldRole<SavedNode>(saved);
   if (!layout) return { layout: null, starts: undefined };
   const roles: SavedPane[] = [];
   const walk = (node: SavedNode) => ("children" in node ? node.children.forEach(walk) : node.role && roles.push(node));
@@ -2073,6 +1977,9 @@ const projectTasks = new Map<string, ProjectTasks>();
 
 /** The keys of the projects whose last read of the task list failed (ticket when-projects-are-loading-i-see-triage). */
 const projectReadFailed = new Set<string>();
+
+/** How far the first read of a project's task list is (ticket when-projects-are-loading-i-see-triage). */
+type ProjectLoad = "loading" | "failed" | "loaded";
 
 /** How far the read of a project's task list is: loaded with a record, failed after a bad read, else loading. */
 function projectLoad(key: string): ProjectLoad {
@@ -4320,20 +4227,6 @@ function taskCardOpened(key: string, name: string): void {
     .catch(() => undefined);
 }
 
-/**
- * A message of the user in the box of the triage chat of a project. It becomes a ticket in New, the
- * queue (ticket auto-todo), a question too, and the text for the line of the chat says so. Only a
- * command of Claude Code (`/clear`) goes at once: null. A failure throws, and the box keeps the text.
- */
-async function addTicket(host: HostId, project: string, message: string): Promise<string | null> {
-  if (project === "" || goesStraight(message)) return null;
-  const ticket = await call<Ticket>(host, "ticket_add", { cwd: project, text: message });
-  await readProjectTasks(host, project, "add-ticket").catch((error) => console.warn("task list read failed", error));
-  renderChats();
-  const key = projectKey(host, project);
-  return addedText(ticket, projectPaused(key));
-}
-
 /** The host and the folder of the record of a project key, or the host and the path of the key itself. */
 function projectCwd(key: string): { host: HostId; cwd: string } {
   const record = projectTasks.get(key);
@@ -4809,21 +4702,14 @@ function terminalLines(term: Terminal): string[] {
   return joinRows(terminalRows(term).rows, term.cols);
 }
 
-/** The rows of the screen of a terminal with the wrap mark of each, unjoined, and its width: the record of the menu reads keeps them. */
+/** The rows of the screen of a terminal with the wrap mark of each, unjoined, and its width: the terminal record keeps them. */
 function terminalRows(term: Terminal): { cols: number; rows: ScreenRow[] } {
   const baseY = term.buffer.active.baseY;
   return { cols: term.cols, rows: bufferRows(term, baseY, baseY + term.rows) };
 }
 
-/** The version of the app for the record of the menu reads, read once. */
+/** The version of the app for the terminal record, read once. */
 let recordVersion: Promise<string> | null = null;
-
-/** Writes a record of the menu reads into the folder `menu-reads` of the data folder of this window. */
-async function saveMenuRecord(pane: Pane, name: string, record: MenuRecord): Promise<void> {
-  recordVersion ??= getVersion().catch(() => "");
-  const full: MenuRecord = { ...record, version: await recordVersion, project: pane.project ?? pane.cwd ?? null };
-  await windowCall("menu_record_save", { name, data: JSON.stringify(full, null, 2) });
-}
 
 /**
  * Saves what a terminal did: its newest output and keys, its size, its cursor and the rows of its
@@ -4980,12 +4866,11 @@ function claimDriver(): void {
 
 /**
  * The shared state of a host that another window may have changed: the Night buttons show the new
- * state of each project, and each triage chat of the shared file replaces the one of this window.
+ * state of each project.
  * `began`: the board writes of this window that had ended when the read began.
  */
 function applyShared(host: HostId, state: SharedState, began: number): void {
   takeNights(host, state.nights);
-  takeTriageRecords(host, state.triage);
   if (takeBoard(host, state.board, began)) boardChanged();
 }
 
@@ -5002,7 +4887,6 @@ async function boardBefore(host: HostId): Promise<number> {
 async function pollShared(): Promise<void> {
   // The night field and the board of this PC are read at each poll too: another Dispatch program with the
   // same data folder (its host, the dev build, a test copy) can change them (title-nightmode-switch-shows-on-but-this).
-  // The triage records of this PC stay those of this window.
   if (localWorks()) {
     try {
       const began = await boardBefore(LOCAL);
@@ -12402,7 +12286,7 @@ function meetingBlock(paneId: string | undefined, kind: string, name: string, at
   return block;
 }
 
-/** The addresses that a link in a message can have: the rule of the chat view (`LINK_PATTERN` of src/chatview.ts). */
+/** The addresses that a link in a message can have. */
 const MEETING_LINK = /^(?:(?:https?|mailto|file):|[a-z]:[\\/]|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
 
 /** Draws the button and, when it is open, the window. */
@@ -16259,9 +16143,6 @@ function activate(id: string): void {
   if (!addTicketHasKeyboard()) panes.get(tab.focus ?? "")?.term.focus();
   renderChats();
   redrawStatusBar();
-  // The tab shows: at the start, at a click on the tab, back from Focus or the Map. In Focus the
-  // triage panes stand in their columns, and `moveInto` puts their chats at the end.
-  if (!focusOn) for (const pane of tabPanes(id)) pane.chat?.toEnd();
   renderProjects();
   void syncShown();
 }
@@ -16311,6 +16192,12 @@ async function splitPane(source: Pane, dir: Direction, saved: SavedPane, start?:
 function commandPanes(host: HostId, project: string): Pane[] {
   const key = projectKey(host, project);
   return [...panes.values()].filter((pane) => pane.runs !== undefined && projectKey(pane.host, pane.runs) === key);
+}
+
+/** A command that a Run button gives to the terminal: without `enter` the user finishes it. */
+interface RunLine {
+  command: string;
+  enter: boolean;
 }
 
 /**
@@ -16622,66 +16509,6 @@ function createPane(tabId: string, saved: SavedPane): Pane {
     term.focus();
   });
   termEl.append(recordEl);
-  if (pane.role === "triage") {
-    pane.chat = createChatView({
-      pane: pane.id,
-      host: pane.host,
-      remembered: () => {
-        try {
-          return rememberedTriage(pane.host, pane.project);
-        } catch {
-          return null;
-        }
-      },
-      // A paste of Dispatch (a line, a ticket, a message of the box) is no key of the user.
-      paste: (text) => {
-        pane.pasting = true;
-        try {
-          term.paste(text);
-        } finally {
-          pane.pasting = false;
-        }
-      },
-      write: (data) => call(pane.host, "pty_write", { id: pane.id, data }),
-      screen: () => menuLines(term),
-      width: () => term.cols,
-      screenRows: () => terminalRows(term),
-      saveRecord: (name, record) => saveMenuRecord(pane, name, record),
-      saveImage: (image) => saveImage(pane, image),
-      openLink: (href) => void openLink(pane, href),
-      run: (lines) => {
-        void runCommands(pane.host, pane.project ?? pane.cwd ?? "", lines).catch((error) => console.error("run failed", error));
-      },
-      showTerminal: () => {
-        // The Overview has no terminal: the project opens in Focus (or its tab), with the terminal.
-        if (!overviewOn) return selectTriageView(pane, "terminal");
-        void showProject({ host: pane.host, root: pane.project ?? pane.cwd ?? "" }).then(() => selectTriageView(pane, "terminal"));
-      },
-      // View defaults of a question about the night defaults: the file of the Morning button.
-      viewDefaults: {
-        find: () => {
-          const root = pane.project ?? pane.cwd;
-          return root ? call<FileInfo | null>(pane.host, "night_morning", { root }).then((file) => (file ? { ...file, host: pane.host } : null)) : Promise.resolve(null);
-        },
-        open: (file) => void openViewer(file),
-      },
-      startTriage: () => {
-        // The same start as Workspace. In focus mode the tab that was active stays active.
-        const back = activeId;
-        void openWorkspace(pane.host, pane.project ?? pane.cwd ?? undefined)
-          .then(() => {
-            if (focusOn && back && tabs.has(back)) activate(back);
-          })
-          .catch((error) => console.error("triage start failed", error));
-      },
-      onFocus: () => focusPane(pane),
-      onMessage: (message) => addTicket(pane.host, pane.project ?? pane.cwd ?? "", message),
-      waiting: () => waitingTickets(projectKey(pane.host, pane.project ?? pane.cwd)).length,
-      paused: () => projectPaused(projectKey(pane.host, pane.project ?? pane.cwd)),
-    });
-    // The view is on top of the terminal. The terminal keeps its size behind it.
-    termEl.append(pane.chat.el);
-  }
   if (pane.role === "agents") fillPaneBar(pane);
   if (pane.runs) fillCommandsBar(pane);
   panes.set(pane.id, pane);
@@ -16727,11 +16554,7 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
   // goes out here: the resize handler below comes later, and `pty_spawn` takes this size (a re-attach
   // to a running host terminal compares it in `matchHostSize`).
   if (pane.termEl.clientWidth < MIN_FIT_PX || pane.termEl.clientHeight < MIN_FIT_PX) term.resize(HIDDEN_COLS, HIDDEN_ROWS);
-  term.textarea?.addEventListener("focus", () => {
-    focusPane(pane);
-    // The chat view covers the terminal. The keys must go to its message box.
-    if (pane.chat?.visible()) pane.chat.focus();
-  });
+  term.textarea?.addEventListener("focus", () => focusPane(pane));
 
   if (screen) {
     // Put the old screen text into the scrollback. The new shell then starts on an
@@ -16808,8 +16631,6 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
       const data = event.clipboardData;
       const image = [...(data?.files ?? [])].find((file) => file.type.startsWith("image/"));
       if (!image || data?.getData("text/plain")) return;
-      // The message box of the chat view saves a pasted image itself.
-      if (pasteSkipsPane(event.target, [pane.chat?.el])) return;
       event.preventDefault();
       event.stopPropagation();
       void pasteImage(pane, image);
@@ -16860,10 +16681,10 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     // The owner window answers the queries of the program; a joined pane sends only keys and pastes.
     if (pane.joined && isTerminalReport(data)) return;
     if (!isTerminalReport(data)) pane.inputAt = Date.now();
-    // The keys of the user in a triage terminal hold the lines of Dispatch (typing-sent-by-line).
+    // The keys of the user in a chat of a meeting hold the notes of Dispatch (typing-sent-by-line): a
+    // note must not join a half sentence of the user.
     // A report of the terminal (focus, mouse, cursor) starts with ESC and is no typing; a paste is.
-    // The same holds for a chat in a meeting: a note must not join a half sentence of the user.
-    if ((pane.role === "triage" || paneMeets(pane)) && !pane.pasting && (!data.startsWith("\x1b") || data.startsWith("\x1b[200~"))) {
+    if (paneMeets(pane) && !pane.pasting && (!data.startsWith("\x1b") || data.startsWith("\x1b[200~"))) {
       pane.typed = { text: typedAfter(pane.typed?.text ?? "", data), at: Date.now() };
     }
     addToTrail(pane.trail, { at: Date.now(), kind: "key", data });
@@ -17088,9 +16909,9 @@ async function openTab(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Focus mode: one column per project, each with its tasks and its triage chat, side by side.
-// The triage pane and the Workers pane of a project's workspace move into its column, and back
-// into their tab when focus mode ends; they keep running all the time.
+// Focus mode: one column per project, each with its tasks and its workers, side by side.
+// The Workers pane of a project's workspace moves into its column, and back into its tab when
+// focus mode ends; it keeps running all the time.
 
 const focusEl = document.querySelector<HTMLElement>("#focus")!;
 /** The project rail at the left edge of Focus, Map and Overview (ticket project-rail-at-the-left-edge-of-the). */
@@ -17373,16 +17194,6 @@ function workspacePanes(ref: ProjectRef): { agents?: Pane } {
   return { agents: [...panes.values()].find((pane) => pane.role === "agents" && paneKey(pane) === key) };
 }
 
-/** The panes that the window shows: the columns of focus mode, or the active tab. The Overview shows none. */
-function shownPanes(): Pane[] {
-  if (overviewOn) return [];
-  if (!focusOn) return tabPanes(activeId ?? "");
-  return focusProjects.flatMap((ref) => {
-    const { agents } = workspacePanes(ref);
-    return [agents, ...commandPanes(ref.host, ref.root)].filter((pane): pane is Pane => pane !== undefined);
-  });
-}
-
 /** Puts a pane into a slot of a column, and remembers its place in its tab. */
 function moveInto(pane: Pane, slot: HTMLElement, beside = false): void {
   if (pane.el.parentElement === slot) return;
@@ -17398,8 +17209,6 @@ function moveInto(pane: Pane, slot: HTMLElement, beside = false): void {
   if (beside) slot.append(pane.el);
   else slot.replaceChildren(pane.el);
   requestAnimationFrame(() => fitPane(pane));
-  // A moved list starts at its top: the chat goes to its newest message.
-  pane.chat?.toEnd();
 }
 
 /** Puts a moved pane back into its tab. */
@@ -18219,8 +18028,7 @@ function focusBadge(state: { waits: number; working: number; paused?: boolean })
  * Shows the slot of the shown tab and hides the others, marks the active tab button, and writes the
  * counts: Tickets = tickets in Backlog, New and In progress; Workers = workers that work or wait.
  * The shown tab is the chosen one when the column has it, else the first (ticket
- * title-project-rail-focus-as-the-only). A project has the Triage tab unless it has "No triage" and
- * no triage pane (user decision 1).
+ * title-project-rail-focus-as-the-only).
  */
 function showColumnTab(column: FocusColumn): ColumnTab {
   const key = projectKey(column.host, column.root);
@@ -18800,8 +18608,6 @@ function renderFocus(): void {
 
     // The left column: the chats. The task cards stand in the In progress column of the board.
     const items: HTMLElement[] = [];
-    // The old triage chat of the project stays out of the list (ticket why-is-there-triage-section-on-top-of, user decision 1).
-    const remembered = rememberedTriage(column.host, column.root);
     const load = projectLoad(key);
     // The Chats section (focus-tickets-chats): a fold heading, the 5 newest items and an
     // Older group. Each fold is a part of the record `focus-folds` of the project.
@@ -18832,7 +18638,7 @@ function renderFocus(): void {
     // The chats of the project, newest first, without the workers and the chats of the old role.
     const workerChats = new Set(workerList.map((worker) => `${worker.host}|${worker.sessionId}`));
     const chats = chatList
-      .filter((chat) => inProject(chat, key) && !workerChats.has(`${chat.host}|${chat.id}`) && chat.id !== remembered && chat.title !== OLD_CHAT_TITLE)
+      .filter((chat) => inProject(chat, key) && !workerChats.has(`${chat.host}|${chat.id}`) && chat.title !== OLD_CHAT_TITLE)
       .sort((a, b) => b.modified - a.modified);
     // The search box (ticket no-details-mode, user decision 2): each word in the title or the folder.
     const words = column.chatSearchEl.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -19060,11 +18866,10 @@ function setFocusOrder(keys: readonly string[]): void {
 }
 
 /**
- * Adds a project of the rail to Focus at a place (the end by default). A project without a workspace
- * shows the Setup pipeline window first when it is not set up; a close without Apply adds nothing.
+ * Adds a project of the rail to Focus at a place (the end by default). It joins at once: a known
+ * project shows no Setup pipeline window, and its Setup button shows an open step.
  */
 async function addFromRail(ref: ProjectRef, at?: number): Promise<void> {
-  if (!hasWorkspace(ref.host, ref.root) && !(await setupProject(ref.host, ref.root))) return;
   await joinFocus(ref, at);
 }
 
@@ -19293,14 +19098,6 @@ function shownProjects(): Map<string, ProjectRef> {
   if (ticketsRef) roots.set(refKey(ticketsRef), ticketsRef);
   // The project of the open Actions panel (ticket actions-panel-stays-on-running-after-a).
   if (actionsDialog.open && actionsRef) roots.set(refKey(actionsRef), actionsRef);
-  for (const pane of panes.values()) {
-    if (pane.role !== "triage" || !pane.project) continue;
-    const key = paneKey(pane);
-    if (waitingTickets(key).length > 0) roots.set(key, { host: pane.host, root: pane.project });
-  }
-  for (const pane of panes.values()) {
-    if (pane.role === "triage" && pane.project && nightOf(pane.host, pane.project)) roots.set(paneKey(pane), { host: pane.host, root: pane.project });
-  }
   return roots;
 }
 
@@ -19384,8 +19181,10 @@ async function addFocusProject(): Promise<void> {
   if (!chosen) return;
   const { host } = chosen;
   const { root } = await call<ProjectRoot>(host, "project_root", { cwd: chosen.folder });
-  // A project that is not set up shows the Setup pipeline window first; a close without Apply adds nothing.
-  if (!hasWorkspace(host, root) && !(await setupProject(host, root))) return;
+  // A new project that is not set up shows the Setup pipeline window first; a close without Apply adds
+  // nothing. A project that the rail knows joins at once.
+  const known = hasWorkspace(host, root) || railProjects.some((ref) => refKey(ref) === projectKey(host, root));
+  if (!known && !(await setupProject(host, root))) return;
   await joinFocus({ host, root });
 }
 
@@ -19518,7 +19317,6 @@ function mapProjects(): ProjectRef[] {
 
 /** Switches between the four views: Focus, Map, Overview and Plan. */
 async function setView(mode: ViewMode): Promise<void> {
-  // The Chat views go back into their panes first: Focus moves the panes, a tab shows them.
   if (overviewOn && mode !== "overview") showOverview(false);
   if (planOn && mode !== "plan") showPlan(false);
   if (mode === "plan") {
@@ -20282,11 +20080,7 @@ function showOverview(on: boolean): void {
   overviewOn = on;
   document.body.classList.toggle("overview-mode", on);
   overviewEl.hidden = !on;
-  if (!on) {
-    // The chat that shows again goes to its newest message, as after a switch of the view.
-    for (const pane of panes.values()) pane.chat?.toEnd();
-    return;
-  }
+  if (!on) return;
   for (const button of document.querySelectorAll<HTMLButtonElement>("#view-mode button")) {
     button.classList.toggle("active", button.dataset.mode === "overview");
   }
@@ -23536,7 +23330,7 @@ function parseFocusProjects(saved: unknown, waiting: WaitingProject[]): ProjectR
 }
 
 /** The prefixes of the browser store whose rest is a project key. */
-const PROJECT_KEY_PREFIXES = ["triage:", "triage-role:", "triage-earlier:", "board-column-widths:"];
+const PROJECT_KEY_PREFIXES = ["board-column-widths:"];
 /** The records of the browser store that map project keys to a value. */
 const PROJECT_KEY_MAPS = ["overview-places", "overview-sizes", "overview-folded", "focus-sizes"];
 
@@ -23773,8 +23567,6 @@ async function start(): Promise<void> {
   new ResizeObserver(() => {
     if (activeId) fitTab(activeId);
   }).observe(panesEl);
-  // The window gets the focus again: the triage chats show their newest message (chat-scroll-on-focus).
-  onReturn(window, showNewest);
   panesEl.addEventListener("pointerdown", startResize);
 
   try {
@@ -23887,7 +23679,7 @@ async function start(): Promise<void> {
   );
   initHostMode(reattach);
   initOwnHostBar(ownHostRuns, () => useOwnHost(() => saveState()), () => stopOwnHost(() => saveState()));
-  // After a lost connection the host may have newer night switches and newer triage chats (remote-shared-state).
+  // After a lost connection the host may have newer night switches (remote-shared-state).
   onConnection((host, connection) => {
     if (connection.state !== "connected" || connection.first) return;
     void boardBefore(host)
@@ -23986,7 +23778,6 @@ async function start(): Promise<void> {
     },
     true,
   );
-  void pollChatViews();
   // The Listen button of Options says one sample line in the chosen voice; its click allows the sound.
   document.getElementById("voice-listen")?.addEventListener("click", () => {
     startChimeAudio();
@@ -24015,10 +23806,10 @@ async function start(): Promise<void> {
   // A fresh install has seen nothing to catch up on: it records this version at once.
   const lastVersion = lastRunVersion(loaded);
   seenVersion = lastVersion ?? (appVersion || null);
-  // Night mode and the triage chats come from the shared file of each backend (remote-shared-state,
-  // remote-multi-host), before the tabs open, so the first task reads see the switch and each triage
-  // pane continues its chat. Its first read takes both from state.json of today's format. Without a
-  // reply (the host is not reachable) its projects start off, and a later connection brings the values.
+  // Night mode comes from the shared file of each backend (remote-shared-state, remote-multi-host),
+  // before the tabs open, so the first task reads see the switch. Its first read takes it from
+  // state.json of today's format. Without a reply (the host is not reachable) its projects start
+  // off, and a later connection brings the values.
   const shared = await Promise.all(
     backends().map(async (host) => {
       try {
@@ -24032,7 +23823,6 @@ async function start(): Promise<void> {
   // Night mode of each project (ticket i-need-per-project-nightmode-option): the old switch of a
   // whole PC and the old browser value turn no project on.
   for (const [host, state] of shared) nightStates.set(host, new Set(Object.keys(state?.nights ?? {})));
-  loadTriageRecords(shared.map(([host, state]) => [host, state?.triage] as const));
   // The approvals that this window kept itself come first: the first board of a backend decides about them.
   loadQueued();
   // The answers, the waiting replies and the approvals of the board, before the first task read shows a card.
@@ -24041,8 +23831,8 @@ async function start(): Promise<void> {
     const tab = "layout" in saved ? saved : { id: saved.id, layout: saved, focus: saved.id };
     // A workspace runs again: its agent view starts.
     const { layout, starts } = await restoredStarts(tab.layout);
-    // A tab with only a triage pane does not open (ticket with-no-triage-on-a-project-shows-no).
-    // openTab gives the focus to the first pane when the focused pane was the triage pane.
+    // A tab with only a pane of the old role does not open (ticket with-no-triage-on-a-project-shows-no).
+    // openTab gives the focus to the first pane when the focused pane had the old role.
     if (!layout) continue;
     await openTab({ ...tab, layout }, true, starts);
   }
@@ -24069,8 +23859,8 @@ async function start(): Promise<void> {
   } catch {
     focusProjects = [];
   }
-  // The known projects of the rail. The first time: every project Dispatch knows, the Focus projects,
-  // the open workspaces and the projects with a remembered triage chat (user decision 1).
+  // The known projects of the rail. The first time: every project Dispatch knows, the Focus projects
+  // and the open workspaces (user decision 1).
   let knownSaved: string | null = null;
   try {
     knownSaved = localStorage.getItem(RAIL_PROJECTS_KEY);
@@ -24079,8 +23869,7 @@ async function start(): Promise<void> {
     railProjects = [];
   }
   if (knownSaved === null) {
-    const remembered = [...triageRecords.keys()].map((key): ProjectRef => ({ host: knownBackend(keyHost(key, firstBackend())), root: keyPath(key) }));
-    for (const ref of [...focusProjects, ...workspaceRefs(), ...remembered]) rememberProject(ref);
+    for (const ref of [...focusProjects, ...workspaceRefs()]) rememberProject(ref);
     saveRailProjects();
   }
   try {

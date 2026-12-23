@@ -6,24 +6,6 @@
 /** The line that the window gives the user to update Claude Code. */
 export const CLAUDE_UPDATE_COMMAND = "claude update";
 
-/** The options of Claude Code for a choice. */
-export function choiceFlags(choice: { model: string; effort: string }): string {
-  return (choice.model ? ` --model ${choice.model}` : "") + (choice.effort ? ` --effort ${choice.effort}` : "");
-}
-
-/**
- * The line that starts triage: it continues the chat `resume`, or starts a new chat when it is
- * null. `flags` holds the options of the choice, `named` gives a new chat a fixed name and `role`
- * gives the chat the triage role.
- */
-export function triageLine(resume: string | null, flags: string, named: boolean, role: boolean): string {
-  // Claude Code reads the triage role from this file when the session starts.
-  const roleText = role ? " --append-system-prompt-file .claude/triage.md" : "";
-  // A setting of the project gives a new triage chat a fixed name.
-  const name = named ? " --name Triage" : "";
-  return (resume !== null ? `claude --resume ${resume}${flags}` : `claude${flags}${name}`) + roleText;
-}
-
 /** The line of the agent view: only the background sessions of `project`, quoted for `shell`. */
 export function agentViewLine(project: string, shell: string): string {
   const folder = shell === "cmd" ? `"${project}"` : `'${project.replace(/'/g, "''")}'`;

@@ -1,12 +1,10 @@
 // Tests of the tickets (src/tickets.ts, ticket tickets and auto-todo): the order of the queue of New,
-// the next ticket to send, the sending rule, the message to triage, the columns and the end words,
-// the texts of the chat and the Overview. The page checks read src/main.ts, src/chatview.ts,
-// src/styles.css and index.html as text. Run: node --test tests/
+// the next ticket to send, the sending rule, the columns and the end words, and the texts of the
+// Overview. The page checks read src/main.ts, src/styles.css and index.html as text. Run: node --test tests/
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
-  addedText,
   bulkIds,
   canDelete,
   canDrag,
@@ -45,7 +43,6 @@ import {
   fitBoardSize,
   fitWindowPlace,
   goalHint,
-  goesStraight,
   handPlanRefusal,
   heldBy,
   orderLines,
@@ -77,7 +74,6 @@ import {
   TICKETS_SIZE_KEY,
   typeName,
   USER_DONE,
-  waitingText,
   withTicket,
   workPlace,
   outcomeOf,
@@ -87,7 +83,6 @@ import {
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
-const CHAT = read("../src/chatview.ts");
 const CSS = read("../src/styles.css");
 const HTML = read("../index.html");
 
@@ -121,19 +116,11 @@ test("the next ticket is the first of the queue; a sent one never again", () => 
   assert.equal(nextPlanTicket([], none, false, 0, false), null);
 });
 
-// The sending rule of ticket auto-todo: New is the queue, the pause holds it, and a question is a ticket too.
+// The sending rule of ticket auto-todo: New is the queue, the pause holds it.
 test("the sending rule: a New ticket of a project that is not paused goes; one of a paused project does not", () => {
   const fresh = [ticket("just-typed", "new", null, 5)];
   assert.equal(nextPlanTicket(fresh, () => false, false, 0, false)?.id, "just-typed", "no move by hand: New goes by itself");
   assert.equal(nextPlanTicket(fresh, () => false, true, 0, false), null, "Pause tasks holds it");
-});
-
-test("a question is a ticket too; only a command of Claude Code goes at once", () => {
-  for (const text of ["why is the bar tall?", "What does the gate do", "  can you check the build", "C:/p/paste-1.png is this right", "The bar is tall?"]) {
-    assert.equal(goesStraight(text), false, text);
-  }
-  for (const text of ["/clear", "  /model opus", "/nightmode start"]) assert.equal(goesStraight(text), true, text);
-  for (const text of ["fix the bar", "C:/p/paste-1.png look", "use a / in a path"]) assert.equal(goesStraight(text), false, text);
 });
 
 test("the images of a message stand apart from its words", () => {
@@ -464,35 +451,23 @@ test("the end words, the failure colour, the types and the search", () => {
   assert.equal(ticketMatches(one, "short"), false);
 });
 
-test("the texts of the chat and the counts of the board", () => {
-  assert.equal(addedText({ title: "Fix the bar" }), 'Ticket "Fix the bar" is in Scheduled: Dispatch starts its plan.');
-  assert.equal(addedText({ title: "Fix the bar" }, true), 'Ticket "Fix the bar" is in Scheduled: the project is paused, it waits for Resume.');
-  assert.equal(waitingText(0), "");
-  assert.equal(waitingText(1), "1 ticket waits: Dispatch sends it when triage is free.");
-  assert.equal(waitingText(3), "3 tickets wait: Dispatch sends them one at a time when triage is free.");
+test("the counts of the board", () => {
   assert.equal(countText([]), "No tickets");
   assert.equal(countText([ticket("a", "new"), ticket("b", "new"), ticket("c", "in-progress"), ticket("d", "done")]), "2 waiting");
   assert.equal(countText([ticket("d", "done")]), "1 ticket");
   assert.equal(countText([ticket("d", "done"), ticket("e", "canceled")]), "2 tickets");
 });
 
-test("the tickets meet the page: the commands, the board, the dispatcher, the box and the Help", () => {
+test("the tickets meet the page: the commands, the board, the dispatcher and the Help", () => {
   assert.match(MAIN, /from "\.\/tickets"/);
   assert.doesNotMatch(MAIN, /from "\.\/backlog"/);
   for (const command of ["ticket_add", "ticket_update", "ticket_move"]) assert.match(MAIN, new RegExp(`"${command}"`));
-  for (const name of ["function renderTickets(", "function ticketCard(", "function startTicketDrag(", "async function dispatchTickets(", "async function addTicket("]) {
+  for (const name of ["function renderTickets(", "function ticketCard(", "function startTicketDrag(", "async function dispatchTickets("]) {
     assert.ok(MAIN.includes(name), name);
   }
   // The question rule and Ask triage went (ticket auto-todo).
   for (const gone of ["askTriage", "isQuestion", "QUESTION_WORDS", "todoOrder", '"todo"']) assert.ok(!MAIN.includes(gone), gone);
   assert.match(MAIN, /setPointerCapture/);
-  // The box: only a command goes at once, every other message is a ticket, a question too.
-  const add = MAIN.slice(MAIN.indexOf("async function addTicket("), MAIN.indexOf("function projectCwd("));
-  assert.match(add, /if \(project === "" \|\| goesStraight\(message\)\) return null;/);
-  assert.match(MAIN, /onMessage: \(message\) => addTicket\(/);
-  assert.match(MAIN, /waiting: \(\) => waitingTickets\(/);
-  assert.match(CHAT, /onMessage\?: \(message: string\) => Promise<string \| null>/);
-  assert.match(CHAT, /from "\.\/tickets"/);
   // The Planned list is gone from the page.
   for (const gone of ["plannedItems", "entryElement", "backlog_add", "Nothing planned yet", 'heading("Planned")']) assert.ok(!MAIN.includes(gone), gone);
   assert.doesNotMatch(CSS, /\.task\.planned/);
@@ -535,13 +510,6 @@ test("paused: no ticket is sent; resumed: the next ticket goes once", () => {
   assert.equal(poll(false), null, "each ticket once");
 });
 
-test("paused: the line above the message box says that the tickets wait for Resume", () => {
-  assert.equal(waitingText(0, true), "");
-  assert.equal(waitingText(1, true), "1 ticket waits: paused, Dispatch sends it when you resume the project.");
-  assert.equal(waitingText(2, true), "2 tickets wait: paused, Dispatch sends them when you resume the project.");
-  assert.equal(waitingText(2, false), waitingText(2));
-});
-
 test("paused: the dispatcher passes the pause, and the page has the banner and the Setup switch", () => {
   const lane = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
   assert.match(lane, /nextPlanTicket\(record\.tickets, sent, record\.paused, /);
@@ -549,7 +517,6 @@ test("paused: the dispatcher passes the pause, and the page has the banner and t
   assert.match(MAIN, /autoSwitch\(/);
   assert.match(HTML, /id="tickets-auto"[^>]*><button class="auto-switch-toggle auto-switch-start" role="switch"/);
   assert.match(HTML, /data-option="paused"/);
-  assert.match(CHAT, /waitingText\(options\.waiting\?\.\(\) \?\? 0, options\.paused\?\.\(\) \?\? false\)/);
   assert.match(CSS, /\.auto-switch \{/);
 });
 
@@ -618,11 +585,6 @@ test("the card shows the order of the tickets", () => {
   assert.ok(MAIN.includes("Waiting for this: ${order.waitedBy.join(\", \")}"));
   assert.ok(!MAIN.includes("· waits for ${held.join"), "the state line no longer names it");
   assert.ok(CSS.includes(".ticket-order.waits {") && CSS.includes(".ticket-order.holds {"));
-});
-
-test("tickets start their plan: the line of the chat for a new ticket", () => {
-  assert.equal(addedText({ title: "Why slow?" }), 'Ticket "Why slow?" is in Scheduled: Dispatch starts its plan.');
-  assert.match(MAIN, /return addedText\(ticket, projectPaused\(key\)\);/);
 });
 
 test("tickets start their plan: only the dispatcher and Plan now start a plan", () => {
@@ -763,6 +725,28 @@ test("no triage: main.ts writes, saves and sends no line for a triage chat (tick
   for (const mark of ["autoContinueLine", "errorContinueLine", "conflictFollowUpLine", "checkAgainLine", "groupFailedLine", "mergeMessageLine"]) {
     assert.equal(MAIN.split(`${mark}(`).length - 1, 1, mark);
   }
+  // The chat window of the old role and its record of chats are gone (ticket the-hidden-chat-window-of-triage-is-gone).
+  for (const name of [/createChatView|ChatView\b/, /triageRecords|rememberedTriage|TriageRecord/, /TriageView/, /saveMenuRecord/, /"triage"/, /"triage:"/, /pane\.chat\b/]) {
+    assert.doesNotMatch(MAIN, name);
+  }
+});
+
+test("a project that Dispatch knows joins Focus without the Setup window (ticket the-hidden-chat-window-of-triage-is-gone, user decision 1)", () => {
+  const part = (start: string) => {
+    const at = MAIN.indexOf(start);
+    assert.ok(at >= 0, start);
+    return MAIN.slice(at, MAIN.indexOf("\n}\n", at));
+  };
+  // The + button: a project with an open workspace or a place in the rail joins at once; a new one shows Setup.
+  const add = part("async function addFocusProject(");
+  assert.match(add, /const known = hasWorkspace\(host, root\) \|\| railProjects\.some\(\(ref\) => refKey\(ref\) === projectKey\(host, root\)\);/);
+  assert.match(add, /if \(!known && !\(await setupProject\(host, root\)\)\) return;\n  await joinFocus\(/);
+  // A square of the rail is a known project.
+  const rail = part("async function addFromRail(");
+  assert.match(rail, /await joinFocus\(ref, at\);/);
+  assert.doesNotMatch(rail, /setupProject|hasWorkspace/);
+  // The rail asks only for an open workspace: else no square shows "not started".
+  assert.doesNotMatch(part("function hasWorkspace("), /railProjects/);
 });
 
 test("no triage: the workspace opens with the agent view only and starts no triage chat", () => {
@@ -776,14 +760,13 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.doesNotMatch(open, /role: "triage"|chat_list/);
   // A saved triage pane goes before the call to the host, so the error path gives the layout without it too.
   const restored = MAIN.slice(MAIN.indexOf("async function restoredStarts("), MAIN.indexOf("async function openWorkspace("));
-  assert.match(restored, /const layout = withoutTriage<SavedNode>\(saved\);\n  if \(!layout\) return \{ layout: null, starts: undefined \};/);
-  assert.ok(restored.indexOf("withoutTriage<SavedNode>(saved)") < restored.indexOf("await call"), "the strip stands before the call");
+  assert.match(restored, /const layout = withoutOldRole<SavedNode>\(saved\);\n  if \(!layout\) return \{ layout: null, starts: undefined \};/);
+  assert.ok(restored.indexOf("withoutOldRole<SavedNode>(saved)") < restored.indexOf("await call"), "the strip stands before the call");
   assert.match(restored, /catch \(error\) \{[\s\S]*?return \{ layout, starts: undefined \};/);
   assert.doesNotMatch(restored.slice(restored.indexOf("if (!layout)")), /\bsaved\b/);
   assert.match(MAIN, /if \(agents && projectTasks\.has\(refKey\(ref\)\)\) return;/);
-  // The old triage chat stays out of the Chats list.
-  assert.match(MAIN, /const remembered = rememberedTriage\(column\.host, column\.root\);/);
-  assert.match(MAIN, /&& chat\.id !== remembered && chat\.title !== OLD_CHAT_TITLE\)/);
+  // The old triage chat stays out of the Chats list by its title.
+  assert.match(MAIN, /&& chat\.title !== OLD_CHAT_TITLE\)/);
   assert.match(MAIN, /const OLD_CHAT_TITLE = "Triage";/);
   // The board head has the count and the search, and no note (ticket remove-all-instances-of-triage-mentions).
   assert.match(MAIN, /\n  boardHead\.append\(boardCountEl, boardSearchEl\);/);

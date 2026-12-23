@@ -1,11 +1,11 @@
-// Tests of the rules of a terminal (src/triageowner.ts): what a joined window sends to it (ticket
+// Tests of the rules of a terminal (src/terminalrules.ts): what a joined window sends to it (ticket
 // why-are-there-two-chats), the redraw after an attach, the record of a terminal, the output of a
 // Windows host, and the terminals that show.
 // Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import xterm from "@xterm/xterm";
-import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "../src/triageowner.ts";
+import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "../src/terminalrules.ts";
 
 test("a joined window sends keys but no answers to the queries of the program", () => {
   // Found in the proof: both windows answered the cursor query, and the chat got "[1;1R" as text.
@@ -102,7 +102,7 @@ test("the host gets only the terminals that show (the-host-sends-live-output-onl
     { id: "t-3", shown: false },
     { id: "t-1", shown: true },
   ];
-  // A pane of a hidden tab is out, also a triage pane (user decision 1).
+  // A pane of a hidden tab is out (user decision 1).
   assert.deepEqual(liveTerminals(panes, true), ["t-1", "t-2"]);
   // A minimized window shows no terminal (user decision 3).
   assert.deepEqual(liveTerminals(panes, false), []);
