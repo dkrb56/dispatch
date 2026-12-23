@@ -196,7 +196,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutTriage, type ProjectLoad } from "./notriage";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./triageowner";
 import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, mergeRefusal, nextStep, nightPlan, OTHER_BRANCH, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runRefusal, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
@@ -3094,7 +3094,7 @@ function approvePlans(): void {
         // the-page-lets-more-than-one-work-run): the approval waits at the end of the queue again.
         if (started || !approval) return;
         // Or the running work run of another task (ticket an-approval-waits-while-a-running-work).
-        if (mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
+        if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
         actionErrors.delete(task.name);
         queueApproval(key, approval.planTime, approval.at);
         markApproval(task, approval.planTime);
@@ -3182,7 +3182,8 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
             state: task.info?.header?.state ?? null,
             busy: busyTasks.has(task.name),
             tried: mergeTried(task),
-            held: mergeHeld(task),
+            // A wait for a git command names no task, so `mergeHeld` does not see it.
+            held: mergeHeld(task) || startRefused(task),
             stuck: mergeStuck(task),
             base: task.info?.branch?.base,
             alone: mergesAlone.has(mergeTryKey(task)),
@@ -3373,12 +3374,24 @@ function folderOrFilesRefusal(task: Task): boolean {
 }
 
 /**
- * With "Merge folder" on, the worker script refused a reply because the merge of its task runs (ticket
- * new-tasks-and-answers-start-while-a): the error leaves the card, and the reply waits in the queue.
- * False for any other error, which stays on the card, and with the switch off, as before.
+ * A refusal of the worker script because the checkout is on the branch of another task (ticket
+ * a-test-holds-the-wait-texts-of-the): the start waits in the queue, for 60 s without a new try. Gives
+ * false for any other error, which stays on the card.
+ */
+function otherBranchRefusal(task: Task): boolean {
+  if (!(actionErrors.get(task.name) ?? "").includes(OTHER_BRANCH)) return false;
+  folderWaits.set(task.name, { holders: [], at: Date.now() });
+  actionErrors.delete(task.name);
+  return true;
+}
+
+/**
+ * The worker script refused a reply because a merge runs (tickets new-tasks-and-answers-start-while-a and
+ * a-test-holds-the-wait-texts-of-the): the error leaves the card, and the reply waits in the queue, with
+ * "Merge folder" on or off. False for any other error, which stays on the card.
  */
 function ownMergeRefusal(task: Task): boolean {
-  if (!task.project?.mergeFolder || mergeRefusal(actionErrors.get(task.name) ?? "") === null) return false;
+  if (mergeRefusal(actionErrors.get(task.name) ?? "") === null) return false;
   actionErrors.delete(task.name);
   return true;
 }
@@ -3419,13 +3432,16 @@ function startRefused(task: Task): boolean {
 
 /**
  * A start of night mode, of "Approve plans automatically" or of a plan without decisions that the
- * worker script refused for a work folder (ticket
- * the-page-lets-more-than-one-work-run): the plan has its decisions already, so the approval waits in
- * the queue with the time of the written plan and starts when the project is free for it.
+ * worker script refused for a work folder (ticket the-page-lets-more-than-one-work-run), a merge or the
+ * branch of another task (ticket a-test-holds-the-wait-texts-of-the): the plan has its decisions
+ * already, so the approval waits in the queue with the time of the written plan and starts when the
+ * project is free for it.
  */
 function queueRefused(task: Task, started: boolean, written: number | null): void {
   // A running work run of another task in the files of this task holds it too (ticket an-approval-waits-while-a-running-work).
-  if (started || written === null || (!folderOrFilesRefusal(task) && workRunRefusal(task) === null)) return;
+  if (started || written === null) return;
+  if (!otherBranchRefusal(task) && mergeRefusal(actionErrors.get(task.name) ?? "") === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return;
+  actionErrors.delete(task.name);
   queueApproval(queueKey(task), written, Date.now());
   markApproval(task, written);
   renderChats();
@@ -6162,7 +6178,7 @@ async function approveOrQueue(task: Task, choices: DecisionAnswer[], saved?: () 
     // A work folder refused it (ticket the-page-lets-more-than-one-work-run): it waits in the queue too.
     // So does the running work run of another task in the files of this task (ticket an-approval-waits-while-a-running-work).
     if (written === null) return false;
-    if (merge === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return false;
+    if (!otherBranchRefusal(task) && merge === null && !folderOrFilesRefusal(task) && workRunRefusal(task) === null) return false;
     actionErrors.delete(task.name);
     queueApproval(queueKey(task), written, Date.now());
     holdPicks.set(queueKey(task), { written, picks: new Map(choices.filter(({ decision }) => decision.hold).map(({ decision, answer }) => [decision.number, answer])) });
@@ -7480,9 +7496,6 @@ function confirmCard(task: Task, question: Question): HTMLElement {
 
 /** What became of a reply of the user: it went to the worker, it waits in the queue, or it failed. */
 type ReplyResult = "sent" | "queued" | false;
-
-/** The script refuses a reply with this text while the checkout is on the branch of another task. */
-const OTHER_BRANCH = "the branch of another task";
 
 /**
  * Sends a reply of the user to the worker of a task (answers, a Confirm or a Continue), or keeps it in
@@ -9072,14 +9085,13 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     // With several work folders the refusal names every task that uses one (ticket the-page-lets-more-than-one-work-run).
     refused = String(error);
     const holders = folderRefusal(String(error));
-    if (holders) {
-      nightDone.delete(mergeTryKey(task));
-      folderWaits.set(task.name, { holders, at: Date.now() });
-    } else {
-      folderWaits.delete(task.name);
-    }
-    if (!holders || by === "click") actionErrors.set(task.name, String(error));
-    const refusal = gateRefusal(String(error));
+    const refusal = gateRefusal(refused);
+    // Another merge that runs is no try either; the output of a failed gate can hold the same words.
+    const waits = holders !== null || (refusal === null && mergeRefusal(refused) !== null);
+    if (waits) nightDone.delete(mergeTryKey(task));
+    if (holders) folderWaits.set(task.name, { holders, at: Date.now() });
+    else folderWaits.delete(task.name);
+    if (!waits || by === "click") actionErrors.set(task.name, String(error));
     if (refusal && freshOnly(refusal.tail) && autoMergeFacts(task).on) regate = { refusal, error: String(error) };
   } finally {
     busyTasks.delete(task.name);

@@ -510,7 +510,7 @@ test("main.ts: every reply of the user goes through replyOrQueue, and approvePla
   const queue = fn("replyOrQueue");
   assert.match(queue, /otherCheckout\(/);
   assert.match(queue, /\.includes\(OTHER_BRANCH\)/);
-  assert.match(MAIN, /const OTHER_BRANCH = "the branch of another task";/, "the refusal text of the worker script");
+  assert.equal(workstart.OTHER_BRANCH, "the branch of another task", "the refusal text of the worker script");
   const approve = fn("approvePlans");
   assert.ok(approve.indexOf("nextStep(") >= 0 && approve.indexOf("nextStep(") < approve.indexOf('step?.kind === "reply"'), "nextStep chooses the reply");
   assert.ok(approve.indexOf('step?.kind === "reply"') < approve.indexOf('step?.kind !== "start"'), "a waiting reply goes before a start");
@@ -1360,7 +1360,7 @@ test("main.ts: a merge in the merge folder holds only its own task, and the full
   assert.match(reply, /&& !ownMergeRefusal\(task\)\) return false;/);
   const send = body("sendQueuedReply");
   assert.match(send, /\|\| ownMergeRefusal\(task\)\) \{[^}]*changeCard\(reply\.key, \{ reply \}\);/);
-  assert.match(body("ownMergeRefusal"), /if \(!task\.project\?\.mergeFolder \|\| mergeRefusal\(/, "switch off: the refusal stays on the card as before");
+  assert.doesNotMatch(body("ownMergeRefusal"), /mergeFolder/, "switch off: the answer waits in the queue too");
 });
 
 test("main.ts: the facts and the texts of a merge know the merge folder", () => {
@@ -1718,4 +1718,162 @@ test("takeOrder: a task that waits for the merge of a task in the running group 
   const facts = stepFacts({ mergeFolder: true, merging: "a", mergeGroup: ["a", "b"] });
   assert.deepEqual(takeOrder(facts, [{ task: "w", pending: ["b"] }]), [{ kind: "reply", task: "w" }]);
   assert.deepEqual(takeOrder({ ...facts, mergeGroup: [] }, [{ task: "w", pending: ["b"] }]), []);
+});
+
+// Ticket a-test-holds-the-wait-texts-of-the: the worker script says "wait" with a text, and a rule of the
+// window must know each one, else a start, an answer or a merge that only had to wait shows as failed.
+const SCRIPT = (() => {
+  const rust = readFileSync(new URL("../src-tauri/src/core/pipeline.rs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = rust.indexOf('WORKER_SCRIPT: &str = r##"');
+  assert.ok(start >= 0, "pipeline.rs has the script template");
+  // Without the comment lines: they name the calls and the texts too.
+  return rust.slice(start, rust.indexOf('\n"##;', start)).split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+})();
+
+/** The one string of the script that the pattern finds. */
+const scriptText = (pattern: RegExp): string => {
+  const found = pattern.exec(SCRIPT)?.[1];
+  assert.ok(found, `the worker script has ${pattern}`);
+  return found;
+};
+
+/** Each text of the script for a value of each variable in it; a variable that the table does not have fails. */
+const filled = (text: string, table: Record<string, string[]>): string[] => {
+  const variable = /\$\([^()]*\)|\$\w+/.exec(text)?.[0];
+  if (!variable) return [text];
+  const values = table[variable];
+  assert.ok(values, `no value for ${variable} in the wait text of the worker script: ${text}`);
+  const [before, after] = [text.slice(0, text.indexOf(variable)), text.slice(text.indexOf(variable) + variable.length)];
+  return values.flatMap((value) => filled(after, table).map((rest) => before + value + rest));
+};
+
+/** The literals of the `Refuse-Wait` calls in a script, each once. A call with another form fails. */
+const waitLiterals = (script: string): string[] => {
+  const calls = script.replace("function Refuse-Wait(", "").split("Refuse-Wait").slice(1);
+  return [...new Set(calls.map((call) => {
+    const text = /^ "([^"\n]*)"/.exec(call)?.[1];
+    assert.ok(text, `this test cannot read the call Refuse-Wait${call.split("\n")[0]}`);
+    return text;
+  }))];
+};
+
+/** The values of the variables in the wait texts, with the words of the script where it builds them itself. */
+const waitTable = (): Record<string, string[]> => {
+  const FOLDERS = ["the work folder of this project", "the work folder $session of this project", "the merge folder of this project"];
+  for (const name of FOLDERS) assert.ok(SCRIPT.includes(name), `the worker script names ${name}`);
+  const table: Record<string, string[]> = {
+    $Id: ["t-1"], $holder: ["t-1"], $owner: ["t-1"], "$($holders[0].Holder)": ["t-1"], "$($held.Holder)": ["t-1"], "$(Record-Holder 1)": ["t-1"],
+    "$($names -join ', ')": ["t-1", "t-1, t-2"],
+    $session: ["2"], $count: ["3"], $Limit: ["60"], "$($_.N)": ["2"], "$($_.Holder)": ["t-1"], "$($_.Blocked)": ["it has changes"],
+    $current: ["task/t-1"],
+    $what: ["run", "merge"], $What: ["run", "merge"],
+  };
+  table.$Name = FOLDERS.flatMap((name) => filled(name, table));
+  table.$name = table.$Name.filter((name) => !name.includes("merge folder"));
+  // The reason of "none of the ... work folders": its sentence, and one sentence for each folder.
+  const parts = scriptText(/\$parts = @\(\$holders ([\s\S]*?)\n\s*\}\)/);
+  const [used, git, blocked] = [...parts.matchAll(/\{ "([^"]*)" \}/g)].map((match) => filled(match[1], table)[0]);
+  assert.ok(used && git && blocked, "the worker script has the three sentences of a folder that is not free");
+  table["$($parts -join ' ')"] = [used, git, `${used} ${git} ${blocked}`];
+  table.$why = filled(scriptText(/\$why = "(none of [^"]*)"/), table);
+  return table;
+};
+
+/** The waits that the script says with a plain `Refuse`. The words after `another` are the locks that a start, an answer or a merge takes. */
+const plainWaits = (table: Record<string, string[]>): string[] => {
+  const locks = [...new Set([...SCRIPT.matchAll(/Enter-Lock (?:\(Merge-Lock\)|\$pick) \d+ '([^']+)'/g)].map((match) => match[1]))];
+  assert.deepEqual(locks.sort(), ["merge", "work folder pick"]);
+  const held = scriptText(/\$held = if \(\$Limit -gt 0\) \{ "([^"]*)" \}/);
+  return [
+    ...filled(scriptText(/Refuse "(another \$What of this project runs [^"]*)"/), { ...table, $What: locks, $held: ["", ...filled(held, table)] }),
+    ...filled(scriptText(/Refuse "(a merge of this project runs [^"]*)"/), table),
+    ...filled(scriptText(/Refuse "(a work run of this project runs [^`]*)`n/), table).map((text) => `${text}\nsrc/a.ts`),
+  ];
+};
+
+/** The texts of the `Refuse-Wait` calls, filled, with and without the words for a kept reply. */
+const waitTexts = (table: Record<string, string[]>): string[] => {
+  const kept = scriptText(/\$Why \+= '([^']*)'/);
+  return waitLiterals(SCRIPT).flatMap((text) => filled(text, table)).flatMap((text) => [text, text + kept]);
+};
+
+const known = (text: string): boolean =>
+  folderRefusal(text) !== null || runRefusal(text) !== null || mergeRefusal(text) !== null || (workstart.OTHER_BRANCH ? text.includes(workstart.OTHER_BRANCH) : false);
+
+test("a rule of the window knows each wait text of the worker script", () => {
+  const table = waitTable();
+  const texts = [...waitTexts(table), ...plainWaits(table)].map((text) => `refused: ${text}\n`);
+  assert.ok(texts.length > 40, `${texts.length} texts`);
+  assert.deepEqual(texts.filter((text) => !known(text)), [], "the window does not know these wait texts of the worker script");
+  // The rules stay narrow: a refusal that needs the user is no wait.
+  for (const text of [
+    "the work folder 2 of this project is blocked: it has changes",
+    filled(scriptText(/\$why = "(none of [^"]*)"/), { ...table, "$($parts -join ' ')": ["Work folder 2 is blocked: it has changes."] })[0],
+    "these changes in files of this task are not committed; commit, stash or undo them first:\nM  a.ts",
+    "the checkout has an unfinished merge; finish it or run git merge --abort first",
+  ]) assert.equal(known(`refused: ${text}\n`), false, text);
+});
+
+test("the reader of the wait texts fails for a variable or a call that it does not know", () => {
+  assert.deepEqual(waitLiterals('function Refuse-Wait([string]$Why) {\n  Refuse-Wait "a (task $x)"'), ["a (task $x)"]);
+  assert.throws(() => waitLiterals("  Refuse-Wait $why"), /cannot read the call/);
+  assert.throws(() => filled("a (task $x)", {}), /no value for \$x/);
+});
+
+test("mergeRefusal and folderRefusal: another merge and another pick of a work folder name their task", () => {
+  assert.equal(mergeRefusal("refused: another merge of this project runs (task t-2); it held the lock for longer than the limit of 60 s\n"), "t-2");
+  assert.deepEqual(folderRefusal("refused: another work folder pick of this project runs (task t-2); it held the lock for longer than the limit of 60 s\n"), ["t-2"]);
+  assert.equal(mergeRefusal("another full check run of this project runs (task t-2)"), null);
+  assert.equal(folderRefusal("another full check run of this project runs (task t-2)"), null);
+});
+
+/** `queueRefused` of main.ts with the helpers that it asks, after a start that the script refused with `error`. */
+const refusedStart = (error: string) => {
+  const world = { queued: [] as unknown[][], marked: [] as unknown[][], actionErrors: new Map([["t-9", error]]), folderWaits: new Map<string, unknown>() };
+  const helpers = MAIN.slice(MAIN.indexOf("function folderOrFilesRefusal("), MAIN.indexOf("function runWaitOf("));
+  const stubs: Record<string, unknown> = {
+    ...world, runWaits: new Map(), folderRefusal, runRefusal, mergeRefusal, OTHER_BRANCH: workstart.OTHER_BRANCH, renderChats: () => {},
+    queueKey: (task: { name: string }) => task.name,
+    queueApproval: (...args: unknown[]) => world.queued.push(args),
+    markApproval: (task: { name: string }, time: number) => world.marked.push([task.name, time]),
+  };
+  const code = stripTypeScriptTypes(`${helpers.slice(0, helpers.lastIndexOf("\n}\n") + 3)}${body("queueRefused")}\n}`);
+  const run = new Function(...Object.keys(stubs), `${code}\nreturn queueRefused;`)(...Object.values(stubs)) as (task: unknown, started: boolean, written: number | null) => void;
+  return { ...world, run: (written: number | null) => run({ name: "t-9" }, false, written) };
+};
+
+test("queueRefused: a start that the script refused with a wait text waits in the queue, without an error on the card", () => {
+  const table = waitTable();
+  const texts = [...waitTexts(table), ...plainWaits(table)].filter((text) => !/the merge starts|another merge/.test(text));
+  assert.ok(texts.some((text) => text.startsWith("a merge of this project runs")));
+  const stuck = texts.filter((text) => {
+    const start = refusedStart(`refused: ${text}\n`);
+    start.run(100);
+    return start.queued.length !== 1 || start.marked.length !== 1 || start.actionErrors.size !== 0;
+  });
+  assert.deepEqual(stuck, [], "a start with these texts does not go back into the queue");
+  // The checkout on another branch pauses the start for 60 s and names no holder.
+  const other = refusedStart("refused: the checkout is on task/t-1, the branch of another task; Dispatch switches back");
+  other.run(100);
+  assert.deepEqual((other.folderWaits.get("t-9") as { holders: string[] } | undefined)?.holders, []);
+  const real = refusedStart("refused: the checkout has an unfinished merge");
+  real.run(100);
+  assert.deepEqual([real.queued, real.marked, real.actionErrors.size], [[], [], 1], "a text that is no wait stays on the card");
+  const unwritten = refusedStart("refused: a merge of this project runs (task t-1); try again when it has ended");
+  unwritten.run(null);
+  assert.deepEqual([unwritten.queued, unwritten.actionErrors.size], [[], 1], "without a written plan nothing waits");
+});
+
+test("main.ts: each start, answer and automatic merge asks the rules of the wait texts", () => {
+  const poll = body("approvePlans");
+  const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
+  assert.match(queued, /if \(!otherBranchRefusal\(task\) && mergeRefusal\(/);
+  assert.equal(poll.split("queueRefused(task, started, written)").length - 1, 3, "the night, plain and automatic starts");
+  assert.match(body("approveOrQueue"), /if \(!otherBranchRefusal\(task\) && merge === null && /);
+  assert.match(body("ownMergeRefusal"), /if \(mergeRefusal\(actionErrors\.get\(task\.name\) \?\? ""\) === null\) return false;/, "an answer waits for a merge without a merge folder too");
+  const merge = body("mergeTask");
+  assert.match(merge, /const waits = holders !== null \|\| \(refusal === null && mergeRefusal\(refused\) !== null\);/);
+  assert.match(merge, /if \(waits\) nightDone\.delete\(mergeTryKey\(task\)\);/, "a wait is no try of auto-merge");
+  assert.match(merge, /if \(!waits \|\| by === "click"\) actionErrors\.set\(/, "only a click shows it");
+  assert.match(body("stepFacts"), /held: mergeHeld\(task\) \|\| startRefused\(task\),/, "a wait without a task name holds the merge for 60 s too");
 });
