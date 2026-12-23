@@ -102,12 +102,12 @@ const rows = [
 ];
 
 test("the ranking: biggest first, the widths against the biggest row, the names and the sub lines", () => {
-  const ranked = ranking(rows, consumers, (consumer) => (consumer.kind === "chat" ? "Triage of p" : consumer.id), (project) => `name-${project}`);
+  const ranked = ranking(rows, consumers, (consumer) => (consumer.kind === "chat" ? "Chat of p" : consumer.id), (project) => `name-${project}`);
   assert.deepEqual(
     ranked.map((one) => [one.name, one.tokens]),
     [
       ["t-1", 5_301_100],
-      ["Triage of p", 2_400_000],
+      ["Chat of p", 2_400_000],
       ["t-2", 1_000_000],
     ],
   );

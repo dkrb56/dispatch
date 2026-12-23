@@ -538,7 +538,7 @@ interface StartCommand {
   join?: boolean;
   /**
    * A name for the terminal: the host remembers it, and another window finds the terminal with
-   * `pty_find` and joins it (the Open terminal of a project, ticket if-terminal-in-non-triage-mode-is-opened).
+   * `pty_find` and joins it (the Open terminal of a project).
    */
   label?: string;
 }
@@ -1020,7 +1020,7 @@ async function setRemoteControl(pane: Pane, on: boolean): Promise<void> {
 }
 
 /**
- * Refreshes the side panels of the visible tab, and of the Triage, Workers and terminal panes of each
+ * Refreshes the side panels of the visible tab, and of the Workers and terminal panes of each
  * column of Focus whose Details switch is on (tickets title-project-rail-focus-as-the-only,
  * no-details-mode), and the headers of the terminals of the panel. It runs again and again.
  */
@@ -1085,16 +1085,16 @@ async function toFocusColumn(ref: ProjectRef): Promise<FocusColumn | undefined> 
 }
 
 /**
- * A new tab with a plain Claude Code chat in the project folder, on the host of the project, without
- * the triage role and outside the pipeline: for an Ask outside Focus, for Open terminal and for the
- * button of the Overview card of a project with "No triage". The window goes to Focus and the tab
+ * A new tab with a plain Claude Code chat in the project folder, on the host of the project,
+ * outside the pipeline: for an Ask without an open terminal, for Open terminal and for the button of
+ * the Overview card. The window goes to Focus and the tab
  * stays behind it (ticket no-details-mode); without `terminal` the chat shows in the terminal panel
  * of the column of the project.
  */
 async function openProjectChat(ref: ProjectRef, terminal?: { label: string } | { join: string }): Promise<string> {
   await toFocusColumn(ref);
   // Open terminal: a new session with the label of the project, or a joined pane that shows the
-  // terminal of another window of the host (ticket if-terminal-in-non-triage-mode-is-opened).
+  // terminal of another window of the host.
   const join = terminal && "join" in terminal ? terminal.join : undefined;
   const pane: SavedPane = join
     ? { id: join, shell: "powershell", cwd: ref.root, host: ref.host, joined: true }
@@ -1110,7 +1110,7 @@ async function openProjectChat(ref: ProjectRef, terminal?: { label: string } | {
   // The chat joins the terminals of the panel (ticket i-need-an-option-to-toggle-terminal, user decision 3).
   if (!terminal && opened) showInTerminalPanel(opened, refKey(ref));
   await saveState();
-  // The pane id: the Ask of a project with "No triage" sends its question there.
+  // The pane id: an Ask sends its question there.
   return pane.id;
 }
 
@@ -1188,7 +1188,7 @@ async function openProjectTerminal(ref: ProjectRef): Promise<void> {
   projectTerminalPending.add(key);
   try {
     // On a host, another window may have the terminal of the project open already: this window
-    // shows the same terminal (ticket if-terminal-in-non-triage-mode-is-opened).
+    // shows the same terminal.
     const label = `project-terminal:${pathKey(ref.root)}`;
     let found: string | null = null;
     if (ref.host !== LOCAL) {
@@ -1243,7 +1243,7 @@ interface WorkerFlags {
   work: Choice;
   /** The maximum number of agents of a worker at the same time in its work run. An empty text means no limit from this app. */
   agents: string;
-  /** `CLAUDE.md` of the project tells triage to run the script that reads the options. */
+  /** `CLAUDE.md` of the project names the worker script, which reads the options. */
   ready: boolean;
 }
 
@@ -1347,7 +1347,7 @@ function fillPaneBar(pane: Pane): void {
   label.after(back);
   showAgentCount(pane);
 
-  // The script that triage runs reads the options of both runs from two files.
+  // The worker script reads the options of both runs from two files.
   const failed = (error: unknown) => (hint.textContent = String(error));
   const load = async () => {
     const flags = await call<WorkerFlags>(pane.host, "worker_flags", { cwd: project });
@@ -1456,7 +1456,7 @@ function hasWorkspace(host: HostId, project: string): boolean {
 /**
  * The start commands of the workspace panes of a saved tab, when the app starts: the agent view
  * starts, as if the user clicked Workspace. A tab without a workspace pane gets none. A saved
- * triage pane never opens (ticket with-no-triage-on-a-project-shows-no), also when the host does
+ * pane of the old role never opens, also when the host does
  * not answer; the layout is `null` when no pane is left.
  */
 async function restoredStarts(saved: SavedNode): Promise<{ layout: SavedNode | null; starts: Map<string, StartCommand> | undefined }> {
@@ -1572,7 +1572,7 @@ interface TaskInfo {
   waitsFor?: string[];
   /** The pictures that the report names, as paths or bare names (ticket show-the-pictures-that-a-report-names-on). Absent from an older host. */
   pictures?: string[];
-  /** The brief that triage wrote, or null. */
+  /** The brief of the task, or null. */
   brief: FileEntry | null;
   /** What the task is about: the title of its brief, else the user's words, else the plan title. */
   about: string;
@@ -1978,10 +1978,10 @@ function hostedTasks(host: HostId, tasks: TaskInfo[]): TaskInfo[] {
 /** The task lists of the projects that the window shows, by project key. */
 const projectTasks = new Map<string, ProjectTasks>();
 
-/** The keys of the projects whose last read of the task list failed (ticket when-projects-are-loading-i-see-triage). */
+/** The keys of the projects whose last read of the task list failed. */
 const projectReadFailed = new Set<string>();
 
-/** How far the first read of a project's task list is (ticket when-projects-are-loading-i-see-triage). */
+/** How far the first read of a project's task list is. */
 type ProjectLoad = "loading" | "failed" | "loaded";
 
 /** How far the read of a project's task list is: loaded with a record, failed after a bad read, else loading. */
@@ -4519,8 +4519,8 @@ function updateTicket(project: string, id: string, fields: { title?: string; kin
  */
 const planStarts = new Map<string, number | null>();
 /**
- * The tickets whose plan start failed, as `<project key>\n<id>`, with the error (ticket
- * no-triage-a-project-switch-no-triage-in, point 4). The ticket stays in New and its card shows the
+ * The tickets whose plan start failed, as `<project key>\n<id>`, with the error.
+ * The ticket stays in New and its card shows the
  * error with Retry. Only in memory: after a restart the ticket tries once more.
  */
 const planErrors = new Map<string, string>();
@@ -4539,7 +4539,7 @@ function planStarting(key: string): boolean {
 /**
  * The workers of a project that run (user decision 3 of simpler-process-tickets): the tasks with a
  * worker that works or is blocked, and the tasks in the plan run whose worker the list does not show
- * yet. Triage's own workers count too.
+ * yet. The workers that a script started outside the ticket flow count too.
  */
 function liveWorkers(record: ProjectTasks): number {
   return projectTaskList(record).filter(runsNow).length;
@@ -4556,7 +4556,7 @@ function runsNow(task: Task): boolean {
 const adoptTried = new Set<string>();
 /**
  * Opens a ticket in In progress for each task of the project that runs without one (ticket
- * board-in-progress): a plan run that triage or a script started outside the ticket flow. One try per
+ * board-in-progress): a plan run that a script started outside the ticket flow. One try per
  * task; then the project is read again, so the board shows the ticket at once.
  */
 async function adoptTasks(key: string, record: ProjectTasks): Promise<void> {
@@ -4577,7 +4577,7 @@ async function adoptTasks(key: string, record: ProjectTasks): Promise<void> {
  * start. A failed start leaves the ticket in New with its error and Retry (`planErrors`).
  */
 async function startTicketPlan(key: string, record: ProjectTasks): Promise<void> {
-  // A ticket that left New loses its error (ticket no-triage-a-project-switch-no-triage-in); a Backlog
+  // A ticket that left New loses its error; a Backlog
   // ticket keeps the error of its "Plan now" (ticket start-the-plan-of-a-scheduled-ticket-by).
   for (const one of [...planErrors.keys()]) {
     const [owner, id] = one.split("\n");
@@ -5021,9 +5021,9 @@ function announceWorkerChanges(workers: Worker[]): void {
     worker,
   }));
   const { told, states, ended } = announcements(lastWorkerStates, polled, toldWorkerEnds);
-  // A done work run and a failed run alert (ticket no-triage-a-project-switch-no-triage-in, point 3).
+  // A done work run and a failed run alert.
   // `told` holds each end once, and a done run only with its result (early-done-line). A project that
-  // this window has not read stays quiet (ticket dispatch-writes-no-lines-for-a-triage, user decision 1).
+  // this window has not read stays quiet.
   const ends: WorkerEnd[] = told
     .filter(({ worker }) => worker.state === "done" || worker.state === "failed")
     .filter(({ worker }) => projectTasks.has(projectFor(worker.host, worker.cwd)))
@@ -10812,7 +10812,7 @@ function openEditTicket(key: string, ticket: Ticket): void {
   draft.fields = { ...draft.fields, ...(ticket.fields ?? {}) };
   const edit: TicketEdit = { id: ticket.id, title: ticket.title, draft, images: paths.map((path) => ({ path, url: "" })) };
   addTicketEdit = edit;
-  // The hold is in place before the window shows: without triage a plan starts within one tick.
+  // The hold is in place before the window shows: the plan of a New ticket starts within one tick.
   editingTicket = `${key}\n${ticket.id}`;
   for (const image of edit.images) {
     void imageFileUrl(host, image.path)
@@ -13117,7 +13117,7 @@ function tokenProjectName(key: string): string {
   return ref ? projectName(ref) : "";
 }
 
-/** The title of the chats of a role that Dispatch no longer has: the lists leave them out (ticket remove-all-instances-of-triage-mentions, user decision 2). */
+/** The title of the chats of a role that Dispatch no longer has: the lists leave them out. */
 const OLD_CHAT_TITLE = "Triage";
 
 /** The name of a consumer: the ticket title of a task, else its id; the title of a chat, else the start of its id. */
@@ -13255,7 +13255,7 @@ function renderTokens(): void {
     tile("Biggest consumer", tileValues.topName, tileValues.topText),
   );
 
-  // The bars, stacked from the top: triage, agents, plan, work, as on the board.
+  // The bars, stacked from the top: chats, agents, plan, work.
   document.querySelector("#tokens-bars-title")!.textContent = tokensRange === "today" ? "Tokens per hour, by who used them" : "Tokens per day, by who used them";
   document.querySelector("#tokens-bars-legend")!.replaceChildren(
     ...KINDS.map(({ name, color }) => {
@@ -14476,7 +14476,7 @@ function ticketCard(
   if (ticketTask) tools.append(firstButton(queueKey(ticketTask), firstTag));
   const at = queueIds.indexOf(ticket.id);
   // New is the queue (ticket auto-todo): Dispatch sends its tickets in their order, unless the project is paused.
-  // A failed start shows its error and Retry (ticket no-triage-a-project-switch-no-triage-in, point 4).
+  // A failed start shows its error and Retry.
   const planError = ticket.status === "new" || ticket.status === "backlog" ? planErrors.get(`${project}\n${ticket.id}`) : undefined;
   // "Plan now" starts the plan of this ticket alone, also with Run queue off (ticket start-the-plan-of-a-scheduled-ticket-by).
   if (ticket.status === "new" || ticket.status === "backlog") {
@@ -15802,7 +15802,7 @@ async function openFocusChat(chat: Chat, ref: ProjectRef): Promise<void> {
   // user decision 3); at the limit `addTerminal` sends the oldest back to its tab.
   const step = chatSlotStep(open?.id ?? null, !!open?.role, null);
   if (step.kind === "focus") {
-    // A workspace pane (triage) shows in its column already.
+    // A workspace pane shows in its column already.
     open?.term.focus();
     return;
   }
@@ -18332,7 +18332,7 @@ const DETAILS_OFF_TITLE: Record<DetailPanel, string> = {
 
 const TERMINAL_OFF_TITLE = "Opens a Claude Code terminal in the project folder for a question; it starts no task";
 
-/** The title of the × of a terminal: a terminal of another window closes only here (ticket if-terminal-in-non-triage-mode-is-opened, decision 1). */
+/** The title of the × of a terminal: a terminal of another window closes only here. */
 function terminalCloseTitle(pane: Pane): string {
   return pane.joined ? "Close this terminal here; it keeps running in the other window" : "Close this terminal and end its Claude session";
 }
@@ -18541,7 +18541,7 @@ function renderFocusBoard(column: FocusColumn, takeFocus: boolean): void {
   const search = column.boardSearchEl.value;
   const shown = record && search.trim() ? record.tickets.filter((t) => ticketMatches(t, search)).length : count;
   column.boardCountEl.textContent = !record ? "Reading…" : search.trim() ? `${shown} of ${count} tickets` : `${count} ${count === 1 ? "ticket" : "tickets"}`;
-  // A spinner before "Reading…" until the project is read (ticket when-projects-are-loading-i-see-triage).
+  // A spinner before "Reading…" until the project is read.
   if (!record) column.boardCountEl.prepend(mapElement("span", "load-spinner"));
   column.boardArchiveEl.hidden = record?.archive !== true;
   // fillTicketColumns keeps the scroll place of each list.
@@ -19311,7 +19311,7 @@ const MAP_TOP_ROWS = 5;
 
 /**
  * The line of a project that loads (a spinner and "Loading the project…") or that Dispatch could not
- * read (ticket when-projects-are-loading-i-see-triage). The poll reads a failed project again.
+ * read. The poll reads a failed project again.
  */
 function projectLoadLine(load: ProjectLoad, className: string, tag: "p" | "span" = "p"): HTMLElement {
   if (load === "failed") return mapElement(tag, `${className} project-load`, "Could not read this project");
@@ -19548,7 +19548,7 @@ function mapSection(ref: ProjectRef): HTMLElement {
   const dispatchCard = mapElement("button", "map-node dispatch");
   dispatchCard.title = "Open this project in Focus";
   // While the project loads, the box shows the spinner without its name, and a click does
-  // nothing (ticket when-projects-are-loading-i-see-triage, user decision 1).
+  // nothing.
   const load = projectLoad(key);
   const loading = load !== "loaded";
   if (loading) {
@@ -19981,7 +19981,7 @@ function renderOverview(): void {
     card.foldEl.setAttribute("aria-pressed", String(folded));
     const record = projectTasks.get(key);
     if (!record) {
-      // A spinner until the project is read (ticket when-projects-are-loading-i-see-triage).
+      // A spinner until the project is read.
       card.tasksEl.replaceChildren(projectLoadLine(projectLoad(key), "overview-none"));
       continue;
     }
@@ -20001,7 +20001,7 @@ function renderOverview(): void {
       ...decisionLine(key, record),
     );
   }
-  // No Chat button while the project loads or could not be read (ticket when-projects-are-loading-i-see-triage).
+  // No Chat button while the project loads or could not be read.
   for (const card of cards) card.startEl.hidden = projectLoad(projectKey(card.host, card.root)) !== "loaded";
   placeCards(cards);
   // The badges of the project rail follow each draw.
@@ -23849,7 +23849,7 @@ async function start(): Promise<void> {
     const tab = "layout" in saved ? saved : { id: saved.id, layout: saved, focus: saved.id };
     // A workspace runs again: its agent view starts.
     const { layout, starts } = await restoredStarts(tab.layout);
-    // A tab with only a pane of the old role does not open (ticket with-no-triage-on-a-project-shows-no).
+    // A tab with only a pane of the old role does not open.
     // openTab gives the focus to the first pane when the focused pane had the old role.
     if (!layout) continue;
     await openTab({ ...tab, layout }, true, starts);

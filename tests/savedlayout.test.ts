@@ -1,5 +1,4 @@
-// Tests of a tab that an older version saved with a triage pane (src/savedlayout.ts, ticket
-// with-no-triage-on-a-project-shows-no): the saved tab keeps only the agent view.
+// Tests of a tab that an older version saved with a triage pane (src/savedlayout.ts): the saved tab keeps only the agent view.
 // Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";

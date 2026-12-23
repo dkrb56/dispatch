@@ -139,7 +139,7 @@ function submitEnd(lines: string[]): number {
   return last >= 0 ? last + 1 : -1;
 }
 
-/** The name of the session in the rule under a menu ("Triage", "CAP-002 [plan]"): short, no shell prompt. */
+/** The name of the session in the rule under a menu ("Claude", "CAP-002 [plan]"): short, no shell prompt. */
 const SESSION_LABEL = /^(?!PS [A-Za-z]:)(?!.*[>$#]$).{1,40}$/;
 
 /**
@@ -161,7 +161,7 @@ export function parseMenu(screen: string[], width?: number): Question[] | null {
   if (submit >= 0) end = submit;
   if (end < 0) return null;
   // A menu is open only at the bottom of the screen: below it come blank lines, rules and the
-  // session label ("─── Triage ─"), nothing else. When Claude Code ended with a menu on the screen
+  // session label ("─── Claude ─"), nothing else. When Claude Code ended with a menu on the screen
   // (measured 2026-11-09: "No, exit" of the trust prompt), its text stays above the shell prompt.
   const below = submit >= 0 ? end : end + 1;
   if (lines.slice(below).some((line) => line.trim() !== "" && !SESSION_LABEL.test(line.trim()))) return null;

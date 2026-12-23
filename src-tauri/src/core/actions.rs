@@ -1,7 +1,7 @@
 //! The actions of a project (ticket project-actions): the buttons of the Actions panel. An action
 //! has a name and one or more steps. A step is a command on the computer of the project in the
 //! project folder, or a Claude task: a brief that goes through the pipeline as a ticket (plan run,
-//! work run, report) without the triage chat, or a show step: the viewer of Dispatch shows a file
+//! work run, report), or a show step: the viewer of Dispatch shows a file
 //! or a folder of the project, the output of the step before (ticket
 //! actions-a-step-that-opens-a-viewer), or a web address that the host loads into a copy file
 //! (ticket a-web-address-as-the-source-of-a-show). A click on Run starts the first step; the driver

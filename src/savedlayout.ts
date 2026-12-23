@@ -1,4 +1,4 @@
-// A tab that an older version saved with a triage pane (ticket with-no-triage-on-a-project-shows-no)
+// A tab that an older version saved with a triage pane
 // opens without that pane; the agent view stays.
 // No imports of the page, so a test can load this file with Node (tests/savedlayout.test.ts).
 

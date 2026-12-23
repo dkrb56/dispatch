@@ -3158,7 +3158,7 @@ button.ticket-level {
   font: inherit;
 }
 
-/* The error of a failed plan start of a ticket with "No triage" on (ticket no-triage-a-project-switch-no-triage-in). */
+/* The error of a failed plan start of a ticket. */
 .ticket-error {
   color: var(--danger);
   font-weight: 600;
@@ -3480,7 +3480,7 @@ button.ticket-level {
     transform: rotate(360deg);
   }
 }
-/* A project that loads (ticket when-projects-are-loading-i-see-triage): a spinner before the text. */
+/* A project that loads: a spinner before the text. */
 .load-spinner {
   display: inline-block;
   flex: none;
@@ -7878,7 +7878,7 @@ button.ticket-level {
 }
 
 /* The Ask box of the Decisions window (ticket i-need-an-option-to-discuss-tasks): the question goes
-   to the triage chat. Each footer button stands over its hint line. */
+   to a terminal of the project. Each footer button stands over its hint line. */
 #decisions-ask-box {
   flex: 1 1 100%;
 }
@@ -8917,7 +8917,7 @@ body.chats-sized .focus-side {
   min-height: 0;
 }
 
-/* The tickets board of a project with "No triage" where triage would stand (ticket
+/* The tickets board of a project in its Focus column (ticket
    in-focus-mode-i-want-to-se-ticket-board): it fills the panel and scrolls sideways when narrow. */
 .focus-board {
   display: flex;
@@ -9370,7 +9370,7 @@ button.queue-line {
   font-size: calc(12px * var(--text-scale));
 }
 
-/* The head line with the Details switch above the Triage and Workers panes (ticket
+/* The head line with the Details switch above the Workers and terminal panes (ticket
    issues-with-details-button): hidden without its pane. */
 .focus-pane-head[hidden] {
   display: none;
@@ -10538,7 +10538,7 @@ body.resizing:has(#focus.rows .col-resize.dragging) {
 }
 
 /* ------------------------------------------------------------------------------------------------
-   The Map: each project as a graph of you, triage, its tasks with their runs, and the agents. */
+   The Map: each project as a graph of you, Dispatch, its tasks with their runs, and the agents. */
 
 #map {
   flex: 1;
@@ -10590,7 +10590,7 @@ body.resizing:has(#focus.rows .col-resize.dragging) {
   gap: 24px;
 }
 
-/* The graph: you, triage, plan run, work run, agents; one row per task. The wires lie behind it.
+/* The graph: you, Dispatch, plan run, work run, agents; one row per task. The wires lie behind it.
    It never gets narrower than its columns; in a narrow window the Map scrolls sideways. */
 .map-graph {
   position: relative;

@@ -139,7 +139,7 @@ export interface WorkerEnd {
 }
 
 /**
- * The notices for the ends of one poll (ticket no-triage-a-project-switch-no-triage-in, point 3):
+ * The notices for the ends of one poll:
  * one per work run that is done, per plan or work run that failed, per plan run that ended
  * without a plan (ticket a-plan-run-that-ends-without-a-plan) and per work run that ended without a
  * report, with the reason of Claude Code (ticket a-work-run-that-ended-without-a-report).

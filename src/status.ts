@@ -171,7 +171,7 @@ export interface UsageInfo {
 
 /**
  * The model of the second usage value: the weekly line whose name holds this word, without regard
- * to capital letters. The word is the one of the model list of the triage bar and of `/usage` of
+ * to capital letters. The word is the one of the model lists above the Workers pane and of `/usage` of
  * Claude Code 2.1.322 ("Current week (Fable)"). When a new model gets its own weekly line, change it here.
  */
 export const USAGE_MODEL = "Fable";

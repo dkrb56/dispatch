@@ -230,7 +230,7 @@ export interface PhoneTicket {
   summary: string;
   status: string;
   order: number | null;
-  /** The name of the task when triage gave it another id; empty: the id. */
+  /** The name of the task when it has another id than the ticket; empty: the id. */
   task: string;
   note: string;
   created: number;

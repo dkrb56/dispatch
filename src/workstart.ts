@@ -384,7 +384,7 @@ export type StartKind = "queued" | "night" | "auto" | "plain";
  * the setting "Start plans without decisions" (ticket simpler-process). A blocked task is skipped, and
  * the next one can start (ticket leftover-files-block-tasks). It needs no look at who made the change: a
  * running work run holds the project until its end. A plain plan with that setting gets the
- * kind "plain", also in night mode, so the triage line names why it started. Tasks whose plans name
+ * kind "plain", also in night mode, so the window knows why it started. Tasks whose plans name
  * the same file start at the same time (ticket two-tasks-on-the-same-files-run-together). A pipeline
  * task over the limit of pipeline work runs waits, also as the queued approval, and the next task can
  * start (ticket pipeline-tickets-use-at-most-a-set). While a merge runs in the merge folder, only the

@@ -32,7 +32,7 @@ export interface RulesCheck {
 /** `pipeline`: the conflicts with the pipeline (Setup pipeline). `all`: every finding (Rules popup). */
 export type CheckScope = "pipeline" | "all";
 
-/** The models and the efforts of the lists above Triage and Workers and of the rules check. Empty: the default of Claude Code. */
+/** The models and the efforts of the lists above the Workers pane and of the rules check. Empty: the default of Claude Code. */
 export const MODELS = ["", "fable", "opus", "sonnet", "haiku"];
 export const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
 

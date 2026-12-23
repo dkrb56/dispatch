@@ -446,7 +446,7 @@ mod tests {
         // The search finds the fail case: these lines pass a flag; the others do not.
         let hit = |line: &str, rust: bool| code_lines(line, rust).iter().flat_map(|(_, line)| flag_literals(line, rust)).collect::<Vec<String>>();
         assert_eq!(hit(r#"cmd.args(["--model", m]);"#, true), ["--model"]);
-        assert_eq!(hit(r#"let name = " --name Triage";"#, true), ["--name"]);
+        assert_eq!(hit(r#"let name = " --name Chat";"#, true), ["--name"]);
         assert_eq!(hit(r#"format!("claude --resume {id}")"#, true), ["--resume"]);
         assert_eq!(hit("const line = `claude agents --cwd ${folder}`;", false), ["--cwd"]);
         assert!(hit(r#"git(root, &["log", "--all", "-p"]);"#, true).is_empty());

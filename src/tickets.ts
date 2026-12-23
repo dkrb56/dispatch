@@ -29,7 +29,7 @@ export interface Ticket {
   status: TicketStatus;
   /** The place in the queue of New, 1 first; null for a ticket without a place and outside New. */
   order: number | null;
-  /** The name of the task when triage gave it another id; empty: the id. */
+  /** The name of the task when it has another id than the ticket; empty: the id. */
   task: string;
   /** The end word in Done and Canceled. */
   note: string;

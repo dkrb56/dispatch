@@ -101,8 +101,8 @@ test("chat click: another pane in the panel leaves it and keeps running (decisio
 });
 
 test("chat click: a chat of a workspace pane only gets the focus", () => {
-  assert.deepEqual(chatSlotStep("triage", true, "old"), { kind: "focus", pane: "triage" });
-  assert.deepEqual(chatSlotStep("triage", true, null), { kind: "focus", pane: "triage" });
+  assert.deepEqual(chatSlotStep("agents", true, "old"), { kind: "focus", pane: "agents" });
+  assert.deepEqual(chatSlotStep("agents", true, null), { kind: "focus", pane: "agents" });
 });
 
 test("the Help of Focus mode names the Older groups", () => {

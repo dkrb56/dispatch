@@ -172,7 +172,7 @@ test("the rail meets the page: the nav before the panes, main.ts, the CSS and th
   assert.match(main, /if \(railShown\(\)\) for \(const root of railProjects\) roots\.set/);
   // Remove project of the rail asks first, in the window of the × (user decision 3).
   assert.match(main, /askRemoveProject\(ref, "rail"\)/);
-  // It also ends the triage chat and the agent view of the project (ticket no-details-mode, user decision 3).
+  // It also ends the agent view of the project (ticket no-details-mode, user decision 3).
   assert.match(main, /if \(removeKind === "rail"\) \{\s*forgetProject\(ref\);[\s\S]{0,300}if \(tabId\) void closeTab\(tabId\);/);
   // The CSS: the rail shows in Focus, Map and Overview; the CSS of the pills of the bar is gone.
   assert.match(css, /#rail \{[^}]*display: none;/);

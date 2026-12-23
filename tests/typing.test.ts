@@ -1,4 +1,4 @@
-// Tests of the rule that a line of Dispatch waits while the user types in the terminal of triage
+// Tests of the rule that a line of Dispatch waits while the user types in the terminal of a chat
 // (src/typing.ts, ticket typing-sent-by-line). Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -17,7 +17,7 @@ function typeKeys(text: string, start = ""): string {
 test("the replay of the brief: the half sentence on the screen holds the line", () => {
   const text = typeKeys(HALF);
   assert.equal(text, HALF);
-  const screen = ["fake triage ready", `> ${HALF}`, ""];
+  const screen = ["fake Claude ready", `> ${HALF}`, ""];
   // Ten seconds after the last key the screen alone holds it.
   assert.equal(typingState({ text, at: 1_000 }, screen, 11_000), "types");
 });
@@ -48,7 +48,7 @@ test("an arrow key, Alt with a key and the marks of a paste add nothing", () => 
 });
 
 test("a typed text that the screen does not show and an old last key: the line goes, the record resets", () => {
-  const screen = ["fake triage ready", "> ", ""];
+  const screen = ["fake Claude ready", "> ", ""];
   assert.equal(typingState({ text: HALF, at: 1_000 }, screen, 1_000 + TYPING_RECENT_MS), "reset");
 });
 

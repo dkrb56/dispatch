@@ -6,9 +6,9 @@ import { test } from "node:test";
 import { menuScreen, parseMenu } from "../src/menu.ts";
 import { joinRows, type ScreenRow } from "../src/menurecord.ts";
 
-// The message of triage before the question of the screenshot of the ticket, as the chat file has it.
+// The message of Claude before the question of the screenshot of the ticket, as the chat file has it.
 const MESSAGE_1 =
-  "It is not a technical limit. It is a rule of this project's setup: the worker's question goes to the task card, and triage only points you there. The reply script would accept your click from a popup here too: I would quote your option word for word and run the reply command. The rule chose the card so one place holds the question, the answer and the report, and so a click in the card and a click here cannot both answer the same question.";
+  "It is not a technical limit. It is a rule of this project's setup: the worker's question goes to the task card, and Claude only points you there. The reply script would accept your click from a popup here too: I would quote your option word for word and run the reply command. The rule chose the card so one place holds the question, the answer and the report, and so a click in the card and a click here cannot both answer the same question.";
 const MESSAGE_2 = "A popup here has one gap: it shows only when this chat is active and reads the done line. The card works without the chat.";
 const QUESTION = "How should a worker question reach you from now on?";
 const LABELS = ["Keep the card only (Recommended)", "Popup here, relayed to the worker", "Popup in the Dispatch app"];
@@ -47,7 +47,7 @@ const COMPLETE_SCREEN = [
   `❯ 1. ${LABELS[0]}`,
   "     The question stays in the task card. One place for question, answer and report. No double answers.",
   `  2. ${LABELS[1]}`,
-  "     Triage shows the question as a popup in this chat and sends your click to the worker with the reply script. The card still shows it. Changes the rule in CLAUDE.md.",
+  "     Claude shows the question as a popup in this chat and sends your click to the worker with the reply script. The card still shows it. Changes the rule in CLAUDE.md.",
   `  3. ${LABELS[2]}`,
   "     Dispatch opens its own popup for a worker question, on top of the card. A brief for a Dispatch task.",
   "  4. Type something.",
@@ -63,7 +63,7 @@ test("reproduction: the partial screen of the screenshot reads as a question wit
   const menu = parseMenu(PARTIAL_SCREEN);
   assert.ok(menu, "the partial screen counts as a menu");
   assert.equal(menu.length, 1);
-  // Before ticket question-card-text the text was the paragraph above option 1: the message of triage
+  // Before ticket question-card-text the text was the paragraph above option 1: the message of Claude
   // and the rows above it. The partial draw has no tab bar, and a chat line comes first: no text.
   assert.equal(menu[0].question, "");
   assert.deepEqual(labels(menu), [LABELS[0], LABELS[2]]);
@@ -80,7 +80,7 @@ test("the complete screen reads as the right question with its three options", (
 });
 
 // ---- Ticket chat-question-unseen: a question menu that is taller than the terminal ------------------------
-// The question of the triage chat of 2026-11-11 23:53 (from its chat file): four options with long
+// The question of a chat of 2026-11-11 23:53 (from its chat file): four options with long
 // descriptions. The terminal screen holds only the bottom rows of a taller menu; the rows above went into
 // the scrollback of the terminal.
 const DEFENDER_QUESTION = "What should happen about the Defender quarantine of dispatch.exe?";
@@ -248,7 +248,7 @@ test("a rule row glued to the tab bar row still gives the question", () => {
 });
 
 test("a menu without a tab bar gives an empty question text and its options: at a chat line, and after 30 lines", () => {
-  const atChat = ["> my message", "", "● An answer of triage.", "  It goes on here.", "", "❯ 1. Yes", "  2. No", "", FOOTER];
+  const atChat = ["> my message", "", "● An answer of Claude.", "  It goes on here.", "", "❯ 1. Yes", "  2. No", "", FOOTER];
   const menu = parseMenu(atChat, 80);
   assert.equal(menu?.[0].question, "");
   assert.deepEqual(labels(menu), ["Yes", "No"]);

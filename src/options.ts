@@ -286,7 +286,7 @@ export async function ownHostRuns(): Promise<boolean> {
 
 /**
  * The button of the bar of decision 4 of why-are-there-two-chats: this window uses the host of this
- * PC that runs, as after Start, so its windows can share one triage chat per project.
+ * PC that runs, as after Start, so its windows can share the terminals and the state of each project.
  */
 export async function useOwnHost(onHostChange: () => unknown): Promise<void> {
   const run = await windowCall<HostRun>("host_run_status");

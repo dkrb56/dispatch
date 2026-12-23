@@ -7,8 +7,8 @@
 //! as one `pty-output` and starts no new shell. A terminal that ended while its window was away is
 //! reported as `pty-exit` right after the next hello of that window.
 //!
-//! Another window can join a terminal (ticket why-are-there-two-chats, user decision 1): one triage
-//! chat per project, shown in each window. A window that joins gets the last output of the terminal
+//! Another window can join a terminal (ticket why-are-there-two-chats, user decision 1),
+//! so each window can show it. A window that joins gets the last output of the terminal
 //! (`REPLAY_LIMIT`) and its size, then each output and the exit. It may type into the terminal; the
 //! size and the end stay with the owner. When the owner window goes, the terminal keeps running and
 //! the windows that joined keep it. A window that disconnects leaves the terminals that it joined;
@@ -23,8 +23,8 @@
 //! terminal that the window starts or joins is live until its next list.
 //!
 //! One window at a time is the driver (docs/remote-client.md, "One window drives the automatic
-//! actions"): only it writes the lines of Dispatch into the triage chats, approves plans by itself
-//! and sends the New tickets. The driver is the window that the user used last: a window takes
+//! actions"): only it approves plans by itself, starts the plans of the New
+//! tickets and ends old sessions. The driver is the window that the user used last: a window takes
 //! the lease with a key or a click, and a window without a driver, or whose driver left or did not
 //! report for `DRIVER_STALE`, takes it at its next report.
 
@@ -1107,7 +1107,7 @@ mod tests {
         clients.register("phone-1", tx2, "0.0.0", "");
         assert!(!clients.phone_may_write("phone-1", "nothing"), "an unknown id");
         clients.spawn("w-1", "chat").unwrap();
-        clients.label("chat", "triage:d:\\a");
+        clients.label("chat", "chat:d:\\a");
         clients.join("phone-1", "chat").unwrap();
         assert!(!clients.phone_may_write("phone-1", "chat"), "not a project terminal");
         clients.spawn("w-1", "t-1").unwrap();

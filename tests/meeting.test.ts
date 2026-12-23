@@ -348,7 +348,6 @@ test("only an open plain chat with a session can meet", () => {
   assert.equal(canMeet(chat), true);
   assert.equal(canMeet({ ...chat, sessionName: null }), true);
   assert.equal(canMeet({ ...chat, sessionId: null }), false, "no Claude session");
-  assert.equal(canMeet({ ...chat, role: "triage" }), false);
   assert.equal(canMeet({ ...chat, role: "agents" }), false, "the agent view");
   assert.equal(canMeet({ ...chat, runs: "D:\\project" }), false, "a Commands terminal");
   assert.equal(canMeet({ ...chat, attach: "a0a0a0a0" }), false, "an attached worker");
@@ -509,5 +508,5 @@ test("the page has the Meeting button outside the view switch, and the window", 
   // A meeting starts, approves and answers nothing in Dispatch.
   const block = main.slice(main.indexOf("// ---- The Meeting room"), main.indexOf("// ---- The Actions panel"));
   assert.ok(block.length > 1000, "the block of the Meeting room");
-  assert.doesNotMatch(block, /task_approve|task_reply|task_decide|task_reject|ticket_add|tellTriage/);
+  assert.doesNotMatch(block, /task_approve|task_reply|task_decide|task_reject|ticket_add/);
 });

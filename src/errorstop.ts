@@ -121,10 +121,10 @@ export function errorStopRow(stop: ErrorStop, time: (millis: number) => string):
   }
 }
 
-/** The start of each line of triage of this Continue; it starts as each automatic Continue (`isAutoContinue`). */
+/** The start of the mark of this Continue; it starts as each automatic Continue (`isAutoContinue`). */
 const ERROR_CONTINUE = `${AUTO_CONTINUE} after a connection error`;
 
-/** The line for triage when this Continue goes to the worker. */
+/** The mark of the reply when Dispatch sends this Continue to the worker. */
 export function errorContinueLine(task: string, count: number): string {
   return `${ERROR_CONTINUE} to ${task} (try ${count} of ${CONTINUE_MAX_TRIES}). The worker continues.`;
 }

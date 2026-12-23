@@ -100,7 +100,7 @@ test("only a send of the window blocks the Ask, the button names the Chat, and t
   assert.match(terminal, /projectTerminalPane\(ref\)/);
   assert.match(chat, /pane\.term\.paste\(text\);/);
   assert.match(chat, /"pty_write", \{ id: pane\.id, data: KEY_ENTER \}/, "user decision 3: Dispatch sends it");
-  assert.doesNotMatch(chat, /approveOrQueue|task_reject|task_approve|taskAction|tellTriage/);
+  assert.doesNotMatch(chat, /approveOrQueue|task_reject|task_approve|taskAction/);
 });
 
 // Ticket plan-form-a-free-message-to-the-planner: Revise also sends the text of the box.

@@ -99,7 +99,7 @@ test("sessions that are gone, or that belong to no task, never count", () => {
   // Gone: Claude Code no longer holds them.
   assert.deepEqual(ids([task("t-g", "done", [session("t-g [plan]", "done", NOW - DAY), session("t-g [work]", "stopped", NOW)])]), []);
   // A session that the user started by hand with another name, given to a task by mistake.
-  assert.deepEqual(ids([task("t-g", "done", [session("Triage", "done", NOW, { held: true }), session("t-gx [work]", "done", NOW, { held: true })])]), []);
+  assert.deepEqual(ids([task("t-g", "done", [session("Chat", "done", NOW, { held: true }), session("t-gx [work]", "done", NOW, { held: true })])]), []);
   assert.ok(belongsTo("t-1", "t-1") && belongsTo("t-1 [plan]", "t-1") && belongsTo("t-1 [work]", "t-1"));
   assert.ok(!belongsTo("t-10 [work]", "t-1") && !belongsTo(null, "t-1") && !belongsTo("t-1 [review]", "t-1"));
 });

@@ -40,7 +40,7 @@ pub(crate) const NEW: &str = "new";
 pub(crate) const IN_PROGRESS: &str = "in-progress";
 pub(crate) const DONE: &str = "done";
 pub(crate) const CANCELED: &str = "canceled";
-/// The tickets that Dispatch never sends to triage (ticket tickets-backlog); the file writes the same word.
+/// The tickets that Dispatch does not start by itself (ticket tickets-backlog); the file writes the same word.
 pub(crate) const BACKLOG: &str = "backlog";
 
 /// The resolutions of a close that mean Canceled, lower case; every other close is Done.
@@ -155,7 +155,7 @@ pub struct Ticket {
     pub(crate) status: String,
     /// The place in the queue of New, 1 first; none outside New or for a ticket without a place.
     pub(crate) order: Option<u32>,
-    /// The name of the task of the ticket when triage gave it another id; empty: the id.
+    /// The name of the task of the ticket when it has another id than the ticket; empty: the id.
     pub(crate) task: String,
     /// The end word in Done and Canceled (`done`, `failed`, `stopped`, `canceled`, …), else empty.
     pub(crate) note: String,
@@ -1327,8 +1327,8 @@ fn target(facts: &TaskFacts) -> Option<(&'static str, &'static str)> {
     }
 }
 
-/// The end words of the user's own cancel (the × of a card, and Ask triage of an older version):
-/// such a ticket stays in Canceled. A ticket that Dispatch canceled (triage answered without a task)
+/// The end words of the user's own cancel (the × of a card, and a button of an older version):
+/// such a ticket stays in Canceled. A ticket that Dispatch canceled (an older version did that)
 /// follows a task that starts later.
 const USER_CANCELS: [&str; 2] = ["canceled", "asked triage"];
 
@@ -1510,7 +1510,7 @@ pub fn ticket_add(cwd: String, text: String, kind: Option<String>, level: Option
 }
 
 /// `ticket_add` into a chosen column: none or "new" is New, "backlog" is Backlog, in one write, so
-/// a No triage project never sees the Backlog ticket in New (ticket i-need-a-right-mouse-click-option-to-add).
+/// Dispatch never sees the Backlog ticket in New (ticket i-need-a-right-mouse-click-option-to-add).
 pub fn ticket_add_in(
     cwd: String,
     text: String,
@@ -1566,8 +1566,8 @@ pub fn ticket_add_in(
 }
 
 /// Opens a ticket with a given id directly in In progress (ticket project-actions): the Claude step
-/// of an action is a task without the triage chat, so its ticket stands on the board and follows
-/// the task, and Dispatch does not send it to triage. Refused when a ticket or a task has the id.
+/// of an action is a task that starts at once, so its ticket stands on the board and follows
+/// the task, and Dispatch does not start it again. Refused when a ticket or a task has the id.
 pub(crate) fn open_in_progress(project: &Project, id: &str, title: &str, text: &str) -> Result<Ticket, String> {
     let tickets = list(project);
     if taken_names(project, &tickets).contains(id) {
@@ -1599,7 +1599,7 @@ pub(crate) fn open_in_progress(project: &Project, id: &str, title: &str, text: &
 }
 
 /// Opens a ticket in In progress for a task that runs without a ticket (ticket board-in-progress): a
-/// plan run that triage or a script started outside the ticket flow. The ticket takes the id of the
+/// plan run that a script started outside the ticket flow. The ticket takes the id of the
 /// task, the title of the brief and the user's words of the brief. Refused for an invalid id, a task
 /// without a state file, and a task that a ticket has as its id or as its task.
 pub fn ticket_adopt(cwd: String, id: String) -> Result<Ticket, String> {
@@ -2216,10 +2216,10 @@ fn path_mark(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
-/// A window claims the New ticket `id` before it sends it to triage (user decision 3): the claim
+/// A window claims the New ticket `id` before it starts its plan (user decision 3): the claim
 /// is a file that only one call can create, in the data folder that the app and the host of a PC
-/// share, so two windows (also of two programs) send a ticket once. Gives whether this call made
-/// the claim. `release` gives a claim back after a failed send.
+/// share, so two windows (also of two programs) start a ticket once. Gives whether this call made
+/// the claim. `release` gives a claim back after a failed start.
 pub fn ticket_claim(core: &Core, cwd: String, id: String, release: bool) -> Result<bool, String> {
     let project = Project::find(&cwd)?;
     claim_in(&core.data_dir()?.join(CLAIMS), &project.root, &id, release, SystemTime::now())
@@ -2947,9 +2947,9 @@ mod tests {
         assert_eq!(order(&after), [a.id.clone(), b.id.clone()]);
         assert_eq!(lines(), 9);
         // Canceled with an end word; the queue keeps the other ticket at place 1.
-        let after = ticket_move(cwd(&project), a.id.clone(), CANCELED.into(), vec![b.id.clone()], Some("triage answered without a task".into())).unwrap();
+        let after = ticket_move(cwd(&project), a.id.clone(), CANCELED.into(), vec![b.id.clone()], Some("no task came of it".into())).unwrap();
         let gone = after.iter().find(|t| t.id == a.id).unwrap();
-        assert_eq!((gone.status.as_str(), gone.note.as_str(), gone.order), (CANCELED, "triage answered without a task", None));
+        assert_eq!((gone.status.as_str(), gone.note.as_str(), gone.order), (CANCELED, "no task came of it", None));
         assert_eq!(order(&after), [b.id.clone()]);
         // Back to New: the end of the queue, without the end word.
         let after = ticket_move(cwd(&project), a.id.clone(), NEW.into(), vec![b.id.clone(), a.id.clone()], None).unwrap();
@@ -2977,10 +2977,10 @@ mod tests {
             tickets.push(ticket.id);
         }
         ticket_update(cwd(&project), tickets[2].clone(), Some("My own name".into()), None, None, None, None).unwrap();
-        // Triage gave the fifth task another name.
+        // The fifth task has another name.
         ticket_update(cwd(&project), tickets[4].clone(), None, None, Some("t-other".into()), None, None).unwrap();
-        // Dispatch canceled the sixth (triage answered without a task); the user canceled the seventh.
-        ticket_move(cwd(&project), tickets[5].clone(), CANCELED.into(), vec![], Some("triage answered without a task".into())).unwrap();
+        // Dispatch canceled the sixth (no task came of it); the user canceled the seventh.
+        ticket_move(cwd(&project), tickets[5].clone(), CANCELED.into(), vec![], Some("no task came of it".into())).unwrap();
         ticket_move(cwd(&project), tickets[6].clone(), CANCELED.into(), vec![], None).unwrap();
         let mut list = read(&project);
         // The task of six started after its cancel (ticket board-in-progress).
@@ -3086,7 +3086,7 @@ mod tests {
         let mut list = read(&project);
         follow(&project, &mut list, &[running("one", 1)]).unwrap();
         assert_eq!(list[0].status, IN_PROGRESS);
-        // Triage or the board closes the ticket; the state file still says working.
+        // The board closes the ticket; the state file still says working.
         ticket_move(cwd(&project), one.id.clone(), DONE.into(), vec![], Some("done".into())).unwrap();
         let text = || fs::read_to_string(project.tickets_file()).unwrap();
         let closed = text();
@@ -3096,7 +3096,7 @@ mod tests {
         assert_eq!((list[0].status.as_str(), list[0].note.as_str()), (DONE, "done"));
         assert_eq!(text(), closed, "no in_progress line after the close");
         // A Canceled ticket stays too.
-        ticket_move(cwd(&project), one.id.clone(), CANCELED.into(), vec![], Some("triage answered without a task".into())).unwrap();
+        ticket_move(cwd(&project), one.id.clone(), CANCELED.into(), vec![], Some("no task came of it".into())).unwrap();
         let canceled = text();
         let mut list = read(&project);
         let same = list[0].updated;

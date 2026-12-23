@@ -1,4 +1,4 @@
-//! Prepares a project for the worker pipeline: a triage session starts background sessions
+//! Prepares a project for the worker pipeline: Dispatch starts background sessions
 //! of Claude Code (workers) through a script, and each worker writes a plan and a report to the
 //! folder `.dispatch` of the project, which git tracks and Dispatch commits (ticket
 //! reports-in-project). A task is two runs of one worker: the plan run on the options of
@@ -169,7 +169,7 @@ pub struct Options {
     /// root `.gitignore` ignores the folder, and Dispatch commits the notes with the task files
     /// (ticket project-notes-in-git). Off at the start; a settings file without the field is off.
     notes_in_git: bool,
-    /// Dispatch sends no ticket of New to triage and starts no work run for the project while it is
+    /// Dispatch starts no plan of a New ticket and no work run for the project while it is
     /// on (ticket pause-tasks). A worker that runs finishes. Off at the start; a settings file without
     /// the field is off.
     pub(crate) paused: bool,
@@ -662,7 +662,7 @@ impl Project {
         self.reports.join("work-flags.txt")
     }
 
-    /// The script that triage runs to start, resume and stop a worker.
+    /// The script that starts, resumes and stops a worker.
     fn script(&self) -> PathBuf {
         self.reports.join(SCRIPT_NAME)
     }
@@ -1298,7 +1298,7 @@ impl Project {
         texts
     }
 
-    /// The permission rules that let triage run the worker script, check the workers and write the
+    /// The permission rules that let a chat run the worker script, check the workers and write the
     /// briefs, and let each session read the reports, without a prompt. An `Edit` rule covers every
     /// tool that edits files, so a rule on the whole folder would let a plan run overwrite the
     /// worker script (ticket a-plan-run-can-write-only-into-dispatch).
@@ -1314,10 +1314,10 @@ impl Project {
         ])
     }
 
-    /// The folders outside the project that triage may read without a prompt: the job folders of
+    /// The folders outside the project that a chat may read without a prompt: the job folders of
     /// the background sessions, where a worker keeps the screenshots of its visual test (Claude
-    /// Code 2.1.319 asks before each read outside the working directories, and triage then waits
-    /// at a prompt that the chat view of Dispatch cannot show as a question of triage). Also the
+    /// Code 2.1.319 asks before each read outside the working directories, and the chat then waits
+    /// at a prompt). Also the
     /// folder of the images that the user pastes into Dispatch: Claude Code gets their paths as
     /// text and reads them (2026-11-08: a prompt for each pasted image).
     fn extra_directories(&self) -> Vec<String> {
@@ -1332,7 +1332,7 @@ impl Project {
         dirs
     }
 
-    /// The rule that keeps triage from the approve verb of the script: only the Approve button of
+    /// The rule that keeps a chat from the approve verb of the script: only the Approve button of
     /// Dispatch starts a work run. A deny rule wins over the allow rule above. The app runs the
     /// script outside Claude Code, so the rule does not touch it.
     /// With "Task branches" on, the merge verb is denied too: only the Merge button merges.
@@ -6179,7 +6179,7 @@ fn write_settings(path: &Path, settings: Map<String, Value>) -> Result<(), Strin
 }
 
 /// The allow rules of the design with one run per worker. The script replaces them. A rule
-/// that stays would let triage start or resume a worker without the script.
+/// that stays would let a chat start or resume a worker without the script.
 const OBSOLETE_RULES: [&str; 2] = ["Bash(claude --bg *)", "Bash(claude --resume * --bg *)"];
 
 /// What the permissions of the local settings lack or still have: the missing allow rules, the
@@ -7115,7 +7115,7 @@ pub struct WorkerFlags {
     /// The maximum number of agents that a worker runs at the same time in its work run. `0`: the
     /// worker starts no agent. Empty: the limit of Claude Code applies.
     agents: String,
-    /// `CLAUDE.md` tells triage to run the script, which reads the options.
+    /// `CLAUDE.md` names the worker script, which reads the options.
     ready: bool,
 }
 
@@ -7130,7 +7130,7 @@ const WORK_DEFAULT: (&str, &str) = ("opus", "xhigh");
 /// Claude Code matches no `Write(path)` rule, and an `Edit` rule covers the Write tool. There is
 /// no allow rule for git: read-only git runs without one, and a rule such as `Bash(git log *)`
 /// would also allow `--output=<file>`. The last option takes back what the local settings allow
-/// triage: the briefs and the worker script; a deny rule wins over an allow rule. With "Measure
+/// a chat: the briefs and the worker script; a deny rule wins over an allow rule. With "Measure
 /// before the plan" on, the plan run keeps the `measure` verb of the script, which runs only the
 /// listed commands, and writes in the scratch folder of the measuring, so each other verb and
 /// each option of the script is denied by name (ticket a-plan-run-can-write-only-into-dispatch).
@@ -7247,7 +7247,7 @@ fn plan_flag_lines(project: &Project, plan: &Choice) -> Result<Vec<String>, Stri
 /// decision 2026-11-08, over `bypassPermissions` with no prompt at all). No question tool: a
 /// worker that asks in its session blocks, and a blocked session cannot be resumed without a
 /// copy; a question goes into the report. No SendMessage: a worker sends no message to a chat
-/// (cross-session messaging of Claude Code reaches triage and every other session of the user);
+/// (cross-session messaging of Claude Code reaches every other session of the user);
 /// its questions and results reach the user only through the report and the Tasks card.
 /// The tool list is short (ticket give-the-work-run-only-the-tools-it-uses): `--tools default`
 /// gave each reply about 27k tokens of tools that a worker never used (Workflow, Artifact, the
@@ -9750,7 +9750,7 @@ pub struct TaskInfo {
     /// without a report or without the section.
     #[serde(rename = "waitsFor")]
     waits_for: Vec<String>,
-    /// The brief that triage wrote for the task, when it exists.
+    /// The brief of the task, when it exists.
     brief: Option<FileEntry>,
     /// What the task is about in a few words: the title of its brief, else the user's words in
     /// the brief, else the title of its plan. Empty when none of them has it.
@@ -10587,7 +10587,7 @@ pub(crate) fn worker_runs_in(json: &str, root: &Path, ticket: &str) -> Option<bo
 /// state `working`, or `blocked` with the status `waiting`. It gives "the plan run of <ticket>" or
 /// "the work run of <ticket>". A session without a folder does not count: the list holds the sessions
 /// of every project. A bare ticket id (a worker of an older script) counts when `is_task` says that
-/// the project has task files for it: a chat such as Triage has none. It gives "the worker of
+/// the project has task files for it: a chat has none. It gives "the worker of
 /// <ticket>". No such worker: `Some(None)`. Bad JSON: None.
 pub(crate) fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) -> bool) -> Option<Option<String>> {
     let sessions: Vec<Value> = serde_json::from_str(json).ok()?;
@@ -13457,7 +13457,7 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, chain: &[String]
     )
 }
 
-/// Starts the plan run of a New ticket without triage (ticket simpler-process-tickets). Writes the
+/// Starts the plan run of a New ticket (ticket simpler-process-tickets). Writes the
 /// brief from the ticket and runs the plan verb of the script.
 /// The ticket moves to In progress at the next task read, from the state `planning`.
 /// `hand`: the user started it with "Plan now" or a drop on Planning (ticket
@@ -13501,8 +13501,8 @@ fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Proje
     let chain = chain_lines(project, &tickets, &ticket);
     write_file(&brief, &ticket_brief(&ticket, now, &chain))?;
     // The level of the ticket gives the model and the effort of the plan run (ticket
-    // ticket-form-optional-fields-on-a-new). The file is not in the pre-check: a ticket that went to
-    // triage before can have it.
+    // ticket-form-optional-fields-on-a-new). The file is not in the pre-check: a ticket of an
+    // older version can have it.
     let models = project.models_file(id);
     let undo = |brief: &PathBuf| {
         for path in std::iter::once(brief).chain(leftovers.iter()).chain(std::iter::once(&models)) {
@@ -13802,7 +13802,7 @@ pub(crate) fn apply(project: &Project, rules: &[usize]) -> Result<(), String> {
         fs::create_dir_all(project.plans()).map_err(err)?;
         default_flags(project)?;
         join_tickets(project)?;
-        // The settings stand in the file from the first Apply on (ticket disable-triage-by-default). A
+        // The settings stand in the file from the first Apply on. A
         // moved file or a choice made before stays.
         if !project.options_file().exists() {
             let text = serde_json::to_string_pretty(&project.options()).map_err(err)?;
@@ -18107,7 +18107,7 @@ Blockers: none
 
     #[test]
     fn a_brief_gives_its_title_and_a_report_its_first_line() {
-        // The title line of a brief, as triage writes it.
+        // The title line of a brief, as Dispatch writes it.
         let brief = "# task-stop: a Stop button for a running task\n\n## The user's words\n\"stop it\"\n";
         assert_eq!(parse_brief(brief), "a Stop button for a running task");
         // Without a title: the first quoted line of the user's words, without the quotes.
@@ -21989,7 +21989,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert_eq!(code, 0, "{out}");
         git(&["add", "--all"]);
         git(&["commit", "-q", "-m", "setup"]);
-        // Triage writes a brief: a task file that is not committed.
+        // Dispatch writes a brief: a task file that is not committed.
         write_file(&project.briefs().join("t-2.md"), "brief two\n").unwrap();
         // A file of the user that the plan names refuses the approval, and the reason names only
         // that file (ticket leftover-files-block-tasks).
@@ -23554,9 +23554,9 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         // A New ticket whose id has a brief already: the brief stays as it is.
         let ticket = crate::core::tickets::ticket_add(cwd.clone(), "A task with a brief".to_string(), None, None, None).unwrap();
         let brief = project.briefs().join(format!("{}.md", ticket.id));
-        write_file(&brief, "# by triage\n").unwrap();
+        write_file(&brief, "# by hand\n").unwrap();
         assert!(ticket_plan_with(&project, &ticket.id, &start).unwrap_err().contains("exists already"));
-        assert_eq!(read(&brief), "# by triage\n");
+        assert_eq!(read(&brief), "# by hand\n");
         // A paused project and an unknown ticket.
         let other = crate::core::tickets::ticket_add(cwd.clone(), "One more task".to_string(), None, None, None).unwrap();
         set_paused(cwd, true).unwrap();
@@ -23694,7 +23694,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
 
     #[test]
     fn an_old_switch_changes_nothing_and_the_chat_line_has_its_place() {
-        let project = scratch("no-triage-section");
+        let project = scratch("chat-line-section");
         apply(&project, &[0]).unwrap();
         let reports = project.reports_text();
         let script = shared_script_command(&reports);
@@ -27144,7 +27144,7 @@ the line of t-2");
 
     #[test]
     fn ticket_plan_writes_the_brief_and_starts_the_plan_run() {
-        let project = scratch("no-triage-start");
+        let project = scratch("ticket-plan-start");
         apply(&project, &[0]).unwrap();
         let fake = fake_claude(project.root.parent().unwrap());
         let cwd = project.root.to_string_lossy().into_owned();
@@ -29231,7 +29231,7 @@ the line of t-2");
         write_report(&project, "t-1");
         assert!(!listed_branch(&project, "t-1").checked_out);
 
-        // A Claude Code session (triage) may not merge, even past the deny rule.
+        // A Claude Code session may not merge, even past the deny rule.
         let (code, out) = run_script_env(&project, &fake, "done", &["merge", "t-1"], &[("CLAUDECODE", "1")]);
         assert_eq!(code, 2, "{out}");
         assert!(out.contains("only the Merge button of Dispatch merges a task branch"), "{out}");
@@ -29321,7 +29321,7 @@ the line of t-2");
 
     #[test]
     fn leftover_lines_touch_task_files_folders_and_renames() {
-        let lines: Vec<String> = [" M src/main.ts", "?? logs/2026-11-16_hudwidget.md", "R  old.ts -> src-tauri/src/core/new.rs", "?? newdir/", " M \"with space.md\"", " M SRC/Other.ts", " M .claude/memory/triage.md"]
+        let lines: Vec<String> = [" M src/main.ts", "?? logs/2026-11-16_hudwidget.md", "R  old.ts -> src-tauri/src/core/new.rs", "?? newdir/", " M \"with space.md\"", " M SRC/Other.ts", " M .claude/memory/notes.md"]
             .iter()
             .map(|line| line.to_string())
             .collect();
@@ -29637,7 +29637,7 @@ the line of t-2");
     }
 
     /// The state of Starminer at 18:14: the worker asked at 17:10 and the switch back put the question
-    /// onto the base; after the answer the work run wrote done on the task branch; triage merged the
+    /// onto the base; after the answer the work run wrote done on the task branch; a chat merged the
     /// branch by hand and kept the report of the base. The checkout is on the base. Gives the base.
     fn stale_base_after_a_merge_by_hand(project: &Project, fake: &Path, ticket: &str) -> String {
         plan_and_approve(project, fake, ticket);
@@ -29660,7 +29660,7 @@ the line of t-2");
         let path = format!("{TASKS_DIR}/{ticket}.md");
         git_out(project, &["add", "--", &path]);
         git_out(project, &["commit", "-q", "-m", &format!("{ticket} done")]);
-        // Triage merges the branch by hand and keeps the report of the base.
+        // A chat merges the branch by hand and keeps the report of the base.
         git_out(project, &["checkout", "-q", &base]);
         let _ = run_git(&project.root, &["merge", "--no-ff", "--no-commit", &name]);
         git_out(project, &["checkout", "HEAD", "--", &path]);
@@ -29924,7 +29924,7 @@ the line of t-2");
         assert_eq!(list(json!([one("t-1 [work]", "done", None, here)])), Some(None), "an ended worker");
         assert_eq!(list(json!([one("t-1 [work]", "blocked", Some("idle"), here)])), Some(None), "a worker at its question");
         assert_eq!(list(json!([one("t-1 [work]", "working", None, None)])), Some(None), "a worker without a folder");
-        assert_eq!(list(json!([one("Triage", "working", None, here)])), Some(None), "a chat");
+        assert_eq!(list(json!([one("Chat", "working", None, here)])), Some(None), "a chat");
         assert_eq!(list(json!([one("t-5", "working", None, here)])), runs("the worker of t-5"), "a bare ticket id");
         assert_eq!(list(json!([one("t-5", "blocked", Some("waiting"), here)])), runs("the worker of t-5"));
         assert_eq!(list(json!([one("t-5", "done", None, here)])), Some(None), "an ended bare worker");
@@ -31107,7 +31107,7 @@ process.exit(result.status === null ? 1 : result.status);
     /// STALE_REPORT_PROOF_DIR names an empty folder: `<dir>/proj` with Task branches on. Scene B, t-2:
     /// the worker asked the question of the Starminer card, and the task read put it onto the base, so
     /// base and branch hold the same report. Scene A, t-1: the state of Starminer at 18:14 (the base
-    /// holds the question from 17:10, the branch the done report of 18:03, and triage merged the branch
+    /// holds the question from 17:10, the branch the done report of 18:03, and a chat merged the branch
     /// by hand and kept the copy of the base). The checkout is on the base. No task read runs after
     /// scene A: the test copy meets the stale copy at its first poll.
     #[test]
@@ -31180,7 +31180,7 @@ process.exit(result.status === null ? 1 : result.status);
         apply(&project, &[0]).unwrap();
         let fake = fake_claude(project.root.parent().unwrap());
         let cwd = project.root.to_string_lossy().into_owned();
-        // Triage starts the plan run with the script, outside the ticket flow.
+        // A chat starts the plan run with the script, outside the ticket flow.
         write_file(&project.briefs().join("t-netflakes.md"), "# t-netflakes: Fix the flaky net tests\n\n## The user's words\n\"The net tests fail now and then.\"\n").unwrap();
         write_file(&project.reports.join("fake-name.txt"), "t-netflakes [plan]").unwrap();
         let (code, out) = run_script(&project, &fake, "done", &["plan", "t-netflakes"]);

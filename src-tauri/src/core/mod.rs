@@ -84,7 +84,7 @@ impl Core {
         version: String,
         sink: Arc<dyn EventSink>,
     ) -> Self {
-        // The same folder as `image_save` uses. Setup pipeline lets triage read it.
+        // The same folder as `image_save` uses. Setup pipeline lets each session read it.
         if let Ok(dir) = &data_dir {
             let _ = pipeline::PASTED_DIR.set(dir.join("pasted"));
         }

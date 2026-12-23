@@ -211,7 +211,7 @@ mod tests {
         // The phone never starts or stops a work run, and never writes the plan by the desktop calls.
         // It starts no terminal with its own arguments, never resizes or ends one, and reads no file.
         let refused = ["pty_spawn", "pty_join", "pty_resize", "pty_kill", "pty_find", "file_read", "task_approve", "task_decide", "task_checks", "task_work", "task_run_choice", "task_stop", "task_merge"];
-        // It reads the merge numbers of one project, never the whole shared state with the triage chats and the answers.
+        // It reads the merge numbers of one project, never the whole shared state with the night mode and the answers.
         for call in refused.into_iter().chain(["shared_load", "shared_set", "workspaces_set", "driver_state", "image_save", "dir_list", ""]) {
             assert!(!phone_call(call), "{call}");
         }

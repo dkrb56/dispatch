@@ -173,7 +173,7 @@ pub struct Worker {
     /// For a `done` run of the pipeline (`<ticket> [plan]` or `<ticket> [work]`): true when this
     /// run wrote its result, the plan or the report; false when not (ticket early-done-line). A
     /// turn can end while the background commands of the session still run, and the session goes
-    /// on by itself later. None for every other worker. The window tells triage the end only then.
+    /// on by itself later. None for every other worker. The window counts the end only then.
     #[serde(skip_deserializing)]
     result: Option<bool>,
     /// For a `done` run of the pipeline without its result (`result` false): true when the job has
@@ -3573,7 +3573,7 @@ const TOOL_TEXT_CHARS: usize = 160;
 /// The tool with which Claude Code asks the user a question with options.
 const QUESTION_TOOL: &str = "AskUserQuestion";
 
-/// One message of a chat, for the chat view of a triage pane.
+/// One message of a chat, for the Meeting room.
 #[derive(Serialize)]
 pub struct ChatItem {
     /// `user`, `assistant`, `tool`, `note`, `question` or `answer`.
@@ -3804,7 +3804,7 @@ pub(super) fn read_chat(path: &Path, from: Option<u64>) -> Option<(Vec<ChatItem>
     Some((items, start + end as u64 + 1, from.is_none()))
 }
 
-/// The messages of the chat of a triage pane, for its chat view. `shown` and `from` are the chat
+/// The messages of the chat of a pane, for the Meeting room. `shown` and `from` are the chat
 /// and the position of the last reply. `fallback` is the chat to show when no session runs.
 pub fn chat_view(
     core: &Core,

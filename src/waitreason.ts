@@ -1,7 +1,7 @@
 // Why the work run of an approved task cannot start yet (ticket task-wait-reason): another work run
 // edits the project, or a file of the task has uncommitted changes (ticket leftover-files-block-tasks:
 // the other changes of the project hold nothing). One short line for the closed task row
-// and the full text for its tooltip, the open card, the Decisions footer and the line for triage.
+// and the full text for its tooltip, the open card and the Decisions footer.
 // No imports and no access to the page, so a test can load this file with Node
 // (tests/waitreason.test.ts). main.ts gives the facts, because only it knows the workers.
 
@@ -49,7 +49,7 @@ export interface WaitFacts {
 
 /**
  * The facts with the label of each task in place of its name, for a text that the user reads (ticket
- * no-task-ids-in-the-texts-that-the-user). The lines for triage take the facts with the names.
+ * no-task-ids-in-the-texts-that-the-user). The rules take the facts with the names.
  */
 export function namedFacts(facts: WaitFacts, label: (name: string) => string): WaitFacts {
   const named = { ...facts };

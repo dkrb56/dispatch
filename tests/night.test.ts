@@ -16,13 +16,12 @@ test("the Night button of a project says its state", () => {
   assert.match(nightButton(false).title, /Other projects stay as they are/);
 });
 
-test("the Help text says the switch is kept over a restart, and names no triage chat", () => {
+test("the Help text says the switch is kept over a restart", () => {
   const start = HTML.indexOf("<h3>Night mode</h3>");
   assert.ok(start >= 0, "index.html has the Night mode section");
   // The whole section, with its folded details (help-short).
   const section = HTML.slice(start, HTML.indexOf("<h3>Tasks and chats of a column</h3>", start));
   assert.match(section, /a restart brings it back/);
-  assert.doesNotMatch(section, /triage/i);
   assert.doesNotMatch(section, /night-mode\.json/);
 });
 
@@ -43,8 +42,6 @@ function pollReadsThisPC(): boolean {
 
 test("the poll rereads the night mode of this PC's projects, also without hosts", () => {
   assert.ok(pollReadsThisPC(), "the poll reads the shared file of this PC before the hosts");
-  // The poll takes only the night mode of this PC, never its triage records.
-  assert.doesNotMatch(pollBody(), /takeTriageRecords\(LOCAL/);
 });
 
 // Ticket i-need-per-project-nightmode-option: a click on PC B turned on night mode of every project

@@ -191,7 +191,7 @@ fn each_reader_reads_only_the_listed_fields() {
     assert_eq!(sessions.len(), 1, "the session files");
     let file = &sessions[0].0;
     assert_eq!((file.pid, file.session_id.as_str()), (4242, SESSION));
-    assert_eq!((file.kind.as_deref(), file.name.as_deref(), file.status.as_deref()), (Some("interactive"), Some("Triage"), Some("idle")));
+    assert_eq!((file.kind.as_deref(), file.name.as_deref(), file.status.as_deref()), (Some("interactive"), Some("Chat"), Some("idle")));
     assert_eq!(file.bridge_session_id.as_deref(), Some("session_01remote"));
     assert_eq!(session::session_status(&claude, 4242).as_deref(), Some("idle"));
     assert_eq!(session::session_status(&claude, 1), None);

@@ -355,7 +355,7 @@ test("the Overview meets the page", () => {
   assert.ok(block.length < MAIN.length, "src/main.ts has the block of the Overview");
   assert.match(block, /taskElement\(/);
   assert.match(block, /listedTasks\(/);
-  // The cards hold no place for a triage chat (ticket the-window-starts-and-shows-no-triage).
+  // The cards hold no place for a chat.
   assert.doesNotMatch(MAIN, /overview-chat|overviewChats|chatPlacer/);
   assert.doesNotMatch(CSS, /#overview \.chat-/);
   assert.match(MAIN, /savedView\(/);

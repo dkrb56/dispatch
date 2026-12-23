@@ -2,7 +2,7 @@
 // the next ticket to send, the sending rule, the columns and the end words, and the texts of the
 // Overview. The page checks read src/main.ts, src/styles.css and index.html as text. Run: node --test tests/
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   bulkIds,
@@ -465,8 +465,8 @@ test("the tickets meet the page: the commands, the board, the dispatcher and the
   for (const name of ["function renderTickets(", "function ticketCard(", "function startTicketDrag(", "async function dispatchTickets("]) {
     assert.ok(MAIN.includes(name), name);
   }
-  // The question rule and Ask triage went (ticket auto-todo).
-  for (const gone of ["askTriage", "isQuestion", "QUESTION_WORDS", "todoOrder", '"todo"']) assert.ok(!MAIN.includes(gone), gone);
+  // The question rule went (ticket auto-todo).
+  for (const gone of ["isQuestion", "QUESTION_WORDS", "todoOrder", '"todo"']) assert.ok(!MAIN.includes(gone), gone);
   assert.match(MAIN, /setPointerCapture/);
   // The Planned list is gone from the page.
   for (const gone of ["plannedItems", "entryElement", "backlog_add", "Nothing planned yet", 'heading("Planned")']) assert.ok(!MAIN.includes(gone), gone);
@@ -484,11 +484,11 @@ test("the tickets meet the page: the commands, the board, the dispatcher and the
   assert.ok(MAIN.includes("TICKETS_SIZE_KEY"), "the size is kept");
   assert.match(MAIN, /canDrag\(ticket, hasTask, queued\)/);
   assert.match(MAIN, /drop\.status === "done" \? USER_DONE/);
-  // The Help names the board, its columns, the queue, the sign and Terminal, and no longer Todo or Ask triage.
+  // The Help names the board, its columns, the queue, the sign and Terminal, and no longer Todo.
   const help = HTML.slice(HTML.indexOf("<h3>Tickets</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
   for (const name of ["Backlog", "Scheduled", "Planning", "Waiting for answer", "Working", "Done", "Canceled", "seven columns", "All → Backlog", "All → Scheduled", "yellow !", "<b>Terminal</b>", "tickets.jsonl"]) assert.ok(help.includes(name), name);
   for (const name of ["<b>Drag a card.</b>", "on Backlog, Scheduled, Done or Canceled", "done by hand", "does not drag", "bottom-right corner", "keeps the size", "double-click"]) assert.ok(help.includes(name), name);
-  for (const gone of ["<b>Todo</b>", "→ Todo", "<b>Ask triage</b>", "Questions go at once"]) assert.ok(!HTML.includes(gone), gone);
+  for (const gone of ["<b>Todo</b>", "→ Todo", "Questions go at once"]) assert.ok(!HTML.includes(gone), gone);
   assert.doesNotMatch(HTML, /<b>Planned/);
 });
 
@@ -692,19 +692,18 @@ test("board in progress: the dispatcher adopts running tasks after the plan lane
   assert.equal(MAIN.split('"ticket_adopt"').length - 1, 1);
 });
 
-// Ticket no-triage-a-project-switch-no-triage-in: no project has a triage chat.
 const dispatchBody = () => {
   const dispatch = MAIN.slice(MAIN.indexOf("async function dispatchTickets("));
   return dispatch.slice(0, dispatch.indexOf("\n}\n"));
 };
 
-test("no triage: the dispatcher starts plans without a triage chat and sends no ticket to triage", () => {
+test("the dispatcher starts the plans of New tickets and writes into no terminal", () => {
   const body = dispatchBody();
   assert.match(body, /if \(!driverOf\(record\.host\)\) continue;\s*await startTicketPlan\(key, record\);\s*await adoptTasks\(key, record\);/);
-  assert.doesNotMatch(body, /deliver|triagePane|pane/, "no ticket goes to triage");
+  assert.doesNotMatch(body, /deliver|pane/, "no ticket goes to a terminal");
 });
 
-test("no triage: a failed plan start stays in New with its error and a Retry button", () => {
+test("a failed plan start stays in New with its error and a Retry button", () => {
   const lane = MAIN.slice(MAIN.indexOf("async function startTicketPlan("), MAIN.indexOf("/** A run of `dispatchTickets` is on its way. */"));
   const failure = lane.slice(lane.indexOf("} catch (error) {"));
   assert.match(failure, /sentTickets\.delete\(`\$\{key\}\\n\$\{ticket\.id\}`\);[\s\S]*?planErrors\.set\(`\$\{key\}\\n\$\{ticket\.id\}`, String\(error\)\);\s*renderTickets\(\);\s*return;\s*\}/);
@@ -717,21 +716,21 @@ test("no triage: a failed plan start stays in New with its error and a Retry but
   assert.match(CSS, /\.ticket-error \{[^}]*color: var\(--danger\);/);
 });
 
-test("no triage: main.ts writes, saves and sends no line for a triage chat (ticket dispatch-writes-no-lines-for-a-triage)", () => {
-  for (const name of [/tellTriage/, /[tT]riageQueue/, /recordOpenQuestions/, /[nN]oTriage/, /droppedLines/, /askLostQuestions/, /triagePane/, /triageReady/, /tellRepairs/, /toldWorkerEarly/]) {
+test("main.ts writes no line into a chat after an event, and the marks of the queued replies stay", () => {
+  for (const name of [/recordOpenQuestions/, /droppedLines/, /askLostQuestions/, /tellRepairs/, /toldWorkerEarly/]) {
     assert.doesNotMatch(MAIN, name);
   }
   // The six marks of who sent a queued reply stay.
   for (const mark of ["autoContinueLine", "errorContinueLine", "conflictFollowUpLine", "checkAgainLine", "groupFailedLine", "mergeMessageLine"]) {
     assert.equal(MAIN.split(`${mark}(`).length - 1, 1, mark);
   }
-  // The chat window of the old role and its record of chats are gone (ticket the-hidden-chat-window-of-triage-is-gone).
-  for (const name of [/createChatView|ChatView\b/, /triageRecords|rememberedTriage|TriageRecord/, /TriageView/, /saveMenuRecord/, /"triage"/, /"triage:"/, /pane\.chat\b/]) {
+  // The chat window of the old role and its record of chats are gone.
+  for (const name of [/createChatView|ChatView\b/, /saveMenuRecord/, /pane\.chat\b/]) {
     assert.doesNotMatch(MAIN, name);
   }
 });
 
-test("a project that Dispatch knows joins Focus without the Setup window (ticket the-hidden-chat-window-of-triage-is-gone, user decision 1)", () => {
+test("a project that Dispatch knows joins Focus without the Setup window", () => {
   const part = (start: string) => {
     const at = MAIN.indexOf(start);
     assert.ok(at >= 0, start);
@@ -749,7 +748,7 @@ test("a project that Dispatch knows joins Focus without the Setup window (ticket
   assert.doesNotMatch(part("function hasWorkspace("), /railProjects/);
 });
 
-test("no triage: the workspace opens with the agent view only and starts no triage chat", () => {
+test("the workspace opens with the agent view only and starts no chat", () => {
   const open = MAIN.slice(MAIN.indexOf("async function openWorkspace("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function openWorkspace(")));
   // An open tab: only its idle agent view starts again.
   assert.match(open, /if \(pane\.role !== "agents" \|\| \(await call<boolean>\(pane\.host, "pane_busy", \{ id: pane\.id \}\)\)\) continue;/);
@@ -757,18 +756,18 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   // A new tab: one pane with the agent view.
   assert.match(open, /role: "agents"/);
   assert.match(open, /layout: agents, focus: agents\.id/);
-  assert.doesNotMatch(open, /role: "triage"|chat_list/);
-  // A saved triage pane goes before the call to the host, so the error path gives the layout without it too.
+  assert.doesNotMatch(open, /chat_list/);
+  // A saved pane of the old role goes before the call to the host, so the error path gives the layout without it too.
   const restored = MAIN.slice(MAIN.indexOf("async function restoredStarts("), MAIN.indexOf("async function openWorkspace("));
   assert.match(restored, /const layout = withoutOldRole<SavedNode>\(saved\);\n  if \(!layout\) return \{ layout: null, starts: undefined \};/);
   assert.ok(restored.indexOf("withoutOldRole<SavedNode>(saved)") < restored.indexOf("await call"), "the strip stands before the call");
   assert.match(restored, /catch \(error\) \{[\s\S]*?return \{ layout, starts: undefined \};/);
   assert.doesNotMatch(restored.slice(restored.indexOf("if (!layout)")), /\bsaved\b/);
   assert.match(MAIN, /if \(agents && projectTasks\.has\(refKey\(ref\)\)\) return;/);
-  // The old triage chat stays out of the Chats list by its title.
+  // The chat of the old role stays out of the Chats list by its title.
   assert.match(MAIN, /&& chat\.title !== OLD_CHAT_TITLE\)/);
   assert.match(MAIN, /const OLD_CHAT_TITLE = "Triage";/);
-  // The board head has the count and the search, and no note (ticket remove-all-instances-of-triage-mentions).
+  // The board head has the count and the search, and no note.
   assert.match(MAIN, /\n  boardHead\.append\(boardCountEl, boardSearchEl\);/);
   // Ticket issues-with-details-button: the Terminal switch stands right after the tab buttons, not in the board head.
   assert.match(MAIN, /const terminal = stripSwitch\("focus-terminal-details focus-terminal-switch"\);/);
@@ -817,7 +816,7 @@ test("no triage: the workspace opens with the agent view only and starts no tria
   assert.match(HTML, /Click \+ in the head of the panel to open one more terminal, up to 4 at once\. Each terminal has its own header: its name, the model, the effort of your Claude Code settings, the context in tokens, the time since its Claude session started, and a × that closes that terminal\./);
 });
 
-test("no triage: Focus shows the tickets board where triage would stand", () => {
+test("Focus shows the tickets board of each project in its column", () => {
   const focus = MAIN.slice(MAIN.indexOf("function renderFocus(): void {"));
   // Ticket title-project-rail-focus-as-the-only: the board has its own slot, the Tickets tab, in every project.
   const branch = focus.slice(focus.indexOf('if (shownTab === "tickets") {'), focus.indexOf("const commands = commandPanes("));
@@ -858,7 +857,7 @@ test("focus board: a search box in the head narrows the columns (ticket add-sear
   assert.match(HTML, /Each column keeps its own search until Dispatch restarts\./);
 });
 
-test("no triage: the done and failed alerts come from the announcements of a poll", () => {
+test("the done and failed alerts come from the announcements of a poll", () => {
   const announce = MAIN.slice(MAIN.indexOf("function announceWorkerChanges("), MAIN.indexOf("/** The script names a worker `<ticket> [plan]`"));
   assert.match(announce, /const ends: WorkerEnd\[\] = told\s*\.filter/);
   assert.match(announce, /\.filter\(\(\{ worker \}\) => projectTasks\.has\(projectFor\(worker\.host, worker\.cwd\)\)\)/, "a project that this window has not read stays quiet");
@@ -867,8 +866,7 @@ test("no triage: the done and failed alerts come from the announcements of a pol
   assert.match(MAIN, /function fireAlerts\(found: Notice\[\]\): void \{/);
 });
 
-test("no triage: no Setup switch, the Help and the README", () => {
-  assert.ok(!HTML.includes('data-option="noTriage"'), "no switch in the window");
+test("the Help says how Dispatch starts a plan, and the Help and the README name nothing that is gone", () => {
   const section = (from: string) => {
     const start = HTML.indexOf(`<h3>${from}</h3>`);
     return HTML.slice(start, HTML.indexOf("<h3>", start + 4));
@@ -878,17 +876,41 @@ test("no triage: no Setup switch, the Help and the README", () => {
   assert.ok(section("What Setup pipeline changes").includes("One line says that Dispatch starts the plan of each ticket and that a plain chat starts no task."));
   assert.ok(HTML.includes("<li>A task that is done or failed alerts too, but not in night mode.</li>"));
   assert.ok(section("Tasks and chats of a column").includes("<b>Ask about this plan in a Chat</b> sends it"));
-  // Ticket the-help-and-the-readme-explain-only, user decision 2: the Help never uses the word triage.
   const start = HTML.indexOf('<dialog id="help">');
   const help = HTML.slice(start, HTML.indexOf("</dialog>", start));
   assert.ok(start >= 0 && help.includes("<h3>Other buttons</h3>"), "the whole Help");
-  // Ticket remove-all-instances-of-triage-mentions: nor does any other text of the page.
-  assert.doesNotMatch(HTML, /triage/i);
   const readme = read("../README.md");
-  assert.doesNotMatch(readme, /triage/i);
   // The parts and settings that are gone have no text in the Help and the README.
-  const gone = /Sent to triage|Triage reads|temporary card|new chat at|hand-off|\/compact|Start triage|Short reports|Fixed title|Tickets start their plan|to triage|into triage|tells triage|nightmode (start|end)/;
+  const gone = /temporary card|new chat at|hand-off|\/compact|Short reports|Fixed title|Tickets start their plan|nightmode (start|end)/;
   assert.doesNotMatch(help + readme, gone);
+});
+
+test("only the places that read old saved data, and their tests, hold the word triage", () => {
+  const holds = (path: string) => /triage/i.test(read(`../${path}`));
+  const files = ["src", "src-tauri/src", "tests", "docs"].flatMap((folder) =>
+    readdirSync(new URL(`../${folder}/`, import.meta.url), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => `${entry.parentPath}/${entry.name}`.replace(/[\\/]+/g, "/"))
+      .map((path) => path.slice(path.lastIndexOf(`/${folder}/`) + 1)),
+  );
+  assert.ok(files.length > 100, "the folders are read");
+  assert.deepEqual(files.filter(holds).sort(), [
+    "src-tauri/src/core/pipeline.rs",
+    "src-tauri/src/core/store.rs",
+    "src-tauri/src/core/tickets.rs",
+    "src/main.ts",
+    "src/savedlayout.ts",
+    "src/shared.ts",
+    "src/tickets.ts",
+    "tests/focuslayout.test.ts",
+    "tests/savedlayout.test.ts",
+    "tests/shared.test.ts",
+    "tests/tickets.test.ts",
+  ]);
+  // main.ts holds only the title of the old chats.
+  assert.equal(MAIN.match(/triage/gi)?.length, 1);
+  assert.ok(!holds("index.html"), "the page and its Help");
+  assert.ok(!holds("README.md"));
 });
 
 // Ticket ticket-form-optional-fields-on-a-new: the level of the plan run and the optional fields.

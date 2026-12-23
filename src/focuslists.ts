@@ -28,7 +28,7 @@ export function splitNewest<T>(items: readonly T[], keep: (item: T) => boolean =
 
 /**
  * What a click on a chat of the Chats list of a column does (ticket i-dont-want-to-see-duplicate-tabs-in-the):
- * a chat of a workspace pane (triage) shows in the column already, so it gets the focus; a chat that
+ * a chat of a workspace pane shows in the column already, so it gets the focus; a chat that
  * runs in this window shows in the terminal panel of the column; any other chat starts a new pane
  * there. `leaves` is the pane that the panel showed before and that goes back to its tab (it keeps
  * running, user decision 1), or null when the panel was empty or showed the same pane.

@@ -1,8 +1,8 @@
 /**
- * The keys that the user types into the terminal of a triage pane (ticket typing-sent-by-line).
+ * The keys that the user types into the terminal of a chat that is in a meeting (ticket typing-sent-by-line).
  * The keys and the lines of Dispatch go to the same prompt of Claude Code: `term.onData` sends
  * both to the terminal, and the Enter of a line sent the user's half sentence with it (2026-11-14,
- * "…some oWorker task-log [work] is"). A line of Dispatch waits while the user types there.
+ * "…some oWorker task-log [work] is"). A note of the Meeting room waits while the user types there.
  * No DOM and no imports, so Node tests the rule.
  */
 

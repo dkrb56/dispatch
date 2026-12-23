@@ -115,7 +115,7 @@ test("the card says the stop, when Continue goes out, and when it needs the clic
   for (const why of ["tries", "old", "background", "handled", "time"] as const) assert.match(errorStopRow({ step: "ask", why, count: 1 }, time), /Click Continue/, why);
 });
 
-test("the triage line of this Continue is an automatic one, with its own words", () => {
+test("the mark of this Continue is an automatic one, with its own words", () => {
   const line = errorContinueLine("t-1", 2);
   assert.ok(isAutoContinue(line), "the sent line of the card stays right");
   assert.ok(isErrorContinue(line));

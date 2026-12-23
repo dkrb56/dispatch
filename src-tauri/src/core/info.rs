@@ -75,7 +75,7 @@ struct SessionInfo {
     status: Option<String>,
     model: Option<String>,
     context_tokens: Option<u64>,
-    /// The count of compact summaries in the transcript (ticket triage-compact-after-task).
+    /// The count of compact summaries in the transcript.
     compactions: u32,
     /// The session is connected to Remote Control.
     remote_control: bool,

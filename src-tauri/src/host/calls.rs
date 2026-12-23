@@ -100,7 +100,7 @@ pub fn run(
             }
             json(started?)
         }
-        // A window shows the terminal of another window: the one triage chat of a project (ticket
+        // A window shows the terminal of another window: a terminal of a project (ticket
         // why-are-there-two-chats). The reply is the size of the terminal.
         "pty_join" => {
             let (cols, rows) = clients.join(window, &a.req::<String>("id")?)?;

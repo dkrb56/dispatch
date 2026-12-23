@@ -6,7 +6,7 @@
 //
 // The Board view (ticket phone-version-i-need-an-option-to-see) shows the seven columns of the tickets
 // board per project; a column head opens and closes the column. A waiting task takes its answer here
-// with `task_reply`, as the computer sends it; the phone writes no line into a triage chat. A run that
+// with `task_reply`, as the computer sends it. A run that
 // ended without its result or stopped at an error of Claude Code shows the message and Continue, which
 // sends `Continue` with `task_reply` (ticket a-run-that-stopped-at-a-login-or-limit).
 //
