@@ -3658,7 +3658,8 @@ button.ticket-level {
 }
 
 /* The Meeting room (ticket meeting-room-two-chats-talk-to-each): the form before the start, then the
-   talk of two chats with one block per message. The two sides differ by the edge and its colour. */
+   talk with one block per message. The chat that speaks first stands on the left; each chat has its
+   own colour at the edge, and the colours start again after the sixth chat. */
 #bar #meeting-open {
   border: 1px solid var(--hairline);
   color: var(--text);
@@ -3742,6 +3743,50 @@ button.ticket-level {
   gap: 5px;
 }
 
+#meeting-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+#meeting-form legend {
+  margin-bottom: 5px;
+  padding: 0;
+}
+
+/* Six lines, then the list scrolls. */
+#meeting-chats {
+  max-height: calc(190px * var(--text-scale));
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow-y: auto;
+}
+
+#meeting-form .meeting-chat {
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+
+#meeting-form .meeting-chat:hover {
+  background: var(--card);
+}
+
+.meeting-chat input {
+  flex: none;
+  margin: 0;
+}
+
+.meeting-chat span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 #meeting-form select,
 #meeting-form textarea {
   width: 100%;
@@ -3808,9 +3853,25 @@ button.ticket-level {
   background: var(--card);
 }
 
-.meeting-message.second {
+.meeting-message:is(.second, .third, .fourth, .fifth, .sixth) {
   margin: 0 0 12px 60px;
   border-left-color: var(--work-line);
+}
+
+.meeting-message.third {
+  border-left-color: var(--rose);
+}
+
+.meeting-message.fourth {
+  border-left-color: var(--code-var);
+}
+
+.meeting-message.fifth {
+  border-left-color: var(--code-flag);
+}
+
+.meeting-message.sixth {
+  border-left-color: var(--text-2);
 }
 
 .meeting-message.result {

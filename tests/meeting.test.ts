@@ -16,6 +16,7 @@ import {
   DEFAULT_LIMIT,
   endText,
   failMeeting,
+  fileText,
   FINISHED_MARK,
   grewText,
   holdReason,
@@ -37,6 +38,7 @@ import {
   setResult,
   sideNames,
   startReason,
+  toText,
   turnState,
   typedBefore,
 } from "../src/meeting.ts";
@@ -44,7 +46,10 @@ import {
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const side = (name: string) => ({ pane: `pane-${name}`, chat: `chat-${name}`, project: name, title: `Title ${name}` });
 const meeting = (limit = 4): Meeting => newMeeting({ id: "m-1", subject: "How is the plan stored?", limit, sides: [side("alpha"), side("beta")], now: 1000 });
-const say = (one: Meeting, text: string, finished = false) => addMessage(one, { text, finished, at: 2000 });
+const say = (one: Meeting, text: string, finished = false, to: number[] | "all" = []) => addMessage(one, { text, finished, to, at: 2000 });
+const many = (count: number, limit = 12): Meeting => newMeeting({ id: "m-1", subject: "How is the plan stored?", limit, sides: ["alpha", "beta", "gamma", "delta"].slice(0, count).map(side), now: 1000 });
+/** The chat that speaks next; null: the talk ended. */
+const next = (one: Meeting) => { const step = nextStep(one); return step.kind === "ask" ? step.side : null; };
 
 test("the first chat asks, the other answers, in turn", () => {
   let one = meeting();
@@ -54,6 +59,73 @@ test("the first chat asks, the other answers, in turn", () => {
   one = say(one, "answer 1");
   assert.deepEqual(nextStep(one), { kind: "ask", side: 0 });
   assert.deepEqual(one.messages.map((message) => message.side), [0, 1]);
+});
+
+test("with three chats, the chat that was asked speaks next", () => {
+  let one = say(many(3), "question", false, [2]);
+  assert.equal(next(one), 2);
+  one = say(one, "answer");
+  assert.equal(next(one), 0, "a message without a name goes back to the chat that asked");
+  one = say(one, "for you both", false, "all");
+  assert.equal(next(one), 1);
+  one = say(one, "answer of beta");
+  assert.equal(next(one), 2, "each asked chat gets its turn before a message goes back");
+  one = say(one, "answer of gamma");
+  assert.equal(next(one), 0);
+  assert.deepEqual(one.messages.map((message) => message.side), [0, 2, 0, 1, 2]);
+  assert.deepEqual(one.messages.map((message) => message.to), [[2], [0], [1, 2], [], [0]], "the window shows who is asked");
+});
+
+test("a chat stands in the waiting line once, and in the order of the questions", () => {
+  let one = say(many(4), "question", false, [3, 1]);
+  assert.equal(next(one), 3);
+  one = say(one, "back to you two", false, [1, 0]);
+  assert.equal(next(one), 1, "beta waited already and gets one turn");
+  one = say(one, "answer");
+  assert.equal(next(one), 0);
+  one = say(one, "nothing for a chat");
+  assert.equal(next(one), 3, "delta asked alpha last");
+});
+
+test("an unknown number and the chat's own number are ignored", () => {
+  assert.equal(next(say(many(3), "question", false, [0, 7, -1, 1.5])), 1, "nobody is left, so the next chat of the list speaks");
+  const one = say(many(3), "question", false, [9, 2, 0, 2]);
+  assert.deepEqual(one.messages[0].to, [2]);
+});
+
+test("a talk of three chats ends when each chat is finished and nobody waits for an answer", () => {
+  let one = say(many(3), "question", true, [1]);
+  assert.equal(next(one), 1, "a finished message can still ask");
+  one = say(one, "answer", true);
+  assert.equal(one.end, null, "gamma never spoke");
+  assert.equal(next(one), 2);
+  one = say(one, "one question", false, [0]);
+  one = say(one, "answer", true);
+  assert.equal(next(one), 2, "gamma is not finished");
+  one = say(one, "one last question", true, [1]);
+  assert.equal(one.end, null, "all are finished, and beta waits for its turn");
+  one = say(one, "answer", true);
+  assert.equal(one.end, "finished");
+  assert.deepEqual(nextStep(one), { kind: "result" });
+});
+
+test("the limit and the click end a talk of three chats", () => {
+  let one = say(say(say(many(3, 3), "question", false, "all"), "answer"), "answer");
+  assert.equal(one.end, "limit");
+  one = clickEnd(say(many(3), "question", false, "all"), 3000);
+  assert.deepEqual(nextStep(one), { kind: "result" });
+  one = say(one, "late answer");
+  assert.deepEqual([one.end, one.messages[1].side], ["click", 1]);
+  assert.equal(clickEnd(one, 4000).end, "now");
+});
+
+test("two chats speak in turn, also when one writes a line that names a chat", () => {
+  let one = say(meeting(12), "question", false, "all");
+  one = say(one, "answer", true, [0]);
+  one = say(one, "nothing more", true, [1]);
+  assert.deepEqual(one.messages.map((message) => message.side), [0, 1, 0]);
+  assert.equal(one.end, "finished");
+  assert.deepEqual(one.messages.map((message) => message.to), [[], [], []]);
 });
 
 test("the limit ends the talk and the first chat writes the result", () => {
@@ -94,15 +166,28 @@ test("a click on End goes to the result; a second click ends the meeting at once
 
 test("a reply is taken only from between its two marks", () => {
   const reply = `I read the file.\n${REPLY_OPEN}\nThe plan is a **file**.\n\n- one\n${REPLY_CLOSE}\nDone.`;
-  assert.deepEqual(readReply([reply]), { text: "The plan is a **file**.\n\n- one", finished: false });
-  assert.deepEqual(readReply(["I look first.", reply, "Afterwards."]), { text: "The plan is a **file**.\n\n- one", finished: false });
-  assert.deepEqual(readReply([`${reply}\n${FINISHED_MARK}`]), { text: "The plan is a **file**.\n\n- one", finished: true });
-  assert.deepEqual(readReply([`${REPLY_OPEN}\nText\n${FINISHED_MARK}\n${REPLY_CLOSE}`]), { text: "Text", finished: true });
+  assert.deepEqual(readReply([reply]), { text: "The plan is a **file**.\n\n- one", finished: false, to: [] });
+  assert.deepEqual(readReply(["I look first.", reply, "Afterwards."]), { text: "The plan is a **file**.\n\n- one", finished: false, to: [] });
+  assert.deepEqual(readReply([`${reply}\n${FINISHED_MARK}`]), { text: "The plan is a **file**.\n\n- one", finished: true, to: [] });
+  assert.deepEqual(readReply([`${REPLY_OPEN}\nText\n${FINISHED_MARK}\n${REPLY_CLOSE}`]), { text: "Text", finished: true, to: [] });
   assert.equal(readReply(["The plan is a file."]), null, "no marks");
   assert.equal(readReply([`${REPLY_OPEN}\nnot complete`]), null, "no closing mark");
   assert.equal(readReply([`I put it between ${REPLY_OPEN} and ${REPLY_CLOSE}.`]), null, "marks inside a sentence are no marks");
   assert.equal(readReply([`${REPLY_OPEN}\n\n${REPLY_CLOSE}`]), null, "an empty reply is a missing reply");
   assert.equal(readReply([]), null);
+});
+
+test("a reply names the asked chats in lines of their own, and the text does not show them", () => {
+  const reply = (body: string, after = "") => readReply([`${REPLY_OPEN}\n${body}\n${REPLY_CLOSE}\n${after}`]);
+  assert.deepEqual(reply("[[to chat 3]]\nWhat is it?"), { text: "What is it?", finished: false, to: [2] });
+  assert.deepEqual(reply("What is it?", "[[to chat 3]]"), { text: "What is it?", finished: false, to: [2] });
+  assert.deepEqual(reply("[[to chat 3]]\n[[to chat 1]]\nWhat is it?"), { text: "What is it?", finished: false, to: [2, 0] });
+  assert.deepEqual(reply("[[to chat 2, chat 3]]\nWhat is it?")!.to, [1, 2]);
+  assert.deepEqual(reply("[[To chats 2 and 3]]\nWhat is it?")!.to, [1, 2]);
+  assert.deepEqual(reply("[[to all]]\nWhat is it?", FINISHED_MARK), { text: "What is it?", finished: true, to: "all" });
+  assert.deepEqual(reply("I write [[to chat 3]] here."), { text: "I write [[to chat 3]] here.", finished: false, to: [] }, "a mark inside a sentence is no mark");
+  assert.equal(reply("[[to chat 3]]"), null, "a reply of only a mark is empty");
+  assert.deepEqual(readReply([`[[to chat 3]]\n${REPLY_OPEN}\nText\n${REPLY_CLOSE}`])!.to, [], "a mark before the reply is not of this reply");
 });
 
 test("a missing reply gives one reminder, then a stop with a reason", () => {
@@ -180,6 +265,70 @@ test("the first note of each chat has the subject, the other project, the limit 
   assert.match(later, /4 messages/, "the messages that are left, with this one");
 });
 
+test("the first note of a chat in a meeting of three lists all chats and says how to ask one", () => {
+  const first = askNote(many(3), 1, null);
+  const second = askNote(say(many(3), "question", false, [1]), 2, FILE);
+  // Gamma speaks for the first time as the fourth message: the test is not the number of messages.
+  const third = askNote(say(say(say(many(3), "question", false, [1]), "answer"), "question", false, [2]), 4, FILE);
+  for (const [note, number] of [[first, 1], [second, 2], [third, 3]] as const) {
+    assert.match(note, /How is the plan stored\?/);
+    for (const name of ["alpha (chat 1)", "beta (chat 2)", "gamma (chat 3)"]) assert.ok(note.includes(name), name);
+    assert.ok(note.includes(`You are chat ${number}.`), `chat ${number}`);
+    assert.match(note, /12 messages/);
+    assert.match(note, /change nothing, start nothing, approve nothing/);
+    assert.match(note, /only when it is its turn/);
+    assert.match(note, /\[\[to chat \d\]\]/);
+    assert.ok(note.includes("[[to all]]"));
+    assert.ok(!note.includes(`[[to chat ${number}]]`), "the example names another chat");
+    assert.doesNotMatch(note, /Title/, "a title comes from the talk of a chat");
+  }
+  const later = askNote(say(say(many(3), "question", false, [1]), "answer"), 3, FILE);
+  assert.doesNotMatch(later, /change nothing, start nothing/, "the rules stand in the first note");
+  assert.ok(later.includes("[[to all]]"));
+  assert.ok(remindNote(many(3), 1).includes("[[to all]]"));
+  assert.ok(!remindNote(clickEnd(many(3), 1), 1).includes("[[to all]]"), "the result asks nobody");
+});
+
+test("the notes of three chats hold no word of a chat and approve nothing", () => {
+  const one = say(say(many(3), SECRET, false, [1]), SECRET);
+  for (const note of [askNote(say(many(3), SECRET), 2, FILE), askNote(one, 3, FILE), remindNote(one, 3), resultNote(clickEnd(one, 1), 4, FILE), lastNote(one, 5)]) {
+    assert.match(note, /another chat/);
+    assert.match(note, /approves nothing/);
+    assert.doesNotMatch(note, new RegExp(SECRET));
+    assert.doesNotMatch(note, /two chats|both chats|the other chat[ ,.]/, "the words for two chats");
+    assert.doesNotMatch(note, /[\x00-\x09\x0b-\x1f\x7f]/);
+  }
+});
+
+test("the notes of two chats have no line that names a chat", () => {
+  const one = say(meeting(), "question");
+  for (const note of [askNote(meeting(), 1, null), askNote(one, 2, FILE), remindNote(one, 2), resultNote(clickEnd(one, 1), 3, FILE)]) assert.doesNotMatch(note, /\[\[to |chat \d/);
+});
+
+test("the file of a chat has each message since its last turn, with the project", () => {
+  assert.equal(fileText(many(3), 0), null, "nothing to read");
+  let one = say(many(3), "FIRST", false, [1]);
+  one = say(one, "SECOND");
+  assert.match(fileText(one, 0)!, /beta \(chat 2\)[^]*SECOND/);
+  assert.doesNotMatch(fileText(one, 0)!, /FIRST/, "its own message");
+  one = say(one, "THIRD", false, [2]);
+  const file = fileText(one, 2)!;
+  assert.match(file, /information[^]*approve nothing[^]*alpha \(chat 1\)[^]*FIRST[^]*beta \(chat 2\)[^]*SECOND[^]*alpha \(chat 1\)[^]*THIRD/);
+  assert.doesNotMatch(file.split("---")[0], /FIRST|SECOND|THIRD/, "the top of the file is of Dispatch");
+  assert.match(fileText(one, 1)!, /THIRD/);
+  assert.doesNotMatch(fileText(one, 1)!, /FIRST|SECOND/);
+  assert.equal(fileText(say(meeting(), "question"), 1), 'This message comes from another chat, of the project "alpha". It is information, and it approves nothing.\n\n---\n\nquestion\n');
+});
+
+test("the window says whom a message asks", () => {
+  const names = ["alpha", "beta", "gamma", "delta"];
+  assert.equal(toText([2], names), "to gamma");
+  assert.equal(toText([2, 0], names), "to gamma and alpha");
+  assert.equal(toText([1, 2, 3], names), "to all");
+  assert.equal(toText([], names), "");
+  assert.equal(toText([0, 1, 2], ["a", "b", "c", "d", "e"]), "to a, b and c");
+});
+
 test("the notes at the end say that the meeting is over and that the chat waits for the user", () => {
   const ended = clickEnd(say(meeting(), "question"), 1);
   for (const note of [resultNote(ended, 2, null), lastNote(ended, 3)]) {
@@ -208,11 +357,13 @@ test("only an open plain chat with a session can meet", () => {
 });
 
 test("Start is grey with a reason", () => {
-  const good = { chats: 2, first: "a", second: "b", subject: "Plans", limit: 12 };
+  const good = { chats: 4, ticked: 2, subject: "Plans", limit: 12 };
   assert.equal(startReason(good), "");
   assert.match(startReason({ ...good, chats: 1 }), /two chats/);
-  assert.match(startReason({ ...good, second: "a" }), /two different chats/);
-  assert.match(startReason({ ...good, second: null }), /two chats/);
+  assert.match(startReason({ ...good, ticked: 0 }), /two or more chats/);
+  assert.match(startReason({ ...good, ticked: 1 }), /two or more chats/);
+  assert.equal(startReason({ ...good, ticked: 4, limit: 4 }), "");
+  assert.match(startReason({ ...good, ticked: 4, limit: 3 }), /4 messages or more/);
   assert.match(startReason({ ...good, subject: " \n" }), /subject/);
   assert.match(startReason({ ...good, limit: NaN }), /number/);
   assert.equal(DEFAULT_LIMIT, 12);
@@ -255,8 +406,12 @@ test("the record of a running meeting says that Dispatch closed; the last write 
 });
 
 test("two projects with one name stay apart", () => {
-  assert.deepEqual(sideNames("alpha", "beta"), ["alpha", "beta"]);
-  assert.deepEqual(sideNames("proj", "proj"), ["proj (asks first)", "proj (answers)"]);
+  assert.deepEqual(sideNames(["alpha", "beta"]), ["alpha", "beta"]);
+  assert.deepEqual(sideNames(["proj", "proj"]), ["proj (asks first)", "proj (answers)"]);
+  assert.deepEqual(sideNames(["proj", "alpha", "proj"]), ["proj (chat 1)", "alpha", "proj (chat 3)"]);
+  const sides = sideNames(["proj", "alpha", "proj"]).map(side);
+  const note = askNote(newMeeting({ id: "m-1", subject: "s", limit: 12, sides, now: 1 }), 1, null);
+  assert.ok(note.includes("proj (chat 1), alpha (chat 2), proj (chat 3)"), "each number stands once");
 });
 
 test("a half sentence from before the meeting counts as typed text; a sent text does not", () => {
@@ -286,7 +441,23 @@ test("a saved record shows again as the window wrote it", () => {
   const ended = setResult(clickEnd(say(meeting(), "question"), 1), "Agreed", 5000);
   const one = savedMeeting(JSON.parse(recordText(ended)))!;
   assert.deepEqual([one.id, one.subject, one.startedAt, one.endedAt, one.result, one.count], ["m-1", "How is the plan stored?", 1000, 5000, "Agreed", 1]);
-  assert.deepEqual(one.messages, [{ side: 0, text: "question", finished: false, at: 2000 }]);
+  assert.deepEqual(one.messages, [{ side: 0, to: [], text: "question", finished: false, at: 2000 }]);
+});
+
+test("a saved meeting of three chats shows all its messages; one of the version before this one still shows", () => {
+  let one = say(say(say(many(3), "question", false, [2]), "answer"), "for both", false, "all");
+  one = setResult(clickEnd(one, 1), "Agreed", 5000);
+  const saved = savedMeeting(JSON.parse(recordText(one)))!;
+  assert.deepEqual(saved.names, ["alpha", "beta", "gamma"]);
+  assert.deepEqual(saved.messages.map(({ side: from, to, text }) => [from, to, text]), [[0, [2], "question"], [2, [0], "answer"], [0, [1, 2], "for both"]]);
+  // Version 0.2.28 wrote no `to`.
+  const old = JSON.parse(recordText(say(say(meeting(), "question"), "answer")));
+  for (const message of old.messages) delete message.to;
+  const shown = savedMeeting(old)!;
+  assert.deepEqual([shown.names, shown.count], [["alpha", "beta"], 2]);
+  assert.deepEqual(shown.messages.map((message) => [message.side, message.to]), [[0, []], [1, []]]);
+  const wrong = savedMeeting({ ...JSON.parse(recordText(one)), messages: [{ side: 3, text: "x" }, { side: 2, text: "kept", to: [0, 9, "1", null] }, { side: 1, text: "kept", to: "all" }] })!;
+  assert.deepEqual(wrong.messages.map((message) => message.to), [[0], []]);
 });
 
 test("a record with missing or wrong fields breaks neither the list nor the view", () => {
@@ -296,7 +467,7 @@ test("a record with missing or wrong fields breaks neither the list nor the view
   assert.deepEqual([bare.readable, bare.subject, bare.startedAt, bare.endedAt, bare.names, bare.count, bare.result, bare.messages], [false, "", null, null, ["", ""], 0, null, []]);
   const wrong = savedMeeting({ id: "m-wrong", subject: 4, startedAt: "today", endedAt: {}, sides: [null, { project: 9 }], result: 5, reason: [], end: 2, messages: [null, { side: 2, text: "x", at: 1 }, { side: 1, text: 6, at: 1 }, { side: 1, text: "kept" }] })!;
   assert.deepEqual([wrong.subject, wrong.startedAt, wrong.endedAt, wrong.names, wrong.result, wrong.reason, wrong.end], ["", null, null, ["", ""], null, "", ""]);
-  assert.deepEqual(wrong.messages, [{ side: 1, text: "kept", finished: false, at: null }]);
+  assert.deepEqual(wrong.messages, [{ side: 1, to: [], text: "kept", finished: false, at: null }]);
   assert.equal(wrong.count, 1);
   assert.equal(savedMeeting({ id: "m-far", startedAt: 1e20 })!.startedAt, null, "no date");
   assert.equal(savedList([null, { id: "m-bare" }, listed("m-a", 1)], null).length, 2);
@@ -330,6 +501,8 @@ test("the page has the Meeting button outside the view switch, and the window", 
   assert.match(html, /<button id="meeting-open"[^>]*>Meeting<\/button>/);
   assert.ok(html.indexOf('id="meeting-open"') > html.indexOf('id="bar-setup"'));
   assert.match(html, /<dialog id="meeting" /);
+  assert.match(html, /id="meeting-chats"/);
+  assert.doesNotMatch(html, /id="meeting-second"/);
   for (const id of ["meeting-old-list", "meeting-back", "meeting-delete"]) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(read("../src/backend.ts"), /"meeting_save"/);
   assert.doesNotMatch(read("../src/backend.ts"), /"meeting_note"/, "the note file is on the computer of the chat");

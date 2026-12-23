@@ -45,7 +45,7 @@ The work moves into a new headless program, the **host** (working name `dispatch
 | The page, xterm.js, the chat view, the file viewer, the Options screen | Unchanged. |
 | The layout of tabs and panes and the saved terminal screens (`state_load`, `state_save`, `screen_save`, `screen_load`, without the two shared fields) | User decision 3: each window keeps its own panes. |
 | The record of the menu reads of the chat view (`menu_record_save`, folder `menu-reads`) | Ticket menu-read-recorder: the screen is in the xterm.js of the window. |
-| The loop of a meeting and its record (`meeting_save`, folder `meetings`), and the old meetings (`meeting_list`, `meeting_read`, `meeting_delete`) | Ticket meeting-room-two-chats-talk-to-each: the two chats can be on two computers; the window carries the messages and keeps the talk. |
+| The loop of a meeting and its record (`meeting_save`, folder `meetings`), and the old meetings (`meeting_list`, `meeting_read`, `meeting_delete`) | Ticket meeting-room-two-chats-talk-to-each: the chats can be on different computers; the window carries the messages and keeps the talk. |
 | localStorage: theme, text size, triage view, alert switches, view mode, focus projects, chat scope, side panel | Per window, as today. |
 | The notification, the chime, the taskbar blink, the window title | They reach the person at that window. |
 | The window-state plugin, the opener for `http` and `mailto` links | Unchanged. |
