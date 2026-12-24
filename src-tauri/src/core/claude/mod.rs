@@ -20,6 +20,7 @@
 //! - `check`: the compatibility check of `dispatch-host --check-claude` (ticket
 //!   compatibility-test-for-a-new-claude-code): a plan run, a work run, a reply, a resume and the
 //!   transcript reads on a small test project, with PASS or FAIL per step.
+//! - `rule_measure`: test code only, the measurement of the worker rules with real `claude -p` sessions.
 //!
 //! Each flag of `flags`, `terminal` and `src/claude.ts` stands in `FLAGS`. No code line outside
 //! these places passes a flag of `FLAGS` as a literal; the test `no_flag_literal_outside_the_module`
@@ -54,6 +55,8 @@ mod fields;
 pub(crate) mod files;
 pub(crate) mod flags;
 pub mod flow;
+#[cfg(test)]
+mod rule_measure;
 pub(crate) mod session;
 pub(crate) mod terminal;
 

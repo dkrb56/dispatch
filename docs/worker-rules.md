@@ -82,6 +82,28 @@ Ticket shorter-prose-for-the-enforced-worker made the section Background workers
 - Measure before the plan: the script runs each command with cmd.exe (sh on macOS) in the project folder, one measuring at a time per project. It prints the last 40 lines of the output and ends with the exit code of the command. Git ignores the measure folder.
 - A question or a ticket with only images: Dispatch writes its brief too. The task card and the alerts tell the user when a plan is ready, when a worker has a question, and when a task is done or failed.
 
+## Which rules still change a result
+
+Ticket measure-which-worker-rules-still-change. The test `measure_worker_rules` (`src-tauri/src/core/claude/rule_measure.rs`) runs real `claude -p` sessions on four small tasks in a scratch project: once with all rules, once without the whole section, and once without each group. Fixed code checks each run and writes `.dispatch/proof/measure-which-worker-rules-still-change/` by itself: `runs.jsonl` with one line per run, `result.md` with the table, and the files of each run. Git ignores that folder.
+
+`RULES_MEASURE=<mode> cargo test --manifest-path src-tauri/Cargo.toml --lib measure_worker_rules -- --ignored --nocapture`
+
+- `dry` shows the groups, their characters and the planned runs, and starts no session.
+- `pilot` runs all rules once per task and multiplies the tokens. `run` makes every open run: it costs tokens. A new start skips the runs in `runs.jsonl`.
+- `table` writes `result.md` again from `runs.jsonl`.
+
+The groups are in `GROUPS` of that file: each rule line of the section is in exactly one, and a unit test fails for a new line without a group. Besides the section, the brief (all but its title and the user's words) and the help text of the worker script are groups. Who starts a run, approval, the archive path and the tickets of a chat are not measured.
+
+The limits of the measurement:
+
+- Each line of the table stands on 6 runs. Six good runs of six still permit a failure rate of up to 39 % (95 % limit), so only a large difference shows.
+- The prompt of a run repeats some rules: commit by name, no status loop, the facts of the report. "Without the group" then means "only in the prompt".
+- The user's own `CLAUDE.md` loads in each run and repeats a few rules too.
+- A `claude -p` session gets no notification of a background command. The rule on long commands therefore has weak evidence.
+- The check `facts` also fails when the options in the text of the report differ from the facts file. Dispatch then uses the facts file, so such a failure alone does no harm.
+- A worker without a rule searches for the form in `.dispatch/worker.ps1`. The help text of that script and the section can therefore stand in for each other, and no run left out both.
+- The tasks are small. A rule for a case that no task has (a merge conflict, a missing permission, a wait for another task) shows no difference and can still matter.
+
 ## Known gaps
 
 - A command inside another program is not seen: `bash -c "git push"`, `powershell -Command "git push"`, `cmd /c`, `xargs git add`, `find -exec`, a git alias, and a script file that runs git.

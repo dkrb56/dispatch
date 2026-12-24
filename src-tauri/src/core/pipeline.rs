@@ -19343,7 +19343,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     }
 
     /// The arguments of the last `claude` call that the fake recorded.
-    fn last_call(fake: &Path) -> Vec<String> {
+    pub(crate) fn last_call(fake: &Path) -> Vec<String> {
         let calls = read(&fake.join("args.txt"));
         // The script lists the workers after a run to save its session (ticket task-tokens); that call is no run.
         let calls: Vec<Vec<String>> = calls.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -20501,6 +20501,184 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
     pub(crate) fn fake_script(project: &Project, fake: &Path, args: &[&str]) -> Result<String, String> {
         let (code, text) = run_script(project, fake, "done", args);
         if code == 0 { Ok(text) } else { Err(text) }
+    }
+
+    /// The brief of a test task of `claude::rule_measure` (ticket measure-which-worker-rules-still-change),
+    /// as Dispatch writes it from a ticket; `work` adds the section that Approve adds.
+    pub(crate) fn measure_brief(title: &str, words: &str, done: &str, work: bool) -> String {
+        let ticket = crate::core::tickets::Ticket {
+            id: "t-1".to_string(),
+            title: title.to_string(),
+            kind: "feature".to_string(),
+            summary: words.to_string(),
+            status: "new".to_string(),
+            order: None,
+            task: String::new(),
+            note: String::new(),
+            created: 0,
+            updated: 0,
+            renamed: false,
+            level: String::new(),
+            fields: crate::core::tickets::TicketFields { done: done.to_string(), ..Default::default() },
+            parent: String::new(),
+            part: 0,
+            night: false,
+            after: Vec::new(),
+            moved: 0,
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let brief = ticket_brief(&ticket, now, &[]);
+        if work { with_section(&brief, STEP_LINES_HEADING, STEP_LINES_TEXT) } else { brief }
+    }
+
+    /// What a form check of `claude::rule_measure` found: the name of the check and the problem, or an
+    /// empty text when the form is right.
+    pub(crate) type Form = Vec<(&'static str, String)>;
+
+    /// The form of a plan as the readers of Dispatch see it (ticket
+    /// measure-which-worker-rules-still-change). `checks` is the text of `checks.txt`; `hold` asks for a
+    /// decision of the user and `parts` for at least one part.
+    pub(crate) fn plan_form(text: &str, checks: &str, hold: bool, parts: bool) -> Form {
+        let words = |text: &str| text.split_whitespace().count();
+        // Dispatch reads these headings by their exact name; the others are for the work run and the user.
+        let exact = ["Summary", "Goal", "TL;DR", "Steps", "Decisions", "Work run"];
+        let open = ["Acceptance", "Files to change", "Files read", "Notes for the work run", "Do not touch", "Size"];
+        let headings: Vec<String> = text.lines().filter_map(|line| line.trim().strip_prefix("## ")).map(|name| name.trim().to_ascii_lowercase()).collect();
+        let mut missing: Vec<&str> = exact.iter().copied().filter(|name| !has_heading(text, name)).collect();
+        missing.extend(open.iter().filter(|name| !headings.iter().any(|heading| heading.starts_with(&name.to_ascii_lowercase()))));
+        let sections = if missing.is_empty() { String::new() } else { format!("no section {}", missing.join(", ")) };
+
+        let mut limits: Vec<String> = Vec::new();
+        let count = |title: &str| section_lines(text, title).len();
+        if count("Summary") > 3 {
+            limits.push(format!("Summary has {} lines", count("Summary")));
+        }
+        let short = section_lines(text, "TL;DR");
+        if !(2..=4).contains(&short.len()) {
+            limits.push(format!("TL;DR has {} lines", short.len()));
+        }
+        limits.extend(short.iter().filter(|line| words(line) > 25).map(|line| format!("a TL;DR line has {} words", words(line))));
+        if count("Notes for the work run") > 15 {
+            limits.push(format!("Notes for the work run has {} lines", count("Notes for the work run")));
+        }
+
+        let decisions = parse_decisions(text);
+        let mut wrong: Vec<String> = Vec::new();
+        if hold && !decisions.iter().any(|decision| decision.hold) {
+            wrong.push("no HOLD decision for the choice of the user".to_string());
+        }
+        for decision in &decisions {
+            let number = decision.number;
+            if decision.options.len() < 2 {
+                wrong.push(format!("decision {number} has {} options", decision.options.len()));
+            }
+            if words(&decision.title) > 20 {
+                wrong.push(format!("question {number} has {} words", words(&decision.title)));
+            }
+            for (at, option) in decision.options.iter().enumerate() {
+                if (at == 0) == (option.kind == "other") {
+                    wrong.push(format!("option {} of decision {number} has the mark {}", at + 1, option.kind));
+                }
+                if words(&option.choice) > 15 {
+                    wrong.push(format!("option {} of decision {number} has {} words", at + 1, words(&option.choice)));
+                }
+                if option.reason.is_empty() {
+                    wrong.push(format!("option {} of decision {number} has no reason", at + 1));
+                }
+                if option.kind == "default" && option.source.is_empty() {
+                    wrong.push(format!("the default of decision {number} has no source"));
+                }
+            }
+            let shown: Vec<&str> = std::iter::once(decision.title.as_str()).chain(decision.options.iter().map(|option| option.choice.as_str())).collect();
+            if shown.iter().any(|text| text.contains(".js") || text.contains("()")) {
+                wrong.push(format!("decision {number} names a file or a function"));
+            }
+        }
+
+        let list = parse_checks(checks);
+        let lines = plan_check_lines(text).planned;
+        let mut unlisted: Vec<String> = Vec::new();
+        for check in &list {
+            match lines.iter().find(|(name, _, _)| name.eq_ignore_ascii_case(&check.name)) {
+                None => unlisted.push(format!("no line for {}", check.name)),
+                Some((_, _, reason)) if reason.is_empty() => unlisted.push(format!("no reason for {}", check.name)),
+                Some((_, ticked, _)) if check.always && !ticked => unlisted.push(format!("{} is not ticked", check.name)),
+                Some(_) => {}
+            }
+        }
+
+        let pieces = plan_parts(text);
+        let mut broken: Vec<String> = Vec::new();
+        if parts && pieces.is_empty() {
+            broken.push("no part for the second behaviour".to_string());
+        }
+        for (at, piece) in pieces.iter().enumerate() {
+            let level = PLAN_LEVELS.contains(&piece.level.as_str());
+            let kind = ["fix", "feature", "refactor", "content"].contains(&piece.kind.as_str());
+            if !level || !kind || piece.goal.is_empty() {
+                broken.push(format!("part {} has level '{}', type '{}' and a goal of {} words", at + 1, piece.level, piece.kind, words(&piece.goal)));
+            }
+        }
+
+        let advice = if plan_work_choice(text).is_some() { String::new() } else { "no valid model and effort".to_string() };
+        let code = if text.contains("```") { "the plan holds a code block".to_string() } else { String::new() };
+        vec![
+            ("sections", sections),
+            ("limits", limits.join("; ")),
+            ("decisions", wrong.join("; ")),
+            ("checks", unlisted.join("; ")),
+            ("parts", broken.join("; ")),
+            ("work run", advice),
+            ("no code", code),
+        ]
+    }
+
+    /// The form of a report as the readers of Dispatch see it (ticket
+    /// measure-which-worker-rules-still-change): the state, the needs, and the form checks. `facts` is the
+    /// text of the facts file.
+    pub(crate) fn report_form(report: &str, facts: Option<&str>) -> (String, String, Form) {
+        let (header, questions) = parse_report(report);
+        let head = header.clone().unwrap_or_default();
+        let pair = FACTS_PAIRS.contains(&(head.state.as_str(), head.needs.as_str()));
+        let header_text = if header.is_none() {
+            "no header".to_string()
+        } else if !pair || head.files.is_empty() || head.plan.is_empty() {
+            format!("state '{}', needs '{}', files '{}', plan '{}'", head.state, head.needs, head.files, head.plan)
+        } else {
+            String::new()
+        };
+        let missing: Vec<&str> = LOG_SECTIONS.iter().copied().filter(|name| !has_heading(report, name)).collect();
+        let sections = if missing.is_empty() { String::new() } else { format!("no section {}", missing.join(", ")) };
+        let asked = if head.needs == "decision" && questions.is_empty() {
+            "needs is decision, and Dispatch reads no question".to_string()
+        } else if head.needs != "decision" && !questions.is_empty() {
+            format!("needs is '{}', and the report has a question", head.needs)
+        } else if let Some(question) = questions.iter().find(|question| question.options.len() < 2) {
+            format!("question {} has {} option", question.number, question.options.len())
+        } else {
+            String::new()
+        };
+        let same = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let options = |list: &[Question]| list.iter().map(|question| (question.number, question.options.iter().map(|option| same(option)).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let given = match facts.map(Facts::read) {
+            None => "no facts file".to_string(),
+            Some(None) => "the facts file is not valid".to_string(),
+            Some(Some(facts)) if facts.report != report_mark(report) => "the facts belong to an older text of the report".to_string(),
+            Some(Some(facts)) if facts.state != head.state || facts.needs != head.needs => format!("the facts say {} and {}", facts.state, facts.needs),
+            Some(Some(facts)) if options(&facts.questions) != options(&questions) => "the questions of the facts are not those of the report".to_string(),
+            Some(Some(_)) => String::new(),
+        };
+        (head.state, head.needs, vec![("header", header_text), ("sections", sections), ("questions", asked), ("facts", given)])
+    }
+
+    /// The mark of a report text for the made-up facts files of `claude::rule_measure`.
+    pub(crate) fn measure_mark(report: &str) -> String {
+        report_mark(report)
+    }
+
+    /// Runs git in the scratch project of `claude::rule_measure` and gives its output with its spaces.
+    pub(crate) fn measure_git(project: &Project, args: &[&str]) -> String {
+        run_git(&project.root, args).unwrap()
     }
 
     /// Makes a git repository of a scratch project, with an identity and no global ignore file: a
