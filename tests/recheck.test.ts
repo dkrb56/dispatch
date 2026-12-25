@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { freshOnly, gateRefusal } from "../src/mergefail.ts";
-import { type MergedTask, mergedSince, nextRecheck, ordinal, recheckShown, recheckText } from "../src/recheck.ts";
+import { type HoldTask, MERGE_HOLD_MS, type MergedTask, mergedSince, mergeHold, nextRecheck, ordinal, recheckShown, recheckText } from "../src/recheck.ts";
 
 const REPORT = Date.parse("2026-12-22T10:00:00");
 const TITLES: Record<string, string> = { "t-2": "The queue has an order", "t-3": "A second title" };
@@ -68,4 +68,46 @@ test("mergedSince: no other base, no open branch, no empty merge, and not the ta
 
 test("ordinal: the English endings", () => {
   assert.deepEqual([2, 3, 4, 11, 12, 13, 21, 22, 101, 111].map(ordinal), ["2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "101st", "111th"]);
+});
+
+// Ticket a-task-that-repeats-its-gate-holds-the: the other automatic merges wait for the task that checks again.
+const ASKED = REPORT + 60_000;
+/** A task whose refusal was only `fresh`: its report is the old one, and that report had its try. */
+const repeats = (more: Partial<HoldTask> = {}): HoldTask => ({ name: "t-1", asked: { report: REPORT, at: ASKED }, open: true, stopped: false, lost: false, report: REPORT, done: true, tried: true, ...more });
+/** The same task after its new run: a new done report without a try. */
+const again = (more: Partial<HoldTask> = {}): HoldTask => repeats({ report: REPORT + 5 * 60_000, tried: false, ...more });
+const plainTask: HoldTask = { name: "t-2", asked: undefined, open: true, stopped: false, lost: false, report: REPORT, done: true, tried: false };
+const holder = (tasks: HoldTask[], now = ASKED + 1) => mergeHold(tasks, now)?.task ?? null;
+
+test("mergeHold: a task that checks again holds the merges during its new run and after its done report", () => {
+  assert.deepEqual(mergeHold([plainTask, repeats()], ASKED + 1), { task: "t-1", until: ASKED + MERGE_HOLD_MS });
+  assert.equal(holder([repeats({ report: 0, done: false, tried: false })]), "t-1", "no report can be read while the run writes it");
+  assert.equal(holder([again()]), "t-1", "its new report is done, and its merge comes next");
+  assert.equal(holder([plainTask]), null, "no task asked for a new check");
+  assert.equal(holder([]), null);
+});
+
+test("mergeHold: each end of the hold", () => {
+  assert.equal(holder([repeats({ open: false })]), null, "merged, or the branch is gone");
+  assert.equal(holder([again({ open: false })]), null, "merged after the new report");
+  assert.equal(holder([again({ done: false })]), null, "the new report is a question, a failure or a wait");
+  assert.equal(holder([again({ tried: true })]), null, "its merge was refused");
+  for (const phase of [repeats, again]) {
+    assert.equal(holder([phase({ lost: true })]), null, "the run ended without a report");
+    assert.equal(holder([phase({ stopped: true })]), null, "the user stopped the task");
+  }
+});
+
+test("mergeHold: the time limit is 2 hours from the request, also after the new report", () => {
+  assert.equal(MERGE_HOLD_MS, 2 * 60 * 60_000);
+  for (const task of [repeats(), again()]) {
+    assert.equal(holder([task], ASKED + MERGE_HOLD_MS - 1), "t-1");
+    assert.equal(holder([task], ASKED + MERGE_HOLD_MS), null);
+  }
+});
+
+test("mergeHold: of two tasks that check again the earlier request holds, then the other one", () => {
+  const later = repeats({ name: "t-3", asked: { report: REPORT, at: ASKED + 10 } });
+  assert.equal(holder([later, repeats()], ASKED + 20), "t-1");
+  assert.equal(holder([later, repeats({ open: false })], ASKED + 20), "t-3");
 });

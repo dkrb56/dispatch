@@ -419,6 +419,21 @@ test("mergeTurnWait: a waiting merge names the merge, the full run or the users 
   assert.equal(mergeTurnWait({ ...free, editing: "B" })?.short, "Its merge waits for a work folder: B uses it.");
 });
 
+// Ticket a-task-that-repeats-its-gate-holds-the: the merge waits for the task that checks again after a merge.
+test("mergeTurnWait: a merge that waits for a task that checks again names it and the latest time", () => {
+  const held: WaitFacts = { editing: null, dirty: [], mergeHold: { title: "Fix A", until: "20:05" } };
+  for (const more of [{}, { mergeFolder: true }, { folders: ["B", "C"] }]) {
+    const reason = mergeTurnWait({ ...held, ...more });
+    assert.equal(reason?.short, "Its merge waits for Fix A, until 20:05 at the latest.");
+    assert.ok(words(reason!.short) <= 12);
+    assert.equal(reason?.full, "Fix A had to check again after another merge, so it merges first. Dispatch waits for it until 20:05 at the latest.");
+  }
+  assert.equal(mergeTurnWait({ ...held, merging: "B" })?.short, "Its merge waits for the merge of B.");
+  assert.equal(mergeTurnWait({ ...held, fullRun: true })?.short, "Its merge waits for the full run of all checks.");
+  assert.equal(waitReason(held), null, "a start does not wait for it");
+  assert.equal(answerWait(held), null, "nor does an answer");
+});
+
 // Ticket new-tasks-and-answers-start-while-a: a merge in the merge folder holds only its own task.
 test("the merge folder: a merge of another task gives no reason, and the answer of the merging task names the folder", () => {
   const other: WaitFacts = { editing: null, dirty: [], merging: "Fix A", mergeFolder: true };

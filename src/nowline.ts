@@ -41,8 +41,11 @@ export type NowFacts =
   | { state: "ended"; run: NowRun; button: "Continue" | "Plan again" }
   /** `next`: the time of the Continue of Dispatch, empty for the next check, null when the user must click. `kept` as above. */
   | { state: "connection"; at: string; next: string | null; kept?: boolean }
-  /** `blocked`: the Merge button is off, and the card says why. */
-  | { state: "merge"; at: string; base: string; step: "click" | "auto" | "failed" | "blocked" }
+  /**
+   * `blocked`: the Merge button is off, and the card says why. `hold`: for `auto`, the title of the task that merges
+   * first and the clock time at which that wait ends at the latest (ticket a-task-that-repeats-its-gate-holds-the).
+   */
+  | { state: "merge"; at: string; base: string; step: "click" | "auto" | "failed" | "blocked"; hold?: { title: string; until: string } | null }
   /** `check`: the check-again command that the merge runs now (ticket after-main-changed-a-script-checks-a). */
   /** `together`: the titles of the other tasks that merge with it in one test run (ticket dispatch-starts-the-groups-and-the-cards). */
   | { state: "merge-runs"; base: string; since: number | null; check?: { command: string; since: number | null } | null; together?: readonly string[] }
@@ -219,6 +222,7 @@ export function nowLine(facts: NowFacts): NowLine {
       return line(`The connection to Claude failed, and Dispatch sends Continue ${facts.next ? `at ${facts.next}` : "soon"}.`);
     case "merge": {
       const done = `The work is done${from(facts.at)}`;
+      if (facts.step === "auto" && facts.hold) return line(`${done}, and waits for the merge of ${facts.hold.title}, until ${facts.hold.until} at the latest.`);
       if (facts.step === "auto") return line(`${done}, and Dispatch merges it by itself.`);
       if (facts.step === "failed") return line("The merge did not go through.", "Read the reason below, then click Merge again.");
       if (facts.step === "blocked") return line(`${done}, but the merge cannot start yet.`, "Read the reason below.");

@@ -74,6 +74,11 @@ export interface AutoMergeFacts {
    */
   conflict?: "joining" | "again";
   /**
+   * The title of the task that checks again after a merge and merges first, and the clock time at which the wait ends
+   * at the latest (ticket a-task-that-repeats-its-gate-holds-the); null or absent without one.
+   */
+  hold?: { title: string; until: string } | null;
+  /**
    * The clock time of the Merge click that still holds for the next report (ticket
    * the-merge-click-on-a-judge-file-task); absent or empty without one.
    */
@@ -104,6 +109,7 @@ export function autoMergeNote(facts: AutoMergeFacts, base: string): string {
   if (facts.tried) return "The automatic merge did not go through. Fix the cause, or click Merge.";
   // The merge still comes: first the click that holds, then what the merge waits for.
   const click = facts.clicked ? `${clickHolds(facts.clicked)} ` : "";
+  if (facts.hold) return `${click}Auto-merge waits for ${facts.hold.title}, which had to check again after another merge and merges first. It waits until ${facts.hold.until} at the latest.${facts.held ? "" : " A click on Merge works now."}`;
   if (facts.folders && facts.folders.length > 0) return `${click}Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
   if (facts.mergeFolder && facts.folder) return `${click}Auto-merge waits for a folder that ${facts.folder} uses, and tries again when it is free.`;
   if (facts.folder) return `${click}Auto-merge waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;

@@ -246,6 +246,24 @@ test("the work folders: an unknown folder and a folder above the number", () => 
   assert.deepEqual(group(above, "folders")?.lines.map((line) => [line.place, line.task]), [["Folder 1", null], ["Folder 3", "a"]]);
 });
 
+// Ticket a-task-that-repeats-its-gate-holds-the: the held merges stand in the order, each with the task and the time.
+test("a merge that waits for a task that checks again names it and the latest time", () => {
+  const candidate = (name: string, reportTime: number, waits = true) => ({ name, waits, state: "done", busy: false, tried: !waits, reportTime });
+  const step: StepFacts = {
+    merging: null, runs: [{ task: "again" }], slots: 2, leased: null, night: false, auto: false, plain: false, autoMerge: true, gate: true, checkout: null, mergeFolder: true, mergeHold: "again",
+    approvals: [], replies: [], starts: [], merges: [candidate("b", 2), candidate("again", 1, false), candidate("a", 1)],
+  };
+  const held = { attention: "merge" as const, facts: { ...NONE, mergeFolder: true, mergeHold: { title: "Task Again", until: "02:20" } } };
+  const view = queueView(facts([
+    queued("again", "Task Again", { use: { folder: 1, work: "regate" } }), queued("a", "Task A", held), queued("b", "Task B", held),
+  ], { mergeFolder: true, order: takeOrder(step) }));
+  assert.deepEqual(short(group(view, "order")), [
+    ["", "a", "Task A", "Its merge waits for Task Again, until 02:20 at the latest."],
+    ["", "b", "Task B", "Its merge waits for Task Again, until 02:20 at the latest."],
+  ]);
+  assert.equal(group(view, "waits"), undefined, "no merge of them waits for the user");
+});
+
 test("the merge folder has its own name in the list of the folders (ticket new-tasks-and-answers-start-while-a)", () => {
   const view = queueView(facts([
     queued("t-merge", "Fix the slow start", { use: { folder: 5, work: "merge" } }),

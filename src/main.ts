@@ -202,7 +202,7 @@ import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from ".
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, checkSchedule, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, NEW_SCHEDULE, nextStartText, PLACEHOLDERS, refusedStartText, RELEASE_EXAMPLE, repeatTicketWarning, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, schedulesButtonText, schedulesOn, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId, WEEKDAYS } from "./actions";
 import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
-import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
+import { mergedSince, mergeHold, nextRecheck, recheckShown, recheckText } from "./recheck";
 import { autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
 import { approvalHolds as approvalHoldsRule, mergeWaits as mergeWaitsRule, queueRefused as queueRefusedRule, replyStands as replyStandsRule, waitingReplies as waitingRepliesRule, workRuns as workRunsRule } from "./pollrules";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
@@ -3102,6 +3102,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
     order: placedNames(folder),
     first: firstNameOf(folder),
     next: nextPartsOf(folder),
+    mergeHold: mergeHoldOf(tasks)?.task ?? null,
     approvals: [...queuedApprovals].flatMap(([key, approval]) => {
       const task = named(key);
       return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, ...approvalHolds(project, task, approval.planTime) }] : [];
@@ -8562,6 +8563,8 @@ function autoMergeFacts(task: Task): AutoMergeFacts {
     mergeFolder: !!task.project?.mergeFolder,
     conflict: conflictState(task),
     clicked: clickTime(task),
+    // Without the sort of the list: that sort asks these facts.
+    hold: task.project ? shownMergeHold(task, mergeHoldOf(projectTaskList(task.project, false))) : null,
   };
 }
 
@@ -8634,6 +8637,41 @@ function recheckOf(task: Task): string | null {
   const live = task.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
   const active = live || regateWaits(task) || replySendingOf(task) || (busyTasks.has(task) && !mergeRunning(task));
   return recheckShown(record, task.info?.report?.modified ?? 0, active) ? recheckText(record, base, (name) => labelIn(task.project, name)) : null;
+}
+
+/**
+ * The refusals that were only `fresh` and whose record of the new check run is not written yet, by `queueKey`, with
+ * the report and the time of the refusal: `mergeTask` reads the task list again before it asks for the new run, and
+ * that poll must not merge another task (ticket a-task-that-repeats-its-gate-holds-the).
+ */
+const freshRefusals = new Map<string, { report: number; at: number }>();
+
+/**
+ * The task that checks again after a merge and merges before every other task of the project, or null: the rule
+ * `mergeHold` of src/recheck.ts. The sort of the task list asks this through `autoMergeFacts`, so a caller there
+ * gives the list without its sort.
+ */
+function mergeHoldOf(tasks: readonly Task[]): { task: string; until: number } | null {
+  const asked = tasks.flatMap((task) => {
+    const record = freshRefusals.get(queueKey(task)) ?? recheckMarks.get(queueKey(task));
+    return record ? [{ task, record }] : [];
+  });
+  return mergeHold(asked.map(({ task, record }) => ({
+    name: task.name,
+    asked: record,
+    open: !!task.info?.branch?.exists && !task.info.branch.merge,
+    stopped: task.info?.state === "stopped",
+    // A stop at a connection error goes on by itself, so it keeps the hold.
+    lost: workLostOf(task) && !errorHeld(task),
+    report: task.info?.report?.modified ?? 0,
+    done: task.info?.header?.state === "done",
+    tried: mergeTried(task),
+  })), Date.now());
+}
+
+/** The hold of the automatic merge of this task as its card says it, or null: the task that checks again waits for no other one. */
+function shownMergeHold(task: Task, hold: { task: string; until: number } | null): { title: string; until: string } | null {
+  return hold && hold.task !== task.name ? { title: labelIn(task.project, hold.task), until: clockTime(hold.until) } : null;
 }
 
 /** The record of the new gate run of a task: its count, and the tasks merged since its report. */
@@ -9034,6 +9072,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
       regate = { refusal, error: String(error) };
       // A click too is the try of this report: the poll waits for the new one (ticket the-merge-click-on-a-judge-file-task).
       nightDone.add(mergeTryKey(task));
+      freshRefusals.set(key, { report: task.info?.report?.modified ?? 0, at: Date.now() });
     }
   } finally {
     busyTasks.delete(task);
@@ -9048,6 +9087,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     renderChats();
   }
   if (regate) await regateTask(task, branch.base, regate.refusal, regate.error);
+  freshRefusals.delete(key);
   if (refused) await sendConflictFollowUp(task, refused);
   if (refused) await sendFailedCheck(task, refused);
 }
@@ -10336,7 +10376,7 @@ function taskNow(task: Task, state: NowState): NowFacts {
       const auto = autoMergeFacts(task);
       const failed = (auto.tried || isMergeRefusal(actionErrors.get(task) ?? "")) && auto.conflict !== "joining";
       const comes = auto.on && auto.gate && auto.done && !mergeStuck(task);
-      return { state, at: report, base, step: off ? "blocked" : failed ? "failed" : comes ? "auto" : "click" };
+      return { state, at: report, base, step: off ? "blocked" : failed ? "failed" : comes ? "auto" : "click", hold: auto.hold };
     }
     case "merge-runs": {
       const check = mergeCheckOf(task);
@@ -18519,6 +18559,7 @@ function projectQueue(project: ProjectTasks | undefined, marked = true): QueueVi
   const steps = projectSteps(project, marked);
   const { tasks, runs, waits, order } = steps;
   const taken = new Set(order.map((step) => step.task));
+  const hold = mergeHoldOf(tasks);
   return queueView({
     folders: project.workFolders ? slotsOf(project) : 0,
     fullRun: fullRuns.has(projectKey(project.host, project.cwd)),
@@ -18545,7 +18586,7 @@ function projectQueue(project: ProjectTasks | undefined, marked = true): QueueVi
         title: labelOf(task),
         use,
         ...queueRunOf(task, use),
-        facts: reply || approved || taken.has(task.name) ? { ...shownFacts(task), autoContinue: autoContinueOf(task), regate: regateWaits(task) } : { editing: null, dirty: [] },
+        facts: reply || approved || taken.has(task.name) ? { ...shownFacts(task), autoContinue: autoContinueOf(task), regate: regateWaits(task), mergeHold: shownMergeHold(task, hold) } : { editing: null, dirty: [] },
         approved,
         reply,
         merges: (waits.get(task.name) ?? []).map((one) => one.title),

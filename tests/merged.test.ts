@@ -249,6 +249,29 @@ test("autoMergeNote: a kept Merge click comes first while the merge still comes"
   }
 });
 
+// Ticket a-task-that-repeats-its-gate-holds-the: the card of each held task names the task that merges first.
+test("autoMergeNote: the merge waits for the task that checks again, until a time", () => {
+  const hold = { title: "Blue buttons", until: "20:05" };
+  const text = "Auto-merge waits for Blue buttons, which had to check again after another merge and merges first. It waits until 20:05 at the latest.";
+  for (const more of [{}, { folder: "t-1" }, { folders: ["t-1", "t-2"] }, { mergeFolder: true }]) {
+    assert.equal(autoMergeNote({ ...AUTO, ...more, hold }, "main"), `${text} A click on Merge works now.`);
+  }
+  assert.equal(autoMergeNote({ ...AUTO, held: true, hold }, "main"), text, "Merge cannot start now");
+  assert.equal(autoMergeNote({ ...AUTO, clicked: "25 Dec, 17:37", hold }, "main"), `Your Merge click of 25 Dec, 17:37 still holds. ${text} A click on Merge works now.`);
+  for (const more of [{ on: false }, { gate: false }, { done: false }, { tried: true }]) {
+    assert.equal(autoMergeNote({ ...AUTO, ...more, hold }, "main"), autoMergeNote({ ...AUTO, ...more }, "main"), "no merge comes by itself");
+  }
+  assert.equal(autoMergeNote({ ...AUTO, hold: null }, "main"), autoMergeNote(AUTO, "main"));
+});
+
+test("main.ts: the card, its closed line and the Queue view get the hold, and not for the task that checks again", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(fn("shownMergeHold"), /hold && hold\.task !== task\.name \? \{ title: labelIn\(task\.project, hold\.task\), until: clockTime\(hold\.until\) \} : null/);
+  assert.match(fn("autoMergeFacts"), /hold: task\.project \? shownMergeHold\(task, mergeHoldOf\(projectTaskList\(task\.project, false\)\)\) : null,/, "the sort of the list asks these facts, so the list comes without it");
+  assert.match(fn("taskNow"), /comes \? "auto" : "click", hold: auto\.hold \}/);
+  assert.match(fn("projectQueue"), /mergeHold: shownMergeHold\(task, hold\)/);
+});
+
 test("main.ts: the card shows the kept click, also during the new check run, and a fresh refusal is the try of its report", () => {
   assert.match(MAIN, /clicked: clickTime\(task\),/);
   assert.match(MAIN, /line\.textContent = \[recheck, clickHolds\(clickTime\(task\)\)\]/);
@@ -261,6 +284,16 @@ test("the Help says when a Merge click on a guarded file still holds", () => {
   const line = help.split(/\r?\n/).find((one) => one.includes("Auto-merge finished tasks</b> is off at the start")) ?? "";
   assert.match(line, /changed a guarded file .*needs your <b>Merge<\/b> click first/);
   assert.match(line, /only because the base branch moved, your click still holds after the new check run, while the changes of the task to these files stay the same; the task card says so/);
+});
+
+test("the Help says that the other tasks wait for a task that checks again, and when that ends", () => {
+  const lines = readFileSync(new URL("../index.html", import.meta.url), "utf8").split(/\r?\n/);
+  const auto = lines.find((one) => one.includes("Auto-merge finished tasks</b> is off at the start")) ?? "";
+  assert.match(auto, /no other task of the project merges by itself: the task that checks again merges first, and each waiting task names it and the latest time/);
+  assert.match(auto, /ends when that task is merged, stops, fails, asks a question or cannot merge, and at the latest 2 hours after/);
+  assert.match(auto, /Your click on <b>Merge<\/b>, new work runs and your answers do not wait for it/);
+  const together = lines.find((one) => one.includes("Merge finished tasks together</b> is off at the start")) ?? "";
+  assert.match(together, /A task that had to check again after another merge merges alone first too/);
 });
 
 test("main.ts: a refusal for the work folder is no try of auto-merge", () => {

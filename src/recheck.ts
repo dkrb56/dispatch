@@ -53,6 +53,46 @@ export function recheckShown(record: SharedRecheck | undefined, report: number, 
   return record !== undefined && active && record.report === report;
 }
 
+/** The longest hold of the other automatic merges, from the request for the new check run (user decision 1 of ticket a-task-that-repeats-its-gate-holds-the). */
+export const MERGE_HOLD_MS = 2 * 60 * 60_000;
+
+/** What `mergeHold` knows about a task. */
+export interface HoldTask {
+  name: string;
+  /** The record of its new check run, or of the refusal just before that record; undefined without one. */
+  asked: { report: number; at: number } | undefined;
+  /** Its branch exists and is not merged. */
+  open: boolean;
+  /** The user stopped it. */
+  stopped: boolean;
+  /** Its work run ended without a report and does not go on by itself. */
+  lost: boolean;
+  /** The time of its report now, 0 when no report can be read. */
+  report: number;
+  /** That report says done. */
+  done: boolean;
+  /** The automatic merge was tried for that report. */
+  tried: boolean;
+}
+
+/**
+ * The task that checks again after a merge and merges before every other task of the project, with the end of
+ * the hold at the latest, or null (ticket a-task-that-repeats-its-gate-holds-the). While its report is the old
+ * one, its new run waits or works, and the try of the old report does not count. After the new report the hold
+ * stays only for a done report that nobody tried to merge. Of two such tasks the earlier request holds.
+ */
+export function mergeHold(tasks: readonly HoldTask[], now: number): { task: string; until: number } | null {
+  let first: { task: string; until: number } | null = null;
+  for (const task of tasks) {
+    if (!task.asked || !task.open || task.stopped || task.lost) continue;
+    const until = task.asked.at + MERGE_HOLD_MS;
+    const checks = task.report === 0 || task.report === task.asked.report;
+    if (now >= until || !(checks || (task.done && !task.tried))) continue;
+    if (!first || until < first.until) first = { task: task.name, until };
+  }
+  return first;
+}
+
 /** The line for the card and the queue. `label` gives the ticket title of a task name. */
 export function recheckText(record: SharedRecheck, base: string, label: (name: string) => string): string {
   const main = `${base.charAt(0).toUpperCase()}${base.slice(1)} changed after this task was finished. It checks again (${ordinal(record.count)} time).`;

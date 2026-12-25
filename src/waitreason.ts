@@ -41,6 +41,11 @@ export interface WaitFacts {
    * (`nextStep`), or null.
    */
   approval?: string | null;
+  /**
+   * For the merge of a finished task: the title of the task that checks again after a merge and merges first, and the
+   * clock time at which the wait ends at the latest (ticket a-task-that-repeats-its-gate-holds-the), or null.
+   */
+  mergeHold?: { title: string; until: string } | null;
   /** For an answer: the reply is the Continue that Dispatch sends by itself after the merges (ticket a-task-that-waits-for-the-merge-of). */
   autoContinue?: boolean;
   /** For the Queue view: the reply asks for a new check after another merge (ticket a-queue-view-shows-the-order-of-all). */
@@ -213,12 +218,16 @@ export function answerWait(facts: WaitFacts): WaitReason | null {
 
 /**
  * Why the merge of a finished task waits (ticket a-queue-view-shows-the-order-of-all): another merge, the full
- * run of the checks, or the work folders. With "Merge folder" on a merge waits for no work folder. Null when
+ * run of the checks, the task that checks again after a merge, or the work folders. With "Merge folder" on a merge waits for no work folder. Null when
  * only the turn holds it.
  */
 export function mergeTurnWait(facts: WaitFacts): WaitReason | null {
   if (facts.merging) return { short: `Its merge waits for the merge of ${facts.merging}.`, full: `Dispatch merges one task at a time: this merge starts when the merge of ${facts.merging} ends.` };
   if (facts.fullRun) return { short: "Its merge waits for the full run of all checks.", full: "Its merge starts when the scheduled full run of all checks of the project ends." };
+  if (facts.mergeHold) {
+    const { title, until } = facts.mergeHold;
+    return { short: `Its merge waits for ${title}, until ${until} at the latest.`, full: `${title} had to check again after another merge, so it merges first. Dispatch waits for it until ${until} at the latest.` };
+  }
   if (facts.mergeFolder) return null;
   const users = facts.folders && facts.folders.length > 0 ? facts.folders : facts.folder ? [facts.folder] : facts.editing ? [facts.editing] : [];
   if (users.length === 0) return null;

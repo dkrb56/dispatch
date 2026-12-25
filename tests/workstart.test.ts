@@ -1854,6 +1854,43 @@ test("takeOrder: a task that waits for the merge of a task in the running group 
   assert.deepEqual(takeOrder({ ...facts, mergeGroup: [] }, [{ task: "w", pending: ["b"] }]), []);
 });
 
+// Ticket a-task-that-repeats-its-gate-holds-the: "again" checks again after a merge, so no other task merges before it.
+const holdFacts = (again: Partial<StepMerge> = {}, more: Partial<StepFacts> = {}): StepFacts =>
+  groupFacts([groupMerge("old", 10), groupMerge("again", 30, again), groupMerge("late", 20)], { mergeHold: "again", ...more });
+
+test("nextStep: no other task merges while a task checks again, and answers and starts still go", () => {
+  const runs = { waits: false, tried: true };
+  assert.equal(nextStep(holdFacts(runs)), null);
+  for (const more of [{ autoMerge: false, night: true }, { order: ["late", "old"] }, { order: ["late"], first: "late" }, { mergeFolder: false }]) {
+    assert.equal(nextStep(holdFacts(runs, more)), null, JSON.stringify(more));
+    assert.equal(nextStep(holdFacts(runs, { ...more, mergeHold: null }))?.kind, "merge", `${JSON.stringify(more)} without the hold`);
+  }
+  assert.deepEqual(nextStep(holdFacts(runs, { replies: [{ task: "r", at: 1 }] })), { kind: "reply", task: "r" });
+  assert.deepEqual(nextStep(holdFacts(runs, { approvals: [approved("a", 1)] })), { kind: "start", task: "a", start: "queued" });
+  assert.deepEqual(nextStep(holdFacts(runs, { order: ["late", "a"], approvals: [approved("a", 1)] })), { kind: "start", task: "a", start: "queued" });
+});
+
+test("nextStep: the task that checked again merges before an older report, then the others in the order of the reports", () => {
+  assert.deepEqual(nextStep(holdFacts()), { kind: "merge", task: "again" });
+  assert.deepEqual(nextStep(holdFacts({}, { order: ["late", "old"] })), { kind: "merge", task: "again" }, "also before a place of the user");
+  assert.deepEqual(nextStep(holdFacts({ waits: false }, { mergeHold: null })), { kind: "merge", task: "old" }, "after the hold");
+  assert.equal(nextStep(holdFacts({ waits: false }, { merges: [groupMerge("old", 10, { busy: true }), groupMerge("again", 30)] })), null, "a click that runs on another task stops every merge");
+});
+
+test("takeOrder: the held merges stand after the task that checks again", () => {
+  assert.deepEqual(names(takeOrder(holdFacts())), ["again", "old", "late"]);
+  assert.deepEqual(names(takeOrder(holdFacts({ waits: false, tried: true }))), ["old", "late"], "its run works: it has its own line");
+  const asks = holdFacts({ waits: false, tried: true }, { slots: 1, runs: [{ task: "x" }], replies: [{ task: "again", at: 1, folder: "x" }] });
+  assert.deepEqual(names(takeOrder(asks)), ["again", "old", "late"], "its request waits for a work folder");
+  assert.deepEqual(names(takeOrder(holdFacts({ held: true, stuck: true }))), ["old", "late"], "its merge waits for the user");
+});
+
+test("mergeGroupOf: the task that checked again merges alone, and the others merge together after it", () => {
+  assert.deepEqual(groupNow(holdFacts()), []);
+  assert.deepEqual(groupNow(holdFacts({ waits: false }, { mergeHold: null })), ["old", "late"]);
+  assert.deepEqual(groupNow(holdFacts({}, { mergeHold: null })), ["old", "late", "again"], "the full group without a hold");
+});
+
 // Ticket a-test-holds-the-wait-texts-of-the: the worker script says "wait" with a text, and a rule of the
 // window must know each one, else a start, an answer or a merge that only had to wait shows as failed.
 const SCRIPT = (() => {

@@ -175,6 +175,20 @@ test("main.ts: a fresh-only refusal sends the re-gate reply once per base commit
   assert.match(card, /Dispatch asked the work run for a new gate run on/);
 });
 
+// Ticket a-task-that-repeats-its-gate-holds-the: the read of the task list after the refusal starts the next poll,
+// before the record of the new check run is written.
+test("main.ts: a fresh-only refusal holds the other merges before the task list is read again, and the poll asks the rule", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  const merge = fn("mergeTask");
+  const noted = merge.search(/regate = \{ refusal, error: String\(error\) \};[^}]*nightDone\.add\(mergeTryKey\(task\)\);\s*freshRefusals\.set\(key, \{ report: task\.info\?\.report\?\.modified \?\? 0, at: Date\.now\(\) \}\);/);
+  assert.ok(noted > 0 && noted < merge.indexOf("await refreshTasks();"), "the hold stands before the next poll");
+  assert.match(merge, /if \(regate\) await regateTask\([^;]*\);\s*freshRefusals\.delete\(key\);/, "then the record holds, or nothing when no request went out");
+  const hold = fn("mergeHoldOf");
+  assert.match(hold, /freshRefusals\.get\(queueKey\(task\)\) \?\? recheckMarks\.get\(queueKey\(task\)\)/);
+  assert.match(hold, /lost: workLostOf\(task\) && !errorHeld\(task\),/, "a stop at a connection error goes on by itself");
+  assert.match(fn("stepFacts"), /mergeHold: mergeHoldOf\(tasks\)\?\.task \?\? null,/);
+});
+
 // Ticket a-repeated-check-takes-the-same-tests-as: a new gate run after a merge takes the earlier choice.
 test("regateText: asks for the new gate run and says that the earlier choice of checks holds", () => {
   const text = regateText("main");

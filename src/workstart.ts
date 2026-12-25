@@ -725,6 +725,11 @@ export interface StepFacts extends BusyFacts {
    * the part before it is done. Absent or empty: there is none.
    */
   next?: readonly string[];
+  /**
+   * The task that checks again after a merge (`mergeHold` of recheck.ts, ticket
+   * a-task-that-repeats-its-gate-holds-the): no other task merges by itself before it. Null or absent: there is none.
+   */
+  mergeHold?: string | null;
   /** The waiting approvals in the order of the queue, for the tasks without a place. */
   approvals: readonly StepApproval[];
   /** The waiting replies in the order of the clicks. */
@@ -762,8 +767,12 @@ export function userOrdered(names: readonly string[], order: readonly string[]):
  * other tasks use all folders: the lists can show the folder of a session as free before they show that its run
  * ended, and the reply would take the folder first. Its start or its reply that the script refused for a work
  * folder holds them until its next try, also while a folder looks free (ticket small-faults-of-the-start-and-merge).
+ * While a task checks again after a merge (`mergeHold`), no other task merges, whatever its report time, its place or
+ * its mark; the replies and the starts go on (ticket a-task-that-repeats-its-gate-holds-the).
  */
-export function nextStep(facts: StepFacts): Step | null {
+export function nextStep(given: StepFacts): Step | null {
+  // The held merges stay in the list too, for the same reason as below.
+  const facts = given.mergeHold ? { ...given, merges: given.merges.map((one) => (one.name === given.mergeHold ? one : { ...one, waits: false })) } : given;
   const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
   const order = facts.order ?? [];
   const first = facts.first ?? null;
@@ -877,11 +886,16 @@ function without(facts: StepFacts, task: string): StepFacts {
     replies: facts.replies.filter((one) => one.task !== task),
     starts: facts.starts.filter((one) => one.name !== task),
     merges: facts.merges.filter((one) => one.name !== task),
+    mergeHold: facts.mergeHold === task ? null : facts.mergeHold,
   };
 }
 
 /** The facts as if every merge, start and work run of now had ended. What only the user can end stays. */
 function freed(facts: StepFacts): StepFacts {
+  // The hold stays only while a step of its task can still come; else the held merges would leave the list.
+  const holds =
+    facts.replies.some((one) => one.task === facts.mergeHold) ||
+    facts.merges.some((one) => one.name === facts.mergeHold && one.waits && one.state === "done" && !one.tried && !(facts.autoMerge && one.stuck));
   return {
     ...facts,
     merging: null,
@@ -894,6 +908,7 @@ function freed(facts: StepFacts): StepFacts {
     replies: facts.replies.map((one) => ({ ...one, folder: null, waits: false, refused: false })),
     starts: facts.starts.map((one) => ({ ...one, busy: false })),
     merges: facts.merges.map((one) => ({ ...one, busy: false, held: !!one.stuck })),
+    mergeHold: holds ? facts.mergeHold : null,
   };
 }
 
@@ -937,7 +952,8 @@ export function takeOrder(facts: StepFacts, waiters: readonly MergeWaiter[] = []
  * dispatch-starts-the-groups-and-the-cards): `lead` first, then each other finished task that can merge now, in
  * the order of `takeOrder`, up to `groupSize`. Empty: `lead` merges alone, as without the setting. `takeOrder`
  * also lists merges that something holds now, so the own facts of each task decide. The task with the mark
- * "First" merges alone. A task for another base branch waits: the worker script tests one base at a time.
+ * "First" merges alone, and so does the task that the other merges wait for (`mergeHold`). A task for another base
+ * branch waits: the worker script tests one base at a time.
  */
 export function mergeGroupOf(facts: StepFacts, lead: string): string[] {
   const size = Math.floor(facts.groupSize ?? 0);
@@ -947,7 +963,7 @@ export function mergeGroupOf(facts: StepFacts, lead: string): string[] {
       .filter((one) => one.waits && one.state === "done" && !one.tried && !one.held && !one.busy && !one.alone && one.name !== facts.first && one.base === base)
       .map((one) => one.name),
   );
-  if (!(size >= 2) || !free.has(lead)) return [];
+  if (!(size >= 2) || !free.has(lead) || lead === facts.mergeHold) return [];
   const others = takeOrder(facts).filter((step) => step.kind === "merge" && step.task !== lead && free.has(step.task)).map((step) => step.task);
   const group = [lead, ...others].slice(0, size);
   return group.length > 1 ? group : [];

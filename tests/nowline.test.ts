@@ -93,6 +93,8 @@ const CASES: [NowFacts, string][] = [
   [{ state: "connection", at, next: null }, "The connection to Claude stopped the work run, 22 Dec, 09:25. Click Continue."],
   [{ state: "merge", at, base: "main", step: "click" }, "The work is done since 22 Dec, 09:25. Click Merge into main."],
   [{ state: "merge", at, base: "main", step: "auto" }, "The work is done since 22 Dec, 09:25, and Dispatch merges it by itself. You need to do nothing."],
+  // Ticket a-task-that-repeats-its-gate-holds-the: another task checks again after a merge and merges first.
+  [{ state: "merge", at, base: "main", step: "auto", hold: { title: "Blue buttons", until: "20:05" } }, "The work is done since 22 Dec, 09:25, and waits for the merge of Blue buttons, until 20:05 at the latest. You need to do nothing."],
   [{ state: "merge", at, base: "main", step: "failed" }, "The merge did not go through. Read the reason below, then click Merge again."],
   [{ state: "merge", at, base: "main", step: "blocked" }, "The work is done since 22 Dec, 09:25, but the merge cannot start yet. Read the reason below."],
   [{ state: "merge-runs", base: "main", since }, "The work goes into main now, 35 min so far. You need to do nothing."],
