@@ -200,7 +200,7 @@ import { pauseOf, waitOf, withoutMark } from "./waitmark";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
-import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, PLACEHOLDERS, RELEASE_EXAMPLE, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId } from "./actions";
+import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, checkSchedule, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, NEW_SCHEDULE, nextStartText, PLACEHOLDERS, refusedStartText, RELEASE_EXAMPLE, repeatTicketWarning, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, schedulesButtonText, schedulesOn, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId, WEEKDAYS } from "./actions";
 import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
 import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
@@ -222,6 +222,8 @@ import {
   pickState,
   pickStatusText,
   type SavedWork,
+  timeMinutes,
+  timeText,
   type WorkChoice,
   workChosen,
   workIsAdvice,
@@ -2032,6 +2034,7 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
   carryAnswered(key, record.infos);
   // The open Actions panel of this project draws each new list at once, not at the next draw of the screens.
   if (actionsDialog.open && actionsRef && refKey(actionsRef) === key) renderActions();
+  if (schedulesDialog.open && schedulesRef && refKey(schedulesRef) === key) renderSchedules();
   openNewShown(key, record);
   // The end of an action run speaks like a task end (ticket play-voice-for-actions-too-project).
   let told = actionRunsTold.get(key);
@@ -2975,6 +2978,9 @@ function approvePlans(): void {
     // The daily move into the archive waits only for a merge and for a start of a run (ticket
     // the-archive-runs-by-itself-with-the, user decision 2): a worker that runs does not hold it.
     startArchiveRun(project, busy.merging !== null, busy.leased !== null);
+    // A scheduled action starts at its time, as a click on Run does, also while a task works in the
+    // project (ticket add-scheduled-tasks-button-to-the, user decision 4).
+    startSchedules(project);
     if (fullRuns.has(projectKey(project.host, project.cwd))) continue;
     // Night mode merges a finished task when the merge check passes (ticket task-branches-blocked-work,
     // user decision 3), so a task that needs its work goes on at night. One try per report. The merge
@@ -9335,6 +9341,34 @@ function startFullRun(project: ProjectTasks, busy: boolean): void {
   })();
 }
 
+/** The projects whose `action_schedule_run` call is in flight, by project key (ticket add-scheduled-tasks-button-to-the). */
+const scheduleRuns = new Set<string>();
+/** The time of the last call of `action_schedule_run` per project key, in milliseconds: at most one call a minute. */
+const scheduleCalls = new Map<string, number>();
+
+/**
+ * Asks the host to start the actions of a project whose set time came (ticket
+ * add-scheduled-tasks-button-to-the): only with a schedule that is on, not while a call is in
+ * flight, and at most once a minute. Rust decides "due" from the clock and the time zone offset of
+ * this window, and starts nothing twice; the list of the project refreshes after a start.
+ */
+function startSchedules(project: ProjectTasks): void {
+  if (schedulesOn(project.actions) === 0) return;
+  const key = projectKey(project.host, project.cwd);
+  const now = Date.now();
+  if (scheduleRuns.has(key) || now - (scheduleCalls.get(key) ?? 0) < 60_000) return;
+  scheduleCalls.set(key, now);
+  scheduleRuns.add(key);
+  call<string[]>(project.host, "action_schedule_run", { cwd: project.cwd, offset: new Date().getTimezoneOffset() })
+    .then(async (due) => {
+      if (due.length === 0) return;
+      await readProjectTasks(project.host, project.cwd, "scheduled-actions");
+      renderChats();
+    })
+    .catch((error) => console.error("the start of the scheduled actions failed", error))
+    .finally(() => scheduleRuns.delete(key));
+}
+
 /** The projects whose daily call of the archive is in flight, by project key (ticket the-archive-runs-by-itself-with-the). */
 const archiveRuns = new Set<string>();
 /** The time of the last call of `archive_daily` per project key, in milliseconds: at most one call a minute. */
@@ -12642,7 +12676,7 @@ function advanceActions(): void {
   }
 }
 
-/** The text of the Actions button of each project: "Actions", or with the count of the runs that run or wait. */
+/** The text of the Actions button of each project: "Actions", or with the count of the runs that run or wait; and of its Scheduled tasks button. */
 function showActionButtons(): void {
   for (const button of document.querySelectorAll<HTMLButtonElement>(".project-actions")) {
     const list = projectTasks.get(button.dataset.project ?? "")?.actions ?? EMPTY_ACTIONS;
@@ -12650,7 +12684,11 @@ function showActionButtons(): void {
     button.textContent = actionsButtonText(running);
     button.title = `The Actions panel of this project: ${list.actions.length} action${list.actions.length === 1 ? "" : "s"}${running > 0 ? `, ${running} running` : ""}. Your own buttons for commands and Claude tasks.`;
   }
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".project-schedules")) {
+    button.textContent = schedulesButtonText(schedulesOn(projectTasks.get(button.dataset.project ?? "")?.actions ?? EMPTY_ACTIONS));
+  }
   if (actionsDialog.open) renderActions();
+  if (schedulesDialog.open) renderSchedules();
 }
 
 /** Opens the Actions panel of a project. */
@@ -12973,16 +13011,19 @@ function stepEditor(steps: Step[], at: number, step: Step, redraw: () => void): 
 }
 
 /** Connects the buttons of the panel. */
+/** Opens the empty editor of a new action in the open Actions panel. */
+function newAction(): void {
+  if (!actionsRef) return;
+  editingAction = { id: null, name: "", steps: [{ kind: "command", command: "" }] };
+  actionsEditEl?.remove();
+  actionsEditEl = null;
+  actionsShown = "";
+  renderActions();
+}
+
 function initActions(): void {
   document.querySelector("#actions-close")!.addEventListener("click", () => actionsDialog.close());
-  document.querySelector("#actions-new")!.addEventListener("click", () => {
-    if (!actionsRef) return;
-    editingAction = { id: null, name: "", steps: [{ kind: "command", command: "" }] };
-    actionsEditEl?.remove();
-    actionsEditEl = null;
-    actionsShown = "";
-    renderActions();
-  });
+  document.querySelector("#actions-new")!.addEventListener("click", newAction);
   actionsDialog.addEventListener("click", (event) => {
     if (event.target === actionsDialog) actionsDialog.close();
   });
@@ -12993,6 +13034,224 @@ function initActions(): void {
     actionsEditEl = null;
     deleteArmed = null;
     actionsShown = "";
+    focusedPane()?.term.focus();
+  });
+}
+
+// ---- The window Scheduled tasks (ticket add-scheduled-tasks-button-to-the): one row per action of
+// the project with its switch, its time and its weekdays. Each change is saved at once.
+
+const schedulesDialog = document.querySelector<HTMLDialogElement>("#schedules")!;
+const schedulesTitleEl = document.querySelector<HTMLElement>("#schedules-title")!;
+const schedulesPathEl = document.querySelector<HTMLElement>("#schedules-path")!;
+const schedulesErrorEl = document.querySelector<HTMLElement>("#schedules-error")!;
+const schedulesListEl = document.querySelector<HTMLElement>("#schedules-list")!;
+
+/** The project of the open window, or null. */
+let schedulesRef: ProjectRef | null = null;
+/** Why the actions of the project could not be read; empty else. */
+let schedulesError = "";
+
+/** One row of the open window. It stays across the polls, so no poll draws over a field that the user changes. */
+interface ScheduleRow {
+  el: HTMLElement;
+  /** Shows the action as the list has it now. */
+  show(action: Action, list: ActionList): void;
+  /** Saves a time that the user typed and did not leave yet. */
+  leave(): void;
+}
+/** The rows of the open window, by action id. */
+const scheduleRows = new Map<string, ScheduleRow>();
+
+/** Opens the window Scheduled tasks of a project. */
+function openSchedules(ref: ProjectRef): void {
+  schedulesRef = ref;
+  schedulesError = "";
+  scheduleRows.clear();
+  schedulesListEl.replaceChildren();
+  if (!schedulesDialog.open) schedulesDialog.showModal();
+  renderSchedules();
+  // A project that no view reads gets its list now; the task poll reads it while the window shows.
+  if (projectTasks.has(refKey(ref))) return;
+  readProjectTasks(ref.host, ref.root, "open-schedules")
+    .then(() => renderSchedules())
+    .catch((error) => {
+      schedulesError = `The actions of this project could not be read: ${error}`;
+      renderSchedules();
+    });
+}
+
+/** Draws the window: the header, the error, and one row per action; a known row keeps its fields. */
+function renderSchedules(): void {
+  if (!schedulesRef) return;
+  const ref = schedulesRef;
+  const key = refKey(ref);
+  const record = projectTasks.get(key);
+  const list = record?.actions ?? EMPTY_ACTIONS;
+  schedulesTitleEl.textContent = `Scheduled tasks · ${projectName(ref)}`;
+  schedulesPathEl.textContent = ref.root;
+  // A host that is older than the schedules sends none and does not know the calls.
+  const old = record !== undefined && list.schedules === undefined ? `Dispatch on ${backendName(ref.host)} needs an update before it can start actions at a set time.` : "";
+  const error = schedulesError || list.error || old;
+  schedulesErrorEl.hidden = !error;
+  schedulesErrorEl.textContent = error;
+  const shown = old || !record ? [] : list.actions;
+  for (const [id, row] of scheduleRows) {
+    if (shown.some((action) => action.id === id)) continue;
+    row.el.remove();
+    scheduleRows.delete(id);
+  }
+  schedulesListEl.querySelector(".schedule-empty")?.remove();
+  for (const [at, action] of shown.entries()) {
+    let row = scheduleRows.get(action.id);
+    if (!row) scheduleRows.set(action.id, (row = scheduleRow(key, action.id)));
+    if (schedulesListEl.children[at] !== row.el) schedulesListEl.insertBefore(row.el, schedulesListEl.children[at] ?? null);
+    row.show(action, list);
+  }
+  if (shown.length > 0 || error) return;
+  const empty = mapElement("div", "schedule-empty");
+  if (!record) {
+    empty.append(mapElement("p", "action-empty", "Reading the actions of this project…"));
+  } else {
+    empty.append(
+      mapElement("p", "action-empty", "No action yet. Make an action first; then give it a time here."),
+      ticketButton("New action", "Open the Actions panel with a new action", () => {
+        schedulesDialog.close();
+        openActions(ref);
+        newAction();
+      }),
+    );
+  }
+  schedulesListEl.append(empty);
+}
+
+/** The row of one action: On, the time, the weekdays, the next start, the last run and the notes. */
+function scheduleRow(key: string, id: string): ScheduleRow {
+  const el = mapElement("div", "action-card");
+  el.dataset.action = id;
+  const nameEl = mapElement("strong", "action-name");
+  const stepsEl = mapElement("span", "action-steps");
+  const on = mapElement("input");
+  on.type = "checkbox";
+  const onLabel = mapElement("label", "schedule-on");
+  onLabel.append(on, document.createTextNode("On"));
+  const head = mapElement("div", "action-head");
+  head.append(nameEl, stepsEl, onLabel);
+  const time = mapElement("input");
+  time.type = "time";
+  const days = mapElement("div", "schedule-days");
+  days.setAttribute("role", "group");
+  const boxes = WEEKDAYS.map(([day, name]) => {
+    const box = mapElement("input");
+    box.type = "checkbox";
+    const label = mapElement("label");
+    label.append(box, document.createTextNode(name));
+    days.append(label);
+    return { day, box };
+  });
+  const when = mapElement("div", "schedule-when");
+  when.append(time, days);
+  const nextEl = mapElement("div", "action-run");
+  const lastEl = mapElement("div", "action-run");
+  const noteEl = mapElement("p", "action-hint action-note");
+  const warnEl = mapElement("p", "action-hint action-note");
+  const errorEl = mapElement("p", "action-error");
+  errorEl.setAttribute("role", "alert");
+  errorEl.hidden = true;
+  el.append(head, when, nextEl, lastEl, noteEl, warnEl, errorEl);
+
+  /** The schedule as the host has it; a list that is older than the last save does not replace it. */
+  let saved = NEW_SCHEDULE;
+  /** The saves of this row run one after the other: the last change is the one that stays. */
+  let saving: Promise<void> = Promise.resolve();
+  let open = 0;
+  /** A change that the host did not take: the fields keep it until the next change. */
+  let unsaved = false;
+
+  const wanted = () => ({ at: timeMinutes(time.value), days: boxes.filter(({ box }) => box.checked).map(({ day }) => day).sort(), on: on.checked });
+  const differs = () => {
+    const now = wanted();
+    return now.at !== saved.at || now.on !== saved.on || now.days.join() !== [...saved.days].sort().join();
+  };
+  const showError = (text: string) => {
+    unsaved = text !== "";
+    errorEl.hidden = !text;
+    errorEl.textContent = text ? `Not saved: ${text}` : "";
+  };
+  const showNext = () => (nextEl.textContent = nextStartText(saved, Date.now()));
+  const save = () => {
+    const now = wanted();
+    const wrong = checkSchedule(now.at, now.days, now.on);
+    showError(wrong ?? "");
+    if (wrong || !differs()) return;
+    open++;
+    saving = saving.then(async () => {
+      try {
+        const { host, cwd } = projectCwd(key);
+        const list = await call<ActionList>(host, "action_schedule", { cwd, id, ...now, offset: new Date().getTimezoneOffset() });
+        saved = list.schedules?.[id] ?? saved;
+        await readProjectTasks(host, cwd, "schedule-call");
+      } catch (error) {
+        console.error("action_schedule failed", error);
+        if (open === 1) showError(String(error));
+      } finally {
+        open--;
+      }
+      showActionButtons();
+    });
+  };
+  on.addEventListener("change", save);
+  for (const { box } of boxes) box.addEventListener("change", save);
+  // A time field reports each typed digit: it is saved when the user leaves it or presses Enter.
+  time.addEventListener("blur", save);
+  time.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") save();
+  });
+
+  return {
+    el,
+    show(action, list) {
+      nameEl.textContent = action.name;
+      stepsEl.textContent = stepSummary(action.steps);
+      onLabel.title = `Start ${action.name} by itself at this time`;
+      on.setAttribute("aria-label", `Start ${action.name} by itself`);
+      time.setAttribute("aria-label", `The time of ${action.name}`);
+      days.setAttribute("aria-label", `The weekdays of ${action.name}`);
+      const given = list.schedules?.[id];
+      if (open === 0 && given && given.since >= saved.since) saved = given;
+      // The fields follow the host while the user does not change them.
+      if (open === 0 && !unsaved && document.activeElement !== time) {
+        const text = timeText(saved.at);
+        if (time.value !== text) time.value = text;
+        on.checked = saved.on;
+        for (const { day, box } of boxes) box.checked = saved.days.includes(day);
+      }
+      showNext();
+      lastEl.textContent = `Last run ${lastRunText(lastRun(list, id))}`;
+      noteEl.textContent = refusedStartText(saved);
+      noteEl.hidden = !noteEl.textContent;
+      warnEl.textContent = repeatTicketWarning(action) ?? "";
+      warnEl.hidden = !warnEl.textContent;
+    },
+    leave: () => {
+      if (document.activeElement === time) save();
+    },
+  };
+}
+
+function initSchedules(): void {
+  document.querySelector("#schedules-close")!.addEventListener("click", () => schedulesDialog.close());
+  schedulesDialog.addEventListener("click", (event) => {
+    if (event.target === schedulesDialog) schedulesDialog.close();
+  });
+  // Esc: a time that the user typed is saved before the window goes.
+  schedulesDialog.addEventListener("cancel", () => {
+    for (const row of scheduleRows.values()) row.leave();
+  });
+  schedulesDialog.addEventListener("close", () => {
+    schedulesRef = null;
+    scheduleRows.clear();
+    schedulesListEl.replaceChildren();
     focusedPane()?.term.focus();
   });
 }
@@ -17126,6 +17385,10 @@ function projectTools(ref: ProjectRef): { el: HTMLElement; oldEl: HTMLButtonElem
   const actions = tool("Actions", `The actions of ${name}: your own buttons for commands and Claude tasks`, () => openActions(ref));
   actions.classList.add("project-actions");
   actions.dataset.project = key;
+  // The window Scheduled tasks (ticket add-scheduled-tasks-button-to-the): `showActionButtons` sets the text.
+  const schedules = tool("Scheduled tasks", `Start actions of ${name} by themselves at a set time, on the weekdays that you tick`, () => openSchedules(ref));
+  schedules.classList.add("project-schedules");
+  schedules.dataset.project = key;
   // Pause and Night stand in the strip above the board (ticket nightmode-button-should-be-moved-in-this).
   const rules = tool("Rules", `Show the rules that Claude Code gets in ${name}`, () => openRules(ref.host, ref.root));
   const setup = tool("Setup", `Prepare ${name} for workers: the Setup pipeline window`, () => {
@@ -17151,7 +17414,7 @@ function projectTools(ref: ProjectRef): { el: HTMLElement; oldEl: HTMLButtonElem
   // The Git state window (ticket add-git-state-button-to-the-project): history, branch and uncommitted files; it changes nothing.
   const gitState = tool("Git state", `See the commit history and the uncommitted files of ${name}; the window changes nothing`, () => openGitState(ref));
   gitState.classList.add("project-git-state");
-  el.append(tokensButton, actions, rules, setup, gitState, oldEl, folder);
+  el.append(tokensButton, actions, schedules, rules, setup, gitState, oldEl, folder);
   showOldButton(oldEl, key);
   showTicketButtons();
   markSetupButton(setup, key, name);
@@ -19090,6 +19353,7 @@ function shownProjects(): Map<string, ProjectRef> {
   if (ticketsRef) roots.set(refKey(ticketsRef), ticketsRef);
   // The project of the open Actions panel (ticket actions-panel-stays-on-running-after-a).
   if (actionsDialog.open && actionsRef) roots.set(refKey(actionsRef), actionsRef);
+  if (schedulesDialog.open && schedulesRef) roots.set(refKey(schedulesRef), schedulesRef);
   return roots;
 }
 
@@ -23716,6 +23980,7 @@ async function start(): Promise<void> {
   initMeeting();
   initTokens();
   initActions();
+  initSchedules();
   if (usesHosts()) {
     checkMinimized();
     setInterval(checkMinimized, MINIMIZED_CHECK_MS);

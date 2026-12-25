@@ -328,6 +328,8 @@ pub fn run(
         "action_run" => json(actions::action_run(a.req("cwd")?, a.req("id")?)?),
         "action_step" => json(actions::action_step(a.req("cwd")?, a.req("run")?)?),
         "action_resume" => json(actions::action_resume(a.req("cwd")?, a.req("run")?, a.req("anyway")?)?),
+        "action_schedule" => json(actions::action_schedule(a.req("cwd")?, a.req("id")?, a.req("at")?, a.req("days")?, a.req("on")?, a.req("offset")?)?),
+        "action_schedule_run" => json(actions::action_schedule_run(a.req("cwd")?, a.req("offset")?)?),
         "project_root" => json(pipeline::project_root(a.req("cwd")?)?),
         "worker_flags" => json(pipeline::worker_flags(a.req("cwd")?)?),
         "set_worker_flags" => {

@@ -2,8 +2,9 @@
 // name and one or more steps; a step is a command on the computer of the project (its host) in the
 // project folder, or a Claude task that goes through the pipeline as a ticket. A click on Run
 // starts the first step; the driver window moves the chain on (`runReady`), and the host checks
-// the files. The definitions live in `.dispatch/actions.json`, the runs in `.dispatch/actions/`
-// (src-tauri/src/core/actions.rs). No DOM, no imports: tests/actions.test.ts imports it in Node.
+// the files. An action can also start by itself at a set time (`Schedule`, ticket
+// add-scheduled-tasks-button-to-the). The definitions live in `.dispatch/actions.json`, the runs in
+// `.dispatch/actions/`, the schedules in `.dispatch/schedules/` (src-tauri/src/core/actions.rs). No DOM, no imports: tests/actions.test.ts imports it in Node.
 
 /** One step of an action, as the definitions file writes it. */
 export type Step =
@@ -63,6 +64,23 @@ export interface ActionRun {
   values: Record<string, string>;
   steps: RunStep[];
   note: string;
+  /** The schedule of the action started the run, not a click; absent from an older host. */
+  scheduled?: boolean;
+}
+
+/** When an action starts by itself, on the computer of the project. */
+export interface Schedule {
+  /** The minutes since midnight, local time. */
+  at: number;
+  /** The weekdays, 0 = Sunday to 6 = Saturday. */
+  days: number[];
+  on: boolean;
+  /** When the user set it, as a reading of the local clock in milliseconds; each change makes it later. */
+  since: number;
+  /** When it last started the action or tried to, as `since`; 0 before the first time. */
+  last: number;
+  /** Why the last start was refused; empty else. */
+  note: string;
 }
 
 /** The actions of a project and their last runs, newest first, from the task list. */
@@ -71,6 +89,8 @@ export interface ActionList {
   runs: ActionRun[];
   /** Why the definitions file could not be read; empty else. */
   error: string;
+  /** The schedules by the id of their action; absent from a host that is older than the schedules. */
+  schedules?: Record<string, Schedule>;
 }
 
 /** The answer of `action_resume`: the new run, or the changes of the project that the user must see first. */
@@ -176,7 +196,7 @@ export function lastRunText(run: ActionRun | undefined, time: (millis: number) =
   if (!run) return "Not run yet";
   const exit = [...run.steps].reverse().find((step) => step.kind === "command" && step.exit !== null)?.exit;
   const exitText = exit ? ` · exit ${exit}` : "";
-  return `${time(run.started)} · ${runStateWord(run)}${exitText}`;
+  return `${time(run.started)} · ${runStateWord(run)}${exitText}${run.scheduled ? " · by schedule" : ""}`;
 }
 
 /** The Run button of an action: `starting` while the host starts the run, `busy` while the last run runs, else `ready`. */
@@ -249,6 +269,72 @@ export function runningCount(list: ActionList): number {
 /** The text of the Actions button of a project. */
 export function actionsButtonText(running: number): string {
   return running > 0 ? `Actions ${running} running` : "Actions";
+}
+
+/** The weekdays in the order of the window, from Monday: the number of `getDay` and the short name. */
+export const WEEKDAYS: readonly (readonly [number, string])[] = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
+
+/** The schedule that an action without one shows: every day at 03:00, off. */
+export const NEW_SCHEDULE: Schedule = { at: 180, days: [0, 1, 2, 3, 4, 5, 6], on: false, since: 0, last: 0, note: "" };
+
+/** The schedules of a project that are on. */
+export function schedulesOn(list: ActionList): number {
+  return Object.values(list.schedules ?? {}).filter((schedule) => schedule.on).length;
+}
+
+/** The text of the Scheduled tasks button of a project, with the count of the schedules that are on. */
+export function schedulesButtonText(on: number): string {
+  return on > 0 ? `Scheduled tasks ${on} on` : "Scheduled tasks";
+}
+
+/** The weekdays of a schedule in words: "every day", "Monday to Friday", "Mon, Wed" or "no day". */
+export function daysText(days: readonly number[]): string {
+  const names = WEEKDAYS.filter(([day]) => days.includes(day)).map(([, name]) => name);
+  if (names.length === 7) return "every day";
+  if (names.join() === "Mon,Tue,Wed,Thu,Fri") return "Monday to Friday";
+  return names.join(", ") || "no day";
+}
+
+/** Why a schedule cannot be saved, or null. `at` is null for an empty time field. The host checks the same. */
+export function checkSchedule(at: number | null, days: readonly number[], on: boolean): string | null {
+  if (at === null || !Number.isInteger(at) || at < 0 || at > 1439) return "Set a time.";
+  if (on && days.length === 0) return "Tick at least one weekday.";
+  return null;
+}
+
+/** The next set time after `now`, in milliseconds since 1970; null when the schedule is off or has no day. */
+export function nextStart(schedule: Pick<Schedule, "at" | "days" | "on">, now: number): number | null {
+  if (!schedule.on) return null;
+  const today = new Date(now);
+  for (let ahead = 0; ahead <= 7; ahead++) {
+    const time = new Date(today.getFullYear(), today.getMonth(), today.getDate() + ahead, 0, schedule.at);
+    if (schedule.days.includes(new Date(today.getFullYear(), today.getMonth(), today.getDate() + ahead).getDay()) && time.getTime() > now) return time.getTime();
+  }
+  return null;
+}
+
+/** The line of the next start: the weekday, the date and the time, or that the schedule is off. */
+export function nextStartText(schedule: Pick<Schedule, "at" | "days" | "on">, now: number, time: (millis: number) => string = shortTime): string {
+  const next = nextStart(schedule, now);
+  if (next === null) return "Off: starts only when you click Run";
+  const weekday = WEEKDAYS.find(([day]) => day === new Date(next).getDay())?.[1] ?? "";
+  return `Next start ${weekday} ${time(next)} · ${daysText(schedule.days)}`;
+}
+
+/** The line of a start that the host refused, with its time (a reading of the local clock); empty without one. */
+export function refusedStartText(schedule: Pick<Schedule, "last" | "note">): string {
+  if (!schedule.note) return "";
+  return `Not started on ${new Date(schedule.last).toISOString().slice(0, 16).replace("T", " ")}: ${schedule.note}`;
+}
+
+/**
+ * The warning for a Claude step whose ticket id is the same at each run, or null: the second run
+ * fails, because the ticket exists already. `{date}` or `{next}` in the id gives a new one.
+ */
+export function repeatTicketWarning(action: Action): string | null {
+  const at = action.steps.findIndex((step) => step.kind === "claude" && !step.ticket.includes("{date}") && !step.ticket.includes("{next}"));
+  if (at < 0) return null;
+  return `The ticket of step ${at + 1} has the same name at each run, so only the first run works. Click Edit in the Actions panel and add {date} to the ticket.`;
 }
 
 /** The last run of an action, or undefined. The list gives the runs newest first. */

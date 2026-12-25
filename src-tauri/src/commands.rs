@@ -664,6 +664,16 @@ pub fn action_resume(cwd: String, run: String, anyway: bool) -> Result<ActionRes
 }
 
 #[tauri::command(async)]
+pub fn action_schedule(cwd: String, id: String, at: u16, days: Vec<u8>, on: bool, offset: i32) -> Result<ActionList, String> {
+    actions::action_schedule(cwd, id, at, days, on, offset)
+}
+
+#[tauri::command(async)]
+pub fn action_schedule_run(cwd: String, offset: i32) -> Result<Vec<String>, String> {
+    actions::action_schedule_run(cwd, offset)
+}
+
+#[tauri::command(async)]
 pub fn project_root(cwd: String) -> Result<ProjectRoot, String> {
     pipeline::project_root(cwd)
 }

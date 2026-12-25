@@ -11,12 +11,19 @@ import {
   type ActionRun,
   actionsButtonText,
   checkAction,
+  checkSchedule,
+  daysText,
   EMPTY_ACTIONS,
   expandPlaceholders,
   keepEndedRuns,
   lastRun,
   lastRunText,
+  NEW_SCHEDULE,
+  nextStart,
+  nextStartText,
+  refusedStartText,
   RELEASE_EXAMPLE,
+  repeatTicketWarning,
   resumeButtonText,
   resumeStep,
   runButtonState,
@@ -24,6 +31,9 @@ import {
   runningCount,
   runReady,
   runStateWord,
+  type Schedule,
+  schedulesButtonText,
+  schedulesOn,
   slugOf,
   stepEnded,
   stepSummary,
@@ -155,7 +165,7 @@ test("the example Release: a release task approved by itself, then the tag and t
 test("main.ts: the button, the panel, the driver and the approval of an action", () => {
   assert.equal(MAIN.match(/tool\("Actions"/g)?.length, 1);
   assert.match(MAIN, /actions\.classList\.add\("project-actions"\)/);
-  assert.match(MAIN, /el\.append\(tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);
+  assert.match(MAIN, /el\.append\(tokensButton, actions, schedules, rules, setup, gitState, oldEl, folder\)/);
   assert.match(MAIN, /initActions\(\);/);
   assert.match(MAIN, /showActionButtons\(\);/);
   for (const command of ["action_save", "action_delete", "action_run"]) assert.match(MAIN, new RegExp(`actionCall\\(key, "${command}"`));
@@ -194,7 +204,7 @@ test("index.html and styles.css: the dialog, the Help section and the look of th
   assert.equal(HTML.match(/<h3>Actions<\/h3>/g)?.length, 1);
   const help = HTML.slice(HTML.indexOf("<h3>Actions</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
   for (const part of ['class="tldr"', "New action", "Approve the plan by itself", "HOLD", "stops at the first step that fails", "help-more", "actions.json", "{next}", "{commits}", "Pause", "Release example"]) assert.ok(help.includes(part), part);
-  assert.match(HTML, /<b>Actions<\/b>, <b>Rules<\/b>/);
+  assert.match(HTML, /<b>Actions<\/b>, <b>Scheduled tasks<\/b>, <b>Rules<\/b>/);
   assert.match(CSS, /#actions \{/);
   assert.match(CSS, /\.action-output \{[^}]*max-height: 240px/);
   assert.match(CSS, /\.action-chip\.fail \{/);
@@ -314,4 +324,87 @@ test("main.ts, index.html and styles.css: the editor offers Show, the step opens
   const html = FILES.slice(FILES.indexOf("function htmlView("), FILES.indexOf("async function renderContent("));
   assert.match(html, /new URL\(value, base\)\.href/);
   assert.match(FILES, /renderContent\(step\.view, step\.target, await readFile\(host, step\.target\), web\)/);
+});
+
+// ---- The schedules (ticket add-scheduled-tasks-button-to-the) ----
+
+const schedule = (fields: Partial<Schedule>): Schedule => ({ at: 180, days: [0, 1, 2, 3, 4, 5, 6], on: true, since: 0, last: 0, note: "", ...fields });
+
+test("the Scheduled tasks button counts the schedules that are on; a list of an older host has none", () => {
+  assert.equal(schedulesButtonText(0), "Scheduled tasks");
+  assert.equal(schedulesButtonText(2), "Scheduled tasks 2 on");
+  assert.equal(schedulesOn({ ...EMPTY_ACTIONS, schedules: { a: schedule({}), b: schedule({ on: false }), c: schedule({}) } }), 2);
+  assert.equal(schedulesOn(EMPTY_ACTIONS), 0);
+  assert.equal(NEW_SCHEDULE.on, false, "a new schedule starts nothing before the user switches it on");
+});
+
+test("daysText and checkSchedule: the weekdays in words, and what cannot be saved", () => {
+  assert.equal(daysText([0, 1, 2, 3, 4, 5, 6]), "every day");
+  assert.equal(daysText([5, 4, 3, 2, 1]), "Monday to Friday");
+  assert.equal(daysText([0, 3, 1]), "Mon, Wed, Sun");
+  assert.equal(daysText([]), "no day");
+  assert.equal(checkSchedule(0, [1], true), null);
+  assert.equal(checkSchedule(1439, [], false), null);
+  assert.match(checkSchedule(null, [1], true) ?? "", /Set a time/);
+  assert.match(checkSchedule(1440, [1], true) ?? "", /Set a time/);
+  assert.match(checkSchedule(60, [], true) ?? "", /at least one weekday/);
+});
+
+test("nextStart: the next set time after now in local time, today, on a later weekday or in a week", () => {
+  // Friday 2026-12-25, 12:00 local time.
+  const now = new Date(2026, 11, 25, 12, 0).getTime();
+  assert.equal(nextStart(schedule({ at: 721 }), now), new Date(2026, 11, 25, 12, 1).getTime());
+  assert.equal(nextStart(schedule({ at: 720 }), now), new Date(2026, 11, 26, 12, 0).getTime(), "the minute now is no next start");
+  assert.equal(nextStart(schedule({ at: 180, days: [1] }), now), new Date(2026, 11, 28, 3, 0).getTime());
+  assert.equal(nextStart(schedule({ at: 180, days: [5] }), now), new Date(2027, 0, 1, 3, 0).getTime());
+  assert.equal(nextStart(schedule({ on: false }), now), null);
+  assert.equal(nextStart(schedule({ days: [] }), now), null);
+  assert.equal(nextStartText(schedule({ at: 180, days: [1] }), now), "Next start Mon 2026-12-28 03:00 · Mon");
+  assert.equal(nextStartText(schedule({ on: false }), now), "Off: starts only when you click Run");
+});
+
+test("the lines of a run by schedule, of a refused start and of a ticket name that repeats", () => {
+  const ended = run({ state: "done", step: 1, scheduled: true, steps: [step({ state: "done", exit: "0" })] });
+  assert.equal(lastRunText(ended, () => "T"), "T · done · exit 0 · by schedule");
+  assert.equal(lastRunText({ ...ended, scheduled: false }, () => "T"), "T · done · exit 0");
+  assert.equal(refusedStartText(schedule({})), "");
+  assert.equal(refusedStartText(schedule({ last: Date.UTC(2026, 11, 25, 3, 0), note: "the action Build runs already" })), "Not started on 2026-12-25 03:00: the action Build runs already");
+  const task = (ticket: string): Action => ({ id: "a", name: "A", steps: [{ kind: "command", command: "x" }, { kind: "claude", brief: "b", ticket, auto: false }] });
+  assert.match(repeatTicketWarning(task("look")) ?? "", /ticket of step 2 .*only the first run works.*\{date\}/);
+  assert.equal(repeatTicketWarning(task("look-{date}")), null);
+  assert.equal(repeatTicketWarning(task("release-{next}")), null);
+  assert.equal(repeatTicketWarning({ id: "c", name: "C", steps: [{ kind: "command", command: "x" }] }), null);
+});
+
+test("main.ts: the Scheduled tasks button, its window, and only the driver window starts what is due", () => {
+  assert.equal(MAIN.match(/tool\("Scheduled tasks"/g)?.length, 1);
+  assert.match(MAIN, /schedules\.classList\.add\("project-schedules"\)/);
+  assert.match(MAIN, /initSchedules\(\);/);
+  const start = MAIN.slice(MAIN.indexOf("function startSchedules("), MAIN.indexOf("/** The projects whose daily call of the archive"));
+  assert.match(start, /schedulesOn\(project\.actions\) === 0/);
+  assert.match(start, /< 60_000/);
+  assert.match(start, /"action_schedule_run", \{ cwd: project\.cwd, offset: new Date\(\)\.getTimezoneOffset\(\) \}/);
+  // A show step of a scheduled run opens no viewer that nobody asked for.
+  assert.doesNotMatch(start, /watchedRuns/);
+  // After the driver rule, and before a full run of the checks ends the turn of the project.
+  const approve = MAIN.slice(MAIN.indexOf("function approvePlans("), MAIN.indexOf("const startLeases"));
+  const at = (text: string) => approve.indexOf(text);
+  assert.ok(at("if (!driverOf(project.host)) continue;") < at("startSchedules(project);"));
+  assert.ok(at("startSchedules(project);") > 0 && at("startSchedules(project);") < at("if (fullRuns.has("));
+  // The open window follows the task list of its project.
+  const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
+  assert.match(store, /if \(schedulesDialog\.open && schedulesRef && refKey\(schedulesRef\) === key\) renderSchedules\(\);/);
+  const shown = MAIN.slice(MAIN.indexOf("function shownProjects("), MAIN.indexOf("return roots;", MAIN.indexOf("function shownProjects(")));
+  assert.match(shown, /if \(schedulesDialog\.open && schedulesRef\) roots\.set\(refKey\(schedulesRef\), schedulesRef\);/);
+});
+
+test("index.html and styles.css: the window Scheduled tasks and its Help", () => {
+  assert.equal(HTML.match(/<dialog id="schedules"/g)?.length, 1);
+  for (const id of ["schedules-title", "schedules-path", "schedules-close", "schedules-error", "schedules-list"]) assert.match(HTML, new RegExp(`id="${id}"`));
+  const help = HTML.slice(HTML.indexOf("<h3>Actions</h3>"), HTML.indexOf("<h3>Night mode</h3>"));
+  for (const part of ["<b>Scheduled tasks</b>", "weekdays", "A closed Dispatch starts nothing", "runs once, soon after you open Dispatch again", "stays on this computer", "{date}"]) assert.ok(help.includes(part), part);
+  assert.doesNotMatch(HTML, /only at your click, never at a start or on a timer/);
+  assert.match(HTML, /<b>Actions<\/b>, <b>Scheduled tasks<\/b>, <b>Rules<\/b>/);
+  assert.match(CSS, /#schedules,\n#actions \{/);
+  assert.match(CSS, /\.schedule-days \{/);
 });

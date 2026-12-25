@@ -52,6 +52,9 @@ const CHECKS_IGNORE: &str = "checks/";
 /// The line of `.dispatch/.gitignore` that keeps the work folder and its record out of git (ticket
 /// work-run-in-the-work-folder): else `git status` of a project that tracks `.dispatch` lists the folder.
 const WORK_IGNORE: &str = "work/";
+/// The line of `.dispatch/.gitignore` that keeps the schedules of the actions out of git: a schedule
+/// belongs to the computer where the user set it (ticket add-scheduled-tasks-button-to-the).
+pub(crate) const SCHEDULES_IGNORE: &str = "schedules/";
 /// The time limit of the set-up command of the work folder in seconds, when its file names none.
 const SETUP_LIMIT: u32 = 3600;
 /// The highest number of work folders of a project (ticket up-to-4-work-folders-more-than-one-task).
@@ -911,6 +914,12 @@ impl Project {
     /// The runs of the actions, one JSON file per run (ticket project-actions).
     pub(crate) fn actions_dir(&self) -> PathBuf {
         self.reports.join("actions")
+    }
+
+    /// The schedules of the actions on this computer, one JSON file per action (ticket
+    /// add-scheduled-tasks-button-to-the).
+    pub(crate) fn schedules_dir(&self) -> PathBuf {
+        self.reports.join("schedules")
     }
 
     /// The checks of the list of the project, in the order of the file. Empty without the file.
@@ -7129,7 +7138,7 @@ fn measure_step(project: &Project, on: bool) -> Result<Step, String> {
 }
 
 /// Adds a line (`measure/`, `merge/`) to `.dispatch/.gitignore`, and makes the file when it is absent.
-fn ignore_line(project: &Project, line: &str) -> Result<(), String> {
+pub(crate) fn ignore_line(project: &Project, line: &str) -> Result<(), String> {
     if project.ignores(line) {
         return Ok(());
     }
@@ -14620,11 +14629,11 @@ fn commit_in_checkout(project: &Project, with_tasks: bool) -> Result<usize, Stri
 
 /// The folders of `.dispatch` that never go onto the branch `dispatch/tasks`: the work folders (git
 /// worktrees, with a `.git` file each), the merge lock and the gate logs, the measuring output and
-/// the logs of the check runs, and the settings of the work runs, which name absolute paths of this
-/// computer (ticket a-work-run-reads-its-task-files-again). `git add -f` would take them, so each is
-/// an exclude pathspec. The archive keeps the same files of an archived task in `archive/local`
+/// the logs of the check runs, the settings of the work runs, which name absolute paths of this
+/// computer (ticket a-work-run-reads-its-task-files-again), and the schedules of the actions, which
+/// count on this computer only. `git add -f` would take them, so each is an exclude pathspec. The archive keeps the same files of an archived task in `archive/local`
 /// (ticket finished-tasks-move-to-an-archive).
-const TASKS_BRANCH_OUT: [&str; 6] = ["work", "merge", "measure", "checks", "run-settings", "archive/local"];
+const TASKS_BRANCH_OUT: [&str; 7] = ["work", "merge", "measure", "checks", "run-settings", "schedules", "archive/local"];
 
 /// The browser profile that a test copy left in its proof folder, live or in the archive (ticket
 /// one-file-with-a-too-long-path-must-not, user decision 1): it stays on the disk and out of git. Its

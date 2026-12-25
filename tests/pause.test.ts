@@ -38,7 +38,7 @@ test("main.ts: setPaused writes the setting, and at Resume starts the queue agai
   assert.match(head, /call<boolean>\(ref\.host, "set_paused", \{ cwd: ref\.root, on \}\)/);
   assert.match(head, /if \(!on\) \{\s*approvePlans\(\);\s*void dispatchTickets\(\);/);
   assert.doesNotMatch(MAIN, /project-pause/);
-  assert.match(MAIN, /el\.append\(tokensButton, actions, rules, setup, gitState, oldEl, folder\)/);
+  assert.match(MAIN, /el\.append\(tokensButton, actions, schedules, rules, setup, gitState, oldEl, folder\)/);
   assert.match(MAIN, /setAttribute\("aria-checked", String\(look\.on\)\)/);
   assert.match(CSS, /\.project-tool\[aria-pressed="true"\]/);
   assert.match(PIPELINE, /paused: boolean;/);

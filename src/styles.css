@@ -4215,8 +4215,10 @@ button.ticket-level {
   color: var(--text);
 }
 
-/* The Actions panel (ticket project-actions): the frame of the tickets board, one card per action,
+/* The Actions panel (ticket project-actions) and the window Scheduled tasks (ticket
+   add-scheduled-tasks-button-to-the), which shares its look: the frame of the tickets board, one card per action,
    the last run with a state chip in the colours of ok, wait and fail, and the editor. */
+#schedules,
 #actions {
   width: min(860px, 94vw);
   max-height: 86vh;
@@ -4229,15 +4231,18 @@ button.ticket-level {
   font-size: calc(13px * var(--text-scale));
 }
 
+#schedules[open],
 #actions[open] {
   display: flex;
   flex-direction: column;
 }
 
+#schedules::backdrop,
 #actions::backdrop {
   background: rgb(0 0 0 / 60%);
 }
 
+#schedules header,
 #actions header {
   display: flex;
   flex: none;
@@ -4248,12 +4253,14 @@ button.ticket-level {
   border-bottom: 1px solid var(--hairline);
 }
 
+#schedules h2,
 #actions h2 {
   margin: 0;
   font-size: calc(16px * var(--text-scale));
   font-weight: 600;
 }
 
+#schedules-path,
 #actions-path {
   flex: 1;
   min-width: 0;
@@ -4276,6 +4283,7 @@ button.ticket-level {
   cursor: pointer;
 }
 
+#schedules-close,
 #actions-close {
   width: 32px;
   height: 32px;
@@ -4289,10 +4297,12 @@ button.ticket-level {
   cursor: pointer;
 }
 
+#schedules-close:hover,
 #actions-close:hover {
   background: var(--card);
 }
 
+#schedules-error,
 #actions-error {
   flex: none;
   margin: 0;
@@ -4303,6 +4313,7 @@ button.ticket-level {
   white-space: pre-wrap;
 }
 
+#schedules-list,
 #actions-list {
   display: flex;
   flex-direction: column;
@@ -4361,6 +4372,7 @@ button.ticket-level {
   color: var(--text-2);
 }
 
+#schedules button:not(#schedules-close),
 #actions button:not(#actions-new, #actions-close) {
   padding: 3px 10px;
   border: 1px solid var(--line);
@@ -4372,6 +4384,7 @@ button.ticket-level {
   cursor: pointer;
 }
 
+#schedules button:not(#schedules-close):hover:not(:disabled),
 #actions button:not(#actions-new, #actions-close):hover:not(:disabled) {
   background: var(--bg);
   color: var(--text);
@@ -4587,6 +4600,46 @@ button.ticket-level {
 .action-error {
   margin: 8px 0 0;
   color: var(--danger);
+}
+
+#schedules-hint {
+  flex: none;
+  margin: 0;
+  padding: 10px 20px 0;
+  color: var(--muted);
+  font-size: calc(12px * var(--text-scale));
+}
+
+/* The time and the weekdays of a scheduled action; the days wrap below the time in a narrow window. */
+.schedule-when,
+.schedule-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+}
+
+.schedule-when {
+  margin-top: 8px;
+}
+
+.schedule-days label,
+.schedule-on {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.schedule-when input[type="time"] {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
 }
 
 #stale,

@@ -146,6 +146,8 @@ pub fn run() {
             commands::action_run,
             commands::action_step,
             commands::action_resume,
+            commands::action_schedule,
+            commands::action_schedule_run,
             commands::project_root,
             commands::worker_flags,
             commands::set_worker_flags,

@@ -6,9 +6,12 @@
 //! actions-a-step-that-opens-a-viewer), or a web address that the host loads into a copy file
 //! (ticket a-web-address-as-the-source-of-a-show). A click on Run starts the first step; the driver
 //! window calls `action_step` when a step ended well, and the chain stops at the first step that
-//! fails. Nothing here runs at a start or on a timer.
+//! fails. An action with a schedule that is on also starts by itself (ticket
+//! add-scheduled-tasks-button-to-the): the driver window calls `action_schedule_run`, which starts
+//! what is due. Without such a schedule nothing here runs at a start or on a timer.
 //!
-//! The definitions live in `.dispatch/actions.json`, each run in `.dispatch/actions/<run>.json`.
+//! The definitions live in `.dispatch/actions.json`, each run in `.dispatch/actions/<run>.json`, and
+//! each schedule in `.dispatch/schedules/<action-id>.json`, which stays on this computer.
 //! The reads and writes of a run file take the read lock of the task list, so a poll never sees
 //! a half-written file.
 
@@ -149,6 +152,27 @@ pub struct ActionRun {
     steps: Vec<RunStep>,
     /// Why the run failed, in words; empty else.
     note: String,
+    /// The schedule of the action started the run, not a click.
+    scheduled: bool,
+}
+
+/// When an action starts by itself: one time of the day on chosen weekdays (user decision 2 of
+/// ticket add-scheduled-tasks-button-to-the). `since` and `last` are readings of the local clock
+/// (`local_millis`), so the hour of a clock change moves neither of them past the set time.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Schedule {
+    /// The minutes since midnight, local time: 0 to 1439.
+    at: u16,
+    /// The weekdays, 0 = Sunday to 6 = Saturday, sorted.
+    days: Vec<u8>,
+    on: bool,
+    /// When the user set this time and these days or switched it on: an earlier time starts nothing.
+    since: u64,
+    /// When the schedule last started the action or tried to; 0 before the first time.
+    last: u64,
+    /// Why the last start was refused, in words; empty else.
+    note: String,
 }
 
 /// The actions of a project and the last runs of each, for the task list.
@@ -160,6 +184,8 @@ pub struct ActionList {
     runs: Vec<ActionRun>,
     /// Why the definitions file could not be read; empty else.
     error: String,
+    /// The schedule of each action that has one on this computer, by the id of the action.
+    schedules: BTreeMap<String, Schedule>,
 }
 
 impl ActionList {
@@ -373,7 +399,59 @@ pub(crate) fn list_with(project: &Project, look: Option<&pipeline::TaskLook>) ->
         *seen += 1;
         *seen <= RUNS_SHOWN
     });
-    ActionList { actions, runs, error }
+    let mut schedules = schedules(project, look);
+    schedules.retain(|id, _| actions.iter().any(|action| action.id == *id));
+    ActionList { actions, runs, error, schedules }
+}
+
+fn schedule_path(project: &Project, id: &str) -> PathBuf {
+    project.schedules_dir().join(format!("{id}.json"))
+}
+
+/// Every schedule of the project that reads, by the id of its action; with `look` as `runs`.
+fn schedules(project: &Project, look: Option<&pipeline::TaskLook>) -> BTreeMap<String, Schedule> {
+    let dir = project.schedules_dir();
+    let parse = |text: &str| serde_json::from_str::<Schedule>(text).ok();
+    match look {
+        Some(look) => look.files_with(&dir, "json").into_iter().filter_map(|(id, path, _)| Some((id, (*look.part(&path, parse)?).clone()?))).collect(),
+        None => pipeline::files_with(&dir, "json").into_iter().filter_map(|(id, path, _)| Some((id, parse(&fs::read_to_string(path).ok()?)?))).collect(),
+    }
+}
+
+/// Writes a schedule file through a temporary file and a rename, as `write_run` does.
+fn write_schedule(project: &Project, id: &str, schedule: &Schedule) -> Result<(), String> {
+    let path = schedule_path(project, id);
+    let temp = path.with_extension("tmp");
+    let text = serde_json::to_string_pretty(schedule).map_err(err)?;
+    write_file(&temp, &format!("{text}\n"))?;
+    fs::rename(&temp, &path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+const DAY: i64 = 86_400_000;
+
+/// A moment as a reading of the local clock, in milliseconds; `offset` is `getTimezoneOffset` of the
+/// window in minutes.
+fn local_millis(now: u64, offset: i32) -> u64 {
+    (now as i64 - i64::from(offset) * 60_000).max(0) as u64
+}
+
+/// Whether a schedule is due at `local` (`local_millis`): the latest set time at or before now came
+/// after the schedule was set and after its last start. Many missed times give one start (user
+/// decision 3 of ticket add-scheduled-tasks-button-to-the).
+fn schedule_due(schedule: &Schedule, local: u64) -> bool {
+    if !schedule.on {
+        return false;
+    }
+    let local = local as i64;
+    let today = local.div_euclid(DAY);
+    // 8 days: a weekly schedule before its time today counts from the same weekday of last week.
+    let latest = (0..=7).map(|back| today - back).find_map(|day| {
+        // The day 0 (1970-01-01) was a Thursday.
+        let weekday = (day + 4).rem_euclid(7) as u8;
+        let time = day * DAY + i64::from(schedule.at.min(1439)) * 60_000;
+        (schedule.days.contains(&weekday) && time <= local).then_some(time)
+    });
+    latest.is_some_and(|time| time > schedule.since.max(schedule.last) as i64)
 }
 
 /// The names (`<run>.json`) of the run files that can move into the archive (ticket
@@ -479,13 +557,18 @@ pub fn action_save(cwd: String, action: Action) -> Result<ActionList, String> {
     let mut actions = read_definitions(&project)?;
     match actions.iter_mut().find(|known| known.id == action.id) {
         Some(known) => *known = action,
-        None => actions.push(action),
+        None => {
+            // A schedule file that an earlier action of this id left (deleted on another computer)
+            // must not start the new action.
+            let _ = fs::remove_file(schedule_path(&project, &action.id));
+            actions.push(action);
+        }
     }
     write_definitions(&project, actions)?;
     Ok(list(&project))
 }
 
-/// Deletes an action, its run files and the copies of their web addresses. Refused while a run of
+/// Deletes an action, its schedule, its run files and the copies of their web addresses. Refused while a run of
 /// it runs or waits.
 pub fn action_delete(cwd: String, id: String) -> Result<ActionList, String> {
     let project = Project::find(&cwd)?;
@@ -499,6 +582,7 @@ pub fn action_delete(cwd: String, id: String) -> Result<ActionList, String> {
     }
     actions.remove(at);
     write_definitions(&project, actions)?;
+    let _ = fs::remove_file(schedule_path(&project, &id));
     for run in runs.iter().filter(|run| run.action == id) {
         let _ = fs::remove_file(run_path(&project, &run.id));
         let _ = fs::remove_dir_all(web_dir(&project).join(&run.id));
@@ -533,7 +617,82 @@ fn script_start(project: &Project, args: &[&str]) -> Result<String, String> {
 /// Runs an action: the click on Run. Expands the placeholders, writes the run file and starts
 /// the first step. Refused while a run of the same action runs or waits.
 pub fn action_run(cwd: String, id: String) -> Result<ActionRun, String> {
-    run_with(&cwd, &id, &script_start)
+    run_with(&cwd, &id, false, &script_start)
+}
+
+/// Saves the schedule of an action: its time, its weekdays and its switch. A new time, new days or
+/// a switch to on counts from now, so a time that passed already starts nothing. `offset` is
+/// `getTimezoneOffset` of the window. Gives the actions with their runs and schedules.
+pub fn action_schedule(cwd: String, id: String, at: u16, days: Vec<u8>, on: bool, offset: i32) -> Result<ActionList, String> {
+    schedule_at(&cwd, &id, at, days, on, now(), offset)
+}
+
+/// `action_schedule` with the clock as an argument; a test moves it.
+fn schedule_at(cwd: &str, id: &str, at: u16, mut days: Vec<u8>, on: bool, now: u64, offset: i32) -> Result<ActionList, String> {
+    let project = Project::find(cwd)?;
+    check_id(id)?;
+    if at > 1439 {
+        return Err("the time is 00:00 to 23:59".to_string());
+    }
+    days.sort_unstable();
+    days.dedup();
+    if days.iter().any(|day| *day > 6) {
+        return Err("a weekday is 0 (Sunday) to 6 (Saturday)".to_string());
+    }
+    if on && days.is_empty() {
+        return Err("tick at least one weekday".to_string());
+    }
+    let lock = pipeline::read_lock(&project.root);
+    let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !read_definitions(&project)?.iter().any(|action| action.id == id) {
+        return Err(format!("no action {id}"));
+    }
+    pipeline::ignore_line(&project, pipeline::SCHEDULES_IGNORE)?;
+    let old = schedules(&project, None).remove(id).unwrap_or_default();
+    if (old.at, &old.days, old.on) != (at, &days, on) {
+        write_schedule(&project, id, &Schedule { at, days, on, since: local_millis(now, offset), last: old.last, note: String::new() })?;
+    }
+    Ok(list(&project))
+}
+
+/// Starts each action whose schedule is due, as a click on Run does; the driver window calls it at
+/// most once a minute. The start is written down before it happens, so nothing starts twice, and a
+/// refused start (the action still runs) leaves its reason in the schedule and waits for the next
+/// set time. Gives the ids of the actions that were due.
+pub fn action_schedule_run(cwd: String, offset: i32) -> Result<Vec<String>, String> {
+    schedule_run_at(&cwd, now(), offset, &script_start)
+}
+
+/// `action_schedule_run` with the clock and the start of a plan run as arguments, for the tests.
+fn schedule_run_at(cwd: &str, now: u64, offset: i32, start: Start) -> Result<Vec<String>, String> {
+    let project = Project::find(cwd)?;
+    let local = local_millis(now, offset);
+    let mut due = Vec::new();
+    {
+        let lock = pipeline::read_lock(&project.root);
+        let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut schedules = schedules(&project, None);
+        for action in read_definitions(&project)? {
+            let Some(schedule) = schedules.remove(&action.id).filter(|schedule| schedule_due(schedule, local)) else { continue };
+            // Without the written start the action would start again at each call.
+            match write_schedule(&project, &action.id, &Schedule { last: local, note: String::new(), ..schedule }) {
+                Ok(()) => due.push(action.id),
+                Err(error) => eprintln!("scheduled action {} not started: {error}", action.id),
+            }
+        }
+    }
+    // `run_with` takes the read lock itself.
+    for id in &due {
+        let Err(error) = run_with(cwd, id, true, start) else { continue };
+        let lock = pipeline::read_lock(&project.root);
+        let _held = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(schedule) = schedules(&project, None).remove(id) {
+            if let Err(error) = write_schedule(&project, id, &Schedule { note: error, ..schedule }) {
+                eprintln!("the refused start of the scheduled action {id} is not noted: {error}");
+            }
+        }
+    }
+    Ok(due)
 }
 
 /// Moves a run on: the driver window calls it when the current step waits, or when the task of a
@@ -544,7 +703,7 @@ pub fn action_step(cwd: String, run: String) -> Result<ActionRun, String> {
     advance(&cwd, &run, &script_start)
 }
 
-fn run_with(cwd: &str, id: &str, start: Start) -> Result<ActionRun, String> {
+fn run_with(cwd: &str, id: &str, scheduled: bool, start: Start) -> Result<ActionRun, String> {
     let project = Project::find(cwd)?;
     let run = {
         let lock = pipeline::read_lock(&project.root);
@@ -558,7 +717,7 @@ fn run_with(cwd: &str, id: &str, start: Start) -> Result<ActionRun, String> {
         let values = placeholder_values(&project, at);
         let steps = run_steps(action, &values);
         let run_id = free_run_id(&project, &action.id, at);
-        let run = ActionRun { id: run_id, action: action.id.clone(), name: action.name.clone(), started: at, state: "running".to_string(), values, steps, ..ActionRun::default() };
+        let run = ActionRun { id: run_id, action: action.id.clone(), name: action.name.clone(), started: at, state: "running".to_string(), values, steps, scheduled, ..ActionRun::default() };
         write_run(&project, &run)?;
         run
     };
@@ -1129,9 +1288,10 @@ fn start_claude(project: &Project, run: &ActionRun, index: usize, start: Start) 
     let ticket = step.ticket.as_str();
     pipeline::check_ticket(ticket)?;
     tickets::open_in_progress(project, ticket, &run.name, &step.text)?;
-    let clicked = format!("{} UTC", tickets::iso(run.started)[..16].replace('T', " "));
+    let started = format!("{} UTC", tickets::iso(run.started)[..16].replace('T', " "));
+    let how = if run.scheduled { "started by its schedule" } else { "clicked by the user" };
     let brief = format!(
-        "# {ticket}: {}\n\nDispatch wrote this brief from the action {} of the Actions panel, clicked by the user on {clicked}.\n\n{}\n",
+        "# {ticket}: {}\n\nDispatch wrote this brief from the action {} of the Actions panel, {how} on {started}.\n\n{}\n",
         run.name,
         run.name,
         step.text.trim()
@@ -1507,7 +1667,7 @@ mod tests {
                 command(&format!("git tag v{{next}} && git push -q origin {branch} v{{next}}")),
             ],
         );
-        let run = run_with(&cwd, "release", &start).unwrap();
+        let run = run_with(&cwd, "release", false, &start).unwrap();
         assert_eq!((run.state.as_str(), run.steps[0].state.as_str(), run.steps[0].ticket.as_str()), ("running", "running", "release-0.0.2"));
         assert_eq!(run.steps[1].text, format!("git tag v0.0.2 && git push -q origin {branch} v0.0.2"));
         // The brief, the ticket in In progress and the plan run through the script.
@@ -1547,7 +1707,7 @@ mod tests {
         save(&cwd, "fix", vec![Step::Claude { brief: "Fix it".to_string(), ticket: "t-fix".to_string(), auto: false }, command("echo never> never.txt")]);
         // Run queue off holds no Claude step: the click starts the plan run at once.
         pipeline::set_paused(cwd.clone(), true).unwrap();
-        let run = run_with(&cwd, "fix", &start).unwrap();
+        let run = run_with(&cwd, "fix", false, &start).unwrap();
         assert_eq!((run.state.as_str(), run.steps[0].state.as_str(), run.steps[0].note.as_str()), ("running", "running", ""));
         assert!(project.briefs().join("t-fix.md").exists());
         pipeline::set_paused(cwd.clone(), false).unwrap();
@@ -1561,13 +1721,13 @@ mod tests {
         let shown = list(&Project::find(&cwd).unwrap());
         assert_eq!(shown.runs.first().map(|run| run.state.as_str()), Some("failed"));
         // A second run takes the same ticket id: refused, and the run fails with the reason.
-        let again = run_with(&cwd, "fix", &start).unwrap();
+        let again = run_with(&cwd, "fix", false, &start).unwrap();
         assert_eq!(again.state, "failed");
         assert!(again.steps[0].note.contains("the ticket t-fix exists already"), "{again:?}");
         // A refusal of the script fails the run with its text.
         save(&cwd, "refused", vec![Step::Claude { brief: "x".to_string(), ticket: "t-refused".to_string(), auto: false }]);
         let refuse = |_: &Project, _: &[&str]| Err::<String, String>("no brief at somewhere".to_string());
-        let run = run_with(&cwd, "refused", &refuse).unwrap();
+        let run = run_with(&cwd, "refused", false, &refuse).unwrap();
         assert_eq!((run.state.as_str(), run.steps[0].note.as_str()), ("failed", "no brief at somewhere"));
         clean(&project);
     }
@@ -1836,8 +1996,8 @@ mod tests {
         let start = |project: &Project, args: &[&str]| fake_script(project, &fake, args);
         save(&cwd, "auto", vec![Step::Claude { brief: "By itself".to_string(), ticket: "t-auto".to_string(), auto: true }]);
         save(&cwd, "manual", vec![Step::Claude { brief: "With a click".to_string(), ticket: "t-manual".to_string(), auto: false }]);
-        run_with(&cwd, "auto", &start).unwrap();
-        run_with(&cwd, "manual", &start).unwrap();
+        run_with(&cwd, "auto", false, &start).unwrap();
+        run_with(&cwd, "manual", false, &start).unwrap();
         let value = serde_json::to_value(pipeline::task_list(cwd.clone()).unwrap()).unwrap();
         let auto = |name: &str| value["tasks"].as_array().unwrap().iter().find(|task| task["name"] == name).unwrap()["auto"].clone();
         assert_eq!((auto("t-auto"), auto("t-manual")), (serde_json::json!(true), serde_json::json!(false)));
@@ -1974,6 +2134,219 @@ mod tests {
         let live = archive_names(&project.actions_dir());
         assert!(!live.iter().any(|name| name.starts_with("a-") && name.ends_with(".json")), "{live:?}");
         assert!(live.contains(&"b-old-0.json".to_string()) && live.contains(&"gone-old-11.json".to_string()) && live.contains(&"broken.json".to_string()), "{live:?}");
+        clean(&project);
+    }
+
+    /// Friday 2026-12-25, as a day number since 1970-01-01.
+    const FRIDAY: u64 = 20_812;
+    /// A moment of the local clock: days after that Friday, hours and minutes.
+    fn clock(days: i64, hours: u64, minutes: u64) -> u64 {
+        (FRIDAY as i64 + days) as u64 * DAY as u64 + (hours * 60 + minutes) * 60_000
+    }
+    const EVERY_DAY: [u8; 7] = [0, 1, 2, 3, 4, 5, 6];
+
+    fn schedule(at: u16, days: &[u8], since: u64, last: u64) -> Schedule {
+        Schedule { at, days: days.to_vec(), on: true, since, last, note: String::new() }
+    }
+
+    #[test]
+    fn schedule_due_at_the_set_time_on_the_set_days() {
+        assert_eq!(&tickets::iso(clock(0, 3, 0))[..16], "2026-12-25T03:00");
+        let since = clock(-1, 12, 0);
+        // Before the time, at the time and after it.
+        let nightly = schedule(180, &EVERY_DAY, since, 0);
+        assert!(!schedule_due(&nightly, clock(0, 2, 59)));
+        assert!(schedule_due(&nightly, clock(0, 3, 0)));
+        assert!(schedule_due(&nightly, clock(0, 9, 0)));
+        // The switch off, and no weekday.
+        assert!(!schedule_due(&Schedule { on: false, ..nightly.clone() }, clock(0, 9, 0)));
+        assert!(!schedule_due(&schedule(180, &[], since, 0), clock(0, 9, 0)));
+        // Friday is 5: a Saturday schedule waits for Saturday, a Friday one is due.
+        assert!(!schedule_due(&schedule(180, &[6], since, 0), clock(0, 23, 59)));
+        assert!(schedule_due(&schedule(180, &[6], since, 0), clock(1, 3, 0)));
+        assert!(schedule_due(&schedule(180, &[5], since, 0), clock(0, 3, 0)));
+        // The first sight: the time of today passed before the user set the schedule.
+        let late = schedule(180, &EVERY_DAY, clock(0, 12, 0), 0);
+        assert!(!schedule_due(&late, clock(0, 12, 0)) && !schedule_due(&late, clock(1, 2, 59)) && schedule_due(&late, clock(1, 3, 0)));
+        // A weekly schedule that ran last Friday: not due before the time today, due after it.
+        let weekly = schedule(180, &[5], since, clock(-7, 3, 0));
+        assert!(!schedule_due(&weekly, clock(0, 2, 59)) && schedule_due(&weekly, clock(0, 3, 0)));
+        // A week without Dispatch: a missed weekly time is due on the day before the next one.
+        let missed = schedule(180, &[5], clock(-8, 12, 0), 0);
+        assert!(schedule_due(&missed, clock(-1, 12, 0)) && schedule_due(&missed, clock(0, 2, 59)));
+        // Midnight and the last minute of the day.
+        assert!(schedule_due(&schedule(0, &[5], since, 0), clock(0, 0, 0)));
+        assert!(!schedule_due(&schedule(1439, &[5], since, 0), clock(0, 23, 58)) && schedule_due(&schedule(1439, &[5], since, 0), clock(0, 23, 59)));
+    }
+
+    #[test]
+    fn schedule_time_is_the_local_time_across_midnight_and_a_clock_change() {
+        // UTC+9 (offset -540): Friday 00:30 there is Thursday 15:30 UTC.
+        assert_eq!(local_millis(clock(-1, 15, 30), -540), clock(0, 0, 30));
+        // UTC-8 (offset 480): Thursday 23:30 there is Friday 07:30 UTC.
+        assert_eq!(local_millis(clock(0, 7, 30), 480), clock(-1, 23, 30));
+        let since = clock(-1, 12, 0);
+        let friday = schedule(30, &[5], since, 0);
+        assert!(!schedule_due(&friday, local_millis(clock(-1, 15, 29), -540)));
+        assert!(schedule_due(&friday, local_millis(clock(-1, 15, 30), -540)));
+        assert!(!schedule_due(&friday, local_millis(clock(0, 7, 30), 480)));
+        // The clock goes back one hour (offset -120, then -60) after the start at 20:00: the time of
+        // yesterday does not come again, and 02:30, which the clock shows twice, gives one start.
+        let evening = schedule(1200, &EVERY_DAY, since, local_millis(clock(0, 18, 0) + 20_000, -120));
+        assert!(!schedule_due(&evening, local_millis(clock(1, 8, 0), -60)));
+        assert!(schedule_due(&evening, local_millis(clock(1, 19, 0), -60)));
+        let night = schedule(150, &EVERY_DAY, since, local_millis(clock(0, 0, 30) + 20_000, -120));
+        assert!(!schedule_due(&night, local_millis(clock(0, 1, 30), -60)) && !schedule_due(&night, local_millis(clock(0, 1, 59), -60)));
+        // The clock goes forward from 02:00 to 03:00: 02:30 is due at 03:00.
+        let spring = schedule(150, &EVERY_DAY, since, 0);
+        assert!(!schedule_due(&spring, local_millis(clock(0, 0, 59), -60)) && schedule_due(&spring, local_millis(clock(0, 1, 0), -120)));
+    }
+
+    #[test]
+    fn schedule_save_checks_and_keeps_the_time_of_an_unchanged_schedule() {
+        let project = git_scratch("actions-schedule-save");
+        let cwd = cwd_of(&project);
+        save(&cwd, "build", vec![command("echo built")]);
+        let set = |at: u16, days: &[u8], on: bool, now: u64| schedule_at(&cwd, "build", at, days.to_vec(), on, now, 0).map(|list| list.schedules["build"].clone());
+        assert!(list(&project).schedules.is_empty());
+        assert_eq!(set(180, &[5, 1, 5], true, clock(0, 12, 0)).unwrap(), schedule(180, &[1, 5], clock(0, 12, 0), 0));
+        // The same values again keep `since`; a new time, new days and a switch to on count from now.
+        assert_eq!(set(180, &[1, 5], true, clock(0, 13, 0)).unwrap().since, clock(0, 12, 0));
+        assert_eq!(set(200, &[1, 5], true, clock(0, 14, 0)).unwrap().since, clock(0, 14, 0));
+        assert_eq!(set(200, &[1], true, clock(0, 15, 0)).unwrap().since, clock(0, 15, 0));
+        assert!(!set(200, &[1], false, clock(0, 16, 0)).unwrap().on);
+        assert_eq!(set(200, &[1], true, clock(1, 9, 0)).unwrap().since, clock(1, 9, 0));
+        // What the host refuses.
+        assert!(set(1440, &[1], true, 0).unwrap_err().contains("23:59"));
+        assert!(set(200, &[7], true, 0).unwrap_err().contains("weekday"));
+        assert!(set(200, &[], true, 0).unwrap_err().contains("at least one weekday"));
+        assert!(set(200, &[], false, 0).is_ok());
+        for bad in ["../build", "a b", "a/b", ""] {
+            assert!(schedule_at(&cwd, bad, 200, vec![1], true, 0, 0).is_err(), "{bad}");
+        }
+        assert!(schedule_at(&cwd, "gone", 200, vec![1], true, 0, 0).unwrap_err().contains("no action gone"));
+        assert_eq!(fs::read_dir(project.schedules_dir()).unwrap().count(), 1);
+        // The task list of the window has the schedules by the same names.
+        let value = serde_json::to_value(list(&project)).unwrap();
+        assert_eq!(value["schedules"]["build"]["at"], 200);
+        clean(&project);
+    }
+
+    #[test]
+    fn schedule_starts_a_due_action_once() {
+        let project = git_scratch("actions-schedule-run");
+        let cwd = cwd_of(&project);
+        let none = |_: &Project, _: &[&str]| Err::<String, String>("no plan run in this test".to_string());
+        let tick = |now: u64| schedule_run_at(&cwd, now, 0, &none).unwrap();
+        let count = || read_runs(&project).len();
+        save(&cwd, "build", vec![command("echo built")]);
+        save(&cwd, "other", vec![command("echo other")]);
+        assert!(tick(clock(0, 12, 0)).is_empty());
+        schedule_at(&cwd, "build", 180, EVERY_DAY.to_vec(), true, clock(0, 12, 0), 0).unwrap();
+        assert!(tick(clock(0, 12, 1)).is_empty() && tick(clock(1, 2, 59)).is_empty());
+        assert_eq!(count(), 0);
+        // The set time: one start, marked as scheduled, and no second one on that day.
+        assert_eq!(tick(clock(1, 3, 0)), ["build"]);
+        let run = read_runs(&project).remove(0);
+        assert!(run.scheduled && run.action == "build", "{run:?}");
+        assert_eq!(wait_step(&cwd, &run.id, 0).state, "done");
+        assert!(tick(clock(1, 3, 1)).is_empty() && tick(clock(1, 23, 59)).is_empty() && tick(clock(2, 2, 59)).is_empty());
+        assert_eq!(count(), 1);
+        // Five days without Dispatch: one late start.
+        assert_eq!(tick(clock(6, 10, 0)), ["build"]);
+        assert!(tick(clock(6, 10, 1)).is_empty());
+        assert_eq!(count(), 2);
+        let late = read_runs(&project).into_iter().find(|one| one.id != run.id).unwrap();
+        wait_step(&cwd, &late.id, 0);
+        // The switch off starts nothing; a click still runs the action and is not scheduled.
+        schedule_at(&cwd, "build", 180, EVERY_DAY.to_vec(), false, clock(6, 11, 0), 0).unwrap();
+        assert!(tick(clock(8, 10, 0)).is_empty());
+        let clicked = action_run(cwd.clone(), "build".to_string()).unwrap();
+        assert!(!clicked.scheduled);
+        wait_step(&cwd, &clicked.id, 0);
+        clean(&project);
+    }
+
+    #[test]
+    fn schedule_refused_start_leaves_its_reason_and_waits_for_the_next_time() {
+        let project = git_scratch("actions-schedule-busy");
+        let cwd = cwd_of(&project);
+        let none = |_: &Project, _: &[&str]| Err::<String, String>("no plan run in this test".to_string());
+        let tick = |now: u64| schedule_run_at(&cwd, now, 0, &none).unwrap();
+        // The command waits for go.txt (at most 60 s), so the action still runs at its set time.
+        save(&cwd, "slow", vec![command(shell("(for /l %i in (1,1,60) do @if not exist go.txt @ping -n 2 127.0.0.1 >nul)& exit /b 0", "i=0; while [ ! -e go.txt ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done; exit 0"))]);
+        let run = action_run(cwd.clone(), "slow".to_string()).unwrap();
+        schedule_at(&cwd, "slow", 180, EVERY_DAY.to_vec(), true, clock(0, 12, 0), 0).unwrap();
+        assert_eq!(tick(clock(1, 3, 0)), ["slow"]);
+        assert_eq!(read_runs(&project).len(), 1);
+        let kept = list(&project).schedules["slow"].clone();
+        assert!(kept.note.contains("runs already") && kept.last == clock(1, 3, 0) && kept.on, "{kept:?}");
+        // It does not come again each minute, also after the run ended.
+        write_file(&project.root.join("go.txt"), "go").unwrap();
+        wait_step(&cwd, &run.id, 0);
+        assert!(tick(clock(1, 3, 1)).is_empty());
+        // The next set time starts it and clears the reason.
+        assert_eq!(tick(clock(2, 3, 0)), ["slow"]);
+        assert_eq!(list(&project).schedules["slow"].note, "");
+        let next = read_runs(&project).into_iter().find(|one| one.id != run.id).unwrap();
+        wait_step(&cwd, &next.id, 0);
+        clean(&project);
+    }
+
+    #[test]
+    fn schedule_of_a_deleted_action_starts_nothing() {
+        let project = git_scratch("actions-schedule-delete");
+        let cwd = cwd_of(&project);
+        let none = |_: &Project, _: &[&str]| Err::<String, String>("no plan run in this test".to_string());
+        let set = || schedule_at(&cwd, "build", 180, EVERY_DAY.to_vec(), true, clock(0, 12, 0), 0).unwrap();
+        save(&cwd, "build", vec![command("echo built")]);
+        set();
+        action_delete(cwd.clone(), "build".to_string()).unwrap();
+        assert!(!schedule_path(&project, "build").exists());
+        // Another computer deleted the action: the file stays, starts nothing and does not show; a
+        // new action of the same id does not get it.
+        save(&cwd, "build", vec![command("echo built")]);
+        set();
+        write_definitions(&project, Vec::new()).unwrap();
+        assert!(schedule_path(&project, "build").is_file() && list(&project).schedules.is_empty());
+        assert!(schedule_run_at(&cwd, clock(1, 3, 0), 0, &none).unwrap().is_empty());
+        save(&cwd, "build", vec![command("echo new")]);
+        assert!(list(&project).schedules.is_empty() && schedule_run_at(&cwd, clock(1, 3, 0), 0, &none).unwrap().is_empty());
+        assert!(read_runs(&project).is_empty());
+        // A change of an action keeps its schedule.
+        set();
+        save(&cwd, "build", vec![command("echo changed")]);
+        assert_eq!(list(&project).schedules.len(), 1);
+        clean(&project);
+    }
+
+    #[test]
+    fn schedule_brief_says_that_the_schedule_started_the_task() {
+        let (project, fake) = action_scratch("actions-schedule-brief");
+        let cwd = cwd_of(&project);
+        let start = |project: &Project, args: &[&str]| fake_script(project, &fake, args);
+        save(&cwd, "nightly", vec![Step::Claude { brief: "Look at the log".to_string(), ticket: "t-nightly".to_string(), auto: false }]);
+        schedule_at(&cwd, "nightly", 180, EVERY_DAY.to_vec(), true, clock(0, 12, 0), 0).unwrap();
+        assert_eq!(schedule_run_at(&cwd, clock(1, 3, 0), 0, &start).unwrap(), ["nightly"]);
+        let brief = fs::read_to_string(project.briefs().join("t-nightly.md")).unwrap();
+        assert!(brief.contains("of the Actions panel, started by its schedule on ") && !brief.contains("clicked by the user"), "{brief}");
+        clean(&project);
+    }
+
+    /// Two computers share the branch `dispatch/tasks`: a schedule on it would run on both.
+    #[test]
+    fn schedule_file_is_not_on_the_tasks_branch() {
+        let (project, _fake) = action_scratch("actions-schedule-branch");
+        let cwd = cwd_of(&project);
+        save(&cwd, "build", vec![command("echo built")]);
+        schedule_at(&cwd, "build", 180, EVERY_DAY.to_vec(), true, clock(0, 12, 0), 0).unwrap();
+        assert!(schedule_path(&project, "build").is_file());
+        pipeline::task_list(cwd.clone()).unwrap();
+        let files = git_ok(&project.root, &["ls-tree", "-r", "--name-only", "dispatch/tasks"]);
+        assert!(files.lines().any(|file| file == ".dispatch/actions.json"), "{files}");
+        assert!(!files.contains("schedules/"), "{files}");
+        let ignore = fs::read_to_string(project.reports.join(".gitignore")).unwrap();
+        assert_eq!(ignore.lines().filter(|line| *line == "schedules/").count(), 1, "{ignore}");
         clean(&project);
     }
 }

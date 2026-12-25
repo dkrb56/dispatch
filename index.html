@@ -509,6 +509,16 @@
       <p id="actions-error" hidden></p>
       <div id="actions-list"></div>
     </dialog>
+    <dialog id="schedules" aria-labelledby="schedules-title">
+      <header>
+        <h2 id="schedules-title">Scheduled tasks</h2>
+        <span id="schedules-path"></span>
+        <button id="schedules-close" title="Close (Esc)">&times;</button>
+      </header>
+      <p id="schedules-error" hidden></p>
+      <p id="schedules-hint">Dispatch starts an action by itself at its time, as if you clicked Run. A Dispatch window must be open with this project in it. Each change is saved at once.</p>
+      <div id="schedules-list"></div>
+    </dialog>
     <dialog id="tokens" aria-labelledby="tokens-title">
       <header>
         <h2 id="tokens-title">Token usage</h2>
@@ -1013,6 +1023,7 @@
           <li><b>Approve the plan by itself</b> on a Claude step starts the work run without your click. A plan with a HOLD decision still waits for you.</li>
           <li><b>Run</b> starts the first step. At the click the card hides the last run, and Run shows "Starting…" until the new run shows. The next step starts when a step ends well; the chain stops at the first step that fails.</li>
           <li><b>Run from step N</b> shows on a run that failed at step 2 or later. It starts the run again at the failed step; the earlier steps do not run again.</li>
+          <li><b>Scheduled tasks</b> next to Actions opens a window that lists the actions of the project. Give an action a time and weekdays and tick <b>On</b>: Dispatch then starts it by itself, as if you clicked Run. A Dispatch window must be open with the project in it. A closed Dispatch starts nothing.</li>
         </ul>
         <details class="help-more">
           <summary>Details</summary>
@@ -1020,11 +1031,12 @@
             <li><b>The files.</b> The actions are in <code>.dispatch/actions.json</code> of the project, each run in <code>.dispatch/actions/</code>, so every window and the host show the same buttons. Each card shows the last run with its time and result; "Steps of the last run" shows each step, the ticket of a Claude task, and the last 200 lines of the output of a command.</li>
             <li><b>Placeholders.</b> A run fills <code>{date}</code> (today, UTC), <code>{last_tag}</code> (the last git tag), <code>{next}</code> (that tag with its last number plus one), <code>{commits}</code> (the commits since that tag) and <code>{project}</code> (the project folder) once at the click, in the briefs, the ticket ids and the commands. A placeholder in a command is pasted as text into the command line.</li>
             <li><b>A Claude task</b> gets the ticket id of its step, Working on the tickets board, and a brief whose first line says that Dispatch wrote it from the action. A ticket id that a ticket or a task has already fails the run. The step ends when the report says done (also after Take as done) or failed, or when you stop the task.</li>
-            <li><b>Commands.</b> One line each; join commands with <code>&amp;&amp;</code>. Windows runs it with <code>cmd.exe</code>. A command stops after its time limit (one hour unless the step says other). A command runs only at your click, never at a start or on a timer. A command that ran while Dispatch ended shows as failed.</li>
-            <li><b>Pause.</b> A paused project holds no action: each step runs at your click, a Claude task too.</li>
+            <li><b>Commands.</b> One line each; join commands with <code>&amp;&amp;</code>. Windows runs it with <code>cmd.exe</code>. A command stops after its time limit (one hour unless the step says other). A command runs at your click, or at the time that you set in Scheduled tasks. A command that ran while Dispatch ended shows as failed.</li>
+            <li><b>Pause.</b> A paused project holds no action: each step runs at your click or at its set time, a Claude task too.</li>
+            <li><b>Scheduled tasks.</b> The time is the local time of the computer where the Dispatch window runs; the start comes within about a minute. When Dispatch was closed at the set time, the action runs once, soon after you open Dispatch again, also after many missed days. A time that passed before you set it starts nothing. An action that still runs at its time does not start a second time; the window says so and waits for the next set time. The schedule stays on this computer, in <code>.dispatch/schedules/</code>, so another computer with the same project does not run it too. A Claude task needs <code>{date}</code> in its ticket id, because each run needs a new ticket; the window warns when it is missing. A show step of a scheduled run opens no window; click <b>Show</b> on the step in the Actions panel.</li>
             <li><b>Run from step N.</b> The new run shows the earlier steps with their old result and time, marked "taken from the run of …, not run again". It keeps the values of the failed run, for example <code>{last_tag}</code> and <code>{next}</code>. The steps from N on are the steps of the action now, so a fix in Edit counts. When the project got a new commit or other uncommitted changes since step N started, the panel says so first: <b>Start anyway</b> or <b>Cancel</b>. For a run from before this check, the panel says that it cannot tell. A failed Claude task step gets no button, because its ticket exists already; use Run. Run still starts at step 1.</li>
             <li><b>Show steps.</b> A path counts from the project folder; a full path works too. <code>{output}</code> after a command shows the last 200 lines of its output; after a Claude task it shows the report of that task. Pictures of an HTML page with a path of the project do not load; pictures with a web address do. A web address as the source does not work yet: the step fails and says so.</li>
-            <li><b>The window that drives the host</b> moves the chain on, as it approves plans. A push to GitHub happens only in an action that you click and whose command names it.</li>
+            <li><b>The window that drives the host</b> moves the chain on, as it approves plans. A push to GitHub happens only in an action whose command names it, when you click Run or switch on its schedule.</li>
             <li><b>Release example</b> in the editor fills in a Release: a Claude task <code>release-{next}</code> that sets the version and writes the changelog entry, approved by itself, then the command <code>git tag v{next} &amp;&amp; git push origin main v{next}</code>. Check the texts before Save; nothing exists until then.</li>
           </ul>
         </details>
@@ -1166,7 +1178,7 @@
         <h3>Other buttons</h3>
         <p class="tldr">The rest of the buttons.</p>
         <ul>
-          <li><b>The buttons of a project.</b> <b>Actions</b>, <b>Rules</b>, <b>Setup</b>, <b>N old</b> and the folder button act on that project.</li>
+          <li><b>The buttons of a project.</b> <b>Actions</b>, <b>Scheduled tasks</b>, <b>Rules</b>, <b>Setup</b>, <b>N old</b> and the folder button act on that project.</li>
           <li><b>A pulsing Setup button</b> means that the project misses setup steps. Its tooltip names them. A click calms the pulse to a still mark; Apply in the Setup pipeline window makes the mark go.</li>
           <li><b>Rules</b> shows all the rules that Claude Code gets in the project. <b>Analyse rules</b> finds old or bad rules.</li>
           <li><b>Update to …</b> shows when a new version is ready. Click it to install the update.</li>
