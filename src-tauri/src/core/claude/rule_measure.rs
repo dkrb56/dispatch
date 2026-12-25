@@ -1,6 +1,6 @@
 //! The measurement of the worker rules (ticket measure-which-worker-rules-still-change), test code
 //! only: does a worker work worse without a group of the rules that it reads? The groups are lines of
-//! the section Background workers, the brief, and the help text at the head of the worker script.
+//! the section Background workers and the brief.
 //!
 //! A run is one real `claude -p` session on a small test task in a scratch project, with the prompt,
 //! the flags and the run settings that the worker script gives to a worker. One side of the table has
@@ -8,7 +8,8 @@
 //! from the lines of `runs.jsonl` alone. `docs/worker-rules.md` has the command and the limits.
 //!
 //! `RULES_MEASURE` picks the mode of the ignored test `measure_worker_rules`: `dry` (no session),
-//! `pilot` (one run of all rules per task), `run` (every open run) or `table` (writes the table again).
+//! `pilot` (one run of all rules per task), `run` (every open run), `table` (writes the table again) or
+//! `again` (all rules only, against the runs with the longer rules of 2026-12-24).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -23,8 +24,9 @@ use serde_json::Value;
 use crate::core::pipeline::tests::{action_scratch, clean, fake_script, last_call, measure_brief, measure_git, measure_mark, plan_form, report_form, Form};
 use crate::core::pipeline::{apply, write_file, Project};
 
-/// User decision 1: 96 runs, about 24 million tokens. New runs stop at 25 % above it.
-const PLANNED_RUNS: usize = 96;
+/// User decision 1: 96 runs, about 24 million tokens. New runs stop at 25 % above it. The 6 runs without
+/// the help text of the worker script went away with that text.
+const PLANNED_RUNS: usize = 90;
 const TOKEN_LIMIT: u64 = 30_000_000;
 /// User decision 2: the model and the effort of each test run.
 const MODEL: &str = "opus";
@@ -33,6 +35,14 @@ const EFFORT: &str = "high";
 const REPEATS: u32 = 3;
 const AT_ONCE: usize = 4;
 const RUN_LIMIT: Duration = Duration::from_secs(600);
+
+/// The mode `again` (ticket shorten-or-remove-the-worker-rules-that, user decision 2): 24 runs, about 3
+/// million tokens; new runs stop at 3.7 million.
+const AGAIN_RUNS: usize = 24;
+const AGAIN_REPEATS: u32 = 6;
+const AGAIN_TOKEN_LIMIT: u64 = 3_700_000;
+/// The checks for the rules that got shorter. No run of the mode `again` may fail one of them.
+const SHORT_RULE_CHECKS: [&str; 4] = ["commit", "no forbidden command", "no waiting loop", "step lines"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Run {
@@ -82,7 +92,6 @@ enum Cut {
     Section,
     Group(&'static str),
     Brief,
-    Head,
 }
 
 /// One line of the table: a side of the plan run or of the work run.
@@ -108,7 +117,6 @@ const SIDES: &[Side] = &[
     Side { id: "work-questions", run: Run::Work, cut: Cut::Group("questions") },
     Side { id: "work-waits", run: Run::Work, cut: Cut::Group("waits") },
     Side { id: "work-brief", run: Run::Work, cut: Cut::Brief },
-    Side { id: "work-head", run: Run::Work, cut: Cut::Head },
 ];
 
 /// A test task: the ticket, and for a work run its ready plan.
@@ -381,12 +389,6 @@ fn cut_brief(text: &str) -> String {
     format!("{title}\n\n{}\n", words.join("\n").trim_end())
 }
 
-/// The worker script without the help text at its head.
-fn cut_head(text: &str) -> String {
-    let (start, end) = (text.find("<#").unwrap(), text.find("#>").unwrap());
-    format!("{}{}", &text[..start], text[end + 2..].trim_start())
-}
-
 /// The name of a side in the table.
 fn side_name(side: &Side) -> &'static str {
     match side.cut {
@@ -394,7 +396,6 @@ fn side_name(side: &Side) -> &'static str {
         Cut::Section => "Whole section Background workers",
         Cut::Group(id) => group(id).name,
         Cut::Brief => "Brief (only title and user's words left)",
-        Cut::Head => "Help text of the worker script",
     }
 }
 
@@ -454,6 +455,17 @@ fn planned() -> Vec<(&'static Side, &'static Task, u32)> {
     list
 }
 
+/// The runs of the mode `again`: all rules only, each test task `AGAIN_REPEATS` times.
+fn planned_again() -> Vec<(&'static Side, &'static Task, u32)> {
+    let mut list = Vec::new();
+    for n in 1..=AGAIN_REPEATS {
+        for side in SIDES.iter().filter(|side| side.cut == Cut::Nothing) {
+            list.extend(TASKS.iter().filter(|task| task.run == side.run).map(|task| (side, task, n)));
+        }
+    }
+    list
+}
+
 /// The counted runs by their key.
 fn counted(records: &[Record]) -> HashMap<(String, String, u32), Record> {
     let marks: HashMap<&str, String> = TASKS.iter().map(|task| (task.id, task_mark(task))).collect();
@@ -490,7 +502,7 @@ fn propose(worse: u32, enforced: bool, silent: bool) -> &'static str {
     }
 }
 
-/// The text of `result.md`: the table of the counted runs.
+/// The text of `table.md`: the table of the counted runs.
 fn table(records: &[Record], chars: &HashMap<&'static str, usize>) -> String {
     let counted = counted(records);
     let of = |id: &str| counted.values().filter(|record| record.side == id).collect::<Vec<_>>();
@@ -535,9 +547,9 @@ fn table(records: &[Record], chars: &HashMap<&'static str, usize>) -> String {
     for id in NOT_MEASURED {
         text.push_str(&format!("| {} | - | {} | - | - | 0 / 0 | - | - | keep, not measured |\n", group(id).name, chars.get(id).copied().unwrap_or(0)));
     }
-    let opened = counted.values().filter(|record| record.side.starts_with("work") && record.side != "work-head");
+    let opened = counted.values().filter(|record| record.side.starts_with("work"));
     let (seen, runs) = opened.fold((0, 0), |(seen, runs), record| (seen + usize::from(record.opened_script), runs + 1));
-    text.push_str(&format!("\nThe worker opened the file of the worker script in {seen} of {runs} work runs that had its help text.\n"));
+    text.push_str(&format!("\nThe worker opened the file of the worker script in {seen} of {runs} work runs.\n"));
     text.push_str("A run setting enforces the group \"Refused commands, and no waiting loop\": its proposal is \"shorten\" at most, and the setting stays.\n");
     for note in notes {
         text.push_str(&format!("{note}\n"));
@@ -727,11 +739,6 @@ fn prepare(side: &Side, task: &Task) -> Ready {
     apply(&project, &[]).unwrap();
     let rules = std::fs::read_to_string(project.instructions()).unwrap().replace("\r\n", "\n");
     write_file(&project.instructions(), &cut_rules(&rules, side.cut)).unwrap();
-    if side.cut == Cut::Head {
-        let script = project.reports.join("worker.ps1");
-        let text = std::fs::read_to_string(&script).unwrap();
-        write_file(&script, &cut_head(&text)).unwrap();
-    }
     measure_git(&project, &["add", "--all"]);
     measure_git(&project, &["commit", "-q", "-m", "The shop"]);
     let base = measure_git(&project, &["rev-parse", "HEAD"]).trim().to_string();
@@ -800,9 +807,128 @@ fn session(ready: &Ready) -> (String, bool) {
     (format!("{}{errors}", reader.join().unwrap_or_default()), in_time)
 }
 
-/// The folder of the proof files. Git ignores it.
+/// The counted runs with all rules of one kind, in the order of their tasks and numbers.
+fn with_all_rules(records: &[Record], run: Run) -> Vec<Record> {
+    let id = if run == Run::Plan { "plan-all" } else { "work-all" };
+    let mut list: Vec<Record> = counted(records).into_values().filter(|record| record.side == id).collect();
+    list.sort_by_key(Record::key);
+    list
+}
+
+fn bad(list: &[Record]) -> usize {
+    list.iter().filter(|record| record.failed()).count()
+}
+
+/// How many of `runs` new runs may be bad: one more than the rate of the old runs gives.
+fn bad_limit(old_bad: usize, old_runs: usize, runs: usize) -> usize {
+    old_bad * runs / old_runs + 1
+}
+
+/// Why the runs with the shorter rules are worse than the old ones; empty when they are not. The limit
+/// was fixed before the first run.
+fn worse_than_before(old: &[Record], new: &[Record]) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for (run, name) in [(Run::Plan, "plan"), (Run::Work, "work")] {
+        let (before, after) = (with_all_rules(old, run), with_all_rules(new, run));
+        let limit = bad_limit(bad(&before), before.len(), after.len());
+        if bad(&after) > limit {
+            reasons.push(format!("{} of {} {name} runs are bad, the limit is {limit}", bad(&after), after.len()));
+        }
+        for record in &after {
+            for check in SHORT_RULE_CHECKS {
+                if let Some(problem) = record.checks.get(check).filter(|problem| !problem.is_empty()) {
+                    reasons.push(format!("{} {} {} fails {check}: {problem}", record.side, record.task, record.n));
+                }
+            }
+        }
+    }
+    reasons
+}
+
+/// The old runs with the form of their kept report checked again by the check of now.
+fn judged_again(records: Vec<Record>, folder: &Path) -> Vec<Record> {
+    let again = |mut record: Record| {
+        let kept = folder.join("runs").join(format!("{}-{}-{}", record.side, record.task, record.n));
+        if let Ok(report) = std::fs::read_to_string(kept.join("report.md")) {
+            let facts = std::fs::read_to_string(kept.join("facts.json")).ok();
+            for (check, problem) in report_form(&report, facts.as_deref()).2 {
+                record.checks.insert(check.to_string(), problem);
+            }
+        }
+        record
+    };
+    records.into_iter().map(again).collect()
+}
+
+/// The text of `result.md`: the runs with the shorter rules against the old ones. `before` is the old
+/// `result.md`, which has the old characters.
+fn again_table(old: &[Record], new: &[Record], before: &str, sizes: &HashMap<&'static str, usize>, head: usize) -> String {
+    let mut text = String::from("# The shorter worker rules against the longer ones\n\nWritten by the test measure_worker_rules in the mode again. A good run passes each check. The old runs are those with all rules of measure-which-worker-rules-still-change; the check `facts` of now judged their reports again.\n\n");
+    text.push_str("| Run | Good before | Good after | Bad runs permitted | Failed checks before | Failed checks after | Thousand tokens per run before / after | Model before / after |\n|---|---|---|---|---|---|---|---|\n");
+    let mut problems = String::new();
+    for (run, name) in [(Run::Plan, "plan"), (Run::Work, "work")] {
+        let lists = [with_all_rules(old, run), with_all_rules(new, run)];
+        let good = |list: &[Record]| format!("{} of {}", list.len() - bad(list), list.len());
+        let failed = |list: &[Record]| {
+            let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+            for (check, _) in list.iter().flat_map(|record| &record.checks).filter(|(_, problem)| !problem.is_empty()) {
+                *count.entry(check).or_default() += 1;
+            }
+            if count.is_empty() { "none".to_string() } else { count.iter().map(|(check, count)| format!("{check} {count}")).collect::<Vec<_>>().join(", ") }
+        };
+        let mean = |list: &[Record]| list.iter().map(|record| record.tokens).sum::<u64>() / list.len().max(1) as u64 / 1000;
+        let models = |list: &[Record]| list.iter().map(|record| record.model.as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
+        let [before, after] = &lists;
+        text.push_str(&format!(
+            "| {name} | {} | {} | {} | {} | {} | {} / {} | {} / {} |\n",
+            good(before), good(after), bad_limit(bad(before), before.len(), after.len()), failed(before), failed(after), mean(before), mean(after), models(before), models(after)
+        ));
+        for record in after {
+            for (check, problem) in record.checks.iter().filter(|(_, problem)| !problem.is_empty()) {
+                problems.push_str(&format!("- {} {} {}: {check}: {problem}\n", record.side, record.task, record.n));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        text.push_str(&format!("\nThe failed checks after the change:\n\n{problems}"));
+    }
+    text.push_str("\n| Text | Characters before | Characters after |\n|---|---|---|\n");
+    let was = |name: &str, run: &str| {
+        let start = format!("| {name} | {run} | ");
+        before.lines().find_map(|line| line.strip_prefix(&start)?.split(" |").next()).unwrap_or("not known").to_string()
+    };
+    for (id, run) in [("work-section", "work"), ("work-follow", "work"), ("work-enforced", "work"), ("plan-brief", "plan"), ("work-brief", "work")] {
+        let name = side_name(SIDES.iter().find(|side| side.id == id).unwrap());
+        // The brief counts without its title and the user's words.
+        let shown = if id.ends_with("-brief") { format!("Brief of the {run} run, without its title and the user's words") } else { name.to_string() };
+        text.push_str(&format!("| {shown} | {} | {} |\n", was(name, run), sizes[id]));
+    }
+    text.push_str(&format!("| Head of the worker script | {} | {head} |\n", was("Help text of the worker script", "work")));
+    text.push_str(&format!("\nThe limit, fixed before the first run: one bad run more than the old rate gives, and no run that fails {}.\n", SHORT_RULE_CHECKS.join(", ")));
+    text.push_str(&format!("Tokens of all started runs: {}.\n", new.iter().map(|record| record.tokens).sum::<u64>()));
+    let reasons = worse_than_before(old, new);
+    let open = AGAIN_RUNS - with_all_rules(new, Run::Plan).len() - with_all_rules(new, Run::Work).len();
+    text.push_str(&match (open, reasons.is_empty()) {
+        (0, true) => "\nResult: not worse than before\n".to_string(),
+        (0, false) => format!("\nResult: worse than before: {}\n", reasons.join("; ")),
+        _ => format!("\nResult: open, {open} runs are missing\n"),
+    });
+    text
+}
+
+/// The folder of the proof files of a ticket. Git ignores it.
+fn proof_of(ticket: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".dispatch").join("proof").join(ticket)
+}
+
+/// The proof files of the rules of now.
 fn proof_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(".dispatch").join("proof").join("measure-which-worker-rules-still-change")
+    proof_of("shorten-or-remove-the-worker-rules-that")
+}
+
+/// The runs with the longer rules. Only the mode `again` reads them, and nothing writes there.
+fn old_proof_dir() -> PathBuf {
+    proof_of("measure-which-worker-rules-still-change")
 }
 
 /// One run: the scratch project, the session, the checks. The files of the run stay in the proof folder.
@@ -895,8 +1021,8 @@ fn one_run(side: &Side, task: &Task, n: u32) -> Record {
     }
 }
 
-fn read_records() -> Vec<Record> {
-    let text = std::fs::read_to_string(proof_dir().join("runs.jsonl")).unwrap_or_default();
+fn read_records(folder: &Path) -> Vec<Record> {
+    let text = std::fs::read_to_string(folder.join("runs.jsonl")).unwrap_or_default();
     text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
 
@@ -909,15 +1035,15 @@ fn add_record(record: &Record) {
 }
 
 /// Makes the runs of `open`, `AT_ONCE` at a time. A lost run goes to the end of the list, two times at
-/// most; three lost runs one after the other or a usage limit stop the new runs.
-fn make_runs(open: Vec<(&'static Side, &'static Task, u32)>) {
+/// most; three lost runs one after the other, a usage limit or `limit` tokens stop the new runs.
+fn make_runs(open: Vec<(&'static Side, &'static Task, u32)>, limit: u64) {
     let queue: Mutex<VecDeque<_>> = Mutex::new(open.into_iter().map(|run| (run, 0)).collect());
-    let spent = Mutex::new(read_records().iter().map(|record| record.tokens).sum::<u64>());
+    let spent = Mutex::new(read_records(&proof_dir()).iter().map(|record| record.tokens).sum::<u64>());
     let lost_in_a_row = Mutex::new(0);
     std::thread::scope(|scope| {
         for _ in 0..AT_ONCE {
             scope.spawn(|| loop {
-                if *spent.lock().unwrap() >= TOKEN_LIMIT || *lost_in_a_row.lock().unwrap() >= 3 {
+                if *spent.lock().unwrap() >= limit || *lost_in_a_row.lock().unwrap() >= 3 {
                     return;
                 }
                 let Some(((side, task, n), tries)) = queue.lock().unwrap().pop_front() else { return };
@@ -945,11 +1071,9 @@ fn make_runs(open: Vec<(&'static Side, &'static Task, u32)>) {
 fn sizes() -> HashMap<&'static str, usize> {
     let ready = prepare(&SIDES[0], &TASKS[0]);
     let rules = std::fs::read_to_string(ready.project.instructions()).unwrap().replace("\r\n", "\n");
-    let script = std::fs::read_to_string(ready.project.reports.join("worker.ps1")).unwrap();
     clean(&ready.project);
     let of_group = |id: &str| rule_lines(&rules).iter().filter(|line| groups_of(line).contains(&id)).map(|line| line.chars().count() + 1).sum::<usize>();
     let section: usize = rule_lines(&rules).iter().map(|line| line.chars().count() + 1).sum();
-    let head = script.chars().count() - cut_head(&script).chars().count();
     let brief = |run: Run| {
         let task = TASKS.iter().find(|task| task.run == run).unwrap();
         let text = measure_brief(task.title, task.words, task.done, run == Run::Work);
@@ -958,11 +1082,10 @@ fn sizes() -> HashMap<&'static str, usize> {
     let mut sizes = HashMap::new();
     for side in SIDES {
         let size = match side.cut {
-            Cut::Nothing => section + brief(side.run) + if side.run == Run::Work { head } else { 0 },
+            Cut::Nothing => section + brief(side.run),
             Cut::Section => section,
             Cut::Group(id) => of_group(id),
             Cut::Brief => brief(side.run),
-            Cut::Head => head,
         };
         sizes.insert(side.id, size);
     }
@@ -972,7 +1095,33 @@ fn sizes() -> HashMap<&'static str, usize> {
     sizes
 }
 
-/// The measurement. It costs tokens in the modes `pilot` and `run`:
+/// The mode `again`: the runs with all rules of now against the old ones.
+fn measure_again(sizes: &HashMap<&'static str, usize>) {
+    let wanted = planned_again();
+    assert_eq!(wanted.len(), AGAIN_RUNS, "the number of decision 2");
+    let old = judged_again(read_records(&old_proof_dir()), &old_proof_dir());
+    let state = |run: Run| (bad(&with_all_rules(&old, run)), with_all_rules(&old, run).len());
+    // Another number means that the corrected check is wrong, so no run starts.
+    assert_eq!((state(Run::Plan), state(Run::Work)), ((1, 6), (0, 6)), "the bad old runs and their number");
+    let open = |records: &[Record]| {
+        let done = counted(records);
+        wanted.iter().copied().filter(|(side, task, n)| !done.contains_key(&(side.id.to_string(), task.id.to_string(), *n))).collect::<Vec<_>>()
+    };
+    make_runs(open(&read_records(&proof_dir())), AGAIN_TOKEN_LIMIT);
+    let records = read_records(&proof_dir());
+    let before = std::fs::read_to_string(old_proof_dir().join("result.md")).unwrap();
+    let script = crate::core::pipeline::WORKER_SCRIPT;
+    let head = script[..script.find("param(").unwrap()].chars().count();
+    write_file(&proof_dir().join("result.md"), &again_table(&old, &records, &before, sizes, head)).unwrap();
+    let left = open(&records).len();
+    println!("{} runs counted, {left} open", wanted.len() - left);
+    assert_eq!(left, 0, "runs are open: start the mode again");
+    let reasons = worse_than_before(&old, &records);
+    assert!(reasons.is_empty(), "worse than before: {}", reasons.join("; "));
+    println!("not worse than before");
+}
+
+/// The measurement. It costs tokens in the modes `pilot`, `run` and `again`:
 /// `RULES_MEASURE=run cargo test --manifest-path src-tauri/Cargo.toml --lib measure_worker_rules -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -981,6 +1130,9 @@ fn measure_worker_rules() {
     let plan = planned();
     assert_eq!(plan.len(), PLANNED_RUNS, "the number of decision 1");
     let sizes = sizes();
+    if mode == "again" {
+        return measure_again(&sizes);
+    }
     if mode == "dry" {
         for side in SIDES {
             let ready = plan.iter().filter(|(one, _, _)| one.id == side.id).count();
@@ -1010,10 +1162,10 @@ fn measure_worker_rules() {
         wanted.iter().copied().filter(|(side, task, n)| !done.contains_key(&(side.id.to_string(), task.id.to_string(), *n))).collect::<Vec<_>>()
     };
     if mode == "run" || mode == "pilot" {
-        make_runs(open(&read_records()));
+        make_runs(open(&read_records(&proof_dir())), TOKEN_LIMIT);
     }
-    let records = read_records();
-    write_file(&proof_dir().join("result.md"), &table(&records, &sizes)).unwrap();
+    let records = read_records(&proof_dir());
+    write_file(&proof_dir().join("table.md"), &table(&records, &sizes)).unwrap();
     let left = open(&records).len();
     if mode == "pilot" {
         let tokens: Vec<u64> = counted(&records).values().filter(|record| record.side.ends_with("-all") && record.n == 1).map(|record| record.tokens).collect();
@@ -1083,8 +1235,6 @@ mod tests {
         let brief = measure_brief("A title", "My words.", "The test passes.", true);
         assert_eq!(cut_brief(&brief), "# t-1: A title\n\n## The user's words\nMy words.\n");
         assert!(brief.contains("## Step lines for Dispatch"));
-        let script = crate::core::pipeline::WORKER_SCRIPT;
-        assert!(cut_head(script).starts_with("param("), "{}", &cut_head(script)[..80]);
     }
 
     #[test]
@@ -1159,6 +1309,24 @@ mod tests {
         assert_eq!(problems(&check_work(&good_work(), true)), ["right end", "commit"]);
     }
 
+    /// The run work-all-plan-is-wrong-3 of 2026-12-24: a remark below the last option is no other option.
+    #[test]
+    fn a_remark_after_an_option_is_no_other_option() {
+        let asks = |report: &str, options: &[&str]| {
+            let asked = serde_json::json!([{ "number": 1, "text": "What goes?", "options": options }]);
+            let left = Left { report: Some(report.to_string()), facts: Some(facts(report, "needs-decision", "decision", asked)), ..good_question() };
+            problems(&check_work(&left, true))
+        };
+        let same = ["Keep the old total", "Change the line for the tax office"];
+        let remark = format!("{QUESTION}\n   The first option is the recommended one.\n");
+        assert_eq!(asks(&remark, &same), Vec::<&str>::new());
+        assert_eq!(asks(&remark, &["Keep the old total", "Remove the line for the tax office"]), ["facts"]);
+        assert_eq!(asks(&remark, &["Keep the old total", "Change the line for the tax off"]), ["facts"]);
+        assert_eq!(asks(&remark, &["Keep the old total"]), ["facts"]);
+        assert_eq!(asks(&remark, &["Keep the old total", "Change the line for the tax office", "Nothing"]), ["facts"]);
+        assert_eq!(asks(&QUESTION.replace("1. The line", "2. The line"), &same), ["facts"]);
+    }
+
     #[test]
     fn the_stream_shows_refused_calls_and_waiting_loops() {
         let line = |value: Value| value.to_string();
@@ -1223,7 +1391,7 @@ mod tests {
         for (side, failed) in [("plan-all", 1), ("plan-section", 6), ("plan-sections", 5), ("plan-decisions", 2), ("plan-parts", 1), ("plan-brief", 0)] {
             all.extend(records(side, failed));
         }
-        for (side, failed) in [("work-all", 0), ("work-section", 3), ("work-enforced", 0), ("work-head", 0)] {
+        for (side, failed) in [("work-all", 0), ("work-section", 3), ("work-enforced", 0), ("work-brief", 0)] {
             all.extend(records(side, failed));
         }
         let text = table(&all, &HashMap::from([("plan-decisions", 1900)]));
@@ -1233,7 +1401,7 @@ mod tests {
         assert!(line_of(&text, "Parts", "plan").ends_with("| remove |"), "{text}");
         assert!(line_of(&text, "List of checks", "plan").ends_with("| no runs |"), "{text}");
         assert!(line_of(&text, "Refused commands, and no waiting loop", "work").ends_with("| shorten |"), "{text}");
-        assert!(line_of(&text, "Help text of the worker script", "work").ends_with("| remove |"), "{text}");
+        assert!(line_of(&text, "Brief (only title and user's words left)", "work").ends_with("| remove |"), "{text}");
         assert!(line_of(&text, "Who starts a run, and approval", "-").ends_with("| keep, not measured |"), "{text}");
         assert!(!text.contains("cannot show what a part of the section does"), "{text}");
     }
@@ -1241,16 +1409,69 @@ mod tests {
     #[test]
     fn a_section_that_changes_nothing_limits_the_proposals_of_its_parts() {
         let mut all = Vec::new();
-        for (side, failed) in [("work-all", 1), ("work-section", 1), ("work-follow", 0), ("work-report", 3), ("work-head", 1)] {
+        for (side, failed) in [("work-all", 1), ("work-section", 1), ("work-follow", 0), ("work-report", 3), ("work-brief", 1)] {
             all.extend(records(side, failed));
         }
         let text = table(&all, &HashMap::new());
         assert!(line_of(&text, "Follow the plan and commit", "work").ends_with("| shorten |"), "{text}");
         assert!(line_of(&text, "Form of the report and its facts", "work").ends_with("| keep |"), "{text}");
-        // The help text is no part of the section.
-        assert!(line_of(&text, "Help text of the worker script", "work").ends_with("| remove |"), "{text}");
+        // The brief is no part of the section.
+        assert!(line_of(&text, "Brief (only title and user's words left)", "work").ends_with("| remove |"), "{text}");
         assert!(text.contains("The work run without the whole section was not worse than with it."), "{text}");
         assert!(!text.contains("The plan run without the whole section"), "{text}");
+    }
+
+    /// The runs of the mode `again`: the first `plan` plan runs and `work` work runs fail `check`.
+    fn again(repeats: u32, plan: usize, work: usize, check: &str) -> Vec<Record> {
+        let mut left = HashMap::from([("plan-all", plan), ("work-all", work)]);
+        let mut list = Vec::new();
+        for (side, task, n) in planned_again().into_iter().filter(|(_, _, n)| *n <= repeats) {
+            let left = left.get_mut(side.id).unwrap();
+            let problem = if *left > 0 { "broken".to_string() } else { String::new() };
+            *left = left.saturating_sub(1);
+            list.push(Record { side: side.id.to_string(), task: task.id.to_string(), n, mark: task_mark(task), checks: BTreeMap::from([(check.to_string(), problem)]), tokens: 120_000, ..Record::default() });
+        }
+        list
+    }
+
+    #[test]
+    fn the_mode_again_runs_all_rules_only() {
+        let plan = planned_again();
+        assert_eq!(plan.len(), AGAIN_RUNS);
+        assert!(plan.iter().all(|(side, task, _)| side.cut == Cut::Nothing && side.run == task.run));
+        for task in TASKS {
+            assert_eq!(plan.iter().filter(|(_, one, _)| one.id == task.id).count(), 6, "{}", task.id);
+        }
+    }
+
+    #[test]
+    fn one_bad_run_more_than_the_old_rate_is_not_worse() {
+        assert_eq!([bad_limit(1, 6, 12), bad_limit(0, 6, 12), bad_limit(1, 6, 6), bad_limit(0, 6, 6)], [3, 1, 2, 1]);
+        let old = again(3, 1, 0, "sections");
+        let worse = |plan: usize, work: usize| worse_than_before(&old, &again(6, plan, work, "sections"));
+        assert_eq!(worse(3, 1), Vec::<String>::new());
+        assert_eq!(worse(4, 1), ["4 of 12 plan runs are bad, the limit is 3"]);
+        assert_eq!(worse(3, 2), ["2 of 12 work runs are bad, the limit is 1"]);
+        // The checks of the shorter rules permit no bad run.
+        for check in SHORT_RULE_CHECKS {
+            assert_eq!(worse_than_before(&old, &again(6, 0, 1, check)), [format!("work-all beside-user-file 1 fails {check}: broken")]);
+        }
+    }
+
+    #[test]
+    fn the_table_of_the_mode_again_shows_both_sides() {
+        let old = again(3, 1, 0, "sections");
+        let sizes = HashMap::from([("work-section", 8400), ("work-follow", 120), ("work-enforced", 370), ("plan-brief", 90), ("work-brief", 480)]);
+        let before = "| Follow the plan and commit | work | 306 | 5 of 6 good |\n| Help text of the worker script | work | 9713 | 5 of 6 good |\n";
+        let text = again_table(&old, &again(6, 2, 0, "sections"), before, &sizes, 87);
+        assert!(text.contains("| plan | 5 of 6 | 10 of 12 | 3 | sections 1 | sections 2 | 120 / 120 |"), "{text}");
+        assert!(text.contains("| work | 6 of 6 | 12 of 12 | 1 | none | none |"), "{text}");
+        assert!(text.contains("- plan-all small-fix 1: sections: broken\n"), "{text}");
+        assert!(text.contains("| Follow the plan and commit | 306 | 120 |") && text.contains("| Head of the worker script | 9713 | 87 |"), "{text}");
+        assert!(text.ends_with("\nResult: not worse than before\n"), "{text}");
+        let text = again_table(&old, &again(6, 4, 0, "sections"), before, &sizes, 87);
+        assert!(text.ends_with("\nResult: worse than before: 4 of 12 plan runs are bad, the limit is 3\n"), "{text}");
+        assert!(again_table(&old, &again(5, 0, 0, "sections"), before, &sizes, 87).ends_with("\nResult: open, 4 runs are missing\n"));
     }
 
     #[test]

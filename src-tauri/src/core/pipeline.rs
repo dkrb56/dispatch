@@ -1400,9 +1400,9 @@ impl Project {
 - Decisions: each a numbered item with its question, then one list item per option: first `- Default:` with the recommended choice, or `- HOLD:` when only the user can take it, then at least one real alternative as `- Other:`. The reason of `- Default:` ends with its source: `Source: measurement` with the number and how it was measured, `Source: reference` with what the project copies, `Source: ticket` with the user's words, or `Source: guess`; night mode takes no default whose source is a guess or missing. Each option names in its reason the project rules that it meets and that need the user's yes, for example large files. The reason of an `- Other:` option whose steps the plan holds ends with `Steps: ready`. Each option is one short line, then its reason as `Recommended: …` or `Not recommended: …`. Questions, options and reasons are in everyday words for the user, who does not read the code: what the user sees or does, no file, function or command names; the technical detail goes into Files to change, Notes for the work run or Steps. A question has 20 words maximum, an option 15, its reason not counted. For example, not `No: they follow the same rule; Setup pipeline still offers Commit to git` but `No, these files stop no task; you can still commit them in Setup pipeline`. The word HOLD stands in no other line of this section.
 - Parts: required when the work holds more than one piece of behaviour that a test can check alone (else Size says why not); never in the plan of a part. The Steps of the plan are the first piece. Each part is a numbered item `N. <title>` with the list lines `Level:` (simple, medium or hard), `Type:` (fix, feature, refactor or content), `Goal:` and the optional lines `Why:`, `Done when:`, `Do not change:`, `Context:`, `What I see:`, `What I expect:`, `Outcome:` (what a user of the product can do when the ticket is done), `Mark: pipeline` (work on the tools, rules and tests of the project, not on its product) and `Cost removed:` (the measured tokens, hours or failed gates that the work removes).
 {checks}{gate_checks}{judge}- Only the Approve click of the user in Dispatch starts a work run, or night mode: it takes the recommended option of each decision and writes DEFAULT DECISION into the plan; a `HOLD:` decision waits for the click. After a choice without steps, the plan run first writes the steps and all new questions of that choice into the plan; the work run starts when no decision is open. {tasks_git}
-{plain}- The work run follows the plan. A deviation goes into the report, not into the code. The worker ends with one local commit on the current branch, with the ticket id in the message. It commits only the files that it changed, each by name, and leaves every other change as it is. The user decides the push.
-- The run settings of a worker refuse with a reason: `git push`; `git merge` and `git pull`, except the base into a task branch; a branch switch; `git add -A`, `.` or `-u`; `git commit -a`; `git stash`, `git reset --hard`, `git clean` and a restore of the whole tree; an edit of `{reports}/tickets.jsonl`; `claude --bg`, `--resume` and `--continue`; the question tool and messages to a chat. Such a refusal is no `needs: permission`: go on without the command. The table is in `docs/worker-rules.md` of Dispatch.
-- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. It never repeats a status command, a sleep or a read of the output file to wait. This turn end does not end the task: the report comes when the work is done.
+{plain}- The work run follows the plan. It ends with one local commit on the current branch, with the ticket id in the message.
+- The run settings of a worker refuse some commands with a reason, for example `git push`, a branch switch and `git add -A`. Such a refusal is no `needs: permission`: go on without the command.
+- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. The report comes when the work is done.
 {branches}{work_folders}{push}{auto_merge}- A worker ends with a report in `{reports}/<ticket-id>.md`. It starts with four lines `key: value`: `state` (`done`, `needs-decision` or `failed`), `needs` (`nothing`, `decision` or `permission`), `files` (the changed files, or `none`) and `plan` (the plan file). Then the sections `## What changed`, `## Why`, `## Files`, `## Verification`, `## Follow-ups`, and `## Questions` when needed. Verification says in the worker's own words what it ran and what that showed.
 {facts}- A question for the user goes into the report under `## Questions`: numbered items, each with its options as list items, the recommended option first. Before you ask, look for the other questions that can be known now and ask them in the same report. Each option is one short line that Dispatch sends back word for word, in the plain words of Decisions; the details stand above the questions. The worker then writes `state: needs-decision` and `needs: decision` and ends its turn. The answer arrives as `Answer to question N: <option>`. An answered question never comes back unchanged: the worker takes it out of its report or writes what it decided and did, and ends with `state: done` or a new question. A follow-up `Continue` after an answer means: take the answers as given and go on.
 - `needs: permission` means: a refused tool call stopped the work. The report then has `state: needs-decision`, no `## Questions`, and names the refused call as sent, the refusal text and the permission rule that would allow it; `Continue` follows when the user changed the rule. An option of a question is never a change of a permission rule.
@@ -1901,95 +1901,7 @@ fn list_limit(path: &Path, default: u32) -> u32 {
 /// The worker script. Setup writes it into the reports folder; Dispatch runs it with PowerShell.
 /// The prompt is the first argument of each `claude` command, because `--tools` and
 /// `--allowedTools` take a list and would take a prompt that follows them as a list item.
-pub(crate) const WORKER_SCRIPT: &str = r##"<#
-Dispatch worker script. Dispatch starts and resumes a worker only through this file.
-  plan <ticket-id>              start the plan run (plan-flags.txt); state: planning
-  approve <ticket-id>           start the work run as a new session (work-flags.txt) that reads the brief and the plan; state: working
-  reply <ticket-id> <message>   send the user's words to the worker; the state picks the options
-  queue-approval <ticket-id> [<answers file>]
-                                for a chat that the user told to approve the plan: write the answers of the file (one line
-                                "<number>. <option>" per decision, or "<number>. own: <words>") into the plan and put the
-                                approval into the queue of Dispatch, which starts the work run; this verb starts no run
-  status                        the tasks with their state and the state of their worker
-  stop <ticket-id>              stop the worker of a task; state: stopped
-  resume <ticket-id>            start the stopped run of a task again in its session; state: planning or working
-  measure <ticket-id> <n>       run command n of measure-commands.txt for the plan run (Measure before the plan)
-  merge <ticket-id>             merge the task branch into its base after the gate command (Task branches; Dispatch only);
-                                with Push after the merge, then push the base to its upstream branch, never with force
-  merge-group <ticket-id> <ticket-id> ...
-                                merge several finished tasks, in this order, with one test run of the joined code
-                                (Merge finished tasks together; Dispatch only); the results go to merge\group-results.json
-  check <ticket-id>             run the picked checks of <ticket-id>.checks in the checkout (Pick the checks after the work run);
-                                the logs go to checks\<ticket-id>\<n>.log, the results to <ticket-id>.checked
-  check full                    run every check of checks\full\checks (the scheduled full run) in the checkout on
-                                the base branch; refused on a task/ branch; the logs go to checks\full\<n>.log,
-                                the results to checks\full\checked
-  compacted <ticket-id>         the SessionStart hook of a work run (matcher compact) prints the instruction to read
-                                the brief, the plan, the report and the session log of the task again after a compaction
-  guard <ticket-id> [<n>]       the PreToolUse hook of a plan run and a work run: reads the call as JSON on stdin and
-                                refuses a call that breaks a worker rule, with the reason; <n> is a line of worker-deny.txt
-  facts <ticket-id>             write the facts of the report as the data file <ticket-id>.facts: reads JSON on stdin with
-                                state, needs, files, questions (number, text, options) and waitsFor; refuses a wrong value.
-                                The file holds a mark of the report text, so run it again after each write of the report
-  repeat <ticket-id>            the PreToolUse hook of a work run for Bash, Edit and Write: refuses the same Bash command
-                                the 5th time in 10 minutes (exit 2, the reason on stderr); an Edit or a Write starts the count again
-Plan, approve, queue-approval, reply, resume and stop refuse a caller with DISPATCH_WORKER: the run settings of a worker set it.
-Exit codes: 0 done, 2 refused (the reason is on stderr), 124 a measuring command stopped at its
-time limit, other: the exit code of claude or of the measuring command.
-The gate command of merge gets DISPATCH_TICKET (the ticket id) and DISPATCH_CHECKS (the path of
-<ticket-id>.checks: the checks that the user chose, one line each, the name, a tab and the command).
-With Pick the checks after the work run, Dispatch writes <ticket-id>.picked (the pick of the agent)
-and, after the user's choice, <ticket-id>.checks; the merge runs these checks before the gate, unless
-Checks at the gate gives them to the gate command.
-The gate command also gets DISPATCH_LOG: the session log of the task, a path relative to the folder of
-the gate, or no variable when the task has none. In a project whose ignored file .claude\state\session-log
-names its current log, the merge points that file at the log of the task (the newest file that the task
-branch added in the folder of the log that it names) before the gate, and approve, reply, resume and
-check do so on the task branch; a merge in the project folder puts the file back as it was after the gate, also after a good merge.
-<ticket-id>.models, when it exists, gives the model and the effort of a run of the task: a line
-`plan <model> <effort>` or `work <model> <effort>` replaces those of the options file.
-work-tools.txt, when it exists, adds one tool name per line to the --tools list of the work run.
-The script finds the project from its own folder, and the options files name paths relative to the
-project, so a clone on another path or computer needs no change.
-With Work folder on (workFolders and taskBranches in options.json), approve, reply, resume of a work run and check <ticket-id> work in the work folder work\1, a git worktree on the task branch;
-work-setup.txt runs once in a new one, work\1.record names the task that uses it, and a second task is refused until the folder is free.
-merge <ticket-id> then builds the merge commit and runs the checks and the gate in the work folder (it waits up to 60 s for it),
-and moves the base in one step: git merge --ff-only in the project folder, or git update-ref when it is on another branch.
-A work run whose session started in the project folder before the switch goes on as a new session in the work folder.
-With workFolderCount 2 to 4 in options.json, the work folders are work\1 to work\<n>, each with its own record work\<n>.record
-and its own set-up log work\<n>-setup.log, and up to <n> tasks are in their work run at the same time. Approve and merge take
-the free folder that has the task branch checked out, else the one whose record names the task, else the lowest free one;
-a reply, a resume and check <ticket-id> go into the folder where the session of the work run runs, also above the number.
-While another task uses that folder, a reply and a resume go on in another free folder: a copy of the conversation
-(--fork-session) with a note about the new folder, the task branch, a WIP commit of the files that were not committed, and
-the ignored files of .claude\state. They wait only while no folder is free, or while the task branch is still checked out in
-the used folder; check <ticket-id> waits for its folder. An Edit or a Write of such a run in the folder of another task is refused.
-Tasks whose plans name the same file work at the same time. The refusals:
-"all <n> work folders of this project are in use (tasks a, b); the run starts when one is free" (the merge: "...; the merge
-starts when one is free") and "the work folder <k> of this project, where the session of this task runs, is in use (task x);
-the run starts when it is free".
-A refusal that ends by itself starts with "refused [wait:<kind> <task> ...]: ", then its sentence; the tasks are those that hold it.
-The kinds: folder, merge, run (the work run of another task), branch (the checkout) and check (a measuring or a check run).
-Dispatch reads only this mark, and it tries a kind that it does not know again after a minute.
-With one folder the texts name "the work folder of this project", as before. A folder above the number stays on the disk.
-With mergeFolder in options.json, merge <ticket-id> uses the merge folder work\5 (5.record, 5-setup.log) and no work folder;
-no other verb takes it, and work-setup.txt runs once in a new one. It first commits what the run left in the work folder that
-has the task branch checked out, and detaches that folder. The refusals: "the merge folder of this project is in use (task x);
-the merge starts when it is free", "the merge folder of this project is blocked: ...", and for the work folder of the task
-"the work folder <k> of this project is in use (task x); the merge starts when it is free".
-Such a merge holds only its own task: approve and the replies of other tasks go on beside it. A reply, a resume and
-check <ticket-id> of the task that merges are refused: "a merge of this project runs (task x); the run starts when it has ended".
-With mergeGroup in options.json, Merge folder on and the commands of group-check.txt (the form of check-again.txt), merge-group
-makes one merge commit per task, each on top of the one before, and runs these commands one time on the last commit in the
-merge folder; they take the place of the gate. They get DISPATCH_TICKETS (the ids in the tested code, parted by a space),
-DISPATCH_BASE (the commit of the base before the merge) and DISPATCH_WORK_FOLDER, and they make no commit. With Pick the checks
-after the work run, the picked checks of the tasks run before them, each different command one time. When they pass, the base
-moves one time. When they fail, halves of the group are tested until the bad task is known, and the others merge.
-A group has 2 to mergeGroupSize tasks (10 at most). While it runs, merge\group names them, and each of them gets no new run.
-A free folder with index.lock that a stopped git command left: while a git process older than the lock runs, the start waits
-("a git command still runs in the work folder ..."); when each changed file is in a commit, the start removes the lock and
-cleans the folder; else no start takes the folder, and "the work folder ... is blocked: ..." names the file, the folder and the lock.
-#>
+pub(crate) const WORKER_SCRIPT: &str = r##"# Dispatch worker script. Dispatch starts and resumes a worker only through this file.
 param(
   [Parameter(Mandatory = $true, Position = 0)]
   [ValidateSet('plan', 'approve', 'queue-approval', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', 'facts', IgnoreCase = $false)]
@@ -13679,7 +13591,9 @@ pub(crate) fn chain_lines(project: &Project, tickets: &[crate::core::tickets::Ti
     lines
 }
 
-fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, chain: &[String]) -> String {
+/// The brief of a ticket: its title and only the words that the ticket and its chain give, so a field
+/// without text has no section (ticket shorten-or-remove-the-worker-rules-that).
+fn ticket_brief(ticket: &crate::core::tickets::Ticket, chain: &[String]) -> String {
     let (paths, words) = crate::core::tickets::split_images(&ticket.summary);
     let mut said = words.trim().to_string();
     for path in &paths {
@@ -13688,7 +13602,6 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, chain: &[String]
         }
         said.push_str(path);
     }
-    let date = format!("{} UTC", crate::core::tickets::iso(at)[..16].replace('T', " "));
     let fields = &ticket.fields;
     let mut extra = String::new();
     for (heading, text) in [("Why", &fields.why), ("Context", &fields.context), ("What I see", &fields.see), ("What I expect", &fields.expect)] {
@@ -13696,11 +13609,6 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, chain: &[String]
             extra.push_str(&format!("## {heading}\n{}\n\n", text.trim()));
         }
     }
-    let constraints = if fields.keep.trim().is_empty() {
-        "None given in the ticket; CLAUDE.md and the project rules hold.".to_string()
-    } else {
-        format!("Do not change: {}\nCLAUDE.md and the project rules hold.", fields.keep.trim())
-    };
     // A pipeline ticket (ticket pipeline-tickets-a-mark-a-cap-and-the): the mark and the cost it removes.
     if fields.pipeline {
         let cost = if fields.cost.trim().is_empty() { "not given; the tickets board flags this ticket." } else { fields.cost.trim() };
@@ -13708,17 +13616,13 @@ fn ticket_brief(ticket: &crate::core::tickets::Ticket, at: u64, chain: &[String]
             "## Pipeline ticket\nThis ticket works on the tools, rules and tests of the project, not on its product.\nCost removed: {cost}\n\n"
         ));
     }
-    let proof = if fields.done.trim().is_empty() {
-        "Not given; the plan run names it under Acceptance.".to_string()
-    } else {
-        format!("Done when: {}\nThe plan run names the commands that show it under Acceptance.", fields.done.trim())
-    };
-    format!(
-        "# {id}: {title}\n\nDispatch wrote this brief from ticket {id} of the tickets board on {date}.\n\n## The user's words\n{said}\n\n{chain}{extra}## Constraints\n{constraints}\n\n## The command that proves the work\n{proof}\n",
-        id = ticket.id,
-        title = ticket.title,
-        chain = chain_section(chain),
-    )
+    for (heading, label, text) in [("Constraints", "Do not change:", &fields.keep), ("The command that proves the work", "Done when:", &fields.done)] {
+        if !text.trim().is_empty() {
+            extra.push_str(&format!("## {heading}\n{label} {}\n\n", text.trim()));
+        }
+    }
+    let text = format!("# {}: {}\n\n## The user's words\n{said}\n\n{}{extra}", ticket.id, ticket.title, chain_section(chain));
+    format!("{}\n", text.trim_end())
 }
 
 /// Starts the plan run of a New ticket (ticket simpler-process-tickets). Writes the
@@ -13763,7 +13667,7 @@ fn ticket_plan_by(project: &Project, id: &str, hand: bool, start: &dyn Fn(&Proje
         return Err(format!("a task {id} exists already"));
     }
     let chain = chain_lines(project, &tickets, &ticket);
-    write_file(&brief, &ticket_brief(&ticket, now, &chain))?;
+    write_file(&brief, &ticket_brief(&ticket, &chain))?;
     // The level of the ticket gives the model and the effort of the plan run (ticket
     // ticket-form-optional-fields-on-a-new). The file is not in the pre-check: a ticket of an
     // older version can have it.
@@ -16270,8 +16174,34 @@ pub(crate) mod tests {
         let project = scratch("command-wait");
         let body = project.section_body();
         assert!(body.contains("- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again."), "{body}");
-        assert!(body.contains("It never repeats a status command, a sleep or a read of the output file to wait."), "{body}");
-        assert!(body.contains("This turn end does not end the task: the report comes when the work is done."), "{body}");
+        assert!(body.contains("starts it again. The report comes when the work is done.\n"), "{body}");
+    }
+
+    /// Ticket shorten-or-remove-the-worker-rules-that: the three short lines word for word. The start
+    /// text of a run and the reason of a refused call hold what they no longer say.
+    #[test]
+    fn the_short_rule_lines_are_word_for_word() {
+        let project = scratch("short-rules");
+        let body = project.section_body();
+        for line in [
+            "- The work run follows the plan. It ends with one local commit on the current branch, with the ticket id in the message.",
+            "- The run settings of a worker refuse some commands with a reason, for example `git push`, a branch switch and `git add -A`. Such a refusal is no `needs: permission`: go on without the command.",
+            "- A worker that starts a long command in the background and has no other work ends its turn; the notification of the command starts it again. The report comes when the work is done.",
+        ] {
+            assert_eq!(body.lines().filter(|one| *one == line).count(), 1, "{line}\nin {body}");
+        }
+        clean(&project);
+    }
+
+    /// Ticket shorten-or-remove-the-worker-rules-that: the script has no help text, one line says what it is.
+    #[test]
+    fn the_script_starts_with_one_line_and_its_options() {
+        assert!(
+            WORKER_SCRIPT.starts_with("# Dispatch worker script. Dispatch starts and resumes a worker only through this file.\nparam(\n"),
+            "{}",
+            WORKER_SCRIPT.chars().take(200).collect::<String>()
+        );
+        assert!(!WORKER_SCRIPT.contains("<#"));
     }
 
     /// Ticket a-worker-finds-the-files-of-an-archived: the rules text names the archive path of an
@@ -16323,6 +16253,10 @@ pub(crate) mod tests {
         // Ticket dispatch-reads-the-facts-of-a-task-from: each limit also grows by the line on the facts
         // of a report (the approved plan of that ticket).
         let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES + CHAT_APPROVAL_LINE + facts_rule(".dispatch").len();
+        // Ticket shorten-or-remove-the-worker-rules-that: each limit falls by the words that went out of
+        // the lines on the work run, the run settings and a long command, 622 characters.
+        const SHORT_LINES: usize = 622;
+        let archive = archive - SHORT_LINES;
         let (plain_len, full_len) = (plain.section_body().len(), full.section_body().len());
         println!("default {plain_len} full {full_len}");
         assert!(plain_len <= DEFAULT_BEFORE / 2 + archive, "default switches: {plain_len} > {}", DEFAULT_BEFORE / 2 + archive);
@@ -20562,8 +20496,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             after: Vec::new(),
             moved: 0,
         };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
-        let brief = ticket_brief(&ticket, now, &[]);
+        let brief = ticket_brief(&ticket, &[]);
         if work { with_section(&brief, STEP_LINES_HEADING, STEP_LINES_TEXT) } else { brief }
     }
 
@@ -20694,14 +20627,24 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         } else {
             String::new()
         };
-        let same = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let options = |list: &[Question]| list.iter().map(|question| (question.number, question.options.iter().map(|option| same(option)).collect::<Vec<_>>())).collect::<Vec<_>>();
+        // The reader of the text joins a remark below the last option to that option, so an option of the
+        // report only has to start with the words of the option in the facts.
+        let starts = |option: &String, given: &String| {
+            let mut words = option.split_whitespace();
+            !given.trim().is_empty() && given.split_whitespace().all(|word| words.next() == Some(word))
+        };
+        let same = |given: &[Question]| {
+            given.len() == questions.len()
+                && questions.iter().zip(given).all(|(asked, given)| {
+                    asked.number == given.number && asked.options.len() == given.options.len() && asked.options.iter().zip(&given.options).all(|(option, given)| starts(option, given))
+                })
+        };
         let given = match facts.map(Facts::read) {
             None => "no facts file".to_string(),
             Some(None) => "the facts file is not valid".to_string(),
             Some(Some(facts)) if facts.report != report_mark(report) => "the facts belong to an older text of the report".to_string(),
             Some(Some(facts)) if facts.state != head.state || facts.needs != head.needs => format!("the facts say {} and {}", facts.state, facts.needs),
-            Some(Some(facts)) if options(&facts.questions) != options(&questions) => "the questions of the facts are not those of the report".to_string(),
+            Some(Some(facts)) if !same(&facts.questions) => "the questions of the facts are not those of the report".to_string(),
             Some(Some(_)) => String::new(),
         };
         (head.state, head.needs, vec![("header", header_text), ("sections", sections), ("questions", asked), ("facts", given)])
@@ -23161,7 +23104,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(ignore.starts_with(before) && ignore.ends_with(&block("")), "{ignore}");
         assert!(!ignored(".claude/settings.json") && !ignored(".claude/memory.md") && ignored(".claude/settings.local.json"));
         // What a worker reads: the section, a new brief, the script and the options of the two runs.
-        let brief = ticket_brief(&ticket_of(json!({})), 0, &[]);
+        let brief = ticket_brief(&ticket_of(json!({})), &[]);
         for text in [read(&project.instructions()), brief, read(&project.script()), read(&project.plan_flags()), read(&project.work_flags())] {
             assert!(!old_word(&text), "{text}");
         }
@@ -24443,9 +24386,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let call = last_call(&fake);
         assert!(call[0].starts_with(&format!("Plan ticket {}.", ticket.id)), "{call:?}");
         let brief = read(&project.briefs().join(format!("{}.md", ticket.id)));
-        assert!(brief.starts_with(&format!("# {}: {}\n\nDispatch wrote this brief from ticket {} of the tickets board on ", ticket.id, ticket.title, ticket.id)), "{brief}");
-        assert!(brief.contains("## The user's words\nMake the board faster.\nIt stalls with 50 tickets.\nC:/pics/a shot.png\n\n## Constraints\n"), "{brief}");
-        assert!(brief.contains("## The command that proves the work\n"), "{brief}");
+        assert_eq!(brief, format!("# {}: {}\n\n## The user's words\nMake the board faster.\nIt stalls with 50 tickets.\nC:/pics/a shot.png\n", ticket.id, ticket.title));
         assert_eq!(parse_brief(&brief), ticket.title, "the task read takes the title of the ticket");
         assert_eq!(read(&project.reports.join(format!("{}.state", ticket.id))), "planning\n");
         assert_eq!(ticket_status(&project, &ticket.id), crate::core::tickets::IN_PROGRESS);
@@ -28076,7 +28017,7 @@ the line of t-2");
         let call = last_call(&fake);
         assert!(call[0].starts_with(&format!("Plan ticket {}.", ticket.id)), "{call:?}");
         let brief = read(&project.briefs().join(format!("{}.md", ticket.id)));
-        assert!(brief.contains(" UTC.\n\n## The user's words\nWhy does the board stall?\n"), "{brief}");
+        assert!(brief.ends_with("\n\n## The user's words\nWhy does the board stall?\n"), "{brief}");
         assert!(!brief.to_lowercase().contains("triage"), "{brief}");
         assert_eq!(ticket_status(&project, &ticket.id), crate::core::tickets::IN_PROGRESS);
         clean(&project);
@@ -28112,15 +28053,12 @@ the line of t-2");
     }
 
     #[test]
-    fn a_ticket_with_only_the_goal_gives_the_brief_of_before() {
-        let brief = ticket_brief(&ticket_of(json!({})), 0, &[]);
-        assert_eq!(
-            brief,
-            "# t-a: Make it fast\n\nDispatch wrote this brief from ticket t-a of the tickets board on 1970-01-01 00:00 UTC.\n\n## The user's words\nMake it fast\n\n## Constraints\nNone given in the ticket; CLAUDE.md and the project rules hold.\n\n## The command that proves the work\nNot given; the plan run names it under Acceptance.\n"
-        );
+    fn a_ticket_with_only_the_goal_gives_only_the_title_and_the_words() {
+        let brief = ticket_brief(&ticket_of(json!({})), &[]);
+        assert_eq!(brief, "# t-a: Make it fast\n\n## The user's words\nMake it fast\n");
         // Empty fields write nothing either.
         let empty = ticket_of(json!({"fields": {"why": " ", "done": "", "keep": "", "context": "", "see": "", "expect": ""}}));
-        assert_eq!(ticket_brief(&empty, 0, &[]), brief);
+        assert_eq!(ticket_brief(&empty, &[]), brief);
     }
 
     #[test]
@@ -28133,35 +28071,34 @@ the line of t-2");
     #[test]
     fn each_filled_field_goes_into_its_place_of_the_brief() {
         let fields = json!({"why": "It stalls.", "done": "50 tickets scroll", "keep": "The tickets file", "context": "Since 0.1.60", "see": "A white board", "expect": "The list"});
-        let brief = ticket_brief(&ticket_of(json!({ "type": "fix", "fields": fields })), 0, &[]);
+        let brief = ticket_brief(&ticket_of(json!({ "type": "fix", "fields": fields })), &[]);
         assert!(
             brief.contains("## The user's words\nMake it fast\n\n## Why\nIt stalls.\n\n## Context\nSince 0.1.60\n\n## What I see\nA white board\n\n## What I expect\nThe list\n\n## Constraints\n"),
             "{brief}"
         );
-        assert!(brief.contains("## Constraints\nDo not change: The tickets file\nCLAUDE.md and the project rules hold.\n\n"), "{brief}");
-        assert!(brief.ends_with("## The command that proves the work\nDone when: 50 tickets scroll\nThe plan run names the commands that show it under Acceptance.\n"), "{brief}");
+        assert!(brief.ends_with("\n\n## Constraints\nDo not change: The tickets file\n\n## The command that proves the work\nDone when: 50 tickets scroll\n"), "{brief}");
         // The task read takes only the Goal as the user's words.
         assert_eq!(section_lines(&brief, "The user's words"), ["Make it fast"]);
-        // One field alone: only its own section, the others as before.
-        let why = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), 0, &[]);
-        assert!(why.contains("Make it fast\n\n## Why\nIt stalls.\n\n## Constraints\nNone given in the ticket;"), "{why}");
-        for heading in ["## Context", "## What I see", "## What I expect", "Do not change:", "Done when:"] {
+        // One field alone: only its own section.
+        let why = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), &[]);
+        assert!(why.ends_with("Make it fast\n\n## Why\nIt stalls.\n"), "{why}");
+        for heading in ["## Context", "## What I see", "## What I expect", "## Constraints", "Do not change:", "## The command that proves the work", "Done when:"] {
             assert!(!why.contains(heading), "{heading} in {why}");
         }
     }
 
     #[test]
     fn pipeline_mark_gives_its_section_in_the_brief() {
-        let marked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "pipeline": true, "cost": "2 h of gate runs a week"}})), 0, &[]);
+        let marked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "pipeline": true, "cost": "2 h of gate runs a week"}})), &[]);
         assert!(
-            marked.contains("## Why\nIt stalls.\n\n## Pipeline ticket\nThis ticket works on the tools, rules and tests of the project, not on its product.\nCost removed: 2 h of gate runs a week\n\n## Constraints\n"),
+            marked.ends_with("## Why\nIt stalls.\n\n## Pipeline ticket\nThis ticket works on the tools, rules and tests of the project, not on its product.\nCost removed: 2 h of gate runs a week\n"),
             "{marked}"
         );
-        let missing = ticket_brief(&ticket_of(json!({"fields": {"pipeline": true}})), 0, &[]);
-        assert!(missing.contains("## Pipeline ticket\n") && missing.contains("Cost removed: not given; the tickets board flags this ticket.\n\n## Constraints\n"), "{missing}");
+        let missing = ticket_brief(&ticket_of(json!({"fields": {"pipeline": true}})), &[]);
+        assert!(missing.contains("## Pipeline ticket\n") && missing.ends_with("Cost removed: not given; the tickets board flags this ticket.\n"), "{missing}");
         // Another ticket: the brief of before, also with a cost line and no mark.
-        let plain = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), 0, &[]);
-        let unmarked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "cost": "2 h"}})), 0, &[]);
+        let plain = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls."}})), &[]);
+        let unmarked = ticket_brief(&ticket_of(json!({"fields": {"why": "It stalls.", "cost": "2 h"}})), &[]);
         assert!(!plain.contains("Pipeline ticket") && !plain.contains("Cost removed"), "{plain}");
         assert_eq!(unmarked, plain);
     }
@@ -32485,9 +32422,9 @@ process.exit(result.status === null ? 1 : result.status);
                 format!("- part t-1-a: First part (done); commits: {} Fix for t-1-a after it; {} t-1-a: the first part", hash("Fix for"), hash("t-1-a: the first part")),
             ]
         );
-        let brief = ticket_brief(&second, 0, &chain);
+        let brief = ticket_brief(&second, &chain);
         assert!(
-            brief.contains(&format!("## The user's words\nSecond\n\n## Parent and earlier parts\nThis ticket is part 2 of 2 of ticket t-1: Parent. Its plan lists no parts.\n{}\n\n## Constraints\n", chain[1..].join("\n"))),
+            brief.ends_with(&format!("## The user's words\nSecond\n\n## Parent and earlier parts\nThis ticket is part 2 of 2 of ticket t-1: Parent. Its plan lists no parts.\n{}\n", chain[1..].join("\n"))),
             "{brief}"
         );
         // The first part names only the parent; a ticket without a parent gives the brief of before.
@@ -32495,7 +32432,7 @@ process.exit(result.status === null ? 1 : result.status);
         assert_eq!(chain_lines(&project, &tickets, &first).len(), 3);
         let parent = crate::core::tickets::find(&tickets, "t-1").unwrap();
         assert!(chain_lines(&project, &tickets, &parent).is_empty());
-        assert!(!ticket_brief(&parent, 0, &[]).contains("Parent and earlier parts"));
+        assert!(!ticket_brief(&parent, &[]).contains("Parent and earlier parts"));
         clean(&project);
     }
 

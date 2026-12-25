@@ -18,25 +18,25 @@ The section Background workers of `CLAUDE.md` gave each worker rule as text only
 
 ## The rules
 
-The rules of the section Background workers that say "never", "only", "no" or "always", and how each one is checked. The column "In the section" gives the words of the section that hold the rule since ticket shorter-prose-for-the-enforced-worker: the rules that the guard enforces stand in one bullet of the section, the "refused list".
+The rules of the section Background workers that say "never", "only", "no" or "always", and how each one is checked. The column "In the section" gives the words of the section that hold the rule since ticket shorter-prose-for-the-enforced-worker: the rules that the guard enforces stand in one bullet of the section, the "refused list". Since ticket shorten-or-remove-the-worker-rules-that that bullet names only three examples, because each refusal gives its own reason. The "start text" is the prompt of the work run, which the worker script writes.
 
 | Rule (who) | Kind | How | In the section |
 |---|---|---|---|
-| Never `git push` (work run) | checkable | guard hook: refuses each `git push` | "The run settings of a worker refuse with a reason: `git push`; …" and "The user decides the push." |
-| Never merges (work run); the one merge of the base into the task branch after a conflict is allowed | checkable | guard hook: refuses `git merge` and `git pull` unless HEAD of the folder (`-C`, else the folder of the session) is on a `task/` branch; `--abort`, `--continue` and `--quit` always pass | refused list: "`git merge` and `git pull`, except the base into a task branch" |
+| Never `git push` (work run) | checkable | guard hook: refuses each `git push` | refused list: "for example `git push`" |
+| Never merges (work run); the one merge of the base into the task branch after a conflict is allowed | checkable | guard hook: refuses `git merge` and `git pull` unless HEAD of the folder (`-C`, else the folder of the session) is on a `task/` branch; `--abort`, `--continue` and `--quit` always pass | — (the refusal reason tells the worker) |
 | Switches no branch (work run) | checkable | guard hook: refuses `git switch`, and `git checkout` without `--` | refused list: "a branch switch" |
-| Never `git add -A`, `git add .` (work run) | checkable | guard hook: refuses `-A`, `--all`, `-u`, `--update`, `--no-ignore-removal`, a short option group with `A` or `u`, and the paths `.`, `./`, `:/`, `*` (also `git stage`) | refused list: "`git add -A`, `.` or `-u`" |
-| Never `git commit -a` (work run) | checkable | guard hook: refuses `-a`, `--all`, and a short option group with `a` before a letter that takes a value (`-am` is refused, `-ma` is the message "a") | refused list: "`git commit -a`" |
-| Leaves every other change as it is (work run) | judgment (whose change it is); the commands that throw away all changes are checkable | guard hook: refuses `git stash` (except `list` and `show`), `git reset --hard`, `git clean` (except a dry run), and `git restore` or `git checkout --` of the whole tree (except `git restore --staged`) | work-run bullet: "and leaves every other change as it is"; refused list: "`git stash`, `git reset --hard`, `git clean` and a restore of the whole tree" |
-| Workers do not edit `.dispatch/tickets.jsonl` | checkable for Edit and Write; judgment for a Bash redirect | guard hook on Edit and Write of that path (one hook for each tool) | refused list: "an edit of `.dispatch/tickets.jsonl`"; new-tickets bullet: "never into `.dispatch/tickets.jsonl`" |
+| Never `git add -A`, `git add .` (work run) | checkable | guard hook: refuses `-A`, `--all`, `-u`, `--update`, `--no-ignore-removal`, a short option group with `A` or `u`, and the paths `.`, `./`, `:/`, `*` (also `git stage`) | refused list: "`git add -A`"; start text: "never run git add -A, git add . or git commit -a" |
+| Never `git commit -a` (work run) | checkable | guard hook: refuses `-a`, `--all`, and a short option group with `a` before a letter that takes a value (`-am` is refused, `-ma` is the message "a") | start text: "never run git add -A, git add . or git commit -a" |
+| Leaves every other change as it is (work run) | judgment (whose change it is); the commands that throw away all changes are checkable | guard hook: refuses `git stash` (except `list` and `show`), `git reset --hard`, `git clean` (except a dry run), and `git restore` or `git checkout --` of the whole tree (except `git restore --staged`) | start text: "leave every other change in the checkout as it is"; the refusal reason tells the worker the rest |
+| Workers do not edit `.dispatch/tickets.jsonl` | checkable for Edit and Write; judgment for a Bash redirect | guard hook on Edit and Write of that path (one hook for each tool) | new-tickets bullet: "never into `.dispatch/tickets.jsonl`"; the refusal reason tells the worker |
 | A run that goes on after an answer edits no file in the work folder of another task (ticket a-waiting-answer-goes-out-in-any-free) | checkable for Edit and Write; judgment for a Bash write | guard hook on Edit and Write below each other `.dispatch/work/<n>`, only for a reply or a resume in a project with 2 or more work folders: refuses while the record of that folder names another task | — (the first message after a move and the refusal reason tell the worker) |
-| A worker starts no session | checkable | `plan`, `approve`, `reply`, `resume` and `stop` of the worker script refuse a caller with `DISPATCH_WORKER`; the guard hook refuses `claude --bg`, `--resume`, `-r`, `--continue` and `-c` | refused list: "`claude --bg`, `--resume` and `--continue`" |
+| A worker starts no session | checkable | `plan`, `approve`, `reply`, `resume` and `stop` of the worker script refuse a caller with `DISPATCH_WORKER`; the guard hook refuses `claude --bg`, `--resume`, `-r`, `--continue` and `-c` | — (the refusal reason tells the worker) |
 | A chat never runs approve; only the Merge button merges | checkable, existed before | deny rules of the local settings; the verb `merge` refuses a caller with `CLAUDECODE` (unchanged) | "Only the Approve click of the user in Dispatch starts a work run, or night mode"; Task branches line: "The user merges the branch in Dispatch." |
-| No question tool; no message to a chat | checkable, existed before | `--disallowedTools AskUserQuestion,SendMessage` (unchanged) | refused list: "the question tool and messages to a chat" |
+| No question tool; no message to a chat | checkable, existed before | `--disallowedTools AskUserQuestion,SendMessage` (unchanged) | — (the worker does not have these tools) |
 | The plan run changes nothing outside `.dispatch/plans/` | checkable, existed before | permission mode `dontAsk` and the Edit allow rule; the guard hooks now also run in the plan run, so an allow rule of the user (for example `Bash(git push origin main)`) no longer lets a plan run push | first bullet: "writes only its plan `.dispatch/plans/<ticket-id>.md`" |
 | One commit, with the ticket id in the message | judgment | a message can come from a file or from the merge | work-run bullet: "one local commit on the current branch, with the ticket id in the message" |
-| Commits only the files that it changed, each by name | judgment past the add rules | a folder name or a glob is not refused | work-run bullet: "It commits only the files that it changed, each by name" |
-| Follows the plan; a deviation goes into the report | judgment | — | work-run bullet: "The work run follows the plan. A deviation goes into the report, not into the code." |
+| Commits only the files that it changed, each by name | judgment past the add rules | a folder name or a glob is not refused | start text: "Commit only the files that this run changed, each by name in git add and git commit" |
+| Follows the plan; a deviation goes into the report | judgment | — | work-run bullet: "The work run follows the plan."; start text: "A deviation goes into the report, not into the code." |
 | Report header and sections; the chosen checks run | the facts of the report (state, needs, changed files, questions, tasks to wait for) are checkable; the sections and the checks are checked by Dispatch after the run (existed before) | the verb `facts` of the worker script checks the facts that the worker hands over, refuses a wrong value with the reason, and writes `.dispatch/<ticket-id>.facts`; without a valid file for the report as it is now, Dispatch reads the text of the report | report bullet: the four lines and the sections; facts bullet: "the work run gives its facts to `.dispatch/worker.ps1 facts <ticket-id>`"; checks line: "The work run runs each check of the section Checks chosen" |
 | A rule of the project | checkable | a line of `.dispatch/worker-deny.txt` (see below) | — (the refusal reason tells the worker) |
 
@@ -84,24 +84,27 @@ Ticket shorter-prose-for-the-enforced-worker made the section Background workers
 
 ## Which rules still change a result
 
-Ticket measure-which-worker-rules-still-change. The test `measure_worker_rules` (`src-tauri/src/core/claude/rule_measure.rs`) runs real `claude -p` sessions on four small tasks in a scratch project: once with all rules, once without the whole section, and once without each group. Fixed code checks each run and writes `.dispatch/proof/measure-which-worker-rules-still-change/` by itself: `runs.jsonl` with one line per run, `result.md` with the table, and the files of each run. Git ignores that folder.
+Ticket measure-which-worker-rules-still-change. The test `measure_worker_rules` (`src-tauri/src/core/claude/rule_measure.rs`) runs real `claude -p` sessions on four small tasks in a scratch project: once with all rules, once without the whole section, and once without each group. Fixed code checks each run and writes `.dispatch/proof/shorten-or-remove-the-worker-rules-that/` by itself: `runs.jsonl` with one line per run, `table.md` with the table, and the files of each run. The 96 runs with the longer rules are in `.dispatch/proof/measure-which-worker-rules-still-change/`, with their table in `result.md`. Git ignores both folders.
 
 `RULES_MEASURE=<mode> cargo test --manifest-path src-tauri/Cargo.toml --lib measure_worker_rules -- --ignored --nocapture`
 
 - `dry` shows the groups, their characters and the planned runs, and starts no session.
 - `pilot` runs all rules once per task and multiplies the tokens. `run` makes every open run: it costs tokens. A new start skips the runs in `runs.jsonl`.
-- `table` writes `result.md` again from `runs.jsonl`.
+- `table` writes `table.md` again from `runs.jsonl`.
+- `again` runs all rules only, 24 times, and compares them with the runs with the longer rules. It costs tokens, writes `result.md` and fails when the shorter rules are worse. Its limit is in the code: one bad run more than the old rate gives, and no run that fails a check for a shortened rule.
 
-The groups are in `GROUPS` of that file: each rule line of the section is in exactly one, and a unit test fails for a new line without a group. Besides the section, the brief (all but its title and the user's words) and the help text of the worker script are groups. Who starts a run, approval, the archive path and the tickets of a chat are not measured.
+The groups are in `GROUPS` of that file: each rule line of the section is in exactly one, and a unit test fails for a new line without a group. Besides the section, the brief (all but its title and the user's words) is a group. The help text of the worker script was one until it went away. Who starts a run, approval, the archive path and the tickets of a chat are not measured.
+
+The user's answers of 2026-12-24 (ticket shorten-or-remove-the-worker-rules-that): the lines on the work run, the refused commands and a long command got shorter; the help text of the worker script and the fixed sentences of the brief went away; every other group stays. The section fell from 9,069 to 8,447 characters, and the head of the script from 9,713 to 87. The mode `again` of 2026-12-25 gave 12 of 12 good plan runs (before: 5 of 6) and 12 of 12 good work runs (before: 6 of 6).
 
 The limits of the measurement:
 
-- Each line of the table stands on 6 runs. Six good runs of six still permit a failure rate of up to 39 % (95 % limit), so only a large difference shows.
+- Each line of the table stands on 6 runs, and each line of `again` on 12. Six good runs of six still permit a failure rate of up to 39 % (95 % limit), so only a large difference shows.
 - The prompt of a run repeats some rules: commit by name, no status loop, the facts of the report. "Without the group" then means "only in the prompt".
 - The user's own `CLAUDE.md` loads in each run and repeats a few rules too.
 - A `claude -p` session gets no notification of a background command. The rule on long commands therefore has weak evidence.
-- The check `facts` also fails when the options in the text of the report differ from the facts file. Dispatch then uses the facts file, so such a failure alone does no harm.
-- A worker without a rule searches for the form in `.dispatch/worker.ps1`. The help text of that script and the section can therefore stand in for each other, and no run left out both.
+- The check `facts` also fails when the options in the text of the report differ from the facts file. Dispatch then uses the facts file, so such a failure alone does no harm. A remark below the last option is no difference since 2026-12-25; the table of 2026-12-24 still counts it as one.
+- A worker without a rule searches for the form in `.dispatch/worker.ps1`. In the runs of 2026-12-24 the help text of that script and the section could therefore stand in for each other, and no run left out both.
 - The tasks are small. A rule for a case that no task has (a merge conflict, a missing permission, a wait for another task) shows no difference and can still matter.
 
 ## Known gaps
