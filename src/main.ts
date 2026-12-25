@@ -163,7 +163,7 @@ import {
 } from "./tokens";
 import { boardTickets, inProgressView, bulkIds, canDelete, canDrag, clampColumnWidth, COLUMN_WIDTHS_KEY, columnWidthsKey, boardFoldsKey, isCardFoldedIn, parseBoardFolds, toggledCard, toggledColumn, type BoardFolds, columnTemplate, parseColumnWidths, type BoardColumn, type ColumnWidth, keepTickets, movedTickets, anchoredScroll, columnCards, columnTickets, scrollAnchor, COLUMNS, countText, DROP_COLUMNS, dropChanges, dropIds, familyDropIds, queuedDropKeys, endFailed, endTime, endWord, fitBoardSize, fitWindowPlace, handPlanRefusal, heldBy, orderLines, movedIds, nextPlanTicket, nextType, orphanTasks, taskCopyText, parseBoardSize, parseWindowPlace, queueOrder, reentersNew, type Ticket, ticketGroups, ticketMatches, type InProgressView, TICKET_ADD_PLACE_KEY, TICKETS_SIZE_KEY, type TicketStatus, typeName, USER_DONE, FIELDS, goalHint, type LevelChoice, LEVELS, levelLabel, levelOf, nextLevel, pipelineMark, outcomeOf, doneOutcomes, type TicketFields, TYPES, partPlace, partProgress, partsOf, partText, splitImages, withTicket, workPlace } from "./tickets";
 import { type SignFacts, signLook, signReason, signStamp, signTitle } from "./ticketsign";
-import { drawPause, DRAW_STALE_MS, type Typed, typedAfter, typingState } from "./typing";
+import { drawPause, DRAW_STALE_MS, type Typed, sudoAfter, typedAfter, typingState } from "./typing";
 import { MENU_ABOVE_LINES, menuScreen, parseMenu } from "./menu";
 import { registerOsc52 } from "./osc52";
 import { joinRows, recordName, type ScreenRow } from "./menurecord";
@@ -364,6 +364,8 @@ interface Pane extends SavedPane {
   typed?: Typed;
   /** Dispatch pastes a text into the terminal now: its `onData` is no key of the user. */
   pasting?: boolean;
+  /** What the user typed into a plain chat since the last Enter: a line that starts with sudo frees the chat. */
+  typedLine?: string;
   /** The time of the last key, mouse report or paste of the user in this pane: an OSC 52 copy needs it. */
   inputAt?: number;
   /** The arguments of its `pty_spawn` without the size: a reconnect to the host calls it again (remote-client-mode). */
@@ -6576,6 +6578,21 @@ function saveDecisionPicks(task: Task): void {
   decisionPicks.set(queueKey(task), { modified: task.info?.plan?.modified ?? 0, picks });
 }
 
+/**
+ * Pastes a text of Dispatch into a chat. It is no typing of the user: it holds no note of a meeting, and a
+ * `sudo` in it frees nothing. Every text that Dispatch puts into the prompt of a chat goes through here.
+ */
+function pasteFromDispatch(pane: Pane, text: string): void {
+  pane.pasting = true;
+  try {
+    pane.term.paste(text);
+  } finally {
+    pane.pasting = false;
+  }
+  // The Enter of Dispatch sends the half line of the user too: it is gone then.
+  pane.typedLine = "";
+}
+
 /** Sends the question of the Ask box to a terminal of the project, where the answer comes. It approves nothing. */
 function sendPlanQuestion(task: Task): void {
   void askInChat(task, askChatLine(task.name, askBoxText(), askDecision));
@@ -6604,7 +6621,7 @@ async function askInChat(task: Task, text: string): Promise<void> {
     if (!pane) break;
     const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd }).catch(() => null);
     if (info?.session?.status !== "idle") continue;
-    pane.term.paste(text);
+    pasteFromDispatch(pane, text);
     await pause(RC_ENTER_WAIT_MS);
     await call(pane.host, "pty_write", { id: pane.id, data: KEY_ENTER });
     freeImages(images);
@@ -6633,7 +6650,7 @@ async function discussTicket(key: string, ticket: Ticket): Promise<void> {
     if (!pane) return;
     const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd }).catch(() => null);
     if (info?.session?.status !== "idle") continue;
-    pane.term.paste(discussLine(ticket));
+    pasteFromDispatch(pane, discussLine(ticket));
     await pause(RC_ENTER_WAIT_MS);
     await call(pane.host, "pty_write", { id: pane.id, data: KEY_ENTER });
     return;
@@ -12051,12 +12068,7 @@ async function sendMeetingNote(run: MeetingRun, side: number, note: string, stop
       held(hold);
       continue;
     }
-    pane.pasting = true;
-    try {
-      pane.term.paste(note);
-    } finally {
-      pane.pasting = false;
-    }
+    pasteFromDispatch(pane, note);
     await new Promise((resolve) => setTimeout(resolve, RC_ENTER_WAIT_MS));
     // No second try of the Enter: a lost connection ends the meeting, and the user sees the text there.
     await call(pane.host, "pty_write", { id: pane.id, data: KEY_ENTER }).catch((error) => {
@@ -16951,8 +16963,16 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     // The keys of the user in a chat of a meeting hold the notes of Dispatch (typing-sent-by-line): a
     // note must not join a half sentence of the user.
     // A report of the terminal (focus, mouse, cursor) starts with ESC and is no typing; a paste is.
-    if (paneMeets(pane) && !pane.pasting && (!data.startsWith("\x1b") || data.startsWith("\x1b[200~"))) {
+    const typing = !pane.pasting && (!data.startsWith("\x1b") || data.startsWith("\x1b[200~"));
+    if (paneMeets(pane) && typing) {
       pane.typed = { text: typedAfter(pane.typed?.text ?? "", data), at: Date.now() };
+    }
+    // A line that the user sends in a plain chat and that starts with sudo frees the chat: the mark goes
+    // out before the Enter (ticket a-message-that-starts-with-sudo-frees-a). An older host has no such call.
+    if (typing && !pane.role && !pane.runs && !pane.spawnArgs?.attach) {
+      const line = sudoAfter(pane.typedLine ?? "", data);
+      pane.typedLine = line.text;
+      if (line.sent && pane.cwd) void call(pane.host, "sudo_typed", { cwd: pane.cwd, id }).catch((error) => console.error("sudo in a chat:", error));
     }
     addToTrail(pane.trail, { at: Date.now(), kind: "key", data });
     void call(pane.host, "pty_write", { id, data });

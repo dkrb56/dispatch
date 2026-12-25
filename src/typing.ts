@@ -63,6 +63,25 @@ export function typedAfter(text: string, data: string): string {
   return typed.join("");
 }
 
+/** The typed line of a chat keeps this many characters: only its first word counts. */
+const SUDO_LINE_MAX = 10_000;
+
+/**
+ * The typed line of a chat after a chunk of keyboard data, and whether an Enter in the chunk sent a line
+ * whose first word is `sudo` (ticket a-message-that-starts-with-sudo-frees-a; `starts_with_sudo` in
+ * `core/sudo.rs` has the same rule). A new line in the prompt (Ctrl+J, or a line of a paste) sends nothing.
+ */
+export function sudoAfter(text: string, data: string): { text: string; sent: boolean } {
+  const keys = data.replace(/\n/g, " ");
+  let sent = false;
+  for (let at = keys.indexOf("\r"); at >= 0 && !sent; at = keys.indexOf("\r", at + 1)) {
+    // An Enter empties the text; a line end inside a paste stays in it.
+    const enter = typedAfter(text, keys.slice(0, at + 1)) === "";
+    sent = enter && /^\s*sudo(?=[\s,:]|$)/i.test(typedAfter(text, keys.slice(0, at)));
+  }
+  return { text: typedAfter(text, keys).slice(0, SUDO_LINE_MAX), sent };
+}
+
 /** The characters of a text without white space and without the side lines of a box. */
 function squeeze(text: string): string {
   return text.replace(/[\s│┃]+/g, "");

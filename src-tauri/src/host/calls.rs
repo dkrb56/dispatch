@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use dispatch_lib::core::{actions, archive, builds, chats, context, decisioncount, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, push, rules, rules_check, status, store, tickets, tokens, Core};
+use dispatch_lib::core::{actions, archive, builds, chats, context, decisioncount, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, push, rules, rules_check, status, store, sudo, tickets, tokens, Core};
 
 use crate::clients::{Clients, Spawn, PROJECT_TERMINAL};
 
@@ -163,6 +163,12 @@ pub fn run(
             // Its output goes first to this window (ticket a-typed-key-does-not-wait-behind-old).
             clients.typed(window, &id);
             json(pty::pty_write(core, id, a.req("data")?)?)
+        }
+        // The mark of a typed sudo line: only a window that may type into the terminal sets it.
+        "sudo_typed" => {
+            let id: String = a.req("id")?;
+            clients.check_writer(window, &id)?;
+            json(sudo::sudo_typed(a.req("cwd")?, id)?)
         }
         "pty_resize" => {
             let id: String = a.req("id")?;

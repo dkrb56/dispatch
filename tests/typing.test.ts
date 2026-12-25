@@ -2,7 +2,7 @@
 // (src/typing.ts, ticket typing-sent-by-line). Run: node --test tests/
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DRAW_PAUSE_KEY_MS, DRAW_PAUSE_MAX_MS, DRAW_PAUSE_SCROLL_MS, drawPause, screenShows, typedAfter, TYPING_RECENT_MS, typingState } from "../src/typing.ts";
+import { DRAW_PAUSE_KEY_MS, DRAW_PAUSE_MAX_MS, DRAW_PAUSE_SCROLL_MS, drawPause, screenShows, sudoAfter, typedAfter, TYPING_RECENT_MS, typingState } from "../src/typing.ts";
 
 /** The half sentence of the user on 2026-11-14 that went out with a line of Dispatch. */
 const HALF = "yes short list of fails. also for starminer i want some o";
@@ -125,4 +125,41 @@ test("with a key and a scroll, the redraw waits for the later end", () => {
   assert.deepEqual(drawPause({ typing: true, lastKey: now - 100, since: now, lastScroll: now - 100 }, now), { pause: true, wait: DRAW_PAUSE_KEY_MS - 100 });
   // The scroll hold ends later.
   assert.deepEqual(drawPause({ typing: true, lastKey: now - 900, since: now, lastScroll: now - 100 }, now), { pause: true, wait: DRAW_PAUSE_SCROLL_MS - 100 });
+});
+
+// Ticket a-message-that-starts-with-sudo-frees-a: which typed line frees a chat.
+/** Whether an Enter after the chunks of keyboard data sent a line that starts with sudo. */
+function sendsSudo(...chunks: string[]): boolean {
+  let text = "";
+  let sent = false;
+  for (const chunk of chunks) {
+    const line = sudoAfter(text, chunk);
+    text = line.text;
+    sent ||= line.sent;
+  }
+  return sent;
+}
+
+test("a typed or pasted line with the first word sudo counts at its Enter", () => {
+  assert.ok(sendsSudo(..."sudo merge it", "\r"), "one key at a time");
+  assert.ok(sendsSudo("sudo merge it\r"), "one chunk");
+  assert.ok(sendsSudo("\x1b[200~sudo merge\rthe second line\x1b[201~", "\r"), "a paste of the user");
+  assert.ok(sendsSudo("\x1b[200~merge it\x1b[201~", "\x15", "sudo", "\r"), "Ctrl+U empties the line first");
+  assert.ok(sendsSudo("sudx", "\x7f", "o go", "\r"), "Backspace");
+  assert.ok(sendsSudo("first\r", "  Sudo: go\r"), "the second line");
+  assert.ok(sendsSudo("sudo go", "\n", "more", "\r"), "Ctrl+J makes a new line and sends nothing");
+});
+
+test("another word, another place and a line without Enter do not count", () => {
+  for (const line of ["sudoku", "sudo-like tool", "please sudo", "sud o", "sudo.conf is wrong", ""]) assert.ok(!sendsSudo(...line, "\r"), line);
+  assert.ok(!sendsSudo(..."sudo merge it"), "no Enter");
+  assert.ok(!sendsSudo("sudo", "\x03", "\r"), "Ctrl+C");
+  assert.ok(!sendsSudo("\x1b[200~hello\rsudo go\x1b[201~"), "a line of a paste");
+  assert.ok(!sendsSudo("\x1b[200~hello\rsudo go\x1b[201~", "\r"), "the prompt starts with hello");
+  assert.ok(!sendsSudo("hello", "\n", "sudo go", "\r"), "the second line of one prompt");
+});
+
+test("the line is empty after Enter and stays short", () => {
+  assert.deepEqual(sudoAfter("sudo go", "\r"), { text: "", sent: true });
+  assert.equal(sudoAfter("", "x".repeat(50_000)).text.length, 10_000);
 });

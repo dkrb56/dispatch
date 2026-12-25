@@ -261,6 +261,8 @@ pub fn pty_spawn(
     }
     // Command-line tools then write file links as OSC 8 hyperlinks. The terminal opens them.
     cmd.env("FORCE_HYPERLINK", "1");
+    // The sudo hook of a chat looks for the mark of its own terminal (`core/sudo.rs`).
+    cmd.env("DISPATCH_PANE", &id);
 
     let pair = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })

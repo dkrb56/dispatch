@@ -98,7 +98,7 @@ test("only a send of the window blocks the Ask, the button names the Chat, and t
   assert.match(terminal, /setColumnSize\(key, "restore"\)/);
   assert.match(terminal, /await openProjectTerminal\(ref\);/);
   assert.match(terminal, /projectTerminalPane\(ref\)/);
-  assert.match(chat, /pane\.term\.paste\(text\);/);
+  assert.match(chat, /pasteFromDispatch\(pane, text\);/);
   assert.match(chat, /"pty_write", \{ id: pane\.id, data: KEY_ENTER \}/, "user decision 3: Dispatch sends it");
   assert.doesNotMatch(chat, /approveOrQueue|task_reject|task_approve|taskAction/);
 });
@@ -297,4 +297,24 @@ test("the window asks the rule of Approve for each option and for each answer", 
   assert.match(footer, /if \(!decisionsSending\) approveButton\.textContent = replan\.length > 0 \? REPLAN_LABEL : FOOTER_LABELS\.approve;/, "a running send keeps its spinner, and a ready pick gets the old label back");
   assert.match(footer, /approveHint\.textContent = replan\.length > 0 \? REPLAN_HINT : FOOTER_HINTS\.approve;/);
   assert.ok(footer.indexOf('footerButton("#decisions-approve"') < footer.indexOf("approveButton.title = REPLAN_TITLE"), "after the call that sets the normal tooltip");
+});
+
+// Ticket a-message-that-starts-with-sudo-frees-a: a text that Dispatch puts into a chat is no typing.
+test("the three texts of Dispatch go through the paste that counts as no typing", () => {
+  for (const [name, text] of [["askInChat", "text"], ["discussTicket", "discussLine(ticket)"], ["sendMeetingNote", "note"]]) {
+    const body = source(name);
+    assert.ok(body.includes(`pasteFromDispatch(pane, ${text});`), name);
+    assert.doesNotMatch(body, /\.paste\(/, name);
+  }
+  const helper = source("pasteFromDispatch");
+  const at = ["pane.pasting = true;", "pane.term.paste(text);", "pane.pasting = false;"].map((line) => helper.indexOf(line));
+  assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2], helper);
+  // The picture of the user is the only other paste.
+  assert.equal(MAIN.match(/\.paste\(/g)?.length, 2);
+  assert.match(source("pasteImage"), /pane\.term\.paste\(/);
+  // The keys count only while no paste of Dispatch runs, in a chat with no role, and the mark goes before the Enter.
+  const keys = MAIN.slice(MAIN.indexOf("term.onData("), MAIN.indexOf("term.onResize("));
+  assert.match(keys, /const typing = !pane\.pasting && /);
+  assert.match(keys, /if \(typing && !pane\.role && !pane\.runs && !pane\.spawnArgs\?\.attach\) \{\s*const line = sudoAfter\(/);
+  assert.ok(keys.indexOf('"sudo_typed"') > 0 && keys.indexOf('"sudo_typed"') < keys.indexOf('"pty_write"'));
 });

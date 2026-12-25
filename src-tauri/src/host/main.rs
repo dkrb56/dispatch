@@ -5,6 +5,8 @@
 //! dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]
 //! dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]: the compatibility check of
 //! Claude Code (ticket compatibility-test-for-a-new-claude-code), one line per step; no host starts.
+//! The calls of a chat (`--queue-approval`, `--approve`, `--merge`, `--ticket`) and its hook
+//! (`--sudo-hook`) start no host either.
 
 mod calls;
 mod clients;
@@ -23,7 +25,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dispatch_lib::core::{endlog, hostrun, pty, Core, EventSink};
+use dispatch_lib::core::{endlog, hostrun, pty, sudo, Core, EventSink};
 
 use clients::Clients;
 use server::Host;
@@ -38,7 +40,7 @@ const DEFAULT_PORT: u16 = 7470;
 /// rules switches and the pasted images are the same in both modes.
 const IDENTIFIER: &str = "com.dkrb56.dispatch";
 const KEY_FILE: &str = "host-key.txt";
-const USAGE: &str = "dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]\n       dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]\n       dispatch-host --queue-approval <ticket-id> --project <folder> [--answers <file>]";
+const USAGE: &str = "dispatch-host [--port <port>] [--address <ip>] [--data-dir <folder>] [--wait-address <seconds>]\n       dispatch-host --check-claude [--folder <folder>] [--data-dir <folder>]\n       dispatch-host --queue-approval <ticket-id> --project <folder> [--answers <file>]\n       dispatch-host --approve <ticket-id> --project <folder> [--answers <file>]\n       dispatch-host --merge <ticket-id> --project <folder>\n       dispatch-host --ticket <ticket-id> --project <folder> --change <file>\n       dispatch-host --sudo-hook";
 
 struct Flags {
     port: u16,
@@ -51,14 +53,29 @@ struct Flags {
     /// `--queue-approval`: put the approval of the plan of this ticket into the queue and end (the verb
     /// `queue-approval` of the worker script, for a chat that the user told to approve the plan).
     queue_approval: Option<String>,
-    /// `--project`: the project folder of `--queue-approval`.
+    /// `--approve`, `--merge` and `--ticket`: the direct calls of a chat that the user freed with sudo
+    /// (ticket a-message-that-starts-with-sudo-frees-a; the verbs of the same names of the worker script).
+    free: Option<(FreeCall, String)>,
+    /// `--sudo-hook`: the hook of Claude Code that sets and removes the switch of such a chat.
+    sudo_hook: bool,
+    /// `--project`: the project folder of the calls of a chat.
     project: Option<PathBuf>,
-    /// `--answers`: the file with the answers of `--queue-approval`, one line per decision of the plan.
+    /// `--answers`: the file with the answers of an approval, one line per decision of the plan.
     answers: Option<PathBuf>,
+    /// `--change`: the file with the change of `--ticket`, one JSON object.
+    change: Option<PathBuf>,
+}
+
+/// What a freed chat does with a ticket.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FreeCall {
+    Approve,
+    Merge,
+    Ticket,
 }
 
 fn parse_flags(mut args: impl Iterator<Item = String>) -> Result<Flags, String> {
-    let mut flags = Flags { port: DEFAULT_PORT, address: None, data_dir: None, check_claude: false, folder: None, queue_approval: None, project: None, answers: None };
+    let mut flags = Flags { port: DEFAULT_PORT, address: None, data_dir: None, check_claude: false, folder: None, queue_approval: None, free: None, sudo_hook: false, project: None, answers: None, change: None };
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
@@ -68,6 +85,11 @@ fn parse_flags(mut args: impl Iterator<Item = String>) -> Result<Flags, String> 
             "--check-claude" => flags.check_claude = true,
             "--folder" => flags.folder = Some(PathBuf::from(value()?)),
             "--queue-approval" => flags.queue_approval = Some(value()?),
+            "--approve" => flags.free = Some((FreeCall::Approve, value()?)),
+            "--merge" => flags.free = Some((FreeCall::Merge, value()?)),
+            "--ticket" => flags.free = Some((FreeCall::Ticket, value()?)),
+            "--sudo-hook" => flags.sudo_hook = true,
+            "--change" => flags.change = Some(PathBuf::from(value()?)),
             "--project" => flags.project = Some(PathBuf::from(value()?)),
             "--answers" => flags.answers = Some(PathBuf::from(value()?)),
             // Older sign-in entries pass this flag. The host no longer waits for Tailscale before it
@@ -152,11 +174,46 @@ fn queue_approval(id: &str, project: Option<&Path>, answers: Option<&Path>) -> R
         return Err("a worker approves no plan".to_string());
     }
     let project = project.ok_or(format!("--queue-approval needs --project\nusage: {USAGE}"))?;
-    let text = match answers {
-        Some(file) => answers_text(&fs::read(file).map_err(|e| format!("cannot read the answers at {}: {e}", file.display()))?),
-        None => String::new(),
-    };
-    dispatch_lib::core::pipeline::chat_approve_queue(project.to_string_lossy().into_owned(), id.to_string(), &text)
+    dispatch_lib::core::pipeline::chat_approve_queue(project.to_string_lossy().into_owned(), id.to_string(), &file_text(answers)?)
+}
+
+/// The text of a file that a chat gives, empty without one.
+fn file_text(file: Option<&Path>) -> Result<String, String> {
+    let Some(file) = file else { return Ok(String::new()) };
+    Ok(answers_text(&fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?))
+}
+
+/// `--approve`, `--merge` and `--ticket`. The look at the switch comes first: a chat can call this program
+/// past the worker script.
+fn free_call(call: FreeCall, id: &str, flags: &Flags) -> Result<String, String> {
+    let project = flags.project.as_deref().ok_or(format!("the call needs --project\nusage: {USAGE}"))?;
+    let session = std::env::var("CLAUDE_CODE_SESSION_ID").ok();
+    let chat = sudo::Free::of(project.to_string_lossy().into_owned(), session.as_deref(), std::env::var_os("DISPATCH_WORKER").is_some())?;
+    // A worker that starts from here must not take the name of the calling chat, as at the start of the host.
+    for name in pty::session_variables() {
+        // SAFETY: no other thread runs at this time.
+        unsafe { std::env::remove_var(name) };
+    }
+    match call {
+        FreeCall::Approve => chat.approve(id.to_string(), &file_text(flags.answers.as_deref())?),
+        FreeCall::Merge => chat.merge(id.to_string()),
+        FreeCall::Ticket if flags.change.is_none() => Err("--ticket needs --change".to_string()),
+        FreeCall::Ticket => chat.ticket(id.to_string(), &file_text(flags.change.as_deref())?),
+    }
+}
+
+/// `--sudo-hook`: reads the hook call from stdin and prints the answer. It always ends with exit code 0:
+/// another code could hold the message of the user.
+fn sudo_hook() {
+    let worker = std::env::var_os("DISPATCH_WORKER").is_some();
+    let mut input = Vec::new();
+    if worker || std::io::Read::read_to_end(&mut std::io::stdin(), &mut input).is_err() {
+        return;
+    }
+    let (pane, folder) = (std::env::var("DISPATCH_PANE").ok(), std::env::var("CLAUDE_PROJECT_DIR").ok());
+    if let Some(answer) = sudo::hook(&String::from_utf8_lossy(&input), pane.as_deref(), folder.as_deref(), worker, sudo::MARK_WAIT) {
+        println!("{answer}");
+    }
 }
 
 /// Ends the host with an error. Stderr goes to `host.log` when the window started the host.
@@ -169,9 +226,14 @@ fn fail(text: &str) -> ! {
 fn main() {
     endlog::set_panic_hook(None);
     let flags = parse_flags(std::env::args().skip(1)).unwrap_or_else(|e| fail(&format!("{e}\nusage: {USAGE}")));
+    if flags.sudo_hook {
+        sudo_hook();
+        std::process::exit(0);
+    }
     // Both the result and a refusal go to stdout: the worker script reads them, and the exit code tells them apart.
-    if let Some(id) = &flags.queue_approval {
-        match queue_approval(id, flags.project.as_deref(), flags.answers.as_deref()) {
+    let queued = flags.queue_approval.as_ref().map(|id| queue_approval(id, flags.project.as_deref(), flags.answers.as_deref()));
+    if let Some(result) = queued.or_else(|| flags.free.as_ref().map(|(call, id)| free_call(*call, id, &flags))) {
+        match result {
             Ok(line) => {
                 println!("{line}");
                 std::process::exit(0);
@@ -182,8 +244,8 @@ fn main() {
             }
         }
     }
-    if flags.project.is_some() || flags.answers.is_some() {
-        fail(&format!("--project and --answers need --queue-approval\nusage: {USAGE}"));
+    if flags.project.is_some() || flags.answers.is_some() || flags.change.is_some() {
+        fail(&format!("--project, --answers and --change need the call of a chat\nusage: {USAGE}"));
     }
     if flags.address.is_some_and(|address| address.is_unspecified()) {
         fail("the host never listens on all addresses (0.0.0.0 or ::); name the Tailscale address of this computer");
@@ -339,6 +401,18 @@ mod tests {
         assert!(flags(&["--port", "high"]).is_err());
         assert!(flags(&["--other"]).is_err());
         assert!(flags(&["--address", "0.0.0.0"]).unwrap().address.unwrap().is_unspecified());
+    }
+
+    /// Ticket a-message-that-starts-with-sudo-frees-a: the calls of a freed chat and its hook.
+    #[test]
+    fn the_flags_of_a_freed_chat() {
+        let parsed = flags(&["--approve", "t-1", "--project", "p", "--answers", "a.txt"]).unwrap();
+        assert_eq!((parsed.free, parsed.project, parsed.answers), (Some((FreeCall::Approve, "t-1".into())), Some("p".into()), Some("a.txt".into())));
+        assert_eq!(flags(&["--merge", "t-1", "--project", "p"]).unwrap().free, Some((FreeCall::Merge, "t-1".into())));
+        let parsed = flags(&["--ticket", "t-1", "--project", "p", "--change", "c.json"]).unwrap();
+        assert_eq!((parsed.free, parsed.change), (Some((FreeCall::Ticket, "t-1".into())), Some("c.json".into())));
+        assert!(flags(&["--sudo-hook"]).unwrap().sudo_hook && !flags(&[]).unwrap().sudo_hook);
+        assert!(flags(&["--merge"]).is_err());
     }
 
     #[test]

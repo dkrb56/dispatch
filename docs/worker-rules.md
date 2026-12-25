@@ -31,7 +31,7 @@ The rules of the section Background workers that say "never", "only", "no" or "a
 | Workers do not edit `.dispatch/tickets.jsonl` | checkable for Edit and Write; judgment for a Bash redirect | guard hook on Edit and Write of that path (one hook for each tool) | new-tickets bullet: "never into `.dispatch/tickets.jsonl`"; the refusal reason tells the worker |
 | A run that goes on after an answer edits no file in the work folder of another task (ticket a-waiting-answer-goes-out-in-any-free) | checkable for Edit and Write; judgment for a Bash write | guard hook on Edit and Write below each other `.dispatch/work/<n>`, only for a reply or a resume in a project with 2 or more work folders: refuses while the record of that folder names another task | — (the first message after a move and the refusal reason tell the worker) |
 | A worker starts no session | checkable | `plan`, `approve`, `reply`, `resume` and `stop` of the worker script refuse a caller with `DISPATCH_WORKER`; the guard hook refuses `claude --bg`, `--resume`, `-r`, `--continue` and `-c` | — (the refusal reason tells the worker) |
-| A chat never runs approve; only the Merge button merges | checkable, existed before | deny rules of the local settings; the verb `merge` refuses a caller with `CLAUDECODE` (unchanged) | "Only the Approve click of the user in Dispatch starts a work run, or night mode"; Task branches line: "The user merges the branch in Dispatch." |
+| A chat never runs approve; only the Merge button merges. The exception is a chat with sudo (see "Sudo in a chat") | checkable | the verbs `approve` and `merge` of the worker script refuse a caller with `CLAUDECODE` and without the switch of sudo; the deny rules of older versions are gone | "Only the Approve click of the user in Dispatch starts a work run, or night mode"; Task branches line: "The user merges the branch in Dispatch." |
 | No question tool; no message to a chat | checkable, existed before | `--disallowedTools AskUserQuestion,SendMessage` (unchanged) | — (the worker does not have these tools) |
 | The plan run changes nothing outside `.dispatch/plans/` | checkable, existed before | permission mode `dontAsk` and the Edit allow rule; the guard hooks now also run in the plan run, so an allow rule of the user (for example `Bash(git push origin main)`) no longer lets a plan run push | first bullet: "writes only its plan `.dispatch/plans/<ticket-id>.md`" |
 | One commit, with the ticket id in the message | judgment | a message can come from a file or from the merge | work-run bullet: "one local commit on the current branch, with the ticket id in the message" |
@@ -66,7 +66,7 @@ Ticket shorter-prose-for-the-enforced-worker made the section Background workers
 - The plan run: `worker.ps1 plan <ticket-id>` starts it on the options of `.dispatch/plan-flags.txt`, with the model and the effort of `.dispatch/<ticket-id>.models` when that file has them. It has no Edit tool, no Agent tool and no prompt, and its Write tool can write only into `.dispatch/plans/`.
 - The sections of a plan: the task card shows the Summary. The Decisions window shows the TL;DR under the Goal. Dispatch shows each option of a decision as a button. The task card shows the advice of Work run at Approve, and the user can change it. The task card shows the Parts before Approve. Approve opens one Backlog ticket per part, linked to the ticket of the plan. When a part is done, Dispatch moves the next one to New.
 - Approve and night mode: Dispatch runs `worker.ps1 approve <ticket-id>`. The work run starts as a new session on the options of `.dispatch/work-flags.txt`, with the model and the effort of the ticket, and with the brief, the plan and the user's decisions as its input. Night mode is a switch per project. An uncommitted change in a file of the task, or a part whose parent ticket has no ticked night box also keep a plan waiting for the click. The script refuses to start when an uncommitted change outside `.dispatch/` touches a file of the task (a path of Files to change, or a file that its task branch changed), when the worker still runs, or when the task was stopped. Other uncommitted changes stay where they are and hold no task. Dispatch commits the task files on the branch `dispatch/tasks`; git ignores `.dispatch/` on the other branches. A Read first range of a file below `.dispatch/` that moved to the archive comes from `.dispatch/archive/tasks/<task>/` plus its old path; a live file wins.
-- Approve from a chat: a chat that the user told to approve a plan runs `worker.ps1 queue-approval <ticket-id> <answers file>`. The verb calls `dispatch-host --queue-approval`, which checks each answer against the options of the plan, writes the section User decisions (it says that a chat took the decisions), the checks that the plan recommends and the marker `.dispatch/<ticket-id>.approved` with the word `chat`. It starts no run: the window of Dispatch takes the marker into its queue, as it does for an approval from the phone, and starts the work run when the project is free. A choice that the plan has no steps for is refused: only Dispatch sends a plan back to its plan run. The permission rule that refuses `worker.ps1 approve` stays. The verb finds the host program in `DISPATCH_HOST_PROGRAM`, then in the installed place, then on `PATH`.
+- Approve from a chat: a chat that the user told to approve a plan runs `worker.ps1 queue-approval <ticket-id> <answers file>`. The verb calls `dispatch-host --queue-approval`, which checks each answer against the options of the plan, writes the section User decisions (it says that a chat took the decisions), the checks that the plan recommends and the marker `.dispatch/<ticket-id>.approved` with the word `chat`. It starts no run: the window of Dispatch takes the marker into its queue, as it does for an approval from the phone, and starts the work run when the project is free. A choice that the plan has no steps for is refused: only Dispatch sends a plan back to its plan run. The verb `approve` stays refused for a chat without sudo. The verb finds the host program in `DISPATCH_HOST_PROGRAM`, then in the installed place, then on `PATH`.
 - The list of checks: the task card shows the checks as checkboxes, with the recommended ones ticked, and the user changes them before Approve. Dispatch writes the choice at the end of the plan as the section Checks chosen and into `.dispatch/<ticket-id>.checks` (the name, a tab and the command of each check). A done report whose work run has no command with that text counts as working, and its ticket stays open.
 - Pick the checks after the work run: a check of the list can have `| covers: <what the check tests>` for the picker. When the report says done, Dispatch reads the change of the task and picks the checks with an agent, with one reason per check. A check marked always is always picked. A check whose command the work run ran with exit code 0 is not picked. A changed file that `.dispatch/checks-all.txt` names picks every check. The task card shows the picks with their reasons as checkboxes. The ticked checks run with `worker.ps1 check <ticket-id>` in the checkout, or at the merge with Task branches. The results are in `.dispatch/<ticket-id>.checked`. A failed check keeps the ticket open until the user takes the task as done.
 - Checks at the gate: the gate command reads the chosen checks from the file that `DISPATCH_CHECKS` names. The report check does not look for them.
@@ -81,6 +81,40 @@ Ticket shorter-prose-for-the-enforced-worker made the section Background workers
 - Auto-merge finished tasks: one merge runs at a time. A refused merge merges nothing and waits in the task card with the Merge button. A chat and the workers never merge.
 - Measure before the plan: the script runs each command with cmd.exe (sh on macOS) in the project folder, one measuring at a time per project. It prints the last 40 lines of the output and ends with the exit code of the command. Git ignores the measure folder.
 - A question or a ticket with only images: Dispatch writes its brief too. The task card and the alerts tell the user when a plan is ready, when a worker has a question, and when a task is done or failed.
+
+## Sudo in a chat
+
+A message that the user types and that starts with `sudo` frees that chat from the rules for a plain chat (ticket a-message-that-starts-with-sudo-frees-a). The code is in `src-tauri/src/core/sudo.rs`.
+
+What it frees:
+
+- The chat runs `worker.ps1 approve <ticket-id> <answers file>`. The answers file is the one of `queue-approval`. The work run starts at once, with the checks that the plan recommends. A choice without steps goes back to the plan run, as in Dispatch.
+- The chat runs `worker.ps1 merge <ticket-id>`, which does what the Merge button does. It can push after a merge. `merge-group` stays refused.
+- The chat writes a brief, and runs `plan`, `reply`, `stop` and `resume` without a further word of the user.
+- The chat runs `worker.ps1 ticket <ticket-id> <file>`. The file holds one JSON object:
+  - `{"do": "edit", "title": "…", "summary": "…", "kind": "…", "level": "…", "fields": {"why": "…"}}`, with only the keys that change;
+  - `{"do": "move", "column": "Scheduled", "note": "…"}`, with Backlog, Scheduled, Done or Canceled;
+  - `{"do": "delete"}`.
+- The calls of the board make the change, under the lock of the tickets file. A ticket whose task runs is refused, as on the board. The chat never opens `tickets.jsonl` with an edit tool, because such a write takes no lock. A move into Scheduled lets Dispatch start the plan.
+
+What it does not lift: the permission prompts and the auto mode of Claude Code, the Working rules, and the rules and the guard of the workers.
+
+How long it stays: until the chat is closed, cleared or opened again. A compaction keeps it. A clear and a fork give a new session id, so the new chat has no switch. A resume removes the switch.
+
+Who can switch it on:
+
+- The window of Dispatch sees the keys of the user. When an Enter sends a line that starts with `sudo`, it writes the mark `.dispatch/run-settings/sudo/<terminal id>.typed`. The mark holds the time and not the words.
+- Claude Code then runs the hook `dispatch-host --sudo-hook` (`UserPromptSubmit`). The hook uses the mark once and writes the switch `<session id>.on` in the same folder. It takes no mark that is older than one hour.
+- A text of Dispatch, of another chat or of a timer has no mark, so it frees nothing. The terminal then says that sudo is not on.
+- A worker (`DISPATCH_WORKER`) is never free: the hook, the script and `dispatch-host` each refuse it first.
+- `dispatch-host --approve`, `--merge` and `--ticket` look at the switch again, so a chat cannot go past the script.
+
+Known gaps:
+
+- A chat can write files of the project and can clear its own variables. A chat that wants to break the rule can therefore write the switch file itself. The rule stops a mistake, not an attack.
+- A mark whose message never reaches Claude (a line that the user deleted in the queue) stays up to one hour. The next text in that terminal that starts with `sudo` then uses it, also a text of Dispatch.
+- The window sees the keys and not the text box of Claude Code. A line that the user fetches with the arrow key, or a line after a leftover character in the box, gives no mark. The user types the line again.
+- A message from the phone or from a terminal outside Dispatch does not count (user decision 1).
 
 ## Which rules still change a result
 

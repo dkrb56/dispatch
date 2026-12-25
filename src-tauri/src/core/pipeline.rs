@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use crate::core::gitfiles;
 use crate::core::shared;
 use crate::core::info::{file_entry, git, FileEntry, NoWindow};
+use crate::core::sudo;
 use crate::core::testfind::find_tests;
 use crate::core::{claude::flags::{self, session_flags}, err};
 
@@ -370,7 +371,7 @@ fn archive_rule(reports: &str) -> String {
 /// The line of the "Background workers" section on who starts a plan run, and on what a plain chat
 /// may do.
 fn chat_rule() -> String {
-    "- Dispatch writes the brief of each New ticket and starts its plan run. A plain chat starts no task, writes no brief and revises or rejects no plan. It approves a plan only when the user's own words in that chat tell it to, with `worker.ps1 queue-approval <ticket-id> <answers file>` (one line `<number>. <option>` per decision, the option word for word): Dispatch then starts the work run. A chat never runs `worker.ps1 approve`.
+    "- Dispatch writes the brief of each New ticket and starts its plan run. A plain chat starts no task, writes no brief and revises or rejects no plan. It approves a plan only when the user's own words in that chat tell it to, with `worker.ps1 queue-approval <ticket-id> <answers file>` (one line `<number>. <option>` per decision, the option word for word): Dispatch then starts the work run. A chat never runs `worker.ps1 approve`. Sudo is the exception: after the user typed a message that starts with `sudo` in a terminal of Dispatch, which Dispatch then says in the chat, that chat is free of these rules for a chat until it ends. It then also runs `worker.ps1 approve` and `merge`, changes, moves or deletes a ticket with `worker.ps1 ticket <ticket-id> <file>` (a move into New lets Dispatch start the plan; no edit tool ever opens the tickets file) and pushes after a merge.
 ".to_string()
 }
 
@@ -674,7 +675,7 @@ impl Project {
     }
 
     /// The script that starts, resumes and stops a worker.
-    fn script(&self) -> PathBuf {
+    pub(crate) fn script(&self) -> PathBuf {
         self.reports.join(SCRIPT_NAME)
     }
 
@@ -1349,17 +1350,12 @@ impl Project {
         dirs
     }
 
-    /// The rule that keeps a chat from the approve verb of the script: only the Approve button of
-    /// Dispatch starts a work run. A deny rule wins over the allow rule above. The app runs the
-    /// script outside Claude Code, so the rule does not touch it.
-    /// With "Task branches" on, the merge verb is denied too: only the Merge button merges.
-    fn deny_rules(&self) -> Vec<String> {
+    /// The deny rules of older versions for the verbs approve and merge. A deny rule cannot depend on a
+    /// message, so the script itself refuses a chat that the user did not free with sudo
+    /// (`Refuse-InChat`; ticket a-message-that-starts-with-sudo-frees-a), and Apply removes the rules.
+    fn obsolete_deny_rules(&self) -> [String; 2] {
         let script = script_command(&self.reports_text());
-        let mut rules = vec![format!("Bash({script} approve *)")];
-        if self.options().task_branches {
-            rules.push(format!("Bash({script} merge *)"));
-        }
-        rules
+        [format!("Bash({script} approve *)"), format!("Bash({script} merge *)")]
     }
 
     /// The text of the section under its heading and its mark line. A rule that the run settings of a
@@ -1913,7 +1909,7 @@ fn list_limit(path: &Path, default: u32) -> u32 {
 pub(crate) const WORKER_SCRIPT: &str = r##"# Dispatch worker script. Dispatch starts and resumes a worker only through this file.
 param(
   [Parameter(Mandatory = $true, Position = 0)]
-  [ValidateSet('plan', 'approve', 'queue-approval', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', 'facts', IgnoreCase = $false)]
+  [ValidateSet('plan', 'approve', 'queue-approval', 'reply', 'status', 'stop', 'resume', 'measure', 'merge', 'merge-group', 'check', 'compacted', 'guard', 'repeat', 'facts', 'ticket', IgnoreCase = $false)]
   [string]$Verb,
   [Parameter(Position = 1)]
   [string]$Id,
@@ -2448,7 +2444,7 @@ function Guard-Reason($Call, [string]$Line) {
 
 # A worker run has DISPATCH_WORKER: its run settings set it. A worker starts no session and stops none,
 # so the verbs that start, resume or stop a run refuse it; Dispatch runs them without the variable.
-# The program dispatch-host of Dispatch, for the verb queue-approval: DISPATCH_HOST_PROGRAM when it
+# The program dispatch-host of Dispatch, for the verbs of a chat: DISPATCH_HOST_PROGRAM when it
 # names a file (a test, or a build that is not installed), else the installed program, else the one
 # on PATH.
 function Host-Program {
@@ -2465,6 +2461,42 @@ function Host-Program {
 
 function Refuse-InWorker {
   if ($env:DISPATCH_WORKER) { Refuse "a worker starts no session; only Dispatch runs the verb $Verb" }
+}
+
+# Whether the user freed the calling chat with a typed message that starts with sudo (ticket
+# a-message-that-starts-with-sudo-frees-a): the prompt hook of Dispatch wrote the switch of this session,
+# run-settings\sudo\<session id>.on. A worker is never free. dispatch-host looks at the switch again.
+function Free-Chat {
+  if ($env:DISPATCH_WORKER) { return $false }
+  $session = "$env:CLAUDE_CODE_SESSION_ID"
+  if ($session -notmatch '\A[A-Za-z0-9-]+\z') { return $false }
+  Test-Path -LiteralPath (Join-Path $Reports "run-settings\sudo\$session.on") -PathType Leaf
+}
+
+# The verbs approve and merge belong to the clicks in Dispatch, which runs them without CLAUDECODE. A
+# Claude Code session is refused with $Why. $true: a free chat, whose call goes to dispatch-host.
+function Refuse-InChat([string]$Why) {
+  if (-not $env:CLAUDECODE) { return $false }
+  if (Free-Chat) { return $true }
+  Refuse $Why
+}
+
+# Runs dispatch-host for a free chat and gives its lines. The program prints its result and its refusal on
+# stdout; the exit code tells them apart. An older program knows no such call and prints nothing there.
+function Host-Call([string[]]$Call) {
+  $program = Host-Program
+  $said = (@(& $program @Call | ForEach-Object { "$_" }) -join "`n").Trim()
+  if ($LASTEXITCODE -ne 0 -and -not $said) { Refuse "the program $program does not know the verb $Verb of a chat; update Dispatch" }
+  if ($LASTEXITCODE -ne 0) { Refuse ($said -replace '\Arefused( \[wait:[^\]]*\])?: ', '') }
+  $said
+}
+
+# The file that a free chat names after the ticket id, as an absolute path; '' without one.
+function Chat-File([string]$What) {
+  $file = ($Message -join ' ').Trim()
+  if (-not $file) { return '' }
+  if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Refuse "no file with $What at $file" }
+  (Resolve-Path -LiteralPath $file).Path
 }
 
 # The session log of the task for the verb compacted, as an absolute path, the file of DISPATCH_LOG:
@@ -5773,6 +5805,13 @@ switch ($Verb) {
   'approve' {
     Refuse-InWorker
     Need-Id
+    if (Refuse-InChat 'only the Approve click in Dispatch starts a work run; a chat that the user told to approve runs queue-approval') {
+      $call = @('--approve', $Id, '--project', $Project)
+      $answers = Chat-File 'the answers'
+      if ($answers) { $call += @('--answers', $answers) }
+      Host-Call $call
+      break
+    }
     if ($null -ne $Message -and @($Message).Count -gt 0) { $script:PartBefore = "$($Message[0])" }
     $plan = Join-Path $Reports "plans\$Id.md"
     if (-not (Test-Path -LiteralPath $plan)) { Refuse "no plan at $plan" }
@@ -5827,6 +5866,16 @@ switch ($Verb) {
     Set-State 'working'
     Save-Session 'work' $printed
     if ($folder) { Write-Record 'work' (Work-Job) }
+  }
+  'ticket' {
+    # A free chat changes, moves or deletes a ticket through the calls of the board: the file holds one
+    # JSON object, and dispatch-host writes under the lock of the tickets file.
+    if ($env:DISPATCH_WORKER) { Refuse 'a worker changes no ticket' }
+    Need-Id
+    if (-not (Free-Chat)) { Refuse 'only a chat in which the user typed a message that starts with sudo changes tickets here; write new tickets into .dispatch/new-tickets' }
+    $change = Chat-File 'the change'
+    if (-not $change) { Refuse 'the verb ticket needs a file with the change' }
+    Host-Call @('--ticket', $Id, '--project', $Project, '--change', $change)
   }
   'queue-approval' {
     # A chat that the user told to approve the plan. The host program writes the answers and the
@@ -5932,7 +5981,10 @@ switch ($Verb) {
   }
   'merge' {
     Need-Id
-    if ($env:CLAUDECODE) { Refuse 'only the Merge button of Dispatch merges a task branch; a Claude Code session may not run this verb' }
+    if (Refuse-InChat 'only the Merge button of Dispatch merges a task branch; a Claude Code session may not run this verb') {
+      Host-Call @('--merge', $Id, '--project', $Project)
+      break
+    }
     # A branch that waits keeps its merge also with Task branches off (ticket local-only-deletes-task-files).
     $info = Read-BranchFile $Id
     if ($null -eq $info -or -not $info.branch -or -not $info.base) { Refuse "the task $Id has no branch file" }
@@ -6278,13 +6330,14 @@ fn write_settings(path: &Path, settings: Map<String, Value>) -> Result<(), Strin
 const OBSOLETE_RULES: [&str; 2] = ["Bash(claude --bg *)", "Bash(claude --resume * --bg *)"];
 
 /// What the permissions of the local settings lack or still have: the missing allow rules, the
-/// obsolete allow rules that are still there, and the missing deny rules.
+/// obsolete allow rules that are still there, the obsolete deny rules, and the missing hooks.
 struct RuleChanges {
     missing: Vec<String>,
     obsolete: Vec<String>,
-    missing_deny: Vec<String>,
-    /// The deny rules that name the reports folder of the old layout.
+    /// The deny rules that name the reports folder of the old layout, and those of `obsolete_deny_rules`.
     obsolete_deny: Vec<String>,
+    /// The hooks of sudo in a chat that the file lacks (`sudo::missing_hooks`).
+    missing_hooks: Vec<String>,
     /// The folders of `extra_directories` that `permissions.additionalDirectories` lacks.
     missing_dirs: Vec<String>,
 }
@@ -6293,8 +6346,8 @@ impl RuleChanges {
     fn none(&self) -> bool {
         self.missing.is_empty()
             && self.obsolete.is_empty()
-            && self.missing_deny.is_empty()
             && self.obsolete_deny.is_empty()
+            && self.missing_hooks.is_empty()
             && self.missing_dirs.is_empty()
     }
 }
@@ -6318,16 +6371,12 @@ fn rule_changes(project: &Project) -> Result<RuleChanges, String> {
         obsolete.push(broad_edit);
     }
     let mut obsolete_deny = named_old(deny);
-    // With "Task branches" off again, the deny rule of the merge verb goes, so the file is as before.
-    let merge_deny = format!("Bash({} merge *)", script_command(&project.reports_text()));
-    if !project.options().task_branches && has(deny, &merge_deny) {
-        obsolete_deny.push(merge_deny);
-    }
+    obsolete_deny.extend(project.obsolete_deny_rules().into_iter().filter(|rule| has(deny, rule)));
     Ok(RuleChanges {
         missing: project.allow_rules()?.into_iter().filter(|rule| !has(allow, rule)).collect(),
         obsolete,
-        missing_deny: project.deny_rules().into_iter().filter(|rule| !has(deny, rule)).collect(),
         obsolete_deny,
+        missing_hooks: sudo::missing_hooks(&settings),
         missing_dirs: project.extra_directories().into_iter().filter(|dir| !has(dirs, dir)).collect(),
     })
 }
@@ -6342,7 +6391,7 @@ fn rule_list<'a>(settings: &'a mut Map<String, Value>, name: &str, path: &Path) 
     list.as_array_mut().ok_or_else(|| format!("\"permissions.{name}\" in {} is not a list", path.display()))
 }
 
-/// Adds the missing allow and deny rules and removes the obsolete allow and deny rules.
+/// Adds the missing allow rules and hooks and removes the obsolete allow and deny rules.
 fn add_rules(project: &Project) -> Result<(), String> {
     let changes = rule_changes(project)?;
     let path = project.local_settings();
@@ -6350,11 +6399,13 @@ fn add_rules(project: &Project) -> Result<(), String> {
     let allow = rule_list(&mut settings, "allow", &path)?;
     allow.retain(|rule| !rule.as_str().is_some_and(|rule| changes.obsolete.iter().any(|obsolete| rule == obsolete)));
     allow.extend(changes.missing.into_iter().map(Value::String));
-    let deny = rule_list(&mut settings, "deny", &path)?;
-    deny.retain(|rule| !rule.as_str().is_some_and(|rule| changes.obsolete_deny.iter().any(|obsolete| rule == obsolete)));
-    deny.extend(changes.missing_deny.into_iter().map(Value::String));
+    if !changes.obsolete_deny.is_empty() {
+        let deny = rule_list(&mut settings, "deny", &path)?;
+        deny.retain(|rule| !rule.as_str().is_some_and(|rule| changes.obsolete_deny.iter().any(|obsolete| rule == obsolete)));
+    }
     let dirs = rule_list(&mut settings, "additionalDirectories", &path)?;
     dirs.extend(changes.missing_dirs.into_iter().map(Value::String));
+    sudo::add_hooks(&mut settings, &path)?;
     write_settings(&path, settings)
 }
 
@@ -6525,13 +6576,13 @@ fn plan(project: &Project) -> Result<Plan, String> {
     let rules_done = has_section(project, RULES_HEADING);
     let rules_detail = if changes.none() {
         let mut lines = project.allow_rules()?;
-        lines.extend(project.deny_rules().into_iter().map(|rule| format!("deny: {rule}")));
+        lines.extend(sudo::hook_lines());
         lines.extend(project.extra_directories().into_iter().map(|dir| format!("read folder: {dir}")));
         lines.join("\n")
     } else {
         let mut lines = changes.missing.clone();
         lines.extend(changes.obsolete.iter().map(|rule| format!("remove: {rule}")));
-        lines.extend(changes.missing_deny.iter().map(|rule| format!("deny: {rule}")));
+        lines.extend(changes.missing_hooks.iter().cloned());
         lines.extend(changes.obsolete_deny.iter().map(|rule| format!("remove deny: {rule}")));
         lines.extend(changes.missing_dirs.iter().map(|dir| format!("read folder: {dir}")));
         lines.join("\n")
@@ -9223,11 +9274,13 @@ fn task_approve_queue_with(cwd: String, id: String, time: u64, decisions: Vec<De
 }
 
 /// Who puts an approval into the queue: the phone with the time of the plan that it showed, or a chat
-/// that the user told to (`chat_approve_queue`).
+/// that the user told to (`chat_approve_queue`). `Sudo` is a chat that the user freed with sudo: it
+/// approves at once (`chat_approve_now`), so it writes the choices and no marker.
 #[derive(Clone, Copy, PartialEq)]
 enum QueueFrom {
     Phone { time: u64 },
     Chat,
+    Sudo,
 }
 
 /// `task_approve_queue_with` for the phone and for a chat. A chat gives no `checks`: the checks that
@@ -9272,8 +9325,11 @@ fn approve_queue_from(from: QueueFrom, cwd: String, id: String, decisions: Vec<D
     let mut text = plan.clone();
     if !wanted.is_empty() {
         let stamp = format!("{} UTC", crate::core::tickets::iso(now_millis())[..16].replace('T', " "));
-        let who = if from == QueueFrom::Chat { "A chat" } else { "The user" };
-        let told = if from == QueueFrom::Chat { " The user told the chat to." } else { "" };
+        let (who, told) = match from {
+            QueueFrom::Phone { .. } => ("The user", ""),
+            QueueFrom::Chat => ("A chat", " The user told the chat to."),
+            QueueFrom::Sudo => ("A chat", " The user freed the chat with sudo."),
+        };
         let mut lines = vec![
             format!("{who} took these decisions in Dispatch on {stamp}.{told} Each replaces the Default, HOLD and Other options of the decision with the same number."),
             String::new(),
@@ -9301,6 +9357,10 @@ fn approve_queue_from(from: QueueFrom, cwd: String, id: String, decisions: Vec<D
     };
     write_run_choice(&project, &id, "work", choice.as_ref())?;
     let time = file_entry(&path).map_or(0, |entry| entry.modified);
+    // `task_approve_with` does the rest of an approval at once, also the way back for missing steps.
+    if from == QueueFrom::Sudo {
+        return Ok(time);
+    }
     let missing = choice_steps(&text).missing;
     if !missing.is_empty() {
         let _ = fs::remove_file(project.approved_file(&id));
@@ -9320,6 +9380,15 @@ fn approve_queue_from(from: QueueFrom, cwd: String, id: String, decisions: Vec<D
 /// plan, `<number>. <option>` with the option word for word, or `<number>. own: <words>`; an empty
 /// line and a line that starts with `#` do not count. Gives a line for the chat.
 pub fn chat_approve_queue(cwd: String, id: String, answers: &str) -> Result<String, String> {
+    let decisions = answer_lines(answers)?;
+    let count = decisions.len();
+    let none = |_: &Project, _: &[&str]| -> Result<String, String> { Err("a chat starts no plan run".to_string()) };
+    approve_queue_from(QueueFrom::Chat, cwd, id.clone(), decisions, None, None, None, &none)?;
+    Ok(format!("the approval of {id} is in the queue with {count} answer(s); Dispatch starts the work run when the project is free"))
+}
+
+/// The answers of a chat, one line per decision (`chat_approve_queue`).
+fn answer_lines(answers: &str) -> Result<Vec<DecisionAnswer>, String> {
     let mut decisions = Vec::new();
     for line in answers.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let digits = line.chars().take_while(char::is_ascii_digit).count();
@@ -9334,10 +9403,26 @@ pub fn chat_approve_queue(cwd: String, id: String, answers: &str) -> Result<Stri
         };
         decisions.push(DecisionAnswer { number, answer: answer.to_string(), own });
     }
-    let count = decisions.len();
-    let none = |_: &Project, _: &[&str]| -> Result<String, String> { Err("a chat starts no plan run".to_string()) };
-    approve_queue_from(QueueFrom::Chat, cwd, id.clone(), decisions, None, None, None, &none)?;
-    Ok(format!("the approval of {id} is in the queue with {count} answer(s); Dispatch starts the work run when the project is free"))
+    Ok(decisions)
+}
+
+/// The approval of a plan by a chat that the user freed with sudo (`sudo::Free`): writes the answers and
+/// the checks as `chat_approve_queue` does, then starts the work run at once, as the Approve click. A
+/// choice without steps goes back to the plan run, and Dispatch then starts the work run by itself.
+pub(crate) fn chat_approve_now(cwd: String, id: String, answers: &str) -> Result<String, String> {
+    chat_approve_now_with(cwd, id, answers, &|project, args| run_script(project, args))
+}
+
+/// `chat_approve_now` with the call of the script as an argument; a test gives a fake.
+fn chat_approve_now_with(cwd: String, id: String, answers: &str, start: &dyn Fn(&Project, &[&str]) -> Result<String, String>) -> Result<String, String> {
+    approve_queue_from(QueueFrom::Sudo, cwd.clone(), id.clone(), answer_lines(answers)?, None, None, None, start)?;
+    let project = Project::find(&cwd)?;
+    task_approve_with(&project, &id, start)?;
+    Ok(if project.update_file(&id).exists() {
+        format!("the plan of {id} has no steps for a choice; its plan run adds them now, and Dispatch then starts the work run by itself")
+    } else {
+        format!("the plan of {id} is approved and its work run started")
+    })
 }
 
 /// Writes the marker `<ticket>.approved` of an approval that a Dispatch window queued (ticket
@@ -16296,9 +16381,12 @@ pub(crate) mod tests {
         // grows by the words on it in the line on a plain chat, 272 characters (the user in a
         // chat on 2026-12-23: "lets change this that you have permissions when i say so").
         const CHAT_APPROVAL_LINE: usize = 272;
+        // Ticket a-message-that-starts-with-sudo-frees-a: each limit also grows by the words on sudo in the
+        // line on a plain chat, 448 characters (the approved plan of that ticket).
+        const SUDO_LINE: usize = 448;
         // Ticket dispatch-reads-the-facts-of-a-task-from: each limit also grows by the line on the facts
         // of a report (the approved plan of that ticket).
-        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES + CHAT_APPROVAL_LINE + facts_rule(".dispatch").len();
+        let archive = archive_rule(".dispatch").len() + PIPELINE_LINES + OUTCOME_LINE + SOURCE_LINE + CHOICE_LINES + CHAT_APPROVAL_LINE + SUDO_LINE + facts_rule(".dispatch").len();
         // Ticket shorten-or-remove-the-worker-rules-that: each limit falls by the words that went out of
         // the lines on the work run, the run settings and a long command, 622 characters.
         const SHORT_LINES: usize = 622;
@@ -16419,7 +16507,10 @@ pub(crate) mod tests {
         let project = scratch("apply");
         write_file(
             &project.local_settings(),
-            r#"{ "permissions": { "allow": ["Bash(claude --bg *)", "Bash(claude agents --json --all)", "Bash(claude --resume * --bg *)", "Edit(.dispatch/**)"] } }"#,
+            &format!(
+                r#"{{ "permissions": {{ "allow": ["Bash(claude --bg *)", "Bash(claude agents --json --all)", "Bash(claude --resume * --bg *)", "Edit(.dispatch/**)"], "deny": ["Bash(curl *)", "Bash({0} approve *)", "Bash({0} merge *)"] }} }}"#,
+                script_command(".dispatch")
+            ),
         )
         .unwrap();
         apply(&project, &[0, 3]).unwrap();
@@ -16437,11 +16528,13 @@ pub(crate) mod tests {
         assert!(!allow.contains(&"Edit(.dispatch/**)") && allow.contains(&"Edit(.dispatch/briefs/**)"), "{allow:?}");
         assert_eq!(allow.iter().filter(|rule| rule.contains("worker.ps1 *)")).count(), 1, "{allow:?}");
         assert_eq!(allow.iter().filter(|rule| **rule == "Bash(claude agents --json --all)").count(), 1, "{allow:?}");
-        // A chat may run every verb of the script except approve: the Approve button of Dispatch runs that.
+        // The script itself refuses approve and merge of a chat without sudo: the deny rules of an older
+        // version go, the rule of the user stays, and the two hooks of sudo come in.
         let deny: Vec<&str> = settings["permissions"]["deny"].as_array().unwrap().iter().map(|rule| rule.as_str().unwrap()).collect();
-        assert_eq!(deny.len(), 1, "{deny:?}");
+        assert_eq!(deny, vec!["Bash(curl *)"]);
+        assert!(sudo::missing_hooks(&settings).is_empty() && settings["hooks"]["UserPromptSubmit"].is_array(), "{settings:?}");
         // The local settings stay on this computer: its own PowerShell (ticket mac-worker-pipeline).
-        assert!(deny[0].starts_with(&format!("Bash({POWERSHELL} -ExecutionPolicy Bypass -File ")) && deny[0].ends_with("/worker.ps1 approve *)"), "{deny:?}");
+        assert!(allow.iter().any(|rule| rule.starts_with(&format!("Bash({POWERSHELL} -ExecutionPolicy Bypass -File ")) && rule.ends_with("/worker.ps1 *)")), "{allow:?}");
         // A chat may read the job folders of the workers (their screenshots) without a prompt.
         let dirs: Vec<&str> = settings["permissions"]["additionalDirectories"].as_array().unwrap().iter().map(|dir| dir.as_str().unwrap()).collect();
         assert_eq!(dirs.len(), 1, "{dirs:?}");
@@ -16472,7 +16565,6 @@ pub(crate) mod tests {
         let named: Vec<&&str> = allow.iter().filter(|rule| rule.contains(" .dispatch/") || rule.contains("(.dispatch/")).collect();
         assert_eq!(named.len(), 3, "the script, Edit and Read rules: {allow:?}");
         assert!(!allow.iter().chain(deny.iter()).any(|rule| rule.contains("/proj/")), "no rule names the absolute path: {allow:?} {deny:?}");
-        assert!(deny[0].contains(" .dispatch/worker.ps1 approve *)"), "{deny:?}");
         assert!(!claude_md.contains("/proj/"), "no absolute path in the shared file");
         assert!(read(&project.plan_flags()).contains(&format!("Edit({rule_path}/plans/**)")));
         assert!(WORKER_SCRIPT.contains("$Project = Split-Path -Parent $Reports") && !WORKER_SCRIPT.contains("-reports"));
@@ -17543,6 +17635,160 @@ pub(crate) mod tests {
         chat("1: Blue").unwrap();
         assert_eq!(read(&plan_path).matches("## User decisions").count(), 1);
         assert!(read(&plan_path).contains("\n\n1. Colour: Blue\n"));
+    }
+
+    /// A stand-in for `dispatch-host` in the fake folder: it writes its arguments to `host.json`, one list
+    /// per call. With `host-says.txt` it prints that text and ends with exit code 2.
+    fn fake_host(fake: &Path) -> PathBuf {
+        write_file(
+            &fake.join("fake-host.js"),
+            "const fs = require('fs');
+fs.appendFileSync(__dirname + '/host.json', JSON.stringify(process.argv.slice(2)) + '\\n');
+const says = __dirname + '/host-says.txt';
+if (fs.existsSync(says)) { process.stdout.write(fs.readFileSync(says, 'utf8')); process.exitCode = 2; }
+else console.log('done by the host\\nsecond line');
+",
+        )
+        .unwrap();
+        node_shim(fake, "dispatch-host", "fake-host.js");
+        if cfg!(windows) {
+            write_file(&fake.join("dispatch-host.cmd"), "@node \"%~dp0fake-host.js\" %*\r\n").unwrap();
+            return fake.join("dispatch-host.cmd");
+        }
+        fake.join("dispatch-host")
+    }
+
+    /// Ticket a-message-that-starts-with-sudo-frees-a: the script refuses approve, merge and ticket of a
+    /// chat until the user typed a sudo in it, and then hands them to dispatch-host. No other chat and no
+    /// worker passes, and a resume ends it.
+    #[test]
+    fn the_script_lets_only_a_chat_with_a_typed_sudo_through() {
+        const CHAT: &str = "22222222-aaaa-4bbb-8ccc-000000000001";
+        const OTHER: &str = "22222222-aaaa-4bbb-8ccc-000000000002";
+        let project = scratch("sudo script");
+        apply(&project, &[0]).unwrap();
+        let base = project.root.parent().unwrap().to_path_buf();
+        let fake = fake_claude(&base);
+        let host = fake_host(&fake).to_string_lossy().into_owned();
+        write_file(&project.briefs().join("t-1.md"), "brief\n").unwrap();
+        write_file(&project.plans().join("t-1.md"), "# Plan t-1: one\n").unwrap();
+        let file = base.join("change of a ticket.json");
+        write_file(&file, "{\"do\": \"delete\"}").unwrap();
+        let file = file.to_string_lossy().into_owned();
+        let cwd = project.root.to_string_lossy().into_owned();
+        let run = |session: &str, worker: bool, args: &[&str]| {
+            let mut extra = vec![("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", session), ("DISPATCH_HOST_PROGRAM", host.as_str())];
+            if worker {
+                extra.push(("DISPATCH_WORKER", "t-1"));
+            }
+            run_script_env(&project, &fake, "done", args, &extra)
+        };
+        let hook = |event: Value| sudo::hook(&event.to_string(), Some("pane-1"), None, false, std::time::Duration::ZERO);
+        let verbs: [&[&str]; 3] = [&["approve", "t-1"], &["merge", "t-1"], &["ticket", "t-1", &file]];
+        let refused = |session: &str, worker: bool, why: [&str; 3]| {
+            for (args, why) in verbs.iter().zip(why) {
+                let (code, out) = run(session, worker, args);
+                assert_eq!(code, 2, "{args:?}: {out}");
+                assert!(out.contains(why), "{args:?}: {out}");
+            }
+            assert!(!fake.join("args.txt").exists(), "no claude started");
+        };
+        let as_chat = ["only the Approve click in Dispatch starts a work run", "only the Merge button of Dispatch merges a task branch", "only a chat in which the user typed a message that starts with sudo"];
+
+        // A chat without sudo, also after a sudo text that nobody typed (Discuss, a note, a question).
+        hook(json!({ "hook_event_name": "UserPromptSubmit", "session_id": CHAT, "cwd": cwd, "prompt": "sudo merge t-1" }));
+        refused(CHAT, false, as_chat);
+        assert!(!fake.join("host.json").exists(), "a refused chat reaches no dispatch-host");
+
+        // The same chat after a typed sudo.
+        sudo::sudo_typed(cwd.clone(), "pane-1".into()).unwrap();
+        hook(json!({ "hook_event_name": "UserPromptSubmit", "session_id": CHAT, "cwd": cwd, "prompt": "sudo merge t-1" })).unwrap();
+        for args in [verbs[0], verbs[1], verbs[2], &["approve", "t-1", &file]] {
+            let (code, out) = run(CHAT, false, args);
+            assert_eq!(code, 0, "{args:?}: {out}");
+            assert!(out.contains("done by the host") && out.contains("second line"), "{out}");
+        }
+        let calls: Vec<Vec<String>> = read(&fake.join("host.json")).lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        let heads: Vec<Vec<&str>> = calls.iter().map(|call| call.iter().map(String::as_str).filter(|arg| !arg.ends_with("proj")).collect()).collect();
+        assert_eq!(
+            heads,
+            vec![
+                vec!["--approve", "t-1", "--project"],
+                vec!["--merge", "t-1", "--project"],
+                vec!["--ticket", "t-1", "--project", "--change", &file],
+                vec!["--approve", "t-1", "--project", "--answers", &file],
+            ]
+        );
+        assert!(!fake.join("args.txt").exists(), "dispatch-host does the work, not this run of the script");
+        // A refusal of dispatch-host says its reason once; an older program says nothing on stdout.
+        write_file(&fake.join("host-says.txt"), "refused: the plan has a problem\n").unwrap();
+        let (code, out) = run(CHAT, false, verbs[0]);
+        assert_eq!((code, out.matches("refused:").count()), (2, 1), "{out}");
+        assert!(out.contains("the plan has a problem"), "{out}");
+        write_file(&fake.join("host-says.txt"), "").unwrap();
+        let (code, out) = run(CHAT, false, verbs[1]);
+        assert!(code == 2 && out.contains("update Dispatch"), "{code} {out}");
+        fs::remove_file(fake.join("host-says.txt")).unwrap();
+        // A wrong call, and the verb that stays shut.
+        for (args, why) in [
+            (&["ticket", "t-1"][..], "needs a file with the change"),
+            (&["ticket", "t-1", "gone.json"], "no file with the change"),
+            (&["approve", "t-1", "gone.txt"], "no file with the answers"),
+            (&["merge-group", "t-1"], "a Claude Code session may not run this verb"),
+        ] {
+            let (code, out) = run(CHAT, false, args);
+            assert!(code == 2 && out.contains(why), "{args:?}: {code} {out}");
+        }
+
+        // Another chat, a name that is no session id, and a worker: also with the switch and a mark there.
+        sudo::sudo_typed(cwd.clone(), "pane-1".into()).unwrap();
+        refused(OTHER, false, as_chat);
+        refused("..\\sudo\\22222222-aaaa-4bbb-8ccc-000000000001", false, as_chat);
+        refused(CHAT, true, ["a worker starts no session; only Dispatch runs the verb approve", as_chat[1], "a worker changes no ticket"]);
+
+        // A resume of the chat ends sudo.
+        hook(json!({ "hook_event_name": "SessionStart", "session_id": CHAT, "cwd": cwd, "source": "resume" }));
+        refused(CHAT, false, as_chat);
+        assert_eq!(read(&fake.join("host.json")).lines().count(), 6);
+        clean(&project);
+    }
+
+    /// Ticket a-message-that-starts-with-sudo-frees-a: a chat freed with sudo approves at once. The answers
+    /// and the recommended checks go into the plan as from the queue, no marker stays, and the script
+    /// starts the work run; a choice without steps goes back to the plan run.
+    #[test]
+    fn a_chat_freed_with_sudo_approves_at_once() {
+        let project = scratch("approve-sudo");
+        let cwd = project.root.to_string_lossy().into_owned();
+        let plan_path = project.plans().join("t-1.md");
+        write_file(&plan_path, QUEUE_PLAN).unwrap();
+        write_file(&project.checks_file(), "unit | cargo test\nlint | npx tsc\n").unwrap();
+        write_file(&project.reports.join("t-1.state"), "planning\n").unwrap();
+        let calls = std::cell::RefCell::new(Vec::new());
+        let start = |_: &Project, args: &[&str]| -> Result<String, String> {
+            calls.borrow_mut().push(args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+            Ok("started".to_string())
+        };
+        let approve = |answers: &str| chat_approve_now_with(cwd.clone(), "t-1".into(), answers, &start);
+        // A wrong answer is refused before any write and any start.
+        assert!(approve("1. Green").unwrap_err().contains("has no option \"Green\""));
+        assert!(approve("").unwrap_err().contains("decision 1 needs one answer, not 0"));
+        assert_eq!(read(&plan_path), QUEUE_PLAN);
+        assert!(calls.borrow().is_empty());
+
+        assert_eq!(approve("1. Red").unwrap(), "the plan of t-1 is approved and its work run started");
+        assert_eq!(*calls.borrow(), vec![vec!["approve", "t-1"]]);
+        let text = read(&plan_path);
+        assert!(text.contains(" UTC. The user freed the chat with sudo. Each replaces the Default") && text.contains("\n\n1. Colour: Red\n"), "{text}");
+        assert!(text.ends_with("- [x] unit — `cargo test`\n- [ ] lint\n"), "{text}");
+        assert!(!project.approved_file("t-1").exists() && !project.update_file("t-1").exists());
+
+        // Own words have no steps in the plan: its plan run adds them, and no work run starts.
+        calls.borrow_mut().clear();
+        assert!(approve("1. own: Green, please").unwrap().contains("its plan run adds them now"));
+        assert_eq!(calls.borrow().iter().map(|call| call[0].clone()).collect::<Vec<_>>(), vec!["reply"]);
+        assert!(project.update_file("t-1").exists());
+        clean(&project);
     }
 
     /// Ticket approve-or-reject-a-plan-from-the-phone: Approve on the phone writes what the desktop
@@ -20466,7 +20712,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let rules: Vec<&str> = ["allow", "deny"].iter().flat_map(|list| settings["permissions"][*list].as_array().unwrap()).map(|rule| rule.as_str().unwrap()).collect();
         assert!(!rules.iter().any(|rule| rule.contains("proj-reports")), "{rules:?}");
         assert!(rules.contains(&"Bash(npm run build)"), "{rules:?}");
-        assert_eq!(settings["permissions"]["deny"].as_array().unwrap().len(), 1, "{rules:?}");
+        assert!(settings["permissions"]["deny"].as_array().unwrap().is_empty(), "{rules:?}");
         let after = plan(&project).unwrap();
         let open: Vec<&str> = after.steps.iter().filter(|step| !step.done).map(|step| step.title).collect();
         assert!(open.is_empty(), "steps still to do: {open:?}");
@@ -24085,23 +24331,20 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         let files = [project.script(), project.plan_flags(), project.work_flags(), project.local_settings(), project.instructions()];
         let first: Vec<Vec<u8>> = files.iter().map(|file| fs::read(file).unwrap()).collect();
         assert!(!project.section_body().contains("Task branches"));
-        assert_eq!(project.deny_rules().len(), 1);
 
         set_branches(&project, true);
-        assert_eq!(open_steps(&project), vec!["Allow rules", "Section in CLAUDE.md", "Task branches"]);
+        assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md", "Task branches"]);
         apply(&project, &[]).unwrap();
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
         assert!(project.section_body().contains("Task branches is on in this project"));
-        assert!(project.deny_rules()[1].ends_with("worker.ps1 merge *)"), "{:?}", project.deny_rules());
-        assert!(read(&project.local_settings()).contains("worker.ps1 merge *)"));
         assert!(project.ignores(MERGE_IGNORE));
-        // The script and both options files do not change with the switch.
-        for (at, file) in files.iter().enumerate().take(3) {
+        // The script, both options files and the local settings do not change with the switch.
+        for (at, file) in files.iter().enumerate().take(4) {
             assert!(fs::read(file).unwrap() == first[at], "{} changed with the switch on", file.display());
         }
 
         set_branches(&project, false);
-        assert_eq!(open_steps(&project), vec!["Allow rules", "Section in CLAUDE.md"]);
+        assert_eq!(open_steps(&project), vec!["Section in CLAUDE.md"]);
         apply(&project, &[]).unwrap();
         assert!(open_steps(&project).is_empty(), "{:?}", open_steps(&project));
         for (at, file) in files.iter().enumerate() {

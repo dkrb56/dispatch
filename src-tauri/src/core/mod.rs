@@ -28,6 +28,7 @@ pub mod rules_check;
 pub mod shared;
 pub mod status;
 pub mod store;
+pub mod sudo;
 pub mod testfind;
 pub mod tickets;
 pub mod decisioncount;

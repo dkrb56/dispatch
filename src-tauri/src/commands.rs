@@ -28,7 +28,7 @@ use crate::core::hostrun::{self, HostRun};
 use crate::core::plandescriptions::{self, PlanDescriptions};
 use crate::core::pictures::{self, PictureSearchReply, PicturesReply, TaskPicturesReply};
 use crate::core::plangroups::{self, PlanGroup, PlanGroups};
-use crate::core::{pty, store, Core};
+use crate::core::{pty, store, sudo, Core};
 
 #[tauri::command]
 pub fn pty_spawn(
@@ -465,6 +465,13 @@ pub fn task_approve_cancel(cwd: String, id: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn task_reply_cancel(cwd: String, id: String) -> Result<(), String> {
     pipeline::task_reply_cancel(cwd, id)
+}
+
+/// The user sent a line that starts with sudo in the terminal `id` (ticket
+/// a-message-that-starts-with-sudo-frees-a): `core/sudo.rs`.
+#[tauri::command(async)]
+pub fn sudo_typed(cwd: String, id: String) -> Result<(), String> {
+    sudo::sudo_typed(cwd, id)
 }
 
 /// The pictures that the report of a task names, found in the project, a work folder or the task

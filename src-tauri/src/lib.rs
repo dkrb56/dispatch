@@ -111,6 +111,7 @@ pub fn run() {
             commands::task_approve_cancel,
             commands::task_approve_mark,
             commands::task_reply_cancel,
+            commands::sudo_typed,
             commands::report_pictures,
             commands::report_files,
             commands::task_pictures,
