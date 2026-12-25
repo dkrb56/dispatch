@@ -115,7 +115,7 @@ test("a task that waits for the merge of other tasks stands behind the last of t
   assert.deepEqual(order([task("x", { pending: ["y"] }), task("y", { pending: ["x"] })]), ["x", "y"], "a circle keeps its order");
   assert.deepEqual(order([task("x", { pending: ["merged", "not-started"] }), task("merged", { merged: true })]), ["x"], "only tasks with a number hold it");
   const step = facts({ merges: [waiting("m", 1)], approvals: [approved("a", 1)] });
-  assert.deepEqual(order([task("w", { pending: ["m"] }), task("a"), task("m", { finished: true, time: 1 })], step, [{ task: "w", pending: ["m"] }]), ["m", "a", "w"], "its Continue comes after the clicks of now");
+  assert.deepEqual(order([task("w", { pending: ["m"] }), task("a"), task("m", { finished: true, time: 1 })], step, [{ task: "w", pending: ["m"] }]), ["m", "w", "a"], "its Continue comes after the merge and before each new start");
 });
 
 // Ticket dispatch-starts-the-groups-and-the-cards: the tasks that merge together with one test run.

@@ -195,7 +195,7 @@ import { HOLD_NOTE, holdWait } from "./holdstep";
 import { withoutOldRole } from "./savedlayout";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./terminalrules";
 import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
-import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, goesBefore, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
+import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { pauseOf, waitOf, withoutMark } from "./waitmark";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
@@ -2986,11 +2986,12 @@ function approvePlans(): void {
     // user decision 3), so a task that needs its work goes on at night. One try per report. The merge
     // holds the checkout: nothing else starts in this project at this poll. The switch "Auto-merge
     // finished tasks" does the same by day (ticket create-project-settings-option-to-auto).
-    // Then a reply of the user that waited for the checkout goes out in its place in the queue (ticket
-    // an-answer-waits-in-the-queue-while). Its resumed work run then holds the project. With several
+    // Then the oldest reply that waits goes out, before each new start (tickets an-answer-waits-in-the-queue-while
+    // and a-waiting-answer-gets-the-next-free-work). Its resumed work run then holds the project. With several
     // work folders it waits only while other tasks use all of them (ticket a-waiting-answer-goes-out-in-any-free).
     // Then a plan that the user approved while the project was not free starts, before every other plan.
-    // A place that the user set by a drag goes before these rules (ticket the-user-sets-the-order-of-the-queue-by).
+    // A place that the user set by a drag goes before the times (ticket the-user-sets-the-order-of-the-queue-by), but
+    // a start with a place waits for the replies too.
     // The task with the mark "First" goes before every place (ticket a-button-do-this-first-moves-a-task-to).
     // `nextStep` is the one rule for this order; the Queue view asks it too (ticket a-queue-view-shows-the-order-of-all).
     const step = nextStep(stepFacts(project, tasks, busy));
@@ -3086,7 +3087,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
     first: firstNameOf(folder),
     approvals: [...queuedApprovals].flatMap(([key, approval]) => {
       const task = named(key);
-      return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, at: approval.at, ...approvalHolds(project, task, approval.planTime) }] : [];
+      return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, ...approvalHolds(project, task, approval.planTime) }] : [];
     }),
     replies: [...queuedReplies].flatMap(([key, reply]) => {
       const task = named(key);
@@ -3610,11 +3611,9 @@ function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
     // Every question takes its recommended option; one reply carries all answers.
     const choices = new Map(questions.map((question) => [question.number, question.options[0] ?? ""]));
     const answers = replyText(questions, choices) ?? "";
-    // While the checkout is on the branch of another task the answers wait in the queue (ticket an-answer-waits-in-the-queue-while).
-    const line = nightAnswerLine(task.name);
-    void replyOrQueue(task, answeredRecord(report.modified, questions, choices, answers), answers, line).then((result) => {
-      if (result === false) sendFailed(queueKey(task), report.modified, line);
-    });
+    // The answers join the queue behind the older ones; `nextStep` in the same check sends the oldest one that
+    // can go (ticket a-waiting-answer-gets-the-next-free-work). A send that failed goes out again (`sendQueuedReply`).
+    queueReply(task, answeredRecord(report.modified, questions, choices, answers), answers, nightAnswerLine(task.name));
   }
 }
 
@@ -6242,8 +6241,8 @@ function waitFacts(task: Task): WaitFacts {
   // Only the changes in files of the task hold it (ticket leftover-files-block-tasks); an older host gives the whole project.
   const dirty = task.info?.leftovers ?? task.project?.dirty ?? dirtyLines;
   const checkout = otherCheckout(tasks, task.name);
-  // The scheduled full run of the checks and an approval clicked earlier hold a waiting reply too
-  // (`approvePlans`, `chooseQueued`; ticket question-possible-bug-a-waiting-task).
+  // The scheduled full run of the checks and the approval of the task with the mark "First" hold a waiting reply too
+  // (`approvePlans`, `nextStep`; ticket question-possible-bug-a-waiting-task).
   const fullRun = fullRuns.has(projectKey(taskHost(task), taskCwd(task)));
   const approval = earlierApproval(task, tasks);
   if (!task.project || slotsOf(task.project) < 2) {
@@ -6278,24 +6277,21 @@ function waitFacts(task: Task): WaitFacts {
 }
 
 /**
- * The other task whose plan the user approved before the waiting reply of this task came, so that
- * its work run starts first, or null (ticket question-possible-bug-a-waiting-task). The test of
- * `chooseQueued` for its approval: the queued plan of `approvePlans`, not held by the checkout.
+ * The other task whose approved plan starts before the waiting reply of this task goes out, or null (ticket
+ * question-possible-bug-a-waiting-task). Only the task with the mark "First" does that (`nextStep`): its queued
+ * plan can start now, and the checkout does not hold it.
  */
 function earlierApproval(task: Task, tasks: Task[]): string | null {
   const project = task.project;
   const reply = queuedReplyOf(task);
-  // The reply of a held task goes before every approval (`chooseQueued`).
+  // The reply of a held task goes before every approval (`nextStep`).
   if (!project || !reply || errorHeld(task)) return null;
   const { runs, slots } = runFacts(project, tasks);
   if (projectBusy({ merging: project.merging, mergeFolder: project.mergeFolder, runs, slots, leased: startHolder(project.host, project.cwd) })) return null;
   const queued = nextQueued(project, tasks);
-  if (!queued || queued.name === task.name) return null;
+  if (!queued || queued.name === task.name || queued.name !== firstNameOf(projectKey(project.host, project.cwd))) return null;
   const checkout = otherCheckout(tasks)?.task ?? null;
-  if (checkout && checkout !== queued.name) return null;
-  const first = goesBefore(queued.name, task.name, placedNames(projectKey(project.host, project.cwd)));
-  if (first !== null) return first === queued.name ? first : null;
-  return (queuedApprovals.get(queueKey(queued))?.at ?? 0) <= reply.at ? queued.name : null;
+  return checkout && checkout !== queued.name ? null : queued.name;
 }
 
 /** Fills a text box with one child per part of the lines (headings, labels, numbers, bullets, gaps). */
@@ -7393,14 +7389,16 @@ type ReplyResult = "sent" | "queued" | false;
  * the queue of its project while the checkout is on the branch of another task (ticket
  * an-answer-waits-in-the-queue-while): `approvePlans` sends it word for word when the checkout is back
  * on the base. A refusal of the script for that reason (an older list) queues it too. Work folders
- * that are all in use, with its own among them, hold it the same way, also after a refusal of the script. `record` is kept as answered only when the reply went.
+ * that are all in use, with its own among them, hold it the same way, also after a refusal of the script. So does
+ * a reply of another task that waits already (ticket a-waiting-answer-gets-the-next-free-work). `record` is kept as answered only when the reply went.
  * `line` is the mark of a reply that Dispatch wrote itself (`isAutoContinue` and the others); a reply of the user has none.
  */
 async function replyOrQueue(task: Task, record: AnsweredReport, text: string, line = ""): Promise<ReplyResult> {
   const tasks = task.project ? projectTaskList(task.project) : taskList(workerList, taskInfos);
   // Work folders that are all in use hold it too (ticket a-waiting-answer-goes-out-in-any-free).
   // The merge of the task in the merge folder holds it too: a commit of the run now would miss the merge.
-  if ((task.project?.mergeFolder && mergeRunning(task)) || otherCheckout(tasks, task.name) || (task.project && replyFolderHolder(task) && foldersFull({ merging: null, leased: null, ...runFacts(task.project, tasks) }, task.name))) {
+  // So does an older reply of the project that waits: `nextStep` then sends the oldest one that can go.
+  if ((task.project && otherReplyWaits(task, tasks)) || (task.project?.mergeFolder && mergeRunning(task)) || otherCheckout(tasks, task.name) || (task.project && replyFolderHolder(task) && foldersFull({ merging: null, leased: null, ...runFacts(task.project, tasks) }, task.name))) {
     queueReply(task, record, text, line);
     return "queued";
   }
@@ -7417,6 +7415,14 @@ async function replyOrQueue(task: Task, record: AnsweredReport, text: string, li
   if (!takeWait(task)) return false;
   queueReply(task, record, text, line);
   return "queued";
+}
+
+/** A reply of another task of the same project waits in the queue and still has its worker. */
+function otherReplyWaits(task: Task, tasks: Task[]): boolean {
+  return tasks.some((other) => {
+    const reply = other.name === task.name ? undefined : queuedReplies.get(queueKey(other));
+    return !!reply && replyStands(other, reply);
+  });
 }
 
 /** Puts a reply into the queue of the project of its task: Dispatch sends it later. `line` as in `replyOrQueue`. */

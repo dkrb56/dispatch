@@ -14,6 +14,7 @@ import * as nightRules from "../src/night.ts";
 import { type AnsweredReport, answeredRecord, type QueuedReply, sentRecord } from "../src/repeat.ts";
 import { RETRY_AFTER_MS, SendOnce } from "../src/sendonce.ts";
 import { pauseOf, waitOf } from "../src/waitmark.ts";
+import { chooseQueued } from "../src/workstart.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
@@ -36,7 +37,7 @@ interface TestTask {
   project: object;
 }
 
-const FUNCTIONS = ["nightAnswerKey", "mergeContinueKey", "sendFailed", "userAnswers", "nightDefaults", "continueMergeWaits", "sendQueuedReply", "replyOrQueue", "queueReply", "takeBackReply", "sendOwnWords", "takeWait", "startRefused"];
+const FUNCTIONS = ["nightAnswerKey", "mergeContinueKey", "sendFailed", "userAnswers", "nightDefaults", "continueMergeWaits", "sendQueuedReply", "replyOrQueue", "otherReplyWaits", "queueReply", "takeBackReply", "sendOwnWords", "takeWait", "startRefused"];
 
 /** One project with one task whose report waits: for an answer (`night`) or for a merge that is done (`merge`). */
 function page(kind: "night" | "merge", results: string[]) {
@@ -45,6 +46,7 @@ function page(kind: "night" | "merge", results: string[]) {
   const world = { now: 1_000_000, otherBranch: false };
   const reads = { tasks: 0, workers: 0 };
   const sends: string[] = [];
+  const others: TestTask[] = [];
   const queuedReplies = new Map<string, QueuedReply>();
   const answeredReports = new Map<string, AnsweredReport>();
   const sendingReplies = new Map<string, { modified: number; sentAt: number | null }>();
@@ -73,7 +75,8 @@ function page(kind: "night" | "merge", results: string[]) {
     leaseReads: () => ({ ...reads }),
     openQuestions: (one: TestTask) => (waits(one) ? one.info.questions : []),
     mergeWaitOf: (one: TestTask) => (kind === "merge" && waits(one) ? { kind: "ready", tasks: [{ name: "t-0" }] } : null),
-    projectTaskList: () => [task],
+    projectTaskList: () => [task, ...others],
+    replyStands: () => true,
     mergeRunning: () => false,
     otherCheckout: () => world.otherBranch,
     replyFolderHolder: () => null,
@@ -123,7 +126,7 @@ function page(kind: "night" | "merge", results: string[]) {
     answeredReports.clear();
     sendingReplies.clear();
   };
-  return { forget, world, reads, task, sends, queuedReplies, answeredReports, sendingReplies, actionErrors, main, check, key: queueKey(task) };
+  return { forget, world, others, queueKey, reads, task, sends, queuedReplies, answeredReports, sendingReplies, actionErrors, main, check, key: queueKey(task) };
 }
 
 test("the Continue after a merge that failed goes out again at the first check after the pause", async () => {
@@ -157,7 +160,7 @@ test("SendOnce: due before the send, not after it, and again one minute after a 
   assert.equal(once.due("a", 10 * later, reads(10 * later)), false);
 });
 
-test("a direct answer of night mode that failed goes out again each minute until it goes through, then no more", async () => {
+test("an answer of night mode that failed goes out again each minute until it goes through, then no more", async () => {
   const { sends, check, forget } = page("night", [LOST, LOST, LOST, LOST]);
   await check(0);
   for (let n = 1; n <= 4; n++) {
@@ -186,6 +189,35 @@ test("a queued answer of night mode that failed goes out again", async () => {
   assert.equal(sends.length, 1);
   await check(1);
   assert.equal(sends.length, 2);
+});
+
+// Ticket a-waiting-answer-gets-the-next-free-work.
+test("a new answer of night mode, and a new answer of the user, join the queue behind an older answer that waits", async () => {
+  /** An answer of the task `t-0` waits for a work folder; the task `t-1` has a new question. */
+  const waiting = () => {
+    const made = page("night", []);
+    const older: TestTask = { ...made.task, name: "t-0" };
+    made.others.push(older);
+    const key = made.queueKey(older);
+    made.queuedReplies.set(key, { key, record: answeredRecord(100, [], new Map(), "Red"), text: "Red", line: "", at: made.world.now - MINUTE });
+    return made;
+  };
+  const next = (made: ReturnType<typeof page>) => {
+    const replies = [...made.queuedReplies].map(([key, reply]) => ({ task: key.split("\n")[1], at: reply.at }));
+    return chooseQueued({ merging: null, runs: [], leased: null, checkout: null, replies });
+  };
+  const night = waiting();
+  night.reads.tasks = night.reads.workers = night.world.now;
+  night.main.nightDefaults(night.task.project, [night.task]);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(night.sends, [], "nothing went out directly");
+  assert.deepEqual([...night.queuedReplies.keys()], [night.queueKey(night.others[0]), night.key], "both answers wait");
+  assert.equal(nightRules.isNightAnswer(night.queuedReplies.get(night.key)!.line), true);
+  assert.equal(next(night), "t-0", "the older answer goes first");
+  const user = waiting();
+  await user.main.sendOwnWords(user.task, [QUESTION], 100, { text: "Green", images: [] });
+  assert.deepEqual(user.sends, [], "an answer of the user waits too");
+  assert.equal(next(user), "t-0");
 });
 
 test("a send that went through is not repeated", async () => {

@@ -232,10 +232,10 @@ test("several work folders: every short line has 12 words at most, also with fou
 test("answerWait: an approval clicked earlier names the task whose work run starts first (ticket question-possible-bug-a-waiting-task)", () => {
   assert.deepEqual(answerWait({ editing: null, dirty: [], approval: "t-2" }), {
     short: "Your answers wait: the approved plan of t-2 starts first.",
-    full: "The plan of t-2 was approved before this reply came, so its work run starts first. Then your answers go to the worker.",
+    full: "The plan of t-2 stands above this reply in the queue, so its work run starts first. Then your answers go to the worker.",
   });
   assert.equal(answerWait({ editing: null, dirty: [], approval: null }), null);
-  assert.equal(waitReason({ editing: null, dirty: [], approval: "t-2" }), null, "the earlier approval holds only an answer");
+  assert.equal(waitReason({ editing: null, dirty: [], approval: "t-2" }), null, "the approval of the first task holds only an answer");
 });
 
 test("answerWait: the scheduled full run of all checks holds the answer (ticket question-possible-bug-a-waiting-task)", () => {
@@ -253,7 +253,7 @@ test("answerWait: the automatic Continue gets texts about Continue, not about yo
   });
   assert.deepEqual(answerWait({ editing: null, dirty: [], approval: "t-2", autoContinue: true }), {
     short: "Continue waits: the approved plan of t-2 starts first.",
-    full: "The plan of t-2 was approved before this Continue came, so its work run starts first. Then Dispatch sends Continue to the worker.",
+    full: "The plan of t-2 stands above this Continue in the queue, so its work run starts first. Then Dispatch sends Continue to the worker.",
   });
   assert.equal(answerWait({ editing: null, dirty: [], fullRun: true, autoContinue: true })?.short, "Continue waits for the full run of all checks.");
   assert.equal(answerWait({ editing: null, dirty: [], autoContinue: true }), null, "the flag alone holds nothing");
@@ -274,7 +274,7 @@ test("answerWait: the reasons keep the order of the holds of the queue (ticket q
   assert.match(answerWait({ ...all, merging: null, fullRun: false })?.short ?? "", /t-folder and t-run use all work folders/);
   assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null })?.short ?? "", /work run of t-run/);
   assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null, editing: null })?.short ?? "", /checkout on the branch of t-out/);
-  assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null, editing: null, checkout: null })?.short ?? "", /approved plan of t-approved starts first/, "the earlier approval comes last, as in chooseQueued");
+  assert.match(answerWait({ ...all, merging: null, fullRun: false, folders: null, editing: null, checkout: null })?.short ?? "", /approved plan of t-approved starts first/, "the approval of the first task comes last");
   const long = "a-long-ticket-name-with-many-parts";
   for (const reason of [
     answerWait({ editing: null, dirty: [], approval: long }),
@@ -458,7 +458,7 @@ test("answerWait: a check after a merge has its own words, and the reply of the 
   const facts = { editing: null, dirty: [], folders: ["Fix A", "Fix C"] };
   assert.equal(answerWait({ ...facts, regate: true })?.short, "The check after a merge waits: Fix A and Fix C use all work folders.");
   assert.match(answerWait({ ...facts, regate: true })?.full ?? "", /^The worker runs its check again when a work folder is free/);
-  assert.equal(answerWait({ editing: null, dirty: [], regate: true, approval: "Fix B" })?.full, "The plan of Fix B was approved before this reply came, so its work run starts first. Then the worker runs its check again.");
+  assert.equal(answerWait({ editing: null, dirty: [], regate: true, approval: "Fix B" })?.full, "The plan of Fix B stands above this reply in the queue, so its work run starts first. Then the worker runs its check again.");
   assert.equal(answerWait(facts)?.short, "Your answers wait: Fix A and Fix C use all work folders.");
 });
 

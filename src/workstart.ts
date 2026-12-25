@@ -407,25 +407,22 @@ export interface QueuedClick {
 export interface QueuedFacts extends BusyFacts {
   /** The other task whose branch the main checkout is on, or null. */
   checkout: string | null;
-  /** The first queued approval that can start now (`nextQueued` of main.ts), with its click time, or null. */
-  approval: QueuedClick | null;
   /** The waiting replies of the project: answers, a Confirm or a Continue, in the order of the clicks. */
   replies: readonly QueuedClick[];
 }
 
 /**
  * The task whose waiting reply goes to its worker at this poll, or null. Nothing goes while the project
- * is busy (as `chooseStart`) or while the checkout is on the branch of another task. A reply takes its
- * place among the approvals by its click time: a startable approval clicked before it starts first.
- * The click times count only for tasks without a place in the order of the user (`nextStep`).
- * After the reply the work run of its task holds the project, so the next approval waits for it.
+ * is busy (as `chooseStart`) or while the checkout is on the branch of another task. The oldest reply
+ * that can go is the next one, and every approval waits for it (`answerWaits`, ticket
+ * a-waiting-answer-gets-the-next-free-work). A place in the order of the user goes before the click times (`nextStep`).
  * With several work folders a reply goes to the folder of its session, or to another free folder while
  * another task uses that one (ticket a-waiting-answer-goes-out-in-any-free). So it waits only for a
  * merge, a start in flight, a free folder while other tasks use all of them (`foldersFull`), or the checkout.
  * With "Merge folder" on only the reply of the merging task waits for the merge, and the next one goes
  * (ticket new-tasks-and-answers-start-while-a).
  * The reply of a held task (`WorkRun.held`, ticket a-work-run-that-ends-on-an-api-error) goes before every
- * approval and every other reply, and its own place does not hold it, also with one work folder.
+ * other reply, and its own place does not hold it, also with one work folder.
  */
 export function chooseQueued(facts: QueuedFacts): string | null {
   const several = slotCount(facts) >= 2;
@@ -435,10 +432,7 @@ export function chooseQueued(facts: QueuedFacts): string | null {
   // With one work folder a running work run holds every reply; held runs do not hold each other.
   const full = (name: string) => !several && (keeps(name) ? facts.runs.some((run) => !run.held) : projectBusy(facts));
   const reply = [...facts.replies].sort((a, b) => Number(keeps(b.task)) - Number(keeps(a.task)) || a.at - b.at).find((reply) => !held(reply.task) && mergeHolder(facts, reply.task) === null && !full(reply.task) && !(several && !!reply.folder && foldersFull(facts, reply.task)));
-  if (!reply) return null;
-  if (keeps(reply.task)) return reply.task;
-  if (facts.approval && !held(facts.approval.task) && facts.approval.at <= reply.at) return null;
-  return reply.task;
+  return reply?.task ?? null;
 }
 
 /** The facts of one ready plan for the words of its status at night (ticket task-card-show-that-night-mode-will). */
@@ -662,11 +656,12 @@ export function adoptMarks(facts: MarkFacts): { queue: QueuedApproval[]; seen: S
   return { queue: [...queue, ...added], seen, phone, changed: changed || added.length > 0 };
 }
 
-/** An approval of the user that waits in the queue of a project (ticket a-queue-view-shows-the-order-of-all). */
+/**
+ * An approval of the user that waits in the queue of a project (ticket a-queue-view-shows-the-order-of-all).
+ * It has no click time: the order of the queue counts, and each reply that can go goes before it.
+ */
 export interface StepApproval {
   task: string;
-  /** The time of the click. It counts only against a reply: among the approvals the order of the queue counts. */
-  at: number;
   /** It cannot start, also in a free project: a file of the task has uncommitted changes, or its plan is not ready. */
   blocked: boolean;
   /** Something that ends by itself holds it: a click that runs, a refusal of the last 60 s, or the work run of another task. */
@@ -746,11 +741,6 @@ export function userOrdered(names: readonly string[], order: readonly string[]):
   return [...order.filter((name) => names.includes(name)), ...names.filter((name) => !order.includes(name))];
 }
 
-/** Which of two waiting tasks the order of the user puts first, or null when neither has a place: the click times then decide. */
-export function goesBefore(one: string, other: string, order: readonly string[]): string | null {
-  return order.find((name) => name === one || name === other) ?? null;
-}
-
 /**
  * The one step of a project at this poll, or null. The poll (`approvePlans` of main.ts) does this step,
  * and the Queue view shows the steps that follow (`takeOrder`), so both have one rule (ticket
@@ -759,14 +749,14 @@ export function goesBefore(one: string, other: string, order: readonly string[])
  * because that run holds nobody else. Then the first task of the order that can go on now takes its step: its
  * merge, its reply or its start. A task that cannot go on yet lets the next one pass. The merge of a task
  * without a place goes before the starts and the replies of the order (user decision 2), and the other
- * tasks without a place come last, by `ruleStep`. A start of the order that waits only for a work folder holds
- * the replies below it while other tasks use all folders: the lists can show the folder of a session as free
- * before they show that its run ended, and the reply would take the folder first.
+ * tasks without a place come last, by `ruleStep`. While a reply waits for a work folder (`answerWaits`), no start
+ * of the order goes, so a started task goes on before a new one starts (ticket a-waiting-answer-gets-the-next-free-work).
  * The task with the mark "First" (ticket a-button-do-this-first-moves-a-task-to) is the first of the order, with
- * two more rules: its start and its reply also go before the merge of a task without a place, and its reply or
- * its merge that waits only for a work folder holds the replies below it, as a start does.
- * A start of the order, or the reply of the first task, that the script refused for a work folder holds the
- * replies below it until its next try, also while a folder looks free (ticket small-faults-of-the-start-and-merge).
+ * two more rules: its start and its reply also go before the merge of a task without a place and before each
+ * reply; and its start, its reply or its merge that waits only for a work folder holds the replies below it while
+ * other tasks use all folders: the lists can show the folder of a session as free before they show that its run
+ * ended, and the reply would take the folder first. Its start or its reply that the script refused for a work
+ * folder holds them until its next try, also while a folder looks free (ticket small-faults-of-the-start-and-merge).
  */
 export function nextStep(facts: StepFacts): Step | null {
   const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
@@ -783,7 +773,7 @@ export function nextStep(facts: StepFacts): Step | null {
   let refusedWaits = false;
   const passes = (name: string) => !refusedWaits && (!startWaits || !foldersFull(busy, name));
   const reply = (may: (name: string) => boolean, now: BusyFacts = busy, replies = facts.replies): Step | null => {
-    const task = chooseQueued({ ...now, checkout, approval: null, replies: replies.filter((one) => !one.waits && may(one.task) && passes(one.task)) });
+    const task = chooseQueued({ ...now, checkout, replies: replies.filter((one) => !one.waits && may(one.task) && passes(one.task)) });
     return task === null ? null : { kind: "reply", task };
   };
   const start = (name: string, busy: BusyFacts, approvals = facts.approvals): Step | null => {
@@ -798,51 +788,67 @@ export function nextStep(facts: StepFacts): Step | null {
     // With a merge folder a merge waits for no work folder.
     return !mergeFolder && merge(own, free, facts.merges.map((one) => ({ ...one, held: !!one.stuck }))) !== null;
   };
-  // The refused start of a task, or the refused reply of the first task, that could go if no work run used a folder.
+  // The refused start or the refused reply of the first task that could go if no work run used a folder.
   const refusedHolds = (name: string): boolean => {
     const free = { ...busy, runs: [] };
     const approvals = facts.approvals.filter((one) => one.task === name && one.refused).map((one) => ({ ...one, waits: false }));
     if (approvals.length > 0 && pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, free, approvals)) return true;
     const replies = facts.replies.filter((one) => one.refused).map((one) => ({ ...one, folder: null, waits: false }));
-    return name === first && reply((task) => task === name, free, replies) !== null;
+    return reply((task) => task === name, free, replies) !== null;
   };
   const stopped = reply((name) => runs.some((run) => run.held && run.task === name));
   if (stopped) return stopped;
   const placed = (name: string) => order.includes(name);
   const free = merge((name) => !placed(name));
+  const answers = answerWaits(facts);
   for (const name of order) {
     const own = (task: string) => task === name;
     const merged = merge(own);
     if (merged) return merged;
-    const step = reply(own) ?? start(name, busy);
+    const step = reply(own) ?? (answers && name !== first ? null : start(name, busy));
     if (step) return name === first ? step : (free ?? step);
-    startWaits ||= pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, { ...busy, runs: [] }) !== null;
-    startWaits ||= name === first && waitsForFolder(own);
-    refusedWaits ||= refusedHolds(name);
+    if (name !== first) continue;
+    startWaits = (pipelineHolders(pipeline, slots, runs, name).length === 0 && start(name, { ...busy, runs: [] }) !== null) || waitsForFolder(own);
+    refusedWaits = refusedHolds(name);
   }
-  return ruleStep({
+  const rest = {
     ...facts,
     approvals: facts.approvals.filter((one) => !placed(one.task)),
     replies: facts.replies.filter((one) => !placed(one.task) && passes(one.task)),
     starts: facts.starts.filter((one) => !placed(one.name)),
     merges: facts.merges.map((one) => (placed(one.name) ? { ...one, waits: false } : one)),
-  });
+  };
+  return ruleStep(rest, answers);
 }
 
 /**
- * The step without an order of the user: a merge first, by the time of the done report, then a waiting
- * reply or an approval, by the time of the click, then an automatic start.
+ * A reply waits for its turn, so no new start may take a work folder (ticket a-waiting-answer-gets-the-next-free-work):
+ * it can go now, or the script refused it for a work folder in the last 60 s and it could go if no work run used
+ * one. A reply that waits for something else, such as the merge of its own task or the checkout, holds no start.
  */
-function ruleStep(facts: StepFacts): Step | null {
+function answerWaits(facts: StepFacts): boolean {
+  const { merging, runs, slots, leased, mergeFolder, mergeGroup, checkout } = facts;
+  const busy = { merging, slots, leased, mergeFolder, mergeGroup, checkout };
+  if (chooseQueued({ ...busy, runs, replies: facts.replies.filter((one) => !one.waits) }) !== null) return true;
+  return chooseQueued({ ...busy, runs: [], replies: facts.replies.filter((one) => one.refused).map((one) => ({ ...one, folder: null })) }) !== null;
+}
+
+/**
+ * The step without an order of the user: a merge first, by the time of the done report, then the oldest waiting
+ * reply, then an approval in the order of the queue, then an automatic start. No start goes while a reply of any
+ * task waits for a work folder (`answers`).
+ */
+function ruleStep(facts: StepFacts, answers = answerWaits(facts)): Step | null {
   const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
   const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder, mergeGroup };
   const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
   if (merge !== null) return { kind: "merge", task: merge };
-  // The first approval with no hold. While the project is busy no approval can start, so none holds a reply.
-  // The approval of a task whose merge runs in the merge folder waits for that merge and holds no other one.
-  const approval = projectBusy(busy) ? undefined : facts.approvals.find((one) => !one.blocked && !one.waits && mergeHolder(busy, one.task) === null && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
-  const reply = chooseQueued({ ...busy, checkout, approval: approval ? { task: approval.task, at: approval.at } : null, replies: facts.replies.filter((one) => !one.waits) });
+  const reply = chooseQueued({ ...busy, checkout, replies: facts.replies.filter((one) => !one.waits) });
   if (reply !== null) return { kind: "reply", task: reply };
+  if (answers) return null;
+  // The first approval with no hold.
+  // The approval of a task whose merge runs in the merge folder waits for that merge and holds no other one.
+  const approval = facts.approvals.find((one) => !one.blocked && !one.waits && mergeHolder(busy, one.task) === null && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
   const start = chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: [...facts.starts] });
   return start ? { kind: "start", task: start.task, start: start.kind } : null;
 }

@@ -45,8 +45,8 @@ test("the case of the ticket: a work run, a merge check, an answer and two appro
     ["Folder 2", "t-merge", "Fix the slow start", "Its merge runs now, with the check before it."],
   ]);
   assert.deepEqual(short(group(view, "order")), [
-    ["", "t-plan-a", "Sort the list", "Waits for the merge of Fix the slow start."],
     ["", "t-answer", "Show the user name", "Your answers wait for the merge of Fix the slow start."],
+    ["", "t-plan-a", "Sort the list", "Waits for the merge of Fix the slow start."],
     ["", "t-plan-b", "Remove the old page", "Waits for the merge of Fix the slow start."],
   ]);
   assert.equal(group(view, "order")?.note, "The order as if the work folders were free now. It can change. Drag a line to change the order.");
@@ -63,7 +63,7 @@ test("an answer whose own folder is in use takes the free folder, in its place i
   };
   assert.deepEqual(takeOrder(step), [{ kind: "reply", task: "t-answer" }, start("t-late")], "folder 2 is free: the answer goes now");
   const early = { ...step, approvals: [{ task: "t-early", at: 1, blocked: false, waits: false }, { task: "t-late", at: 3, blocked: false, waits: false }] };
-  assert.deepEqual(takeOrder(early).map((one) => one.task), ["t-early", "t-answer", "t-late"], "an earlier approval takes folder 2, and the answer is next");
+  assert.deepEqual(takeOrder(early).map((one) => one.task), ["t-answer", "t-early", "t-late"], "the answer takes folder 2, also before an earlier approval");
   // After the move the worker list names the new folder: the lines of the two tasks show their folders.
   const view = queueView(facts([
     queued("t-answer", "Show the user name", { use: { folder: 2, work: "work" } }),

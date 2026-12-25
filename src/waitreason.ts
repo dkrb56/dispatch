@@ -37,8 +37,8 @@ export interface WaitFacts {
   /** The scheduled full run of every check runs in the project now (ticket scheduled-full-run-of-all-checks). */
   fullRun?: boolean;
   /**
-   * For an answer: the other task whose plan the user approved before this reply came, which starts
-   * first (`chooseQueued`), or null.
+   * For an answer: the other task whose approved plan starts first, because it has the mark "First"
+   * (`nextStep`), or null.
    */
   approval?: string | null;
   /** For an answer: the reply is the Continue that Dispatch sends by itself after the merges (ticket a-task-that-waits-for-the-merge-of). */
@@ -145,8 +145,8 @@ export function waitReason(facts: WaitFacts): WaitReason | null {
 /**
  * Why a reply of the user to a worker waits in the queue (ticket an-answer-waits-in-the-queue-while):
  * answers, a Confirm of a check result or a Continue that came while the checkout was on the branch of
- * another task. The order of the holds of `approvePlans` and `chooseQueued` (merge, full run of
- * the checks, work folders, work run, checkout, an approval clicked earlier), with texts
+ * another task. The order of the holds of `approvePlans` and `nextStep` (merge, full run of
+ * the checks, work folders, work run, checkout, the approval of the first task), with texts
  * about the reply. The Continue that Dispatch sends by itself (`autoContinue`) gets texts about Continue. Uncommitted changes hold
  * no reply. With "Merge folder" on only the merge of this task holds it, and the text names the merge
  * folder (ticket new-tasks-and-answers-start-while-a). Null when nothing holds it: it goes out at the next poll.
@@ -205,7 +205,7 @@ export function answerWait(facts: WaitFacts): WaitReason | null {
   if (facts.approval) {
     return {
       short: `${waits}: the approved plan of ${facts.approval} starts first.`,
-      full: `The plan of ${facts.approval} was approved before this ${facts.autoContinue ? "Continue" : "reply"} came, so its work run starts first. Then ${facts.regate ? "the worker runs its check again" : facts.autoContinue ? goes : "your answers go to the worker"}.`,
+      full: `The plan of ${facts.approval} stands above this ${facts.autoContinue ? "Continue" : "reply"} in the queue, so its work run starts first. Then ${facts.regate ? "the worker runs its check again" : facts.autoContinue ? goes : "your answers go to the worker"}.`,
     };
   }
   return null;
