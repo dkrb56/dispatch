@@ -2,6 +2,11 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.31 (2026-12-25)
+- A Merge click on a task that changed judge files stays valid after a refusal that was only fresh: Dispatch keeps the click with a mark of the changes to these files and merges the new report by itself; other changes, another refusal, a merge or a new Approve end the click; the card shows the time of the click; the Help says so.
+- The re-gate message says that files from the merge of the base branch or from a project rule do not make the list of files different; a code file that the run edits itself still counts.
+- While a task repeats its gate after a merge, no other task of the project merges by itself; the repeating task merges first and alone, then the others in the order of their reports; the hold ends at the merge, at a report that is not done, at a refused merge, at a lost run, at a stop and 2 hours after the request; the card and the Queue view name the task and the time; the Help says so.
+
 ## 0.2.30 (2026-12-25)
 - A file that git cannot add stays out of the save of the task files, every other file is saved, and the log names the file once per start; a busy file gets into the next save; the browser profiles of old test copies leave the branch dispatch/tasks and stay on the disk.
 - A test-only measurement starts real worker sessions with all rules and without one group of them, checks each run by fixed code and writes the table; no rule changes.
