@@ -203,7 +203,7 @@ import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, checkSchedule, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, NEW_SCHEDULE, nextStartText, PLACEHOLDERS, refusedStartText, RELEASE_EXAMPLE, repeatTicketWarning, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, schedulesButtonText, schedulesOn, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId, WEEKDAYS } from "./actions";
 import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, nextRecheck, recheckShown, recheckText } from "./recheck";
-import { autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
 import { approvalHolds as approvalHoldsRule, mergeWaits as mergeWaitsRule, queueRefused as queueRefusedRule, replyStands as replyStandsRule, waitingReplies as waitingRepliesRule, workRuns as workRunsRule } from "./pollrules";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
@@ -1778,6 +1778,11 @@ interface BranchInfo {
    * a-finished-task-whose-merge-has-a); empty, or absent from an older host.
    */
   branchHead?: string;
+  /**
+   * The time of the Merge click that still holds after a refusal that was only `fresh` (ticket
+   * the-merge-click-on-a-judge-file-task), in milliseconds; 0 without one, or absent from an older host.
+   */
+  clicked?: number;
 }
 
 /** A decision of a plan, with its options; the recommended one is first. */
@@ -8556,7 +8561,14 @@ function autoMergeFacts(task: Task): AutoMergeFacts {
     folders: holders.length > 1 ? holders : [],
     mergeFolder: !!task.project?.mergeFolder,
     conflict: conflictState(task),
+    clicked: clickTime(task),
   };
+}
+
+/** The clock time of the Merge click that still holds for this task, or an empty text. */
+function clickTime(task: Task): string {
+  const at = task.info?.branch?.clicked;
+  return at ? chatTime(at) : "";
 }
 
 /**
@@ -9018,7 +9030,11 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     if (holders) folderWaits.set(task, { holders, at: Date.now() });
     else folderWaits.delete(task);
     if (!wait || by === "click") actionErrors.set(task, String(error));
-    if (refusal && freshOnly(refusal.tail) && autoMergeFacts(task).on) regate = { refusal, error: String(error) };
+    if (refusal && freshOnly(refusal.tail) && autoMergeFacts(task).on) {
+      regate = { refusal, error: String(error) };
+      // A click too is the try of this report: the poll waits for the new one (ticket the-merge-click-on-a-judge-file-task).
+      nightDone.add(mergeTryKey(task));
+    }
   } finally {
     busyTasks.delete(task);
     mergeStarts.delete(task);
@@ -15280,7 +15296,8 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   if (recheck) {
     const line = document.createElement("span");
     line.className = "task-recheck";
-    line.textContent = recheck;
+    // The Merge card is hidden during the check run, so the click that holds stands here.
+    line.textContent = [recheck, clickHolds(clickTime(task))].filter(Boolean).join(" ");
     head.append(line);
   }
   // What the task is about and what it did or does, cut from its brief, plan and report.

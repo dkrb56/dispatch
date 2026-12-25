@@ -73,6 +73,16 @@ export interface AutoMergeFacts {
    * same commits went out for an earlier report; absent without a conflict.
    */
   conflict?: "joining" | "again";
+  /**
+   * The clock time of the Merge click that still holds for the next report (ticket
+   * the-merge-click-on-a-judge-file-task); absent or empty without one.
+   */
+  clicked?: string;
+}
+
+/** The sentence of a Merge click that still holds after a refusal that was only `fresh`; empty without a click. */
+export function clickHolds(clicked: string | undefined): string {
+  return clicked ? `Your Merge click of ${clicked} still holds.` : "";
 }
 
 /** The names as `a`, `a and b` or `a, b and c`. */
@@ -92,12 +102,14 @@ export function autoMergeNote(facts: AutoMergeFacts, base: string): string {
   if (facts.tried && facts.conflict === "joining") return `The merge had a conflict. Dispatch asked the task to join ${base} into its branch; auto-merge tries again after its new report.`;
   if (facts.tried && facts.conflict === "again") return `The merge still has a conflict after the task joined ${base}. Answer the task with a follow-up, or join the branch yourself.`;
   if (facts.tried) return "The automatic merge did not go through. Fix the cause, or click Merge.";
-  if (facts.folders && facts.folders.length > 0) return `Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
-  if (facts.mergeFolder && facts.folder) return `Auto-merge waits for a folder that ${facts.folder} uses, and tries again when it is free.`;
-  if (facts.folder) return `Auto-merge waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;
-  if (facts.held) return `Auto-merge waits until the checkout is on ${base} and the files of this task have no uncommitted changes.`;
-  if (facts.mergeFolder) return "Auto-merge starts in the merge folder when no other merge runs in this project.";
-  return "Auto-merge starts when no other work runs in this project.";
+  // The merge still comes: first the click that holds, then what the merge waits for.
+  const click = facts.clicked ? `${clickHolds(facts.clicked)} ` : "";
+  if (facts.folders && facts.folders.length > 0) return `${click}Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
+  if (facts.mergeFolder && facts.folder) return `${click}Auto-merge waits for a folder that ${facts.folder} uses, and tries again when it is free.`;
+  if (facts.folder) return `${click}Auto-merge waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;
+  if (facts.held) return `${click}Auto-merge waits until the checkout is on ${base} and the files of this task have no uncommitted changes.`;
+  if (facts.mergeFolder) return `${click}Auto-merge starts in the merge folder when no other merge runs in this project.`;
+  return `${click}Auto-merge starts when no other work runs in this project.`;
 }
 
 /** The facts of a task that decide whether Dispatch offers its Merge (ticket 1). */

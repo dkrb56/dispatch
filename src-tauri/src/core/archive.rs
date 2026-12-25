@@ -93,7 +93,7 @@ pub(crate) fn task_paths(project: &Project, task: &str) -> Vec<TaskPath> {
     for name in [format!("{task}.plan.json"), format!("{task}.json"), format!("{task}.repeat.json"), format!("{task}.reads.md")] {
         paths.push((settings.join(name), true));
     }
-    for kind in ["log", "gated", "aborted", "judge"] {
+    for kind in ["log", "gated", "aborted", "judge", "click"] {
         paths.push((project.merge_dir().join(format!("{task}.{kind}")), true));
     }
     paths.extend(gate_logs(project, task).into_iter().map(|path| (path, true)));
@@ -147,7 +147,7 @@ fn gate_logs(project: &Project, task: &str) -> Vec<PathBuf> {
 fn has_task_files(project: &Project, task: &str) -> bool {
     let live = TASK_FILE_KINDS.iter().chain(&["reply"]).any(|kind| project.reports.join(format!("{task}.{kind}")).exists())
         || [project.plans().join(format!("{task}.md")), project.briefs().join(format!("{task}.md")), project.log_file(task), project.reports.join("proof").join(task)].iter().any(|path| path.exists())
-        || ["gated", "aborted", "judge"].iter().any(|kind| project.merge_dir().join(format!("{task}.{kind}")).exists());
+        || ["gated", "aborted", "judge", "click"].iter().any(|kind| project.merge_dir().join(format!("{task}.{kind}")).exists());
     live || task_dir(project, task).exists() || local_dir(project, task).exists()
 }
 

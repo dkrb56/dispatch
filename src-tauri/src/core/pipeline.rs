@@ -10300,6 +10300,9 @@ pub struct BranchInfo {
     /// a-finished-task-whose-merge-has-a): the window sends one conflict follow-up per pair of base
     /// and branch commits.
     branch_head: String,
+    /// The time of the Merge click that still holds after a refusal that was only `fresh` (ticket
+    /// the-merge-click-on-a-judge-file-task), in milliseconds since 1970; 0 without one.
+    clicked: u64,
 }
 
 /// Reads a branch file: the lines `branch:`, `base:`, `merge:` and `push:`. None without the file.
@@ -10958,7 +10961,7 @@ fn running_worker_override() -> &'static std::sync::Mutex<std::collections::Hash
 /// flag says that the checkout or a task file changed, so the task read reads the files again.
 /// Also with "Work folder" on (ticket moving-a-project): a branch of the old path can hold the newest
 /// report, and the merge of the work folder takes the card files of the base.
-/// The branch file and the text of `merge/<ticket>.aborted` come through the look of the task read
+/// The branch file and the texts of `merge/<ticket>.aborted` and `merge/<ticket>.click` come through the look of the task read
 /// (ticket the-task-list-reads-only-the-task-files).
 fn task_branch(project: &Project, look: &mut TaskLook, names: Option<&std::collections::HashSet<String>>, ticket: &str, current: &str, check_merged: bool) -> Option<(BranchInfo, bool)> {
     let mut info = look.text(&project.branch_file(ticket)).and_then(|text| branch_info_of(&text))?;
@@ -10966,6 +10969,7 @@ fn task_branch(project: &Project, look: &mut TaskLook, names: Option<&std::colle
     info.checked_out = current == info.name;
     if info.merge.is_empty() {
         info.aborted = look.text(&project.merge_dir().join(format!("{ticket}.aborted"))).as_deref().unwrap_or_default().trim().to_string();
+        info.clicked = look.text(&click_path(project, ticket)).and_then(|text| kept_click_of(&text)).map_or(0, |click| click.at);
     }
     let mut changed = false;
     if info.checked_out && info.merge.is_empty() {
@@ -11293,7 +11297,7 @@ fn look_key(path: &Path) -> String {
 /// the part below the task folder, as the watch keeps it. The files of a task are those of the
 /// `Project` functions that take a ticket: directly in the task folder a file of `TASK_FILE_KINDS`
 /// and the kept reply `<t>.reply`; `plans/<t>.md`, `briefs/<t>.md` and `logs/<t>.md`; each entry of `measure/<t>` and of
-/// `checks/<t>`, and the folder `measure/<t>` itself; `merge/<t>-<n>.log` and `merge/<t>.aborted`;
+/// `checks/<t>`, and the folder `measure/<t>` itself; `merge/<t>-<n>.log`, `merge/<t>.aborted` and `merge/<t>.click`;
 /// `work/<t>.setup-error`. The tickets file, the options, the record of a work folder and the
 /// markers `merge/open`, `merge/again` and `merge/group` are no file of a task: the read of the whole project follows them.
 fn task_of_path(path: &str) -> Option<String> {
@@ -11310,7 +11314,7 @@ fn task_of_path(path: &str) -> Option<String> {
         [_, name] if folder("plans") || folder("briefs") || folder("logs") => stem_with(name, &["md"]),
         [_, name] if folder("measure") => task(name),
         [_, name, _] if folder("measure") || folder("checks") => task(name),
-        [_, name] if folder("merge") => stem_with(name, &["aborted"]).or_else(|| {
+        [_, name] if folder("merge") => stem_with(name, &["aborted", "click"]).or_else(|| {
             let stem = stem_with(name, &["log"])?;
             let (task, number) = stem.rsplit_once('-')?;
             (!task.is_empty() && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())).then(|| task.to_string())
@@ -13562,6 +13566,8 @@ pub fn task_approve(cwd: String, id: String) -> Result<String, String> {
 /// Git ignores the task folder on a task branch, so auto-merge compares these marks, not the diff.
 /// Only with task branches on: no merge happens without them.
 fn keep_judge_stamps(project: &Project, id: &str) {
+    // New work needs a new Merge click (ticket the-merge-click-on-a-judge-file-task).
+    drop_click(project, id);
     let path = project.merge_dir().join(format!("{id}.judge"));
     let judge = project.judge_paths();
     if judge.is_empty() || !project.options().task_branches {
@@ -16066,45 +16072,159 @@ fn judge_changes(project: &Project, id: &str, judge: &[String]) -> Vec<String> {
     changed
 }
 
+/// A Merge click on a task that changed judge files, kept after a refusal that was only `fresh` (ticket
+/// the-merge-click-on-a-judge-file-task) in `merge/<id>.click`: the line `<click time>\t<report time>`,
+/// then one line `<path>\t<mark>` per judge file. Git ignores the folder.
+#[derive(Clone, PartialEq, Debug)]
+struct KeptClick {
+    /// The time of the click in milliseconds.
+    at: u64,
+    /// The time of the report that the refused merge had; the click waits for a newer one.
+    report: u64,
+    /// The judge files with the marks of the task's changes at the click (`judge_marks`).
+    marks: Vec<(String, String)>,
+}
+
+fn click_path(project: &Project, id: &str) -> PathBuf {
+    project.merge_dir().join(format!("{id}.click"))
+}
+
+/// The kept click of the text of its file; none for a text that is not whole.
+fn kept_click_of(text: &str) -> Option<KeptClick> {
+    let mut lines = text.lines();
+    let (at, report) = lines.next()?.split_once('\t')?;
+    let marks = lines.map(|line| line.split_once('\t').map(|(path, mark)| (path.to_string(), mark.to_string()))).collect::<Option<Vec<_>>>()?;
+    (!marks.is_empty()).then_some(KeptClick { at: at.parse().ok()?, report: report.parse().ok()?, marks })
+}
+
+fn keep_click(project: &Project, id: &str, click: &KeptClick) {
+    let marks: String = click.marks.iter().map(|(path, mark)| format!("{path}\t{mark}\n")).collect();
+    if let Err(error) = write_file(&click_path(project, id), &format!("{}\t{}\n{marks}", click.at, click.report)) {
+        eprintln!("the Merge click on {id} was not kept: {error}");
+    }
+}
+
+fn drop_click(project: &Project, id: &str) {
+    let path = click_path(project, id);
+    if fs::remove_file(&path).is_ok() {
+        crate::core::watch::mark_path(&path);
+    }
+}
+
+/// The time of the report of a task in milliseconds; 0 without a report.
+fn report_time(project: &Project, id: &str) -> u64 {
+    crate::core::info::file_entry(&project.reports.join(format!("{id}.md"))).map_or(0, |entry| entry.modified)
+}
+
+/// The judge files `changed` (`judge_changes`), each with a mark of what the task changed in it. For a
+/// file of the branch this is the mark of the added and removed lines since the branch and the base
+/// parted: a change of another task in the same file, also after the base was joined, changes no mark.
+/// For a file in the task folder it is the mark of its text. None when git gives no whole text of a change.
+fn judge_marks(project: &Project, id: &str, changed: &[String]) -> Option<Vec<(String, String)>> {
+    let tasks = format!("{}/", project.reports_text());
+    let info = read_branch_file(&project.branch_file(id));
+    let mark = |path: &String| {
+        if path.starts_with(&tasks) {
+            return Some(fs::read_to_string(project.root.join(path)).map_or_else(|_| "missing".to_string(), |text| stamp(&text.replace("\r\n", "\n"))));
+        }
+        let info = info.as_ref()?;
+        let (range, file) = (format!("{}...{}", info.base, info.name), format!(":(top,literal){path}"));
+        let diff = git(&project.root, &["diff", "-U0", "--binary", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", &range, "--", &file])?;
+        // Two different bytes that are no UTF-8 would give the same text, so such a change gets no mark.
+        if diff.is_empty() || diff.contains(char::REPLACEMENT_CHARACTER) {
+            return None;
+        }
+        // The line numbers and the hashes of the whole file change with the base.
+        Some(stamp(&diff.split('\n').filter(|line| !line.starts_with("index ") && !line.starts_with("@@ ")).collect::<Vec<_>>().join("\n")))
+    };
+    changed.iter().map(|path| Some((path.clone(), mark(path)?))).collect()
+}
+
+/// Whether the only failed check of a gate refusal is `fresh`: the base moved after the gate run. The
+/// same rule as `freshOnly` in src/mergefail.ts and `Fresh-Only` in the worker script.
+fn only_fresh_failed(error: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let has_fail = |line: &str| line.match_indices("FAIL").any(|(at, fail)| !line[..at].ends_with(word) && !line[at + fail.len()..].starts_with(word));
+    let mut lines = error.lines().skip_while(|line| !(line.contains("the gate command failed with exit code") && line.trim_end().ends_with("Its last 40 lines:")));
+    if lines.next().is_none() {
+        return false;
+    }
+    let failed: Vec<&str> = lines.map(str::trim).filter(|line| *line != "FAIL" && has_fail(line)).collect();
+    !failed.is_empty() && failed.iter().all(|line| line.strip_prefix("fresh: FAIL").is_some_and(|rest| !rest.starts_with(word)))
+}
+
 /// The merge of night mode and of "Auto-merge finished tasks" (ticket judge-files-need-the-user-s-click):
 /// a task that changed a judge path waits for the Merge click, and the refusal names each file;
-/// else, and in a project without the list, it is `task_merge`.
+/// else, with a kept click, and in a project without the list, it merges as `task_merge`.
 pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
-    judge_click(&project, &id)?;
-    task_merge(cwd, id)
+    let click = judge_click(&project, &id)?;
+    merge_task(&project, &id, click)
 }
 
-/// The refusal of a merge without the Merge click for a task that changed a judge path.
-fn judge_click(project: &Project, id: &str) -> Result<(), String> {
+/// The refusal of a merge without the Merge click for a task that changed a judge path. An earlier
+/// click that `merge_task` kept holds for the next report while the task's changes to the judge files
+/// are the same (ticket the-merge-click-on-a-judge-file-task); it comes back with the time of the
+/// report now. None: the task changed no judge path.
+fn judge_click(project: &Project, id: &str) -> Result<Option<KeptClick>, String> {
     let changed = judge_changes(project, id, &project.judge_paths());
     if changed.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let branch = read_branch_file(&project.branch_file(id)).map_or_else(|| format!("{BRANCH_PREFIX}{id}"), |info| info.name);
     let (noun, what) = if changed.len() == 1 { ("file", "a file that passes or fails tasks") } else { ("files", "files that pass or fail tasks") };
-    Err(format!("Auto-merge waits for your Merge click: {branch} changed the judge {noun} {}, {what}.", changed.join(", ")))
+    let mut refusal = format!("Auto-merge waits for your Merge click: {branch} changed the judge {noun} {}, {what}.", changed.join(", "));
+    if let Some(click) = fs::read_to_string(click_path(project, id)).ok().and_then(|text| kept_click_of(&text)) {
+        if judge_marks(project, id, &changed).as_ref() == Some(&click.marks) {
+            let report = report_time(project, id);
+            if report > click.report {
+                return Ok(Some(KeptClick { report, ..click }));
+            }
+            return Err(format!("Auto-merge waits for the new report of {branch}: your Merge click still holds, and the task must run its gate again first."));
+        }
+        drop_click(project, id);
+        refusal.push_str(" Your earlier Merge click no longer holds, because the changes to the judge files are not the same as at that click.");
+    }
+    Err(refusal)
 }
 
-/// Merges the branch of a task into its base: the Merge button of the task card. The task files
-/// are committed first, so the checkout is clean; the script refuses a dirty checkout, a failed
-/// gate and a conflict outside `.dispatch`, and then changes nothing.
+/// Merges the branch of a task into its base: the Merge button of the task card, and `merge` of a chat
+/// with sudo.
 pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
-    merge_ready(&project, &id)?;
+    let changed = judge_changes(&project, &id, &project.judge_paths());
+    let marks = if changed.is_empty() { None } else { judge_marks(&project, &id, &changed) };
+    let click = marks.map(|marks| KeptClick { at: now_millis(), report: report_time(&project, &id), marks });
+    merge_task(&project, &id, click)
+}
+
+/// The merge of `task_merge` and `task_auto_merge`. The task files
+/// are committed first, so the checkout is clean; the script refuses a dirty checkout, a failed
+/// gate and a conflict outside `.dispatch`, and then changes nothing.
+/// `click`: the Merge click on the judge files of the task, from before the merge. A refusal that was
+/// only `fresh` keeps it for the next report; a merge and each other refusal end it, and a wait of the
+/// script changes nothing (ticket the-merge-click-on-a-judge-file-task).
+fn merge_task(project: &Project, id: &str, click: Option<KeptClick>) -> Result<String, String> {
+    merge_ready(project, id)?;
     // A merge that a killed merge script left open would refuse this one (ticket
     // title-auto-merge-left-the-main-checkout); after a failed script, its own open merge goes too.
-    cancel_left_merge(&project);
-    if let Err(error) = keep_tasks_committed(&project) {
+    cancel_left_merge(project);
+    if let Err(error) = keep_tasks_committed(project) {
         eprintln!("task files not committed before the merge: {error}");
     }
     let started = std::time::Instant::now();
-    let output = run_script(&project, &["merge", &id]).map_err(|error| with_left_merge(&project, error))?;
+    let result = run_script(project, &["merge", id]).map_err(|error| with_left_merge(project, error));
+    match (&result, &click) {
+        (Err(error), _) if error.starts_with("refused [wait:") => {}
+        (Err(error), Some(click)) if only_fresh_failed(error) => keep_click(project, id, click),
+        _ => drop_click(project, id),
+    }
+    let output = result?;
     // The Queue view shows about when the next merge ends (ticket the-queue-also-shows-about-when-a-merge).
     if merged_now(&output) {
-        if let Err(error) = project.keep_merge_time(&id, started.elapsed()) {
+        if let Err(error) = project.keep_merge_time(id, started.elapsed()) {
             eprintln!("the time of the merge of {id} was not kept: {error}");
         }
     }
@@ -16170,7 +16290,7 @@ pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult
     let mut results: Vec<GroupResult> = Vec::new();
     let mut ready: Vec<&str> = Vec::new();
     for id in &ids {
-        match judge_click(&project, id).and_then(|()| merge_ready(&project, id)) {
+        match judge_click(&project, id).and_then(|_| merge_ready(&project, id)) {
             Ok(()) => ready.push(id),
             Err(why) => results.push(result(id, "refused", why)),
         }
@@ -16185,7 +16305,12 @@ pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult
         let args: Vec<&str> = std::iter::once("merge-group").chain(ready.iter().copied()).collect();
         run_script(&project, &args).map_err(|error| with_left_merge(&project, error))?;
         let text = fs::read_to_string(project.merge_dir().join("group-results.json")).map_err(err)?;
-        results.extend(serde_json::from_str::<Vec<GroupResult>>(&text).map_err(err)?);
+        let done: Vec<GroupResult> = serde_json::from_str(&text).map_err(err)?;
+        // A group runs no gate, so none of its refusals is only `fresh`: the result ends a kept Merge click.
+        for one in done.iter().filter(|one| one.state != "waiting") {
+            drop_click(&project, &one.ticket);
+        }
+        results.extend(done);
     }
     results.sort_by_key(|one| ids.iter().position(|id| *id == one.ticket));
     Ok(results)
@@ -28263,6 +28388,30 @@ the line of t-2");
             clean(&project);
         }
 
+        /// Ticket the-merge-click-on-a-judge-file-task: a kept Merge click lets its task into a group. The
+        /// result of the group ends the click: a merge, and a refusal too.
+        #[test]
+        fn a_task_with_a_kept_click_merges_in_a_group() {
+            let (project, _fake, base) = group_project("group-click", &[no_bad_file()]);
+            let cwd = project.root.to_string_lossy().into_owned();
+            write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+            set_speaking_gate(&project);
+            gate_says(&project, FRESH);
+            finished(&project, &base, "t-1", &[("one.txt", "text\n")]);
+            finished(&project, &base, "t-2", &[("tests/two.txt", "text\n")]);
+            finished(&project, &base, "t-3", &[("tests/three.txt", "text\n"), ("bad.txt", "text\n")]);
+            for ticket in ["t-2", "t-3"] {
+                let refused = task_merge(cwd.clone(), ticket.to_string()).unwrap_err();
+                assert!(refused.contains(FRESH), "{refused}");
+                write_report(&project, ticket);
+            }
+            let results = task_merge_group(cwd, ["t-1", "t-2", "t-3"].map(str::to_string).to_vec()).unwrap();
+            assert_eq!(results.iter().map(|one| (one.ticket.as_str(), one.state.as_str())).collect::<Vec<_>>(), [("t-1", "merged"), ("t-2", "merged"), ("t-3", "refused")], "{results:?}");
+            assert!(results[2].text.contains("tests: FAIL bad.txt"), "{}", results[2].text);
+            assert!(!click_file(&project, "t-2").exists() && !click_file(&project, "t-3").exists(), "the result of the group ends the click");
+            clean(&project);
+        }
+
         /// The size of a group is 0 while no group can run. The lock of a group is as old as its state file,
         /// and a state file of another process counts for nothing.
         #[test]
@@ -33043,6 +33192,179 @@ process.exit(result.status === null ? 1 : result.status);
         clean(&project);
     }
 
+    /// The ten lines of the judge file `tests/gate.ps1`, with another first and last line.
+    fn judge_file(first: &str, last: &str) -> String {
+        format!("{first}\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\n{last}\n")
+    }
+
+    /// The gate of `judge_gate_project` fails and prints `lines`; without lines it passes.
+    fn gate_says(project: &Project, lines: &str) {
+        let says = project.merge_dir().join("gate-says.txt");
+        if lines.is_empty() {
+            let _ = fs::remove_file(&says);
+        } else {
+            write_file(&says, &format!("{lines}\n")).unwrap();
+        }
+    }
+
+    /// Sets the gate of `gate_says`; it counts its runs for `gate_runs`. Its paths are absolute, so none
+    /// of them is a judge path.
+    fn set_speaking_gate(project: &Project) {
+        let (count, says) = (gate_counter(project), project.merge_dir().join("gate-says.txt").display().to_string());
+        let gate = if cfg!(windows) { format!("{count} & if exist \"{says}\" (type \"{says}\" & exit 1)\n") } else { format!("{count}; if [ -f \"{says}\" ]; then cat \"{says}\"; exit 1; fi\n") };
+        set_merge_gate(project.root.to_string_lossy().into_owned(), gate).unwrap();
+    }
+
+    const FRESH: &str = "fresh: FAIL main changed after the gate";
+
+    /// Ticket the-merge-click-on-a-judge-file-task: the finished task t-1 changed the last line of the
+    /// judge file `tests/gate.ps1` that the base has too, and the gate says only `fresh: FAIL`.
+    fn judge_gate_project(name: &str) -> (Project, String, String) {
+        let (project, fake, base) = branch_project(name);
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        write_file(&project.root.join("tests").join("gate.ps1"), &judge_file("one", "ten")).unwrap();
+        git_out(&project, &["add", "--", "tests/gate.ps1"]);
+        git_out(&project, &["commit", "-q", "-m", "the judge file"]);
+        set_speaking_gate(&project);
+        judge_approve(&project, &fake);
+        branch_commit(&project, "task/t-1", &[("tests/gate.ps1", &judge_file("one", "ten of the task"))]);
+        gate_says(&project, FRESH);
+        let cwd = project.root.to_string_lossy().into_owned();
+        (project, cwd, base)
+    }
+
+    /// Another task changed the first line of the judge file on the base.
+    fn base_moves(project: &Project, first: &str) {
+        write_file(&project.root.join("tests").join("gate.ps1"), &judge_file(first, "ten")).unwrap();
+        git_out(project, &["add", "--", "tests/gate.ps1"]);
+        git_out(project, &["commit", "-q", "-m", "main changed"]);
+    }
+
+    /// The work run joins the base into its branch, without a checkout.
+    fn join_base(project: &Project, base: &str) {
+        let tree = git_out(project, &["merge-tree", "--write-tree", base, "task/t-1"]);
+        let commit = git_out(project, &["commit-tree", &tree, "-p", "task/t-1", "-p", base, "-m", "the base joined"]);
+        git_out(project, &["update-ref", "refs/heads/task/t-1", &commit]);
+    }
+
+    fn click_file(project: &Project, ticket: &str) -> PathBuf {
+        project.merge_dir().join(format!("{ticket}.click"))
+    }
+
+    /// The time of the kept click as the task list gives it to the card; 0 without one.
+    fn clicked(project: &Project) -> u64 {
+        serde_json::to_value(listed_branch(project, "t-1")).unwrap()["clicked"].as_u64().unwrap_or(0)
+    }
+
+    const NO_CLICK: &str = "Auto-merge waits for your Merge click: task/t-1 changed the judge file";
+
+    /// Ticket the-merge-click-on-a-judge-file-task: a click that the gate refused only as too old holds
+    /// after each new gate run, although the base changed another line of the same judge file.
+    #[test]
+    fn judge_click_holds_after_a_refusal_that_was_only_fresh() {
+        let (project, cwd, base) = judge_gate_project("judge-click-holds");
+        base_moves(&project, "one of main");
+        let head = git_out(&project, &["rev-parse", &base]);
+        let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(refused.contains("the gate command failed with exit code 1") && refused.contains(FRESH), "{refused}");
+        assert_eq!(git_out(&project, &["rev-parse", &base]), head, "the base did not move");
+
+        // The base moves again before the merge after the first new gate run: the click still holds.
+        join_base(&project, &base);
+        write_report(&project, "t-1");
+        let first = clicked(&project);
+        let again = task_auto_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(again.contains(FRESH), "{again}");
+        assert!(first > 0, "the card gets the time of the click");
+        assert_eq!(clicked(&project), first, "the time stays the one of the click");
+        base_moves(&project, "one of main, again");
+        join_base(&project, &base);
+        write_report(&project, "t-1");
+        gate_says(&project, "");
+        let merged = task_auto_merge(cwd, "t-1".to_string()).unwrap();
+        assert!(merged.starts_with("merged task/t-1"), "{merged}");
+        assert_eq!(git_out(&project, &["show", &format!("{base}:tests/gate.ps1")]), judge_file("one of main, again", "ten of the task").trim());
+        assert!(!click_file(&project, "t-1").exists(), "a merge ends the click");
+        clean(&project);
+    }
+
+    /// Ticket the-merge-click-on-a-judge-file-task: another change of a judge file after the click needs
+    /// a new click, also one of white space only and one of a judge file in the task folder.
+    #[test]
+    fn judge_click_ends_when_the_judge_changes_differ() {
+        let (project, cwd, base) = judge_gate_project("judge-click-differs");
+        for case in ["white space", "the checks"] {
+            gate_says(&project, FRESH);
+            task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+            assert!(click_file(&project, "t-1").is_file(), "{case}: the click is kept");
+            if case == "the checks" {
+                write_file(&project.checks_file(), "more | echo more\n").unwrap();
+            } else {
+                branch_commit(&project, "task/t-1", &[("tests/gate.ps1", &judge_file("one", " ten of the task"))]);
+            }
+            write_report(&project, "t-1");
+            gate_says(&project, "");
+            let (head, runs) = (git_out(&project, &["rev-parse", &base]), gate_runs(&project));
+            let refused = task_auto_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+            assert!(refused.starts_with("Auto-merge waits for your Merge click: task/t-1 changed the judge file") && refused.contains("earlier Merge click no longer holds"), "{case}: {refused}");
+            assert_eq!((git_out(&project, &["rev-parse", &base]), gate_runs(&project)), (head, runs), "{case}: the base did not move and no gate ran");
+            assert!(!click_file(&project, "t-1").exists(), "{case}: the kept click is gone");
+            assert_eq!(clicked(&project), 0, "{case}");
+        }
+        clean(&project);
+    }
+
+    /// Ticket the-merge-click-on-a-judge-file-task, decision 1: a refusal for another reason keeps no
+    /// click, and the same refusal of the automatic merge ends a kept one.
+    #[test]
+    fn judge_click_is_not_kept_after_another_refusal() {
+        let (project, cwd, base) = judge_gate_project("judge-click-other");
+        let head = git_out(&project, &["rev-parse", &base]);
+        let more = format!("{FRESH}\ntests: FAIL 3 of 40");
+        gate_says(&project, &more);
+        let refused = task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(refused.contains("tests: FAIL 3 of 40"), "{refused}");
+        assert!(!click_file(&project, "t-1").exists(), "a second failed check keeps no click");
+
+        gate_says(&project, FRESH);
+        task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(click_file(&project, "t-1").is_file());
+        write_report(&project, "t-1");
+        gate_says(&project, &more);
+        let refused = task_auto_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert!(refused.contains("tests: FAIL 3 of 40"), "the kept click let the gate run: {refused}");
+        assert!(!click_file(&project, "t-1").exists(), "another refusal ends the click");
+        write_report(&project, "t-1");
+        gate_says(&project, "");
+        let refused = task_auto_merge(cwd, "t-1".to_string()).unwrap_err();
+        assert!(refused.starts_with(NO_CLICK), "{refused}");
+        // The rule itself, as `freshOnly` of the page has it.
+        let gate = |tail: &str| only_fresh_failed(&format!("the gate command failed with exit code 1, so nothing was merged (g; the log is l). Its last 40 lines:\n{tail}"));
+        assert!(gate("build: PASS\n fresh: FAIL main changed\nFAIL\nnet: FAILED before") && gate("fresh: FAIL"));
+        assert!(!gate("") && !gate("FAIL") && !gate("fresh: FAILED") && !gate("fresh: FAIL a\nold fresh: FAIL b"));
+        assert!(!only_fresh_failed(&format!("the check-again command failed with exit code 1. Its last 40 lines:\n{FRESH}")));
+        assert_eq!(git_out(&project, &["rev-parse", &base]), head, "the base did not move");
+        clean(&project);
+    }
+
+    /// Ticket the-merge-click-on-a-judge-file-task: with the report of the click no gate runs again; the
+    /// click waits for the new report, and a new Approve ends it.
+    #[test]
+    fn judge_click_waits_for_the_new_report() {
+        let (project, cwd, base) = judge_gate_project("judge-click-report");
+        let head = git_out(&project, &["rev-parse", &base]);
+        task_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        let runs = gate_runs(&project);
+        gate_says(&project, "");
+        let refused = task_auto_merge(cwd, "t-1".to_string()).unwrap_err();
+        assert!(refused.contains("click still holds") && refused.contains("new report"), "{refused}");
+        assert_eq!((git_out(&project, &["rev-parse", &base]), gate_runs(&project)), (head, runs), "no gate ran and the base did not move");
+        assert!(click_file(&project, "t-1").is_file(), "the click stays");
+        keep_judge_stamps(&project, "t-1");
+        assert!(!click_file(&project, "t-1").exists(), "a new Approve ends the click");
+        clean(&project);
+    }
+
     /// An assistant line of a reply with its id, model and output tokens, for the transcript facts.
     fn facts_reply(id: &str, model: &str, output: u64) -> String {
         let usage = json!({"input_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": output});
@@ -33872,7 +34194,7 @@ The second words.
         assert_eq!(task("My-Task.STATE").as_deref(), Some("My-Task"));
         assert_eq!(task("Plans\\My-Task.MD").as_deref(), Some("My-Task"));
         // The folders of the task files, with each separator.
-        for path in ["plans\\t-1.md", "plans/t-1.md", "briefs\\t-1.md", "logs\\t-1.md", "measure\\t-1", "measure\\t-1\\main.txt", "measure/t-1/main.txt", "checks\\t-1\\1.log", "merge\\t-1.aborted", "merge\\t-1-2.log", "work\\t-1.setup-error"] {
+        for path in ["plans\\t-1.md", "plans/t-1.md", "briefs\\t-1.md", "logs\\t-1.md", "measure\\t-1", "measure\\t-1\\main.txt", "measure/t-1/main.txt", "checks\\t-1\\1.log", "merge\\t-1.aborted", "merge\\t-1.click", "merge\\t-1-2.log", "work\\t-1.setup-error"] {
             assert_eq!(task(path).as_deref(), Some("t-1"), "{path}");
         }
         assert_eq!(task("merge\\a-task-of-2-12.log").as_deref(), Some("a-task-of-2"));

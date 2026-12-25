@@ -192,7 +192,7 @@ This computer only, below `archive/local/<t>/`:
 - The folders `measure/<t>` and `checks/<t>`.
 - `work/<t>.setup-error`.
 - `run-settings/<t>.plan.json`, `<t>.json`, `<t>.repeat.json` and `<t>.reads.md`.
-- `merge/<t>.log`, `<t>.gated`, `<t>.aborted` and `<t>.judge`.
+- `merge/<t>.log`, `<t>.gated`, `<t>.aborted`, `<t>.judge` and `<t>.click`.
 - `merge/<t>-<digits>.log` (a gate log), only when no task `<t>-<digits>` has a file: that name is also the gate log of such a task.
 
 The move in takes the proof folder and the logs first, and the report and the state file last.

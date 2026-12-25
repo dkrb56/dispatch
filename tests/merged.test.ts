@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoMergeNote, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
+import { autoMergeNote, clickHolds, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
 import { waitOf } from "../src/waitmark.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -123,7 +123,7 @@ test("an error of another card is no merge refusal and stays", () => {
 });
 
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
@@ -232,6 +232,35 @@ test("autoMergeNote: with the merge folder the note names it, and no work run ho
   assert.match(autoMergeNote({ ...own, tried: true }, "main"), /did not go through/);
   assert.match(autoMergeNote({ ...own, held: true }, "main"), /checkout is on main/);
   assert.equal(autoMergeNote({ ...AUTO, mergeFolder: false }, "main"), autoMergeNote(AUTO, "main"));
+});
+
+// Ticket the-merge-click-on-a-judge-file-task: the card says that an earlier Merge click still holds.
+test("autoMergeNote: a kept Merge click comes first while the merge still comes", () => {
+  const kept = { ...AUTO, clicked: "25 Dec, 17:37" };
+  const holds = "Your Merge click of 25 Dec, 17:37 still holds.";
+  assert.equal(clickHolds(kept.clicked), holds);
+  assert.equal(clickHolds("") + clickHolds(undefined), "");
+  for (const more of [{}, { held: true }, { folder: "t-1" }, { folders: ["t-1", "t-2"] }, { mergeFolder: true }, { mergeFolder: true, folder: "t-1" }]) {
+    assert.equal(autoMergeNote({ ...kept, ...more }, "main"), `${holds} ${autoMergeNote({ ...AUTO, ...more }, "main")}`);
+    assert.equal(autoMergeNote({ ...AUTO, ...more, clicked: "" }, "main"), autoMergeNote({ ...AUTO, ...more }, "main"));
+  }
+  for (const more of [{ on: false }, { gate: false }, { done: false }, { tried: true }]) {
+    assert.equal(autoMergeNote({ ...kept, ...more }, "main"), autoMergeNote({ ...AUTO, ...more }, "main"), "no merge comes by itself");
+  }
+});
+
+test("main.ts: the card shows the kept click, also during the new check run, and a fresh refusal is the try of its report", () => {
+  assert.match(MAIN, /clicked: clickTime\(task\),/);
+  assert.match(MAIN, /line\.textContent = \[recheck, clickHolds\(clickTime\(task\)\)\]/);
+  const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
+  assert.match(body, /freshOnly\(refusal\.tail\) && autoMergeFacts\(task\)\.on\) \{[^}]*regate = \{[^}]*\};[^}]*nightDone\.add\(mergeTryKey\(task\)\);/);
+});
+
+test("the Help says when a Merge click on a guarded file still holds", () => {
+  const help = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const line = help.split(/\r?\n/).find((one) => one.includes("Auto-merge finished tasks</b> is off at the start")) ?? "";
+  assert.match(line, /changed a guarded file .*needs your <b>Merge<\/b> click first/);
+  assert.match(line, /only because the base branch moved, your click still holds after the new check run, while the changes of the task to these files stay the same; the task card says so/);
 });
 
 test("main.ts: a refusal for the work folder is no try of auto-merge", () => {
