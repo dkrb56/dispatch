@@ -1,6 +1,6 @@
 [package]
 name = "dispatch"
-version = "0.2.29"
+version = "0.2.30"
 description = "Run Claude Code as a team: background workers plan and build, and you decide"
 authors = ["dkrb56"]
 license = "Apache-2.0"

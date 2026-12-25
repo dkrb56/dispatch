@@ -2,6 +2,16 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.30 (2026-12-25)
+- A file that git cannot add stays out of the save of the task files, every other file is saved, and the log names the file once per start; a busy file gets into the next save; the browser profiles of old test copies leave the branch dispatch/tasks and stay on the disk.
+- A test-only measurement starts real worker sessions with all rules and without one group of them, checks each run by fixed code and writes the table; no rule changes.
+- A plan that waits only because it changes a guarded file names that file and asks for one click on Approve all, on the card, in the queue, on the Map and on the phone; an answered HOLD decision no longer says that it waits; the wait for the click stays.
+- Three rule lines are shorter, the help text of the worker script and the fixed sentences of the brief are gone; a new mode of the measurement compares 24 real runs with the runs before, and the shorter rules are not worse.
+- The button Scheduled tasks beside Actions opens a window that gives each action a time, weekdays and a switch; Dispatch then starts the action by itself, once, also after a missed time; a schedule stays on its computer; the Help says so.
+- A waiting answer takes the next free work folder before each new start, also before a start with a higher place; only the task marked First, a merge and the Continue of a stopped run go before it; a new answer of night mode or of the user joins the queue behind the answers that wait; the Help and the wait text say so.
+- The next part of a chain goes to the front of Scheduled and its work run starts before each other plan without a place, after the merges and the waiting answers; it takes the work folder of the part before it when that folder is free and holds no task that waits for an answer; no folder is kept; the Help says so.
+- A message that the user types in a terminal of Dispatch and that starts with sudo frees that chat until it ends; it then approves, merges, starts tasks and changes or deletes tickets itself; a text of Dispatch, of another chat or of a timer frees nothing, and a worker is never free; two hooks take the place of the two deny rules; the Help says so.
+
 ## 0.2.29 (2026-12-23)
 - A meeting takes two or more open chats of any projects; each chat can ask one other chat, some or all, the asked chat speaks next, and the talk shows who asks whom; two chats meet as before.
 - No screen, tooltip or button names triage any more; the Map shows a box Dispatch that starts the plans, Ask always goes to a terminal of the project, and the Chats list leaves out old chats with the title Triage.
