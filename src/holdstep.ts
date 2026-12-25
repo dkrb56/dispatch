@@ -3,6 +3,7 @@
 // step. When a changed path that holds the start stands in a HOLD decision, the text says that the
 // step is the user's. It wraps `waitReason` and gives its result unchanged for a plan without HOLD.
 // No imports of the page, so a test can load this file with Node (tests/holdstep.test.ts).
+import { type EarlierAnswer, earlierAnswer } from "./discuss.ts";
 import { type WaitFacts, type WaitReason, waitReason } from "./waitreason.ts";
 
 /** A decision of a plan, as far as this rule needs it. */
@@ -12,6 +13,8 @@ export interface HoldDecision {
   /** The recommended option is HOLD: only the user takes it. */
   hold: boolean;
   options: readonly { choice: string }[];
+  /** The answer that the user gave before; absent without one and from an older host. */
+  answered?: EarlierAnswer;
 }
 
 /** The line under the options of a HOLD decision in the Decisions window. */
@@ -63,8 +66,11 @@ export function holdWait(
   // A merge or another work run comes first; the step of the decision is named after it.
   if (facts.merging || facts.editing || facts.checkout) return matchFull ? { short: base.short, full: `${base.full}\n\n${matchFull}` } : base;
   if (match) return { short: `Decision ${match.decision.number} is a step for you: Dispatch does not run it.`, full: matchFull };
+  // An answered decision waits no more (ticket the-card-of-an-answered-plan-says-why-it).
+  const open = holds.find((decision) => earlierAnswer(decision) === null);
+  if (!open) return base;
   return {
     short: base.short,
-    full: `${base.full}\nDecision ${holds[0].number} waits for you. If your choice names a step, do it yourself: Dispatch does not do it.`,
+    full: `${base.full}\nDecision ${open.number} waits for you. If your choice names a step, do it yourself: Dispatch does not do it.`,
   };
 }

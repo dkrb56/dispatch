@@ -258,6 +258,20 @@ test("the phone line of each state with a time, a name or a count, and its kind 
   assert.equal(lineOf(task({ ...DONE, branch: BRANCH }), new Set(), "t"), "The work goes into main now. You need to do nothing.");
 });
 
+test("a guarded file: the phone gives the reason of the card and asks for Approve", () => {
+  const decisions = [{ number: 1, title: "Which?", hold: true, options: [], answered: { text: "A", own: true, option: null } }];
+  const text = (fields: Partial<PhoneTaskInfo>) => lineOf(task({ state: "planning", plan: FILE, ...fields }));
+  assert.equal(
+    text({ decisions, guarded: ["scripts/nettest.ps1"] }),
+    "Your answers are saved, and the plan waits for you since T5, because it changes the guarded file scripts/nettest.ps1. Tap Approve to start the work run.",
+  );
+  assert.equal(
+    text({ guarded: ["scripts/nettest.ps1"] }),
+    "The plan waits for you since T5, because it changes the guarded file scripts/nettest.ps1. Tap Approve to start the work run.",
+  );
+  assert.equal(text({ decisions, guarded: [] }), "The plan is ready since T5. Read it and choose, then tap Approve.", "nothing guarded: as before");
+});
+
 test("the phone line of a task that waits for the merge of others", () => {
   const waiting = (waitsFor: string[], branch = true) => task({ ...REPORT("waiting", "merge"), waitsFor, ...(branch ? { branch: BRANCH } : {}) });
   const others = [info("a", { state: "working" }), info("b", { state: "working", about: "Red dots" }), info("c", { state: "stopped", about: "Old one" }), info("d", { ...DONE })];

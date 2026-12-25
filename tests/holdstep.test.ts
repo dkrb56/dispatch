@@ -64,6 +64,18 @@ test("a HOLD decision that names no changed path: the short line stays, the full
   assert.equal(reason?.full, `${waitReason(facts)?.full}\nDecision 1 waits for you. If your choice names a step, do it yourself: Dispatch does not do it.`);
 });
 
+test("an answered HOLD decision does not wait: the text names the first open one, or none", () => {
+  const facts = { editing: null, dirty: [" M src/main.ts"] };
+  const answered = { ...HOLD, answered: { text: PICK, own: false, option: 0 } };
+  const open = { ...HOLD, number: 3 };
+  assert.match(holdWait(facts, [answered, open])?.full ?? "", /\nDecision 3 waits for you\./);
+  assert.deepEqual(holdWait(facts, [answered, PLAIN]), waitReason(facts));
+  // An answer that the plan does not offer any more leaves the decision open, as in the Decisions window.
+  assert.match(holdWait(facts, [{ ...HOLD, answered: { text: "Gone", own: false, option: null } }])?.full ?? "", /\nDecision 1 waits for you\./);
+  // A step that the user must still do stays, also with an answer.
+  assert.equal(holdWait({ editing: null, dirty: DIRTY }, [answered])?.short, "Decision 1 is a step for you: Dispatch does not run it.");
+});
+
 test("a rename, quotes and backslashes: the path still matches", () => {
   const decision: HoldDecision = { ...HOLD, options: [{ choice: "Exclude assets\\gallery before Approve" }] };
   assert.equal(holdWait({ editing: null, dirty: ['R  old.txt -> "assets/gallery/"'] }, [decision])?.short, "Decision 1 is a step for you: Dispatch does not run it.");

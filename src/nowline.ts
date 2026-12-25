@@ -8,16 +8,25 @@ import { holdingMerge, type WaitFacts } from "./waitreason.ts";
 export type NowRun = "plan" | "work" | null;
 
 /**
+ * A plan that waits only because it changes guarded files (ticket the-card-of-an-answered-plan-says-why-it):
+ * these files, and whether the plan has decisions, which the user then answered all.
+ */
+export interface PlanGuard {
+  files: readonly string[];
+  answered: boolean;
+}
+
+/**
  * The state of a task with the facts of its line. `since` is the start of a running time in ms, or null
  * when nobody knows it; `at` is a clock time as ready text, empty without one.
  */
 export type NowFacts =
   | { state: "plan-starts" | "work-starts" | "reply-sending" | "answered" | "checks-pick" }
   | { state: "run"; run: NowRun; since: number | null; update?: boolean }
-  /** `approve` is the text of the Approve button; `hold`: a decision that only the user can take. */
-  | { state: "plan-ready"; at: string; approve: string; hold: boolean }
+  /** `approve` is the text of the Approve button; `hold`: a decision that only the user can take; `guard` wins over it. */
+  | { state: "plan-ready"; at: string; approve: string; hold: boolean; guard?: PlanGuard | null }
   /** `text`: what night mode does (`text` of `nightPlan`), or with `starts` false why it does not (`why`). */
-  | { state: "plan-night"; at: string; approve: string; hold: boolean; starts: boolean; text: string }
+  | { state: "plan-night"; at: string; approve: string; hold: boolean; starts: boolean; text: string; guard?: PlanGuard | null }
   /** `files`: changed files hold the start; `step`: the decision that names one of them. */
   | { state: "approval-waits"; at: string; waits: string | null; files: boolean; step: number | null }
   /** `last` as in `NowLine`; a stuck command does not show it. */
@@ -115,6 +124,27 @@ function planAction(approve: string, hold: boolean): string {
   return hold ? "Click Decisions and choose." : `Read it, then click ${approve} or Reject.`;
 }
 
+/** The guarded files that a text names before it only counts the others (user decision 1). */
+const GUARDED_NAMES = 3;
+
+/** "the guarded file a", "the guarded files a and b" or "the guarded files a, b, c and 2 more". */
+export function guardedNames(files: readonly string[]): string {
+  const more = files.length - GUARDED_NAMES;
+  const names = more > 0 ? [...files.slice(0, GUARDED_NAMES), `${more} more`] : files;
+  return `the guarded ${files.length === 1 ? "file" : "files"} ${joinNames(names)}`;
+}
+
+/** The title of the card of a plan that waits only because of its guarded files. */
+export function guardTitle(files: readonly string[], approve: string): string {
+  return `Plan ready · changes ${guardedNames(files)} · Click ${approve}`;
+}
+
+/** The line of such a plan, the same by day and at night. */
+function guardLine(guard: PlanGuard, at: string, approve: string): NowLine {
+  const waits = `${guard.answered ? "Your answers are saved, and the plan" : "The plan"} waits for you${from(at)}`;
+  return line(`${waits}, because it changes ${guardedNames(guard.files)}.`, `Click ${approve} to start the work run.`);
+}
+
 export function nowLine(facts: NowFacts): NowLine {
   switch (facts.state) {
     case "plan-starts":
@@ -126,8 +156,10 @@ export function nowLine(facts: NowFacts): NowLine {
       return running(facts.run === "plan" ? plan : facts.run === "work" ? "The work run does the approved plan" : "The worker works", facts.since);
     }
     case "plan-ready":
+      if (facts.guard) return guardLine(facts.guard, facts.at, facts.approve);
       return line(`The plan is ready${from(facts.at)}.`, planAction(facts.approve, facts.hold));
     case "plan-night": {
+      if (facts.guard && !facts.starts) return guardLine(facts.guard, facts.at, facts.approve);
       const ready = `The plan is ready${from(facts.at)}`;
       if (facts.starts) return line(`${ready}, and ${facts.text}.`);
       const why = facts.text === "a HOLD decision" ? "a decision that only you can take" : facts.text;
@@ -235,6 +267,7 @@ function phoneAction(facts: NowFacts, continues: boolean): string {
   switch (facts.state) {
     case "plan-ready":
     case "plan-night":
+      if (facts.guard) return "Tap Approve to start the work run.";
       return facts.hold ? "Read it and choose, then tap Approve." : "Read it, then tap Approve or Reject.";
     case "approval-waits":
       return facts.step !== null ? `Do the step of decision ${facts.step} on the computer.` : "Commit or undo these files on the computer, then it starts.";

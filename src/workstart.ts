@@ -445,8 +445,10 @@ export function chooseQueued(facts: QueuedFacts): string | null {
 export interface NightPlanFacts {
   /** Night mode of the host of the project. */
   night: boolean;
-  /** The plan has a HOLD decision. */
+  /** The plan has a HOLD decision, or it changes a guarded file. */
   hold: boolean;
+  /** Only a guarded file holds the plan: no choice is open (`TaskInfo.guarded`). */
+  guarded?: boolean;
   /** The part has no night box (`StartCandidate.nightHold`). */
   nightHold: boolean;
   /** A decision takes a guessed recommended option (`StartCandidate.guess`). */
@@ -506,7 +508,7 @@ export function changesOfRun(since: number | null | undefined, runs: readonly { 
  */
 export function nightPlan(facts: NightPlanFacts): { approves: true; text: string; byDay?: true } | { approves: false; why: string } | null {
   if (!facts.night) return null;
-  if (facts.hold) return { approves: false, why: "a HOLD decision" };
+  if (facts.hold) return { approves: false, why: facts.guarded ? "a guarded file" : "a HOLD decision" };
   if (facts.guess && !facts.auto) return { approves: false, why: "a recommended option that the planner guessed or left out" };
   if (facts.nightHold && !facts.auto) return { approves: false, why: "night mode may not start this part" };
   if (facts.blocked && !facts.blockedBy) return { approves: false, why: "changed files of this task" };

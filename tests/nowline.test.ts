@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { afterTime, NOTHING, type NowFacts, nowLine, nowText, type NowState, phoneLine, waitsFor } from "../src/nowline.ts";
+import { afterTime, guardedNames, guardTitle, NOTHING, type NowFacts, nowLine, nowText, type NowState, phoneLine, waitsFor } from "../src/nowline.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -200,6 +200,42 @@ test("the phone: each case has the same first sentence, and an action of the pho
       assert.ok(phone.action === NOTHING || /\b[Tt]ap\b|on the computer|^Get its result from there\.$/.test(phone.action), phone.action);
     }
   }
+});
+
+// Ticket the-card-of-an-answered-plan-says-why-it: only the guarded file holds the plan.
+const NETTEST = ["scripts/nettest.ps1"];
+
+test("a guarded file: the card names it and asks for one click, by day and at night", () => {
+  const saved = "Your answers are saved, and the plan waits for you since 22 Dec, 09:25, because it changes the guarded file scripts/nettest.ps1.";
+  const day: NowFacts = { state: "plan-ready", at, approve: "Approve all", hold: true, guard: { files: NETTEST, answered: true } };
+  const night: NowFacts = { ...day, state: "plan-night", starts: false, text: "a guarded file" };
+  for (const facts of [day, night]) {
+    assert.equal(nowText(nowLine(facts), NOW), `${saved} Click Approve all to start the work run.`);
+    assert.equal(nowText(phoneLine(facts, false), NOW), `${saved} Tap Approve to start the work run.`);
+  }
+  assert.equal(nowLine({ ...day, at: "" }).before, "Your answers are saved, and the plan waits for you, because it changes the guarded file scripts/nettest.ps1.");
+});
+
+test("a guarded file in a plan without decisions: no answers in the text, and the button Approve", () => {
+  const facts: NowFacts = { state: "plan-ready", at, approve: "Approve", hold: true, guard: { files: NETTEST, answered: false } };
+  assert.equal(
+    nowText(nowLine(facts), NOW),
+    "The plan waits for you since 22 Dec, 09:25, because it changes the guarded file scripts/nettest.ps1. Click Approve to start the work run.",
+  );
+});
+
+test("a guarded file is named, at most three of them, and the title asks for the click", () => {
+  assert.equal(guardedNames(["a"]), "the guarded file a");
+  assert.equal(guardedNames(["a", "b", "c"]), "the guarded files a, b and c");
+  assert.equal(guardedNames(["a", "b", "c", "d"]), "the guarded files a, b, c and 1 more");
+  assert.equal(guardTitle(NETTEST, "Approve all"), "Plan ready · changes the guarded file scripts/nettest.ps1 · Click Approve all");
+  assert.equal(guardTitle(NETTEST, "Approve"), "Plan ready · changes the guarded file scripts/nettest.ps1 · Click Approve");
+});
+
+test("a guarded file: the title, the line, the queue and the Map of the page use the fact", () => {
+  const body = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(body("planCard"), /guardTitle\(/);
+  for (const name of ["planCard", "taskNow", "taskAttentionWait", "planNode", "nightPlanOf"]) assert.match(body(name), /guardedOf\(/, name);
 });
 
 test("waitsFor: what holds a task, in the order of waitReason and answerWait", () => {

@@ -9993,6 +9993,9 @@ pub struct TaskInfo {
     summary: Vec<String>,
     /// A decision of the plan is `HOLD`: only the user takes it, so no automatic approval.
     hold: bool,
+    /// The files of the plan that are on the judge list, only when nothing else of the plan waits for the
+    /// user: no open choice, and steps for each choice (ticket the-card-of-an-answered-plan-says-why-it).
+    guarded: Vec<String>,
     /// The decisions of the plan, for the Decisions window.
     decisions: Vec<Decision>,
     report: Option<FileEntry>,
@@ -12566,6 +12569,7 @@ fn empty_task(name: &str) -> TaskInfo {
         plan: None,
         summary: Vec::new(),
         hold: false,
+        guarded: Vec::new(),
         decisions: Vec::new(),
         report: None,
         header: None,
@@ -12855,11 +12859,13 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
         }
         // A plan that cannot be read reads as an empty text, as before the kept results.
         let plan = look.part(&path, PlanRead::of).unwrap_or_else(|| std::sync::Arc::new(PlanRead::of("")));
-        let hold = plan.hold || !judge_matches(&plan.files, &judge).is_empty();
+        let guarded = judge_matches(&plan.files, &judge);
+        let hold = plan.hold || !guarded.is_empty();
         // The plan title is the "about" of a task whose brief does not give one.
         tasks[at].about = plan.about.clone();
         tasks[at].summary = plan.summary.clone();
         tasks[at].hold = hold;
+        tasks[at].guarded = if plan.steps.open || !plan.steps.missing.is_empty() { Vec::new() } else { guarded };
         tasks[at].decisions = plan.decisions.clone();
         tasks[at].plain = plan.plain && !hold;
         tasks[at].goal = plan.goal.clone();
@@ -17733,6 +17739,36 @@ pub(crate) mod tests {
         assert!(!listed_task(&project, "t-1").plan_update);
         assert!(!project.update_file("t-1").exists());
         assert_eq!(task_approve_with(&project, "t-1", &ok).unwrap(), "approve");
+        clean(&project);
+    }
+
+    /// Ticket the-card-of-an-answered-plan-says-why-it: the task read names the guarded files of a plan
+    /// only when nothing else of the plan waits for the user. The plan waits for the click in each case.
+    #[test]
+    fn guarded_files_show_only_without_an_open_choice() {
+        let project = scratch("guarded-files");
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        let files = "\n## Files to change\n- `src/a.ts`: the change.\n- `tests/a.test.ts`: a check.\n";
+        let answer = "1. Copy the add-ons?: Copy them";
+        let read = |options: &str, answers: &str| {
+            choice_plan(&project, options, answers);
+            let listed = listed_task(&project, "t-1");
+            (listed.guarded, listed.hold, listed.approved.is_some())
+        };
+        let guarded = vec!["tests/a.test.ts".to_string()];
+        assert_eq!(read(&format!("{COPY_READY}{files}"), answer), (guarded.clone(), true, false));
+        // An answered HOLD decision is no open choice.
+        let hold = COPY_READY.replace("Default:", "HOLD:");
+        assert_eq!(read(&format!("{hold}{files}"), answer), (guarded.clone(), true, false));
+        // An open HOLD decision, and a choice that the plan has no steps for.
+        assert_eq!(read(&format!("{hold}{files}"), ""), (Vec::new(), true, false));
+        assert_eq!(read(&format!("{COPY_OPTIONS}{files}"), answer), (Vec::new(), true, false));
+        // No guarded file.
+        assert_eq!(read(COPY_READY, answer).0, Vec::<String>::new());
+        // A guarded plan without decisions.
+        write_file(&project.plans().join("t-1.md"), &format!("# t-1: a plan\n{files}")).unwrap();
+        let listed = listed_task(&project, "t-1");
+        assert_eq!((listed.guarded, listed.hold, listed.approved), (guarded, true, None));
         clean(&project);
     }
 
@@ -32776,6 +32812,7 @@ process.exit(result.status === null ? 1 : result.status);
             plan: None,
             summary: Vec::new(),
             hold: false,
+            guarded: Vec::new(),
             decisions: Vec::new(),
             report: None,
             header: None,

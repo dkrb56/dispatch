@@ -234,7 +234,7 @@ import { allNews, initHelp, initNews, showFirstHelp, showNewsAtStart, showVersio
 import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
-import { afterTime, checksAgain, nowLine, nowText, type NowFacts, type NowState, waitsFor } from "./nowline";
+import { afterTime, checksAgain, guardTitle, nowLine, nowText, type NowFacts, type NowState, type PlanGuard, waitsFor } from "./nowline";
 import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "./stuck";
 import { alertOptions, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
@@ -1562,6 +1562,8 @@ interface TaskInfo {
   summary: string[];
   /** A decision of the plan is HOLD: only the user takes it, so no automatic approval. */
   hold: boolean;
+  /** The guarded files that the plan changes, when nothing else of it waits for the user; absent from an older host. */
+  guarded?: string[];
   /** The decisions of the plan, for the Decisions window. */
   decisions: Decision[];
   report: FileEntry | null;
@@ -5685,6 +5687,17 @@ function checksRow(checks: CheckInfo[]): HTMLElement | null {
   return row;
 }
 
+/** The guarded files that alone hold the plan of a task, or null (ticket the-card-of-an-answered-plan-says-why-it). */
+function guardedOf(task: Task): PlanGuard | null {
+  const files = task.info?.guarded ?? [];
+  return files.length > 0 ? { files, answered: (task.info?.decisions ?? []).length > 0 } : null;
+}
+
+/** The text of the Approve button of a plan. */
+function approveName(task: Task): string {
+  return (task.info?.decisions ?? []).length > 0 ? "Approve all" : "Approve";
+}
+
 /**
  * The card of a plan that waits for the user: the summary of the plan, Approve, Reject and Cancel. Its
  * state lives outside the card.
@@ -5701,7 +5714,7 @@ function planCard(task: Task): HTMLElement {
   card.className = "task-card";
   const title = document.createElement("div");
   title.className = "card-title";
-  title.textContent = task.info?.hold ? "Plan ready · a HOLD decision" : "Plan ready";
+  title.textContent = guardedOf(task) ? guardTitle(guardedOf(task)!.files, approveName(task)) : task.info?.hold ? "Plan ready · a HOLD decision" : "Plan ready";
   card.append(title);
   // The Summary section of the plan, or its Goal. The Plan row above opens the whole file.
   const summary = task.info?.summary ?? [];
@@ -6169,6 +6182,7 @@ function nightPlanOf(task: Task) {
   return nightPlan({
     night,
     hold: !!task.info?.hold,
+    guarded: guardedOf(task) !== null,
     nightHold: !!task.info?.nightHold,
     guess: guessedDefaults(task.info?.decisions ?? []).length > 0,
     // The three other automatic starts of `chooseStart`.
@@ -10137,7 +10151,8 @@ function taskAttentionWait(task: Task): AttentionWait | null {
   // A plan that night mode approves waits for nobody (ticket task-card-show-that-night-mode-will).
   if (nightPlanOf(task)?.approves) return null;
   // A part without the night box waits for the click of the user at night, as a HOLD plan (ticket subtickets).
-  const holds = !!info?.hold || (!!info?.nightHold && nightOf(task.project?.host ?? LOCAL, task.project?.cwd));
+  // A plan that only a guarded file holds waits for Approve, not for a choice.
+  const holds = (!!info?.hold && !guardedOf(task)) || (!!info?.nightHold && nightOf(task.project?.host ?? LOCAL, task.project?.cwd));
   if (planReady(task) && info?.plan) return { key, kind: holds ? "hold" : "plan", stamp: String(info.plan.modified) };
   const report = String(info?.report?.modified ?? "");
   if (repeatedQuestionsOf(task)) return { key, kind: "repeat", stamp: report };
@@ -10168,8 +10183,8 @@ function taskNow(task: Task, state: NowState): NowFacts {
   const report = clock(info?.report?.modified);
   // NaN, and so no text, when Dispatch does not know the end.
   const ended = clock(Date.parse(newest?.reapedAt ?? newest?.endedAt ?? ""));
-  const approve = (info?.decisions ?? []).length > 0 ? "Approve all" : "Approve";
-  const plan = { at: clock(info?.plan?.modified), approve, hold: !!info?.hold };
+  const approve = approveName(task);
+  const plan = { at: clock(info?.plan?.modified), approve, hold: !!info?.hold, guard: guardedOf(task) };
   const base = info?.branch?.base ?? "";
   const live = task.workers.find((worker) => worker.state === "working" || worker.state === "blocked");
   const run = live ? (workerRun(task, live) ?? null) : null;
@@ -19394,7 +19409,7 @@ function planNode(task: Task, select: () => void): MapNode {
   }
   if (approvalQueued(task)) return { kind: "done", title: labelOf(task), about, line: "plan approved · waits for the project", click: select };
   if (planReady(task)) {
-    const hold = task.info.hold ? " · HOLD" : "";
+    const hold = task.info.hold && !guardedOf(task) ? " · HOLD" : "";
     return { kind: "wait", title: labelOf(task), about, line: decisions > 0 ? `plan ready · ${decisions} decision${decisions === 1 ? "" : "s"}${hold}` : "plan ready", click: select };
   }
   if (worker && LIVE_STATES.includes(worker.state ?? "") && task.info.state === "planning") {

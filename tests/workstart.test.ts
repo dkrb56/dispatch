@@ -423,6 +423,14 @@ test("nightPlan: a plan that another automatic start takes does not wait for the
   assert.match(MAIN, /night\.byDay \? "Dispatch approves this plan by itself\." : "Night mode approves this plan\."/, "the plan card names one cause");
 });
 
+test("nightPlan: a guarded file holds the plan at night, and the reason names it", () => {
+  const base: NightPlanFacts = { night: true, hold: true, nightHold: false, guess: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  assert.deepEqual(nightPlan({ ...base, guarded: true }), { approves: false, why: "a guarded file" });
+  assert.deepEqual(nightPlan({ ...base, guarded: true, auto: true }), { approves: false, why: "a guarded file" });
+  assert.deepEqual(nightPlan({ ...base, guarded: false }), { approves: false, why: "a HOLD decision" });
+  assert.equal(nightPlan({ ...base, night: false, guarded: true }), null);
+});
+
 test("nightPlan: night mode approves a plan without HOLD after the running work run, and names why it does not", () => {
   const base: NightPlanFacts = { night: true, hold: false, nightHold: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
   assert.equal(nightPlan({ ...base, night: false, running: "t-a" }), null, "night mode off: no words");

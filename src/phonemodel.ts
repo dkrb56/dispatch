@@ -79,6 +79,8 @@ export interface PhoneTaskInfo {
   elsewhere?: boolean;
   /** The decisions of the plan; an older host does not send them. */
   decisions?: PhoneDecision[];
+  /** The guarded files that alone hold the plan (`TaskInfo.guarded`); absent from an older host. */
+  guarded?: string[];
   /** The checks of the project for the task, with the advice of the plan. */
   checks?: PhoneCheck[];
   /** The plain-words lines of the plan. */
@@ -121,7 +123,7 @@ type PhoneRun = "plan" | "work" | null;
 export type PhoneFacts =
   | { state: "plan-starts" | "work-starts" | "answered" | "checks-pick" }
   | { state: "run"; run: PhoneRun; since: number | null }
-  | { state: "plan-ready"; at: string; approve: string; hold: boolean }
+  | { state: "plan-ready"; at: string; approve: string; hold: boolean; guard?: { files: readonly string[]; answered: boolean } | null }
   | { state: "approval-waits"; at: string; waits: string; files: false; step: null }
   | { state: "quiet" | "stuck"; name: string; since: number; last?: number | null }
   | { state: "prompt" | "limit"; run: PhoneRun }
@@ -1008,8 +1010,13 @@ function phoneNow(
   switch (state) {
     case "approval-waits":
       return info?.starting ? { state: "work-starts" } : { state, at: clock(info?.approvedAt), waits: "the computer", files: false, step: null };
-    case "plan-ready":
-      return info?.starting ? { state: "work-starts" } : { state, at: clock(info?.plan?.modified), approve: "Approve", hold: (info?.decisions ?? []).some((decision) => decision.hold) };
+    case "plan-ready": {
+      if (info?.starting) return { state: "work-starts" };
+      const decisions = info?.decisions ?? [];
+      const files = info?.guarded ?? [];
+      const guard = files.length > 0 ? { files, answered: decisions.length > 0 } : null;
+      return { state, at: clock(info?.plan?.modified), approve: "Approve", hold: decisions.some((decision) => decision.hold), guard };
+    }
     case "question":
       if (row.answer?.kind === "confirm") return { state: "check-result", at: report };
       return { state, at: report, count: (info?.questions ?? []).filter((question) => question.options.length > 0).length };
