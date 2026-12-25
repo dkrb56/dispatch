@@ -720,6 +720,11 @@ export interface StepFacts extends BusyFacts {
    * of `order`; null or absent: no task has it.
    */
   first?: string | null;
+  /**
+   * The names of the tasks that are the next part of a chain (ticket the-next-part-of-a-chain-starts-next-and):
+   * the part before it is done. Absent or empty: there is none.
+   */
+  next?: readonly string[];
   /** The waiting approvals in the order of the queue, for the tasks without a place. */
   approvals: readonly StepApproval[];
   /** The waiting replies in the order of the clicks. */
@@ -749,8 +754,8 @@ export function userOrdered(names: readonly string[], order: readonly string[]):
  * because that run holds nobody else. Then the first task of the order that can go on now takes its step: its
  * merge, its reply or its start. A task that cannot go on yet lets the next one pass. The merge of a task
  * without a place goes before the starts and the replies of the order (user decision 2), and the other
- * tasks without a place come last, by `ruleStep`. While a reply waits for a work folder (`answerWaits`), no start
- * of the order goes, so a started task goes on before a new one starts (ticket a-waiting-answer-gets-the-next-free-work).
+ * tasks without a place come last, by `ruleStep`: there a next part of a chain starts first. While a reply
+ * waits for a work folder (`answerWaits`), no start of the order goes, so a started task goes on before a new one starts (ticket a-waiting-answer-gets-the-next-free-work).
  * The task with the mark "First" (ticket a-button-do-this-first-moves-a-task-to) is the first of the order, with
  * two more rules: its start and its reply also go before the merge of a task without a place and before each
  * reply; and its start, its reply or its merge that waits only for a work folder holds the replies below it while
@@ -835,8 +840,9 @@ function answerWaits(facts: StepFacts): boolean {
 
 /**
  * The step without an order of the user: a merge first, by the time of the done report, then the oldest waiting
- * reply, then an approval in the order of the queue, then an automatic start. No start goes while a reply of any
- * task waits for a work folder (`answers`).
+ * reply, then a next part of a chain (`StepFacts.next`), then the other tasks. In both groups an approval in the
+ * order of the queue goes before an automatic start. A next part that cannot start now lets the other tasks
+ * start. No start goes while a reply of any task waits for a work folder (`answers`).
  */
 function ruleStep(facts: StepFacts, answers = answerWaits(facts)): Step | null {
   const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
@@ -846,10 +852,14 @@ function ruleStep(facts: StepFacts, answers = answerWaits(facts)): Step | null {
   const reply = chooseQueued({ ...busy, checkout, replies: facts.replies.filter((one) => !one.waits) });
   if (reply !== null) return { kind: "reply", task: reply };
   if (answers) return null;
-  // The first approval with no hold.
-  // The approval of a task whose merge runs in the merge folder waits for that merge and holds no other one.
-  const approval = facts.approvals.find((one) => !one.blocked && !one.waits && mergeHolder(busy, one.task) === null && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
-  const start = chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: [...facts.starts] });
+  const startOf = (own: (name: string) => boolean) => {
+    // The first approval with no hold.
+    // The approval of a task whose merge runs in the merge folder waits for that merge and holds no other one.
+    const approval = facts.approvals.find((one) => own(one.task) && !one.blocked && !one.waits && mergeHolder(busy, one.task) === null && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
+    return chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => own(task.name)) });
+  };
+  const next = (name: string) => !!facts.next?.includes(name);
+  const start = startOf(next) ?? startOf((name) => !next(name));
   return start ? { kind: "start", task: start.task, start: start.kind } : null;
 }
 

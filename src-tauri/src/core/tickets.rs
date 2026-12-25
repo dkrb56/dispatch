@@ -1432,13 +1432,31 @@ pub(crate) fn parts_of<'a>(tickets: &'a [Ticket], parent: &str) -> Vec<&'a Ticke
     parts
 }
 
+/// The ticket whose work comes before a part in its chain (ticket the-next-part-of-a-chain-starts-next-and):
+/// the last earlier part that ended done, or the parent when there is none; a skipped part does not count.
+/// None for a ticket without a parent, and while an earlier part is open or stopped the chain.
+pub(crate) fn part_before<'a>(tickets: &'a [Ticket], ticket: &Ticket) -> Option<&'a Ticket> {
+    if ticket.parent.is_empty() {
+        return None;
+    }
+    let mut before = tickets.iter().find(|parent| parent.id == ticket.parent)?;
+    for part in parts_of(tickets, &ticket.parent).into_iter().take_while(|part| part.id != ticket.id) {
+        match part_end(part) {
+            PartEnd::Done => before = part,
+            PartEnd::Skipped => {}
+            PartEnd::Open | PartEnd::Stopped => return None,
+        }
+    }
+    Some(before)
+}
+
 /// The chain of each parent (ticket subtickets): when the parent's own task is done and every earlier
-/// part ended done, the first part in Backlog moves to the end of the queue of New, but only when it
+/// part ended done, the first part in Backlog moves to the front of the queue of New, behind the next
+/// parts of other chains that stand there (ticket the-next-part-of-a-chain-starts-next-and), but only when it
 /// moved into Backlog before the end of the part before it (a part that the user moved back stays).
 /// The parent goes to Done with `done` after its last part, to Done with `failed` when every part is
 /// closed and one failed or stopped, else it stays In progress. A parent that the user closed stays.
 fn chain_pass(tickets: &mut [Ticket], facts: &[TaskFacts], parents: &HashSet<String>, at: u64, events: &mut Vec<Value>) {
-    let mut queue_end = tickets.iter().filter(|ticket| ticket.status == NEW).filter_map(|ticket| ticket.order).max().unwrap_or(0);
     let mut parent_ids: Vec<&String> = parents.iter().collect();
     parent_ids.sort();
     for parent_id in parent_ids {
@@ -1463,13 +1481,25 @@ fn chain_pass(tickets: &mut [Ticket], facts: &[TaskFacts], parents: &HashSet<Str
                 PartEnd::Done => last_end = last_end.max(*moved),
                 PartEnd::Open if tickets[*at_part].status == BACKLOG => {
                     if last_end > *moved {
-                        queue_end += 1;
-                        let part = &mut tickets[*at_part];
-                        events.push(move_event(&part.id, at, NEW, "", Some(queue_end)));
-                        part.status = NEW.to_string();
-                        part.note = String::new();
-                        part.order = Some(queue_end);
-                        part.moved = at;
+                        let mut queue: Vec<usize> = (0..tickets.len()).filter(|one| tickets[*one].status == NEW).collect();
+                        queue.sort_by_key(|one| (tickets[*one].order.is_none(), tickets[*one].order, tickets[*one].created));
+                        let front = queue.iter().take_while(|one| part_before(tickets, &tickets[**one]).is_some()).count();
+                        queue.insert(front, *at_part);
+                        for (place, one) in queue.into_iter().enumerate() {
+                            let order = place as u32 + 1;
+                            let ticket = &mut tickets[one];
+                            if one == *at_part {
+                                events.push(move_event(&ticket.id, at, NEW, "", Some(order)));
+                                ticket.status = NEW.to_string();
+                                ticket.note = String::new();
+                                ticket.moved = at;
+                            } else if ticket.order != Some(order) {
+                                let mut fields = Map::new();
+                                fields.insert("order".into(), json!(order));
+                                events.push(event("update", &ticket.id, at, fields));
+                            }
+                            ticket.order = Some(order);
+                        }
                     }
                     break;
                 }
@@ -3418,17 +3448,60 @@ mod tests {
         follow(&project, &mut list, &[waits]).unwrap();
         assert_eq!(column(&list, &parent.id), at(IN_PROGRESS, ""));
         assert_eq!(column(&list, &parts[0].id), at(BACKLOG, ""));
-        // Done: part 1 goes to the end of the queue of New; the parent waits In progress.
+        // Done: part 1 goes to the front of the queue of New; the parent waits In progress.
         follow(&project, &mut list, &[done_task(&parent.id, later)]).unwrap();
         assert_eq!(column(&list, &parent.id), at(IN_PROGRESS, ""));
         assert_eq!(column(&list, &parts[0].id), at(NEW, ""));
-        assert_eq!(list.iter().find(|t| t.id == parts[0].id).unwrap().order, Some(2));
+        assert_eq!(list.iter().find(|t| t.id == parts[0].id).unwrap().order, Some(1));
         assert_eq!(column(&list, &parts[1].id), at(BACKLOG, ""));
         assert_eq!(read(&project), list, "the file has the moves");
         // The same facts again write nothing.
         let text = fs::read_to_string(project.tickets_file()).unwrap();
         follow(&project, &mut list, &[done_task(&parent.id, later)]).unwrap();
         assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), text);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Ticket the-next-part-of-a-chain-starts-next-and: the next part goes before the other New tickets.
+    #[test]
+    fn the_next_part_goes_to_the_front_of_new() {
+        let (project, base) = scratch("part-front");
+        let (parent, parts) = chain(&project, 2);
+        let (second, second_parts) = chain(&project, 1);
+        let mut ids = Vec::new();
+        for title in ["Waits first", "Waits second"] {
+            let ticket = ticket_add(cwd(&project), title.into(), None, None, None).unwrap();
+            ids.push(ticket.id.clone());
+            ticket_move(cwd(&project), ticket.id, NEW.into(), ids.clone(), None).unwrap();
+        }
+        let queue = |list: &[Ticket]| -> Vec<(String, Option<u32>)> {
+            let mut new: Vec<&Ticket> = list.iter().filter(|ticket| ticket.status == NEW).collect();
+            new.sort_by_key(|ticket| (ticket.order.is_none(), ticket.order, ticket.created));
+            new.iter().map(|ticket| (ticket.id.clone(), ticket.order)).collect()
+        };
+        let places = |ids: &[&String]| -> Vec<(String, Option<u32>)> { ids.iter().enumerate().map(|(at, id)| (id.to_string(), Some(at as u32 + 1))).collect() };
+        let later = now() + 1000;
+        let mut list = read(&project);
+        follow(&project, &mut list, &[running(&parent.id, 1), running(&second.id, 1)]).unwrap();
+        assert_eq!(queue(&list).into_iter().map(|(id, _)| id).collect::<Vec<_>>(), ids);
+        // The next part gets place 1, and the others keep their order behind it.
+        follow(&project, &mut list, &[done_task(&parent.id, later)]).unwrap();
+        assert_eq!(queue(&list), places(&[&parts[0].id, &ids[0], &ids[1]]));
+        assert_eq!(read(&project), list, "the file has the new places");
+        // The next part of another chain goes behind the first one and before the others.
+        let both = [done_task(&parent.id, later), done_task(&second.id, later)];
+        follow(&project, &mut list, &both).unwrap();
+        assert_eq!(queue(&list), places(&[&parts[0].id, &second_parts[0].id, &ids[0], &ids[1]]));
+        assert_eq!(read(&project), list);
+        // The same facts again write nothing.
+        let text = fs::read_to_string(project.tickets_file()).unwrap();
+        follow(&project, &mut list, &both).unwrap();
+        assert_eq!(fs::read_to_string(project.tickets_file()).unwrap(), text);
+        // A part that the user moved back to Backlog after the end of the part before it stays there.
+        let mut list = ticket_move(cwd(&project), parts[0].id.clone(), BACKLOG.into(), vec![], None).unwrap();
+        follow(&project, &mut list, &[done_task(&parent.id, 1), done_task(&second.id, 1)]).unwrap();
+        assert_eq!(column(&list, &parts[0].id), at(BACKLOG, ""));
+        assert_eq!(read(&project), list);
         let _ = fs::remove_dir_all(base);
     }
 

@@ -1673,6 +1673,8 @@ interface TaskInfo {
   parts?: PlanPart[];
   /** A part whose parent did not tick the night box: night mode does not start it (ticket subtickets). Absent from an older host. */
   nightHold?: boolean;
+  /** The task of the part before this next part of a chain (ticket the-next-part-of-a-chain-starts-next-and), or empty. Absent from an older host. */
+  partBefore?: string;
   /** The pick of the checks after the work run, when it belongs to this report (ticket test-picker-an-agent-picks-the-checks). Null or absent without one. */
   picked?: PickInfo | null;
   /** The run of the picked checks, when its file exists. Null or absent without one. */
@@ -2150,9 +2152,16 @@ function placedNames(project: string, marked = true): string[] {
   return first === null ? names : [first, ...names.filter((name) => name !== first)];
 }
 
-/** The tasks of a project (its `projectKey`) whose approval waits, in their start order: by the order of the user, then by the clicks. */
+/** The tasks of a project (its `projectKey`) that are the next part of a chain (ticket the-next-part-of-a-chain-starts-next-and). */
+function nextPartsOf(project: string): string[] {
+  return (projectTasks.get(project)?.infos ?? []).flatMap((task) => (task.partBefore ? [task.name] : []));
+}
+
+/** The tasks of a project (its `projectKey`) whose approval waits, in their start order: by the order of the user, then the next parts of chains, then by the clicks. */
 function queuedNamesOf(project: string): string[] {
-  const names = [...queuedApprovals.keys()].filter((key) => key.startsWith(`${project}\n`)).map((key) => key.slice(project.length + 1));
+  const next = nextPartsOf(project);
+  const clicks = [...queuedApprovals.keys()].filter((key) => key.startsWith(`${project}\n`)).map((key) => key.slice(project.length + 1));
+  const names = [...clicks.filter((name) => next.includes(name)), ...clicks.filter((name) => !next.includes(name))];
   return userOrdered(names, placedNames(project));
 }
 
@@ -3085,6 +3094,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
     pipeline: pipelineCap(project),
     order: placedNames(folder),
     first: firstNameOf(folder),
+    next: nextPartsOf(folder),
     approvals: [...queuedApprovals].flatMap(([key, approval]) => {
       const task = named(key);
       return task?.info && !approvalChanged(task, approval.planTime) ? [{ task: task.name, ...approvalHolds(project, task, approval.planTime) }] : [];

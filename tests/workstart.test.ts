@@ -1347,6 +1347,48 @@ test("nextStep: a waiting answer goes before each new start", () => {
   assert.equal(nextStep({ ...facts, replies: [], pipeline: { limit: 1, tasks: ["x", "a"] } }), null, "a pipeline plan over the limit waits");
 });
 
+// Ticket the-next-part-of-a-chain-starts-next-and.
+test("nextStep: the next part of a chain starts before each other plan without a place", () => {
+  const facts = stepFacts({ approvals: [approved("a", 1), approved("p", 9)], next: ["p"] });
+  const part = { kind: "start", task: "p", start: "queued" };
+  assert.deepEqual(nextStep(facts), part, "approved last, started first");
+  assert.equal(nextStep({ ...facts, next: [] })?.task, "a", "no next part: the order of the queue");
+  assert.equal(nextStep({ ...facts, next: undefined })?.task, "a", "an older host gives none");
+  // What goes before the next part.
+  assert.deepEqual(nextStep({ ...facts, autoMerge: true, merges: [waiting("m")] }), { kind: "merge", task: "m" });
+  assert.deepEqual(nextStep({ ...facts, replies: [{ task: "r", at: 99 }] }), { kind: "reply", task: "r" });
+  assert.equal(nextStep({ ...facts, order: ["a"] })?.task, "a", "a task with a place");
+  assert.equal(nextStep({ ...facts, order: ["a"], first: "a" })?.task, "a", "the task with the mark First");
+  // A next part that starts by itself goes before a plan that the user approved with a click (user decision 3).
+  const byItself = { ...facts, approvals: [approved("a", 1)], starts: [candidate("s"), candidate("p")] };
+  assert.deepEqual(nextStep({ ...byItself, night: true }), { kind: "start", task: "p", start: "night" });
+  assert.deepEqual(nextStep({ ...byItself, auto: true }), { kind: "start", task: "p", start: "auto" });
+  assert.equal(nextStep(byItself)?.task, "a", "by day it waits for the click");
+  assert.equal(nextStep({ ...byItself, night: true, approvals: [approved("a", 1), approved("q", 2)], next: ["p", "q"] })?.task, "q", "of two next parts the approved one goes first");
+  // At night a part without the night box waits, and the other plan starts.
+  const held = { ...facts, night: true, approvals: [], starts: [{ ...candidate("p"), nightHold: true }, candidate("s")] };
+  assert.deepEqual(nextStep(held), { kind: "start", task: "s", start: "night" });
+  // A next part that cannot start lets the other plan start.
+  for (const more of [{ blocked: true }, { waits: true, refused: true }]) assert.equal(nextStep({ ...facts, approvals: [approved("a", 1), approved("p", 9, more)] })?.task, "a", JSON.stringify(more));
+  assert.equal(nextStep({ ...facts, runs: [runOf("x")], pipeline: { limit: 1, tasks: ["x", "p"] } })?.task, "a", "a pipeline part over the limit");
+  assert.equal(nextStep({ ...facts, mergeFolder: true, merging: "p" })?.task, "a", "a part that merges now");
+  // The Queue view shows the same order.
+  assert.deepEqual(names(takeOrder({ ...facts, slots: 1, replies: [{ task: "r", at: 99 }] })), ["r", "p", "a"]);
+  assert.deepEqual(names(takeOrder({ ...facts, runs: [runOf("x"), runOf("y")] })), ["p", "a"], "also while every folder is in use");
+});
+
+test("main.ts: the next parts come from the task list, and stand first in the queue of the approvals", () => {
+  assert.match(body("stepFacts"), /next: nextPartsOf\(folder\),/);
+  assert.match(body("nextPartsOf"), /task\.partBefore \? \[task\.name\] : \[\]/);
+  const queued = body("queuedNamesOf");
+  const code = stripTypeScriptTypes(`${queued}\n}`);
+  const run = new Function("queuedApprovals", "placedNames", "nextPartsOf", "userOrdered", `${code}\nreturn queuedNamesOf("k");`);
+  const queue = new Map(["a", "b", "p", "q"].map((name) => [`k\n${name}`, {}]));
+  assert.deepEqual(run(queue, () => [], () => ["q", "p"], userOrdered), ["p", "q", "a", "b"]);
+  assert.deepEqual(run(queue, () => ["b"], () => ["p"], userOrdered), ["b", "p", "a", "q"], "a place of the user goes first");
+  assert.deepEqual(run(queue, () => [], () => [], userOrdered), ["a", "b", "p", "q"]);
+});
+
 // Tickets a-work-folder-that-only-merges and new-tasks-and-answers-start-while-a: the fact goes through nextStep,
 // and a running merge holds only its own task.
 test("nextStep: with the merge folder a merge goes while every work folder is in use, and a start goes while a merge runs", () => {

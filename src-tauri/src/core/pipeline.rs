@@ -3613,10 +3613,31 @@ function Write-Facts([string]$Text) {
   [Console]::Out.WriteLine("facts of $Id written: state $state, needs $needs, $($files.Count) files, $($questions.Count) questions, waits for $($waits.Count) tasks")
 }
 
+# The task of the part before a next part of a chain, from the third argument of approve; '' for every
+# other run (ticket the-next-part-of-a-chain-starts-next-and).
+$script:PartBefore = ''
+# The free work folder where the part before worked, or 0: the folder whose record names it, else the
+# folder of the session of its work run. It is not above $Count, and nothing keeps it for the chain. A
+# folder whose record names a task that waits for an answer ($Waits) is left to that answer (user decision 1).
+function Before-Folder($Free, [int]$Count, $Waits) {
+  if (-not $script:PartBefore) { return 0 }
+  $may = @($Free | Where-Object { $_.N -le $Count -and -not $Waits[$_.N] } | ForEach-Object { $_.N })
+  foreach ($n in $may) {
+    $record = Read-Record $n
+    if ($null -ne $record -and $record.ticket -eq $script:PartBefore) { return $n }
+  }
+  $worker = Find-Worker (Listed-Workers) $script:PartBefore 'work'
+  if ($null -eq $worker) { return 0 }
+  $n = Session-Folder $worker
+  if ($may -contains $n) { return $n }
+  0
+}
+
 # The free work folder for a run of the task without a session folder (approve, a merge, a session
 # that started in the project folder), or 0 when none is free: the folder that has the branch of the
 # task checked out (git checks out a branch in one folder only), else the folder whose record names
-# this ticket, else the lowest free folder that exists, else the lowest number without a folder. A
+# this ticket, else the folder of the part before this next part of a chain (Before-Folder), else the
+# lowest free folder that exists, else the lowest number without a folder. A
 # free folder whose record names a task that waits for an answer comes last (ticket 1), so the
 # answer does not wait for this run. A folder above $Count serves only the task of its branch or of
 # its record.
@@ -3638,6 +3659,8 @@ function Pick-Folder($Holders, [int]$Count) {
     $record = Read-Record $entry.N
     $waits[$entry.N] = ($null -ne $record) -and (Waits-Answer "$($record.ticket)")
   }
+  $before = Before-Folder $free $Count $waits
+  if ($before -gt 0) { return $before }
   foreach ($entry in $free) { if ($entry.Made -and $entry.N -le $Count -and -not $waits[$entry.N]) { return $entry.N } }
   foreach ($entry in $free) { if ($entry.N -le $Count -and -not $waits[$entry.N]) { return $entry.N } }
   foreach ($entry in $free) { if ($entry.N -le $Count) { return $entry.N } }
@@ -5750,6 +5773,7 @@ switch ($Verb) {
   'approve' {
     Refuse-InWorker
     Need-Id
+    if ($null -ne $Message -and @($Message).Count -gt 0) { $script:PartBefore = "$($Message[0])" }
     $plan = Join-Path $Reports "plans\$Id.md"
     if (-not (Test-Path -LiteralPath $plan)) { Refuse "no plan at $plan" }
     # Work folder (ticket work-run-in-the-work-folder): the work run uses its own folder, so an
@@ -10036,6 +10060,10 @@ pub struct TaskInfo {
     /// decision 1): night mode does not start its work run.
     #[serde(rename = "nightHold")]
     night_hold: bool,
+    /// The task of the part before this next part of a chain, or empty (ticket
+    /// the-next-part-of-a-chain-starts-next-and): its work run goes before each other plan without a place.
+    #[serde(rename = "partBefore")]
+    part_before: String,
     /// The pick of the checks after the work run (ticket test-picker-an-agent-picks-the-checks), when
     /// the switch is on, the report says done and the pick belongs to this report. None else.
     picked: Option<PickInfo>,
@@ -12526,6 +12554,7 @@ fn empty_task(name: &str) -> TaskInfo {
         run_models: RunModels::default(),
         parts: Vec::new(),
         night_hold: false,
+        part_before: String::new(),
         picked: None,
         checked: None,
         checks_open: false,
@@ -12995,7 +13024,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
     let mut brief_titles: Vec<(String, String)> = Vec::new();
     for task in tasks.iter_mut() {
         let path = project.briefs().join(format!("{}.md", task.name));
-        // The steps for the whole project below set `about`, `parts` and `night_hold` of each task
+        // The steps for the whole project below set `about`, `parts`, `night_hold` and `part_before` of each task
         // from the tickets. A copy of a kept task gets what these fields were before that step, from
         // the kept parts of its plan and its brief: no file is opened for a part that holds.
         if copied.contains(&task.name) {
@@ -13006,6 +13035,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             task.about = if title.is_empty() { plan.as_ref().map(|plan| plan.about.clone()).unwrap_or_default() } else { title.clone() };
             task.parts = plan.as_ref().map(|plan| plan.parts.clone()).unwrap_or_default();
             task.night_hold = false;
+            task.part_before.clear();
             if !title.is_empty() {
                 brief_titles.push((task.name.clone(), title));
             }
@@ -13077,6 +13107,7 @@ fn read_tasks(project: &Project, mut small: Option<SmallRead>) -> Result<TasksRe
             if !ticket.parent.is_empty() {
                 task.parts.clear();
                 task.night_hold = !tickets.iter().any(|parent| parent.id == ticket.parent && parent.night);
+                task.part_before = crate::core::tickets::part_before(&tickets, ticket).map(|before| before.task_name().to_string()).unwrap_or_default();
             }
         }
     }
@@ -13515,7 +13546,13 @@ fn task_approve_with(project: &Project, id: &str, start: &dyn Fn(&Project, &[&st
     let _ = fs::remove_file(project.update_file(id));
     add_step_lines(project, id);
     keep_judge_stamps(project, id);
-    let output = start(project, &["approve", id])?;
+    // The script does not read the ticket list, so a next part names the part before it: its work run takes
+    // the work folder of that part when it is free (ticket the-next-part-of-a-chain-starts-next-and).
+    let tickets = crate::core::tickets::list(project);
+    let before = tickets.iter().find(|ticket| ticket.task_name() == id).and_then(|ticket| crate::core::tickets::part_before(&tickets, ticket));
+    let mut args = vec!["approve", id];
+    args.extend(before.map(|before| before.task_name()));
+    let output = start(project, &args)?;
     let plan = fs::read_to_string(project.plans().join(format!("{id}.md"))).unwrap_or_default();
     let parts = plan_parts(&plan);
     if !parts.is_empty() {
@@ -25533,6 +25570,60 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             clean(&project);
         }
 
+        /// Ticket the-next-part-of-a-chain-starts-next-and: the work run of a next part takes the folder of
+        /// the part before it when that folder is free, and nothing keeps the folder for it.
+        #[test]
+        fn a_next_part_takes_the_folder_of_the_part_before_it() {
+            let (project, fake, _base) = work_project("work-next-part");
+            set_work_folder_count(&project, 2);
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            let two_text = two.to_string_lossy().into_owned();
+            let own = std::process::id();
+            // t-1 worked in folder 1 and the part before, p-1, in folder 2; both runs have ended.
+            plan_and_approve(&project, &fake, "t-1");
+            plan_only(&project, &fake, "p-1");
+            let (code, out) = run_script_env(&project, &fake, "working", &["approve", "p-1"], &[("FAKE_NAME", "t-1 [work]")]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&two), "task/p-1");
+            write_report(&project, "t-1");
+            write_report(&project, "p-1");
+            let session = [("FAKE_NAME", "p-1 [work]"), ("FAKE_CWD", two_text.as_str())];
+            // Only the record names the part before: its session is not in the list.
+            let approve = |args: &[&str], env: &[(&str, &str)], n: u8| {
+                plan_only(&project, &fake, args[1]);
+                let (code, out) = run_script_env(&project, &fake, "done", args, env);
+                assert_eq!(code, 0, "{args:?}: {out}");
+                assert_eq!(folder_branch(if n == 1 { &one } else { &two }), format!("task/{}", args[1]), "{args:?}");
+                write_report(&project, args[1]);
+            };
+            approve(&["approve", "n-1", "p-1"], &[], 2);
+            // The record of folder 2 names n-1 now, which has ended: the session of p-1 gives the folder.
+            assert!(read(&project.folder_record(2)).starts_with("ticket: n-1\n"));
+            approve(&["approve", "n-2", "p-1"], &session, 2);
+            // Another task holds folder 2: the part takes the other free folder.
+            write_folder_record(&project, 2, "x-1", "work", own);
+            approve(&["approve", "n-3", "p-1"], &session, 1);
+            // The part n-4 only has a plan: another task takes folder 2 while folder 1 is in use.
+            plan_only(&project, &fake, "n-4");
+            write_folder_record(&project, 1, "x-1", "work", own);
+            write_folder_record(&project, 2, "p-1", "work", NO_PROCESS);
+            approve(&["approve", "o-1"], &session, 2);
+            // The task of the record of folder 2 waits for an answer: the part takes the other free folder,
+            // and folder 2 only when no other one is free (user decision 1).
+            write_file(&project.reports.join("q-1.md"), "state: needs-decision\nneeds: decision\nfiles: none\nplan: p\n\n## Questions\n1. Which way?\n   - This way\n").unwrap();
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            write_folder_record(&project, 2, "q-1", "work", NO_PROCESS);
+            approve(&["approve", "n-5", "p-1"], &session, 1);
+            write_folder_record(&project, 1, "x-1", "work", own);
+            approve(&["approve", "n-6", "p-1"], &session, 2);
+            // With one work folder, the part does not take folder 2.
+            set_work_folder_count(&project, 1);
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            write_folder_record(&project, 2, "p-1", "work", NO_PROCESS);
+            approve(&["approve", "n-7", "p-1"], &session, 1);
+            clean(&project);
+        }
+
         /// The branch that a work folder has checked out.
         pub(super) fn folder_branch(folder: &Path) -> String {
             run_git(folder, &["symbolic-ref", "--short", "HEAD"]).unwrap_or_default().trim().to_string()
@@ -32445,6 +32536,55 @@ process.exit(result.status === null ? 1 : result.status);
         clean(&project);
     }
 
+    /// Ticket the-next-part-of-a-chain-starts-next-and: the task list and the start call of Approve name
+    /// the part before a next part, and nothing for each other task.
+    #[test]
+    fn a_next_part_names_the_part_before_it() {
+        let project = scratch("part-before");
+        apply(&project, &[0]).unwrap();
+        let open = |id: &str, status: &str, more: &str| format!("{{\"op\":\"open\",\"id\":\"{id}\",\"ts\":1,\"title\":\"T\",\"summary\":\"T\",\"status\":\"{status}\"{more}}}\n");
+        let close = |id: &str, resolution: &str, note: &str| format!("{{\"op\":\"close\",\"ref\":\"{id}\",\"ts\":2,\"resolution\":\"{resolution}\",\"note\":\"{note}\",\"order\":null}}\n");
+        let part = |id: &str, parent: &str, at: u8| open(id, "in_progress", &format!(",\"parent\":\"{parent}\",\"part\":{at}"));
+        let mut lines = String::new();
+        for parent in ["a", "b", "c", "d", "e"] {
+            lines += &open(parent, "in_progress", "");
+        }
+        lines += &part("a-1", "a", 1);
+        lines += &(part("b-1", "b", 1) + &close("b-1", "done", "done") + &part("b-2", "b", 2));
+        lines += &(part("c-1", "c", 1) + &close("c-1", "done", "done") + &part("c-2", "c", 2) + &close("c-2", "wontfix", "canceled") + &part("c-3", "c", 3));
+        lines += &(part("d-1", "d", 1) + &part("d-2", "d", 2));
+        lines += &(part("e-1", "e", 1) + &close("e-1", "done", "failed") + &part("e-2", "e", 2));
+        write_file(&project.tickets_file(), &lines).unwrap();
+        let names = ["a", "a-1", "b-2", "c-3", "d-2", "e-2"];
+        for name in names {
+            write_file(&project.reports.join(format!("{name}.state")), "planning\n").unwrap();
+            write_file(&project.plans().join(format!("{name}.md")), &format!("# {name}: x\n\n## Steps\n1. One\n")).unwrap();
+        }
+        let before = || {
+            let list = serde_json::to_value(task_list(project.root.to_string_lossy().into_owned()).unwrap()).unwrap();
+            names.map(|name| list["tasks"].as_array().unwrap().iter().find(|task| task["name"] == name).unwrap()["partBefore"].as_str().map(String::from))
+        };
+        let wanted = ["", "a", "b-1", "c-1", "", ""];
+        assert_eq!(before(), wanted.map(|name| Some(name.to_string())));
+        assert_eq!(before(), wanted.map(|name| Some(name.to_string())), "a second read, with the kept tasks");
+        // Approve gives the name to the script, and only for a next part.
+        let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+        let start = |_: &Project, args: &[&str]| -> Result<String, String> {
+            calls.borrow_mut().push(args.iter().map(|arg| arg.to_string()).collect());
+            Ok("ok".to_string())
+        };
+        for name in names {
+            task_approve_with(&project, name, &start).unwrap();
+        }
+        let wanted: [&[&str]; 6] = [&["approve", "a"], &["approve", "a-1", "a"], &["approve", "b-2", "b-1"], &["approve", "c-3", "c-1"], &["approve", "d-2"], &["approve", "e-2"]];
+        assert_eq!(*calls.borrow(), wanted);
+        // The end of the part before changes the name in the task list: no old value stays.
+        lines += &close("d-1", "done", "done");
+        write_file(&project.tickets_file(), &lines).unwrap();
+        assert_eq!(before()[4].as_deref(), Some("d-1"));
+        clean(&project);
+    }
+
     #[test]
     fn a_part_without_the_night_box_waits_at_night() {
         let project = scratch("parts-night");
@@ -32794,6 +32934,7 @@ process.exit(result.status === null ? 1 : result.status);
             run_models: RunModels::default(),
             parts: Vec::new(),
             night_hold: false,
+        part_before: String::new(),
             picked: None,
             checked: None,
             checks_open: false,
