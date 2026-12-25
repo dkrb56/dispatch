@@ -192,7 +192,7 @@ import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReaso
 import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
 import { autoContinueLine, countsMerged, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
-import { withoutOldRole } from "./savedlayout";
+import { chatStarts, paneChat, withoutOldRole } from "./savedlayout";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./terminalrules";
 import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
@@ -277,6 +277,8 @@ interface SavedPane {
    * the id of that terminal; a close leaves it running.
    */
   joined?: boolean;
+  /** The session id of the open Claude chat: the next start opens it again (after-dispatch-restart-or-when-new). */
+  chatId?: string;
 }
 
 interface SavedSplit {
@@ -372,6 +374,8 @@ interface Pane extends SavedPane {
   spawnArgs?: Record<string, unknown>;
   /** The size of the terminal of a joined pane: the owner window sets it. */
   ptySize?: { cols: number; rows: number };
+  /** Its `chatId` still starts: it is kept until the chat list names the terminal or the shell shows a prompt. */
+  chatWaits?: boolean;
 }
 
 /** The reply of the `pane_info` command. */
@@ -16303,12 +16307,35 @@ async function refreshChats(poll = false): Promise<void> {
     const reply = replies[at];
     return [host, reply.status === "fulfilled" ? reply.value : null] as const;
   });
+  keepPaneChats(byHost);
   const chats = mergeLists(byHost, chatList, (chat) => chat.modified);
   const shown = JSON.stringify(chats);
   if (shown === chatsShown) return;
   chatsShown = shown;
   chatList = chats;
   requestDraw();
+}
+
+/**
+ * Keeps the open chat of each terminal from the new chat lists and saves a change at once, so a
+ * crash loses no chat (ticket after-dispatch-restart-or-when-new). A host without a reply (`null`)
+ * changes nothing.
+ */
+function keepPaneChats(byHost: readonly (readonly [HostId, readonly Omit<Chat, "host">[] | null])[]): void {
+  let changed = false;
+  for (const [host, list] of byHost) {
+    if (!list) continue;
+    for (const pane of panes.values()) {
+      if (pane.host !== host || pane.role || pane.runs || pane.joined) continue;
+      const listed = list.filter((chat) => chat.pane === pane.id).map((chat) => chat.id);
+      const chatId = paneChat(pane.chatId, listed, !!pane.chatWaits);
+      if (listed.length > 0) pane.chatWaits = false;
+      if (chatId === pane.chatId) continue;
+      pane.chatId = chatId;
+      changed = true;
+    }
+  }
+  if (changed) void saveState().catch((error) => console.error("save of the open chats failed", error));
 }
 
 /** Refreshes the chat list. It runs again and again. */
@@ -16437,9 +16464,9 @@ function saveNode(node: Element): SavedNode {
       ...size,
     };
   }
-  const { id, shell, cwd, role, project, runs, host, joined } = panes.get(el.dataset.pane!)!;
+  const { id, shell, cwd, role, project, runs, host, joined, chatId } = panes.get(el.dataset.pane!)!;
   // A pane of this PC keeps the format of before remote-multi-host: no host field.
-  return { id, shell, cwd, ...(role ? { role, project } : {}), ...(runs ? { runs } : {}), ...(host !== LOCAL ? { host } : {}), ...(joined ? { joined } : {}), ...size };
+  return { id, shell, cwd, ...(role ? { role, project } : {}), ...(runs ? { runs } : {}), ...(host !== LOCAL ? { host } : {}), ...(joined ? { joined } : {}), ...(chatId ? { chatId } : {}), ...size };
 }
 
 /** Saves the tab list, the layout and the folders of each tab, and the active tab. */
@@ -16801,6 +16828,9 @@ function createPane(tabId: string, saved: SavedPane): Pane {
     project: saved.project,
     runs: saved.runs,
     joined: saved.joined,
+    chatId: saved.chatId,
+    // The panes of a tab start one after the other: a poll of the chats in between drops no saved chat.
+    chatWaits: saved.chatId !== undefined,
     prompted,
     promptSeen,
     promptWaiters: [],
@@ -16877,6 +16907,10 @@ const IS_MAC = navigator.userAgent.includes("Mac");
  */
 async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Promise<void> {
   const { id, shell, term } = pane;
+  if (start?.resume) {
+    pane.chatId = start.resume;
+    pane.chatWaits = true;
+  }
   // The agent view draws itself again at its start: its old screen would only be old frames.
   // A joined pane gets the last output of its terminal from the host instead.
   const screen = restore && pane.role !== "agents" && !pane.joined ? await windowCall<string | null>("screen_load", { id }) : null;
@@ -16906,6 +16940,8 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     if (!data.startsWith("9;")) return false;
     const path = data.slice(2).replace(/^"(.*)"$/, "$1");
     pane.promptSeen();
+    // The start line runs before the first prompt: Claude Code ended or did not start.
+    pane.chatWaits = false;
     pane.lineOpen = false;
     for (const waiter of pane.promptWaiters.splice(0)) waiter();
     if (path && path !== pane.cwd) {
@@ -17054,7 +17090,8 @@ async function startPane(pane: Pane, restore: boolean, start?: StartCommand): Pr
     await joinTerminal(pane);
     return;
   }
-  pane.spawnArgs = { id, shell, cwd: pane.cwd, ...start };
+  // `pane.chatId` holds the chat: a chat that ended does not open again after a new start of the host.
+  pane.spawnArgs = { id, shell, cwd: pane.cwd, ...start, resume: undefined };
   try {
     const sent: HostSize = { cols: term.cols, rows: term.rows };
     const reply = await call<HostSize | null>(pane.host, "pty_spawn", { id, shell, cwd: pane.cwd, ...sent, ...start });
@@ -17175,6 +17212,8 @@ function reattach(host: HostId, alive: string[], restartAfterMs: number): void {
  * the attach of a hidden terminal keeps its output on the host (the-host-sends-live-output-only-for).
  */
 async function reattachShown(host: HostId, alive: string[], restartAfterMs: number): Promise<void> {
+  // A host that was restarted lists no chat for a terminal that did not start again yet.
+  for (const pane of panes.values()) if (pane.host === host && pane.chatId && !alive.includes(pane.id)) pane.chatWaits = true;
   shownSent.delete(host);
   shownUnknown.delete(host);
   await shownCalls.get(host);
@@ -17188,7 +17227,8 @@ async function reattachShown(host: HostId, alive: string[], restartAfterMs: numb
     }
     try {
       const sent: HostSize = { cols: pane.term.cols, rows: pane.term.rows };
-      const reply = await call<HostSize | null>(pane.host, "pty_spawn", { ...pane.spawnArgs, cwd: pane.cwd, ...sent });
+      const chat = pane.chatId ? { resume: pane.chatId } : {};
+      const reply = await call<HostSize | null>(pane.host, "pty_spawn", { ...pane.spawnArgs, cwd: pane.cwd, ...sent, ...chat });
       matchHostSize(pane, reply ?? sent);
       shownSent.delete(pane.host);
     } catch (error) {
@@ -24185,7 +24225,7 @@ async function start(): Promise<void> {
     // A tab with only a pane of the old role does not open.
     // openTab gives the focus to the first pane when the focused pane had the old role.
     if (!layout) continue;
-    await openTab({ ...tab, layout }, true, starts);
+    await openTab({ ...tab, layout }, true, chatStarts(layout, starts));
   }
   // Focus needs no tab: a start without tabs opens none (ticket no-details-mode).
   if (loaded?.active && tabs.has(loaded.active)) activate(loaded.active);

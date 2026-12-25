@@ -24,3 +24,42 @@ export function withoutOldRole<N extends { role?: string } | SplitShape<N>>(layo
   }
   return { ...layout, children } as N;
 }
+
+/** What `chatStarts` reads of a saved pane. */
+interface ChatPane {
+  id?: string;
+  role?: string;
+  runs?: string;
+  joined?: boolean;
+  chatId?: string;
+}
+
+/**
+ * The chat to save for a terminal (ticket after-dispatch-restart-or-when-new). `known` is the chat
+ * saved so far, `listed` the chats that the chat list names for the terminal now. A chat that is not
+ * listed ended, but not while `waits`: Claude Code needs some seconds to start.
+ */
+export function paneChat(known: string | undefined, listed: readonly string[], waits: boolean): string | undefined {
+  if (listed.length === 0) return waits ? known : undefined;
+  return known !== undefined && listed.includes(known) ? known : listed[0];
+}
+
+/**
+ * The start commands `starts` of a saved layout plus the chat of each terminal that had one open.
+ * Workspace panes, Commands terminals and joined terminals keep their own start.
+ */
+export function chatStarts<S extends object>(layout: ChatPane | SplitShape<unknown>, starts: ReadonlyMap<string, S> | undefined): Map<string, S | { resume: string }> {
+  const all = new Map<string, S | { resume: string }>(starts);
+  const walk = (node: ChatPane | SplitShape<unknown>): void => {
+    if ("children" in node) {
+      for (const child of node.children) walk(child as ChatPane | SplitShape<unknown>);
+      return;
+    }
+    const { id, role, runs, joined, chatId } = node as ChatPane;
+    // The backend takes only such an id (`start_line`): another one would open no shell at all.
+    if (!id || role || runs || joined || typeof chatId !== "string" || !/^[A-Za-z0-9-]+$/.test(chatId)) return;
+    all.set(id, { resume: chatId });
+  };
+  walk(layout);
+  return all;
+}
