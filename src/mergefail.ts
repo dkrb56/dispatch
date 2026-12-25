@@ -100,13 +100,17 @@ export function freshOnly(tail: readonly string[]): boolean {
 /**
  * The words of the re-gate reply (user decision 3), with the name of the base branch. The earlier
  * choice of checks holds for the new gate run (ticket a-repeated-check-takes-the-same-tests-as).
+ * Files from the merge or a project rule do not count (ticket the-re-gate-message-says-which-files-do).
  */
 export function regateText(base: string): string {
   return (
     `${base} changed after your gate. Run build, tests and nettest.ps1 -Gate again on the merged code, then commit. ` +
     "The choice of checks that the user already gave for this task still holds. Run the same checks. " +
     "Do not ask for the choice again. Keep it under ## Check result of your report, and call it the earlier choice. " +
-    "Two exceptions: no earlier choice exists, or the list of files that the task changed is different now."
+    "Two exceptions: no earlier choice exists, or the list of files that the task changed is different now. " +
+    `Files that you add only because of the merge of ${base} or because of a rule of the project ` +
+    "(for example a change log entry or your session log) do not count as a different list: the earlier choice then still holds. " +
+    "A code file that you edit yourself does count, also when the merge made the edit necessary."
   );
 }
 

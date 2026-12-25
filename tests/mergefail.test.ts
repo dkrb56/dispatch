@@ -188,6 +188,18 @@ test("regateText: asks for the new gate run and says that the earlier choice of 
   assert.match(text, /list of files that the task changed is different now/);
 });
 
+// Ticket the-re-gate-message-says-which-files-do: a file from the merge or a project rule asks no question again.
+test("regateText: files from the merge or from a project rule do not make the list different", () => {
+  const text = regateText("develop");
+  const exceptions = "Two exceptions: no earlier choice exists, or the list of files that the task changed is different now.";
+  assert.ok(text.includes(exceptions));
+  const added = text.slice(text.indexOf(exceptions) + exceptions.length);
+  assert.match(added, /only because of the merge of develop or because of a rule of the project/);
+  assert.match(added, /a change log entry or your session log/);
+  assert.match(added, /do not count as a different list: the earlier choice then still holds\./);
+  assert.match(added, /A code file that you edit yourself does count, also when the merge made the edit necessary\./);
+});
+
 test("main.ts: the card names the earlier choice only when the report had a check result", () => {
   const regate = MAIN.slice(MAIN.indexOf("async function regateTask("), MAIN.indexOf("\n}\n", MAIN.indexOf("async function regateTask(")));
   const choice = "const choice = (task.info?.checkResult ?? []).some((line) => line.trim() !== \"\");";
