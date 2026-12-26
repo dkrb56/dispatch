@@ -237,7 +237,7 @@ import { lastRunVersion, newEntries } from "./changelog";
 import { actionEndNotices, alertActions, alertState, CHIME, endNotices, newWaits, type Notice, notificationText, seenStamp, speechLines, labelledText, taskLabel, ticketTitle, voiceSample, type Wait, waitNotice, type WorkerEnd } from "./alerts";
 import { type AttentionWait, attentionLook, markSeen, signalKeys } from "./attention";
 import { afterTime, checksAgain, guardTitle, nowLine, nowText, type NowFacts, type NowState, type PlanGuard, waitsFor } from "./nowline";
-import { quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "./stuck";
+import { bareWait, quietStatus, quietWorker, STOP_COMMAND_LINE, stopTaskLine, type StuckWait, stuckStatus, stuckWorker, waitingWorker, waitName } from "./stuck";
 import { alertOptions, initOptions, openOptions, ownHostRuns, phoneTabWanted, pulseOn, stopOwnHost, useOwnHost, voiceName, voiceProjectOn, voiceVolume } from "./options";
 import { EFFORTS, MODELS, selector } from "./rulecheck";
 import { GIT_STATE_SIZE_KEY, ageText, commitFilesLabel, commitHeadText, diffRows, headLine, refChips, statusLetter, statusWord, uncommittedText } from "./gitstate";
@@ -10169,8 +10169,8 @@ function idleRow(task: Task): HTMLElement | null {
 }
 
 /**
- * The row of a run that hangs on a background command (ticket 1-2): the command (its output file
- * stands under "Details", see `stuckOutput`),
+ * The row of a run that hangs on a background command (ticket 1-2): the command (whole and with its
+ * output file under "Details", see `stuckOutput`),
  * "Stop the command" (ends the command; the run gets its end notice and goes on) with its line below.
  * The Stop row above ends the task. A quiet command that still works gives the line without
  * the button (ticket a-working-test-no-longer-shows-as-stuck, user decision 3).
@@ -10369,13 +10369,13 @@ async function askMessages(): Promise<void> {
   }
 }
 
-/** The line of "Details" with the output file of the background command that a run waits on, or null. */
+/** The lines of "Details" with the whole command that a run waits on and its output file, or null. */
 function stuckOutput(task: Task): HTMLElement | null {
-  const wait = stuckWorker(task.workers)?.stuck ?? quietWorker(task.workers)?.quiet;
+  const wait = stuckWorker(task.workers)?.stuck ?? quietWorker(task.workers)?.quiet ?? waitingWorker(task.workers)?.waits;
   if (!wait) return null;
   const line = document.createElement("div");
   line.className = "task-details-line";
-  line.textContent = wait.output ? `Output: ${wait.output}` : "Output file not found";
+  line.textContent = `Command: ${wait.command}\n${wait.output ? `Output: ${wait.output}` : "Output file not found"}`;
   return line;
 }
 
@@ -10549,12 +10549,12 @@ function taskNow(task: Task, state: NowState): NowFacts {
     }
     case "stuck": {
       const wait = stuckWorker(task.workers)?.stuck;
-      return wait ? { state, name: waitName(wait), since: wait.since } : { state: "run", run, since: live?.startedAt ?? null };
+      return wait ? { state, name: waitName(wait), bare: bareWait(wait), since: wait.since } : { state: "run", run, since: live?.startedAt ?? null };
     }
     case "quiet": {
       const wait = quietWorker(task.workers)?.quiet ?? waitingWorker(task.workers)?.waits;
       // An older host sends no start: then the time counts from the last sign of the run.
-      return wait ? { state, name: waitName(wait), since: wait.started ?? wait.since, last: wait.last } : { state: "run", run, since: live?.startedAt ?? null };
+      return wait ? { state, name: waitName(wait), bare: bareWait(wait), since: wait.started ?? wait.since, last: wait.last } : { state: "run", run, since: live?.startedAt ?? null };
     }
     case "prompt":
       return { state, run };

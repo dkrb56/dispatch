@@ -29,8 +29,8 @@ export type NowFacts =
   | { state: "plan-night"; at: string; approve: string; hold: boolean; starts: boolean; text: string; guard?: PlanGuard | null }
   /** `files`: changed files hold the start; `step`: the decision that names one of them. */
   | { state: "approval-waits"; at: string; waits: string | null; files: boolean; step: number | null }
-  /** `last` as in `NowLine`; a stuck command does not show it. */
-  | { state: "quiet" | "stuck"; name: string; since: number; last?: number | null }
+  /** `last` as in `NowLine`; a stuck command does not show it. `bare`: the name is the command itself. */
+  | { state: "quiet" | "stuck"; name: string; bare?: boolean; since: number; last?: number | null }
   | { state: "prompt" | "limit"; run: NowRun }
   | { state: "question"; at: string; count: number }
   | { state: "check-result" | "permission" | "no-question" | "repeated" | "done"; at: string }
@@ -87,7 +87,7 @@ const from = (at: string): string => (at ? ` since ${at}` : "");
 const commaFrom = (at: string): string => (at ? `, since ${at}` : "");
 const commaAt = (at: string): string => (at ? `, ${at}` : "");
 const runName = (run: NowRun): string => (run === "plan" ? "plan run" : run === "work" ? "work run" : "worker");
-const commandName = (name: string): string => (name ? `“${name}”` : "A long command");
+const commandName = (name: string, bare?: boolean): string => (!name ? "A long command" : bare ? `A long command (${name})` : `“${name}”`);
 
 /** A longer command is cut on the card and on the phone page. */
 const COMMAND_CUT = 80;
@@ -174,12 +174,12 @@ export function nowLine(facts: NowFacts): NowLine {
       return line(`The plan is approved and waits for ${facts.waits}${commaFrom(facts.at)}.`, action);
     }
     case "quiet": {
-      const shown = running(`${commandName(facts.name)} is running`, facts.since);
+      const shown = running(`${commandName(facts.name, facts.bare)} is running`, facts.since);
       // An older host sends no `last`: then the line says nothing about it.
       return facts.last === undefined ? shown : { ...shown, last: facts.last };
     }
     case "stuck":
-      return { before: `${commandName(facts.name)} has done nothing for `, since: facts.since, after: ".", action: "Click Stop the command or Stop the task." };
+      return { before: `${commandName(facts.name, facts.bare)} has done nothing for `, since: facts.since, after: ".", action: "Click Stop the command or Stop the task." };
     case "prompt":
       return line(`The ${runName(facts.run)} waits for your permission.`, "Open the run and answer it.");
     case "question":

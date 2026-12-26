@@ -221,7 +221,7 @@ const LINES: [PhoneTask, string, string][] = [
   [task({ state: "working" }, [RUN("working", { waits: { ...WAIT, started: 10, last: null } })]), "“Full network test” is running, 35 min so far. End time not known. You need to do nothing.", "working"],
   [task({ state: "working" }, [RUN("working", { stuck: { ...WAIT, started: 5, last: 58 * 60_000 } })]), "“Full network test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
   [task({ state: "working" }, [RUN("working", { stuck: WAIT })]), "“Full network test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
-  [task({ state: "working" }, [RUN("working", { stuck: { ...WAIT, description: null } })]), "“npm test” has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
+  [task({ state: "working" }, [RUN("working", { stuck: { ...WAIT, description: null } })]), "A long command (npm test) has done nothing for 35 min. Stop the command or the run on the computer.", "working"],
   [task({ state: "working" }, [RUN("working", { idle: true })]), "The work run stopped before it was done. Continue it on the computer.", "working"],
   [task({ state: "planning" }, [worker("t [plan]", "working", { idle: true })]), "The plan run stopped before it was done. Continue it on the computer.", "working"],
   [task({ state: "working" }, [RUN("working", { idle: true, error: "Limit", errorKind: "rate_limit" })]), "The usage limit of Claude stopped the work run. Continue it on the computer when the limit is over.", "working"],
@@ -256,6 +256,12 @@ test("the phone line of each state with a time, a name or a count, and its kind 
     assert.equal(phoneStatus(one).kind, kind, text);
   }
   assert.equal(lineOf(task({ ...DONE, branch: BRANCH }), new Set(), "t"), "The work goes into main now. You need to do nothing.");
+});
+
+test("a long command without a description is cut on the phone", () => {
+  const wait = { ...WAIT, description: null, command: `npm run net-test -- ${"x".repeat(480)}` };
+  const line = lineOf(task({ state: "working" }, [RUN("working", { stuck: wait })]));
+  assert.equal(line, `A long command (npm run net-test -- ${"x".repeat(39)}…) has done nothing for 35 min. Stop the command or the run on the computer.`);
 });
 
 test("a guarded file: the phone gives the reason of the card and asks for Approve", () => {

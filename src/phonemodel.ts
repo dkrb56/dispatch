@@ -125,7 +125,7 @@ export type PhoneFacts =
   | { state: "run"; run: PhoneRun; since: number | null }
   | { state: "plan-ready"; at: string; approve: string; hold: boolean; guard?: { files: readonly string[]; answered: boolean } | null }
   | { state: "approval-waits"; at: string; waits: string; files: false; step: null }
-  | { state: "quiet" | "stuck"; name: string; since: number; last?: number | null }
+  | { state: "quiet" | "stuck"; name: string; bare?: boolean; since: number; last?: number | null }
   | { state: "prompt" | "limit"; run: PhoneRun }
   | { state: "question"; at: string; count: number }
   | { state: "check-result" | "permission" | "no-question" | "done"; at: string }
@@ -1022,11 +1022,11 @@ function phoneNow(
       return { state, at: report, count: (info?.questions ?? []).filter((question) => question.options.length > 0).length };
     case "stuck": {
       const wait = commandWait(task, state);
-      return wait ? { state, name: tools.waitName(wait), since: wait.since } : working;
+      return wait ? { state, name: tools.waitName(wait), bare: !wait.description?.trim(), since: wait.since } : working;
     }
     case "quiet": {
       const wait = commandWait(task, state) ?? commandWait(task, "waits");
-      return wait ? { state, name: tools.waitName(wait), since: wait.started ?? wait.since, last: wait.last } : working;
+      return wait ? { state, name: tools.waitName(wait), bare: !wait.description?.trim(), since: wait.started ?? wait.since, last: wait.last } : working;
     }
     case "run":
       return working;

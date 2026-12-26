@@ -1692,6 +1692,7 @@ button.task-head:hover {
 /* The numbers of a run whose row stays on the card, and the output file of a command: they wrap. */
 .task-details > .run-cost,
 .task-details > .task-details-line {
+  white-space: pre-wrap;
   padding: 3px 8px;
   color: var(--text-2);
   font-size: calc(12px * var(--text-scale));

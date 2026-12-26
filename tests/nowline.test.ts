@@ -54,6 +54,9 @@ const CASES: [NowFacts, string][] = [
   ],
   [{ state: "stuck", name: "Full network test", since }, "“Full network test” has done nothing for 35 min. Click Stop the command or Stop the task."],
   [{ state: "stuck", name: "", since }, "A long command has done nothing for 35 min. Click Stop the command or Stop the task."],
+  // Ticket the-card-of-a-stuck-task-shows-a-short: without a description the name is the command.
+  [{ state: "quiet", name: "npm test", bare: true, since }, "A long command (npm test) is running, 35 min so far. You need to do nothing."],
+  [{ state: "stuck", name: "npm test", bare: true, since }, "A long command (npm test) has done nothing for 35 min. Click Stop the command or Stop the task."],
   [{ state: "prompt", run: "work" }, "The work run waits for your permission. Open the run and answer it."],
   [{ state: "prompt", run: "plan" }, "The plan run waits for your permission. Open the run and answer it."],
   [{ state: "question", at, count: 1 }, "The worker has a question for you since 22 Dec, 09:25. Answer below."],
@@ -129,6 +132,12 @@ const CASES: [NowFacts, string][] = [
 for (const [facts, text] of CASES) {
   test(`${facts.state}: ${text}`, () => assert.equal(nowText(nowLine(facts), NOW), text));
 }
+
+test("a long command without a description is named as a command, also without a name", () => {
+  assert.equal(nowText(nowLine({ state: "stuck", name: "", bare: true, since }), NOW), "A long command has done nothing for 35 min. Click Stop the command or Stop the task.");
+  assert.match(MAIN, /name: waitName\(wait\), bare: bareWait\(wait\), since: wait\.since/);
+  assert.match(MAIN, /name: waitName\(wait\), bare: bareWait\(wait\), since: wait\.started \?\? wait\.since/);
+});
 
 test("each state has a case, two sentences, and an action or no need to act at the end", () => {
   // Without this list a new state could come without a case; the type makes the list complete.

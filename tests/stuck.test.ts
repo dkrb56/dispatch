@@ -65,6 +65,27 @@ test("the description names the command, else its first line", () => {
   assert.equal(waitName(wait), wait.command, "an older host sends no description");
 });
 
+// Ticket the-card-of-a-stuck-task-shows-a-short: a command without a description gets a short name.
+test("a long command is cut", () => {
+  const name = (command: string, description: string | null = null) => waitName({ ...wait, command, description });
+  const loop = 'T=C:/Users/me/.claude/jobs/a0b6f546/tmp; for k in on off; do powershell -NoProfile -ExecutionPolicy Bypass -File "$T/starts.ps1"; done';
+  assert.equal(name(loop), "T=C:/Users/me/.claude/jobs/a0b6f546/tmp; for k in on off;…", "the cut is at the last space");
+  assert.equal(name("x".repeat(200)), `${"x".repeat(59)}…`, "without a space");
+  assert.equal(name(`cd ${"x".repeat(200)}`), `cd ${"x".repeat(56)}…`, "an early space does not count");
+  assert.equal(name("x".repeat(60)), "x".repeat(60), "60 characters stay whole");
+  assert.equal(name(`${loop}\nsecond line`), name(loop), "only the first line");
+  assert.equal(name("npm test\nsecond line"), "npm test", "a short first line gets no mark");
+  assert.equal(name(loop, "d".repeat(200)), "d".repeat(200), "a description stays whole");
+});
+
+test("a long command stays whole in the tooltip and under Details", () => {
+  assert.match(mainFunction("stuckRow"), /const facts = `Command: \$\{wait\.command\}/);
+  assert.match(mainFunction("stuckRow"), /made\.title = facts;/);
+  const output = mainFunction("stuckOutput");
+  assert.match(output, /Command: \$\{wait\.command\}/);
+  assert.match(output, /waitingWorker\(task\.workers\)\?\.waits/);
+});
+
 test("each stop button has a line that says what ends and what goes on", () => {
   assert.equal(stopTaskLine("work run"), "Ends the work. The changes so far stay. Resume starts it again.");
   assert.equal(stopTaskLine("plan run"), "Ends the planning. Resume starts it again.");

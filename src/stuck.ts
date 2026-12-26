@@ -35,9 +35,21 @@ export function quietStatus(since: number, now: number): string {
   return `Quiet for ${durationText(now - since)}, still working`;
 }
 
-/** The name of the command on the card: the description of the worker, else the first line of the command. */
+/** A longer command gets a short name; the limit of `shortName` in queuetimes.ts, so no place cuts it again. */
+const NAME_CUT = 60;
+
+/** Whether the worker gave the command no description: then its name is the command itself. */
+export function bareWait(wait: StuckWait): boolean {
+  return !wait.description?.trim();
+}
+
+/** The name of the command on the card: the description of the worker, else the first line of the command, cut. */
 export function waitName(wait: StuckWait): string {
-  return wait.description?.trim() || wait.command.trim().split(/\r?\n/)[0];
+  if (!bareWait(wait)) return wait.description!.trim();
+  const line = wait.command.trim().split(/\r?\n/)[0];
+  if (line.length <= NAME_CUT) return line;
+  const space = line.lastIndexOf(" ", NAME_CUT - 1);
+  return `${line.slice(0, space >= NAME_CUT / 2 ? space : NAME_CUT - 1).trimEnd()}…`;
 }
 
 /** The line below "Stop the task": what ends, and what stays. */
