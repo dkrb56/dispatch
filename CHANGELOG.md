@@ -2,6 +2,10 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.32 (2026-12-26)
+- A Claude chat that was open in a terminal opens again in that terminal after a restart or an update of Dispatch, and after a new start of a host; a chat that ended comes back as a plain shell; the Help says so.
+- After a talk the Meeting window has a box for all chats and one for each chat; one Send sends them, the answers show in the window, and "Let them talk on" starts a further talk with its own limit and result; each chat also gets the result and what the others said that it did not read; a message that cannot go out comes back into its box; the Help says so.
+
 ## 0.2.31 (2026-12-25)
 - A Merge click on a task that changed judge files stays valid after a refusal that was only fresh: Dispatch keeps the click with a mark of the changes to these files and merges the new report by itself; other changes, another refusal, a merge or a new Approve end the click; the card shows the time of the click; the Help says so.
 - The re-gate message says that files from the merge of the base branch or from a project rule do not make the list of files different; a code file that the run edits itself still counts.
