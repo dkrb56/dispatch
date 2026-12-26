@@ -5,6 +5,9 @@
 //!
 //! - `cli`: each start of the `claude` program by the backend. No code outside this module makes
 //!   that process; the test `only_this_module_starts_claude` holds it.
+//! - `message`: words of the user for a running background session, typed through `claude attach` in
+//!   a hidden terminal (ticket the-card-of-a-working-task-has-a-box). It needs a terminal, so it
+//!   starts `claude` itself and not through `cli`.
 //! - `COMMANDS` and `FLAGS`: the one list of the commands and flags of Claude Code that Dispatch
 //!   uses, with where Dispatch uses each and what it needs from it. Each flag of `cli` stands in the
 //!   list; the test `the_list_names_each_flag_of_the_calls` holds it.
@@ -55,6 +58,7 @@ mod fields;
 pub(crate) mod files;
 pub(crate) mod flags;
 pub mod flow;
+pub mod message;
 #[cfg(test)]
 mod rule_measure;
 pub(crate) mod session;
@@ -68,7 +72,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rm", "cli::remove: takes one ended session out of the list of Claude Code (archived tasks)."),
     ("logs", "cli::logs: the output of one background session; Dispatch reads its tail for a permission prompt."),
     ("auth status", "cli::AUTH_STATUS: JSON with the login state and the email (the bar). Ends with code 1 when nobody is signed in, and still writes the JSON."),
-    ("attach", "terminal::start_line: the terminal line that opens a running worker; the window gives the attach id to it (src/claude.ts names no attach line). The refusal texts of the worker script."),
+    ("attach", "terminal::start_line: the terminal line that opens a running worker; the window gives the attach id to it (src/claude.ts names no attach line). The refusal texts of the worker script. message::send: opens a running session in a hidden terminal and types words of the user into it; Ctrl+Z leaves it."),
     ("update", "CLAUDE_UPDATE_COMMAND of src/claude.ts: the line that the window gives the user to update Claude Code."),
     ("/context", "cli::context, in print mode: the context table of a session, as the result text of the JSON reply."),
     ("/usage", "cli::usage_args, in print mode: the weekly usage lines, as the result text of the JSON reply (the bar)."),
@@ -112,16 +116,16 @@ pub const FLAGS: &[(&str, &str)] = &[
 /// fields below it are not listed. The print mode replies (`/context`, `/usage`) and the JSON of
 /// `auth status` are not in this list.
 pub const FIELDS: &[(&str, &str, &str)] = &[
-    ("worker list", "id", "chats::workers_of (the Worker id, the key of the kept facts, the job folder), chats::end_session (the session to stop), chats::stop_command (the run of the command), archive::old_workers (the session to remove), the worker script block (the job folder of Job-InFlight, the attach id)."),
-    ("worker list", "kind", "chats::workers_of: an `interactive` session is no worker. chats::end_session, chats::stop_command and archive::old_workers: only `background`."),
+    ("worker list", "id", "chats::workers_of (the Worker id, the key of the kept facts, the job folder), chats::end_session (the session to stop), chats::stop_command (the run of the command), archive::old_workers (the session to remove), the worker script block (the job folder of Job-InFlight, the attach id); message::send and message::state (the run that gets the words)."),
+    ("worker list", "kind", "chats::workers_of: an `interactive` session is no worker. chats::end_session, chats::stop_command and archive::old_workers: only `background`; message::send and message::state (only `background`)."),
     ("worker list", "name", "chats::workers_of (`<ticket> [plan]` or `[work]` is a run of the pipeline), pipeline::worker_runs_in and running_worker_in (the run of a ticket), archive::old_workers, chats::end_session, the worker script block (Run-Name)."),
     ("worker list", "cwd", "chats::workers_of (the project of a run, the next job of the same name), pipeline::worker_runs_in and running_worker_in (the project root or a work folder), archive::old_workers, the worker script block (Own-Worker)."),
-    ("worker list", "sessionId", "chats::workers_of (the transcript and the agents of a worker, the transcript of the stuck check), the worker script block (the session of a resume)."),
+    ("worker list", "sessionId", "chats::workers_of (the transcript and the agents of a worker, the transcript of the stuck check), the worker script block (the session of a resume); message::send and message::state (the transcript of the run)."),
     ("worker list", "startedAt", "chats::workers_of (milliseconds; the newest job of a name, the result of a run), pipeline::worker_runs_in and running_worker_in (the newest run), archive::old_workers (the age), the worker script block (the order of the runs)."),
-    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), chats::stop_command (only `working`, or `blocked` with a status other than `waiting`), the worker script block. A work run that is `blocked`, or `working` and `idle`, with background work in flight counts as `working`, also with a written report, in chats::workers_of and in Worker-State of the worker script."),
-    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`; the stuck check skips `waiting`; a `blocked` run with background work in flight needs a status or a pid to count as `working`; an `idle` work run with background work in flight is not ended by its report), pipeline::worker_runs_in and running_worker_in, chats::stop_command, the worker script block (the same)."),
+    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), chats::stop_command (only `working`, or `blocked` with a status other than `waiting`), the worker script block. A work run that is `blocked`, or `working` and `idle`, with background work in flight counts as `working`, also with a written report, in chats::workers_of and in Worker-State of the worker script; message::send and message::state (only `working` or `blocked` gets words)."),
+    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`; the stuck check skips `waiting`; a `blocked` run with background work in flight needs a status or a pid to count as `working`; an `idle` work run with background work in flight is not ended by its report), pipeline::worker_runs_in and running_worker_in, chats::stop_command, the worker script block (the same); message::send and message::state (no words at `waiting`)."),
     ("worker list", "waitingFor", "chats::workers_of: why a blocked worker waits; `settle` drops it for a worker that is done."),
-    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session; the session process above the open commands whose processor time chats::command_signs samples; a `blocked` run with background work in flight and no status), archive::old_workers (a session with a process stays), chats::stop_command (the session process above the command), the worker script block (as chats::workers_of, a `blocked` run)."),
+    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session; the session process above the open commands whose processor time chats::command_signs samples; a `blocked` run with background work in flight and no status), archive::old_workers (a session with a process stays), chats::stop_command (the session process above the command), the worker script block (as chats::workers_of, a `blocked` run); message::send and message::state (a run without a process gets no words)."),
     ("session file", "pid", "session::running_sessions and find_claude_session: the process of the session below the shell of a terminal."),
     ("session file", "sessionId", "session::find_claude_session: the transcript of the side panel and of the chat view."),
     ("session file", "kind", "session::find_claude_session: an `interactive` session comes first."),
@@ -145,7 +149,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("agent meta", "description", "flow::flow_of: what the session asked the agent to do."),
     ("agent meta", "toolUseId", "flow::flow_of: the tool call of the session that started the agent."),
     ("agent meta", "finished", "flow::flow_of: Claude Code marked the agent as finished."),
-    ("transcript", "type", "Each reader: the line kinds `user` and `assistant` (flow, chats::read_chat, chats::worker_error, session::Transcript), `custom-title`, `ai-title` and `last-prompt` (chats::read_summary, session::Transcript; `type` stands first in such a line), `attachment` lines pass by their own kind."),
+    ("transcript", "type", "Each reader: the line kinds `user` and `assistant` (flow, chats::read_chat, chats::worker_error, session::Transcript), `custom-title`, `ai-title` and `last-prompt` (chats::read_summary, session::Transcript; `type` stands first in such a line), `attachment` lines pass by their own kind. message::state_in: `queue-operation`, `attachment` and `user`."),
     ("transcript", "timestamp", "flow: the time of each event, of a reply, of a step mark and of a wait (RFC 3339). session::Transcript: the time of the last reply of the main session."),
     ("transcript", "cwd", "chats::read_summary: the folder of a chat. session::Transcript: the base of a relative file path."),
     ("transcript", "isSidechain", "flow (an agent line in the transcript of its session), chats::read_chat, session::Transcript: such a line is left out or counts for the agents."),
@@ -156,10 +160,14 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("transcript", "customTitle", "chats::read_summary and session::Transcript: the title that the user gave the chat."),
     ("transcript", "aiTitle", "chats::read_summary and session::Transcript: the title that Claude Code made."),
     ("transcript", "lastPrompt", "chats::read_summary and session::Transcript: the last prompt, the title of a chat without another one."),
+    ("transcript", "operation", "message::state_in: a line `queue-operation` with `enqueue` (the words wait) or `remove`."),
+    ("transcript", "reason", "message::state_in: `absorbed_mid_turn` in a `remove` line: the run read the words at the timestamp of the line."),
+    ("transcript", "content", "message::state_in: the words of a `queue-operation` line."),
     ("transcript", "toolUseResult.answers*", "chats::read_chat: the answers to a question of AskUserQuestion, a text or a list of labels per question."),
     ("transcript", "toolUseResult.backgroundTaskId", "chats::background_output: the id of the background command that a Bash call started."),
     ("transcript", "toolUseResult.backgroundOutputPath", "chats::background_output: the output file of that command; a stuck wait needs a file older than 30 minutes."),
-    ("transcript", "attachment.type", "session::Transcript: only `deferred_tools_delta` counts."),
+    ("transcript", "attachment.type", "session::Transcript: only `deferred_tools_delta` counts. message::state_in: only `queued_command`."),
+    ("transcript", "attachment.prompt", "message::state_in: the words of a `queued_command` that the run read in the middle of its turn."),
     ("transcript", "attachment.addedNames[]", "session::Transcript: the tools that the session got; `mcp__<server>__<tool>` gives a connected server."),
     ("transcript", "attachment.readdedNames[]", "session::Transcript: as attachment.addedNames."),
     ("transcript", "attachment.removedNames[]", "session::Transcript: the tools that the session lost."),
@@ -167,7 +175,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("transcript", "attachment.failedMcpServers[].name", "session::Transcript: the servers that did not connect."),
     ("transcript", "message.id", "flow: a reply that stands on several lines counts once; the steps of a run."),
     ("transcript", "message.model", "flow (the tokens per model) and session::Transcript (the model of the side panel)."),
-    ("transcript", "message.content", "As a text: chats::read_chat (a message of the user, a compact summary), flow (a prompt of the user for the waits). As a list: the parts below."),
+    ("transcript", "message.content", "As a text: chats::read_chat (a message of the user, a compact summary), flow (a prompt of the user for the waits), message::state_in (words that started a turn). As a list: the parts below."),
     ("transcript", "message.usage.input_tokens", "flow (tokens, context) and session::Transcript (context)."),
     ("transcript", "message.usage.cache_creation_input_tokens", "flow (tokens, context) and session::Transcript (context)."),
     ("transcript", "message.usage.cache_read_input_tokens", "flow (tokens, context) and session::Transcript (context)."),

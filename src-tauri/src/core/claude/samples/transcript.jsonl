@@ -10,6 +10,9 @@
 {"type":"user","isCompactSummary":true,"timestamp":"2026-12-13T10:01:00.000Z","message":{"content":"This session is being continued."}}
 {"type":"user","timestamp":"2026-12-13T10:02:00.000Z","message":{"content":[{"type":"image"}]}}
 {"type":"assistant","isSidechain":true,"timestamp":"2026-12-13T10:02:10.000Z","message":{"id":"msg_3","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"toolu_20","name":"Bash","input":{"command":"cargo test"}}],"usage":{"input_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":100,"output_tokens":7}}}
+{"type":"queue-operation","operation":"enqueue","timestamp":"2026-12-13T10:02:20.000Z","content":"[Words of the user from the task card: abcdefghkm]\nStop that test."}
+{"type":"queue-operation","operation":"remove","timestamp":"2026-12-13T10:02:30.000Z","content":"[Words of the user from the task card: abcdefghkm]\nStop that test.","reason":"absorbed_mid_turn"}
+{"type":"attachment","timestamp":"2026-12-13T10:02:20.000Z","attachment":{"type":"queued_command","prompt":"[Words of the user from the task card: abcdefghkm]\nStop that test."}}
 {"type":"assistant","timestamp":"2026-12-13T10:03:00.000Z","isApiErrorMessage":true,"error":"rate_limit","message":{"content":[{"type":"text","text":"Usage limit reached, resets at 3pm"}]}}
 {"type":"custom-title","customTitle":"Chart work"}
 {"type":"ai-title","aiTitle":"Make a chart"}

@@ -1772,6 +1772,26 @@ button.task-head:hover {
   cursor: default;
 }
 
+/* The box for the user's own words to a run that works (ticket the-card-of-a-working-task-has-a-box), in the look of the box of the Merge card. */
+.task-message textarea {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: calc(12px * var(--text-scale));
+  resize: vertical;
+}
+
+.task-stop.task-message .task-stop-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* A refused stop: its reason under the buttons. */
 .task-stop .card-reason {
   flex-basis: 100%;

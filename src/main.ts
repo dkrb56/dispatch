@@ -248,7 +248,8 @@ import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } fr
 import { isNightAnswer, nightAnswerLine, nightButton, nightChanges } from "./night";
 import { SendOnce } from "./sendonce";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
-import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
+import { holdLine, holdsMerge, MESSAGE_PLACEHOLDER, MESSAGE_TIP, MESSAGE_WAIT_TIP, messageLines, type MessagePlace, messagePlace, messageRefusal, messageWaits, RUN_ENDED, withWords } from "./workmessage";
+import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedMessage, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
 import { answerable, chosenCount, hasOwnWords, holdReason, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
@@ -2038,6 +2039,7 @@ function storeProjectTasks(key: string, record: ProjectTasks, readAt: number): v
     // A merged branch needs no re-gate, no place and no conflict follow-up (ticket the-host-keeps-the-re-gate-the-old-gate).
     const card = `${key}\n${info.name}`;
     if (branch.merge && (regated.has(card) || mergeRanks.has(card) || conflictSent.has(card)) && writesQueue(record.host)) changeCard(card, { regate: null, rank: null, conflict: null });
+    if (branch.merge && runMessages.has(card) && writesQueue(record.host)) changeCard(card, { message: null });
     const error = actionErrors.get(task);
     if (error && refusalGoes(error, { merged: Boolean(branch.merge), dirty: info.leftovers ?? record.dirty })) actionErrors.delete(task);
   }
@@ -2285,7 +2287,7 @@ const boardWrites = new Map<HostId, number>();
 const repliesSeen = new Map<string, number>();
 
 /** Changes facts of one card (its `queueKey`) in this window and on the board of its backend; null removes a fact. */
-function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; first?: SharedFirst | null; recheck?: SharedRecheck | null; regate?: SharedRegate | null; rank?: SharedRank | null; conflict?: SharedConflict | null }): void {
+function changeCard(key: string, change: { answered?: AnsweredReport; reply?: QueuedReply | null; sent?: SharedSent | null; approval?: SharedApproval | null; place?: SharedPlace | null; first?: SharedFirst | null; recheck?: SharedRecheck | null; regate?: SharedRegate | null; rank?: SharedRank | null; conflict?: SharedConflict | null; message?: SharedMessage | null }): void {
   const cut = key.lastIndexOf("\n");
   const task = key.slice(cut + 1);
   const host = keyHost(key, LOCAL);
@@ -2343,6 +2345,11 @@ function changeCard(key: string, change: { answered?: AnsweredReport; reply?: Qu
     if (change.conflict) conflictSent.set(key, change.conflict);
     else conflictSent.delete(key);
     facts.conflicts = { [task]: change.conflict };
+  }
+  if (change.message !== undefined) {
+    if (change.message) runMessages.set(key, change.message);
+    else runMessages.delete(key);
+    facts.messages = { [task]: change.message };
   }
   if (!boardHosts.has(host)) return saveOwnFacts();
   boardUnsaved.set(host, mergePatch(boardUnsaved.get(host) ?? {}, { [keyPath(key.slice(0, cut))]: facts }));
@@ -2475,6 +2482,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [key, regate] of [...regated].filter(mine)) if (!has("regates", key)) changeCard(key, { regate });
     for (const [key, rank] of [...mergeRanks].filter(mine)) if (!has("ranks", key)) changeCard(key, { rank });
     for (const [key, conflict] of [...conflictSent].filter(mine)) if (!has("conflicts", key)) changeCard(key, { conflict });
+    for (const [key, message] of [...runMessages].filter(mine)) if (!has("messages", key)) changeCard(key, { message });
     // Out of the queue before the guards below, which would take them for approvals that another window took back.
     for (const [key, approval] of [...queuedApprovals].filter(mine)) {
       if (has("approvals", key)) continue;
@@ -2496,6 +2504,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   const regates: [string, SharedRegate][] = [];
   const ranks: [string, SharedRank][] = [];
   const conflicts: [string, SharedConflict][] = [];
+  const messages: [string, SharedMessage][] = [];
   for (const [path, kinds] of Object.entries(now)) {
     const key = (task: string): string => `${projectKey(host, path)}\n${task}`;
     for (const [task, record] of Object.entries(kinds.answered)) answered.push([key(task), record]);
@@ -2509,6 +2518,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
     for (const [task, one] of Object.entries(kinds.regates)) regates.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.ranks)) ranks.push([key(task), one]);
     for (const [task, one] of Object.entries(kinds.conflicts)) conflicts.push([key(task), one]);
+    for (const [task, one] of Object.entries(kinds.messages)) messages.push([key(task), one]);
   }
   replies.sort((a, b) => a.at - b.at);
   const waiting = new Map(replies.map((reply) => [reply.key, reply]));
@@ -2530,7 +2540,7 @@ function takeBoard(host: HostId, board: SharedBoard | null, began: number): bool
   }
   // A new approval, or one that came back after a refused start, ends the guard.
   for (const [key, { at }] of approvals) if (queuedApprovals.get(key)?.at !== at) cancelledMarks.delete(key);
-  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(firstOf, host, firsts), takeFacts(recheckMarks, host, rechecks), takeFacts(regated, host, regates), takeFacts(mergeRanks, host, ranks), takeFacts(conflictSent, host, conflicts)];
+  const changes = [takeFacts(answeredReports, host, answered), takeFacts(queuedReplies, host, [...waiting]), takeFacts(sentReplies, host, sent), takeFacts(queuedApprovals, host, [...approvals]), takeFacts(queuePlacesOf, host, placed), takeFacts(firstOf, host, firsts), takeFacts(recheckMarks, host, rechecks), takeFacts(regated, host, regates), takeFacts(mergeRanks, host, ranks), takeFacts(conflictSent, host, conflicts), takeFacts(runMessages, host, messages)];
   // No card of a window shows them, so they are no change to draw.
   takeFacts(sharedNumbers, host, numbers);
   return changes.includes(true);
@@ -2569,6 +2579,14 @@ const rejectDrafts = new Map<string, string>();
 const confirmDrafts = new Map<string, string>();
 /** The text of the message box of the Merge card of a task (ticket a-task-card-that-waits-for-merge-has-a). A re-render keeps it. */
 const mergeDrafts = new Map<string, string>();
+/** The text of the box of a working task (ticket the-card-of-a-working-task-has-a-box), by `queueKey`. A re-render keeps it. */
+const messageDrafts = new Map<string, string>();
+/** The last words of the user for the run of a task, by `queueKey`, from the board of the backend (`changeCard`). */
+const runMessages = new Map<string, SharedMessage>();
+/** The tasks whose words go to the run now, by `queueKey`. */
+const messageSends = new Set<string>();
+/** The words that this window put back into a box, by `queueKey`: the time of the message, the box and the words. */
+const messagesBack = new Map<string, { at: number; box: "own" | "reject"; text: string }>();
 /** A picture that the user pasted into a box: its file on the computer of the project and a URL for the thumbnail. */
 type PastedImage = { path: string; url: string };
 /**
@@ -5919,7 +5937,10 @@ function planCard(task: Task): HTMLElement {
     reason.placeholder = "Why, and what the plan must change";
     reason.value = draft;
     reason.disabled = locked;
-    reason.addEventListener("input", () => rejectDrafts.set(task.name, reason.value));
+    reason.addEventListener("input", () => {
+      rejectDrafts.set(task.name, reason.value);
+      if (reason.value.trim() === "") dropBackWords(task);
+    });
     reason.addEventListener("blur", renderAfterBlur);
     const send = document.createElement("button");
     send.textContent = "Send back";
@@ -5928,7 +5949,9 @@ function planCard(task: Task): HTMLElement {
     send.addEventListener("click", () => {
       const text = reason.value.trim();
       void taskAction(task, "task_reject", { id: task.name, reason: text }).then((sent) => {
-        if (sent) rejectDrafts.delete(task.name);
+        if (!sent) return;
+        rejectDrafts.delete(task.name);
+        dropBackWords(task);
       });
     });
     actions.after(reason, send);
@@ -8543,8 +8566,14 @@ function refusedHolders(task: Task): string[] {
  * merge takes no work folder, so only a refusal of the script holds it.
  */
 function mergeHeld(task: Task): boolean {
+  if (wordsHold(task)) return true;
   if (task.project?.mergeFolder) return mergeStuck(task) || refusedHolders(task).length > 0;
   return mergeStuck(task) || folderHolders(task).length > 0;
+}
+
+/** Words of the user that the run did not read yet, or that came back, hold the merge (ticket the-card-of-a-working-task-has-a-box). */
+function wordsHold(task: Task): boolean {
+  return holdsMerge(runMessages.get(queueKey(task))) || messageSends.has(queueKey(task));
 }
 
 /** The part of `mergeHeld` that a free work folder does not end: the checkout on its branch, or changed files. */
@@ -9133,7 +9162,8 @@ function mergeCard(task: Task): HTMLElement {
   }
   card.append(actions);
   // What "Auto-merge finished tasks" does with this branch (ticket create-project-settings-option-to-auto).
-  const autoNote = running ? "" : autoMergeNote(autoMergeFacts(task), branch.base);
+  const auto = autoMergeFacts(task);
+  const autoNote = running ? "" : (auto.on && holdLine(runMessages.get(queueKey(task)))) || autoMergeNote(auto, branch.base);
   if (autoNote) {
     const note = document.createElement("div");
     note.className = "card-reason";
@@ -9224,13 +9254,16 @@ function mergeMessageBox(task: Task): HTMLElement[] {
 async function sendMergeMessage(task: Task, typed: string): Promise<void> {
   const text = typed.trim();
   if (!text) return;
+  if ((await replyOwnWords(task, text)) === "sent") mergeDrafts.delete(task.name);
+  renderChats();
+}
+
+/** The user's own words to the worker of an ended run, sent or in the queue. When they went, the card shows when. */
+async function replyOwnWords(task: Task, text: string): ReturnType<typeof replyOrQueue> {
   const modified = task.info?.report?.modified ?? 0;
   const result = await replyOrQueue(task, answeredRecord(modified, [], new Map(), text), text, mergeMessageLine(task.name, text));
-  if (result === "sent") {
-    mergeDrafts.delete(task.name);
-    changeCard(queueKey(task), { sent: { modified, at: Date.now(), auto: false, message: text } });
-  }
-  renderChats();
+  if (result === "sent") changeCard(queueKey(task), { sent: { modified, at: Date.now(), auto: false, message: text } });
+  return result;
 }
 
 /**
@@ -10182,6 +10215,160 @@ Background task: ${wait.task}`;
   return row;
 }
 
+/** Where the words of the box of this task go now, and the run that works. */
+function messageFacts(task: Task): { place: MessagePlace; live: Worker | undefined } {
+  const live = task.info ? task.workers.find((worker) => worker.state === "working" || worker.state === "blocked") : undefined;
+  const state = live ? (live.state === "blocked" ? "blocked" : "working") : null;
+  return { place: messagePlace({ live: state, message: runMessages.get(queueKey(task)) ?? null, planWaits: planReady(task) }), live };
+}
+
+/**
+ * Puts words that came back into the box in which the user can send them again, in front of what
+ * stands there: once per message and box. The box "Send back" of a plan that waits opens with them.
+ */
+function bringBackWords(task: Task, place: MessagePlace): void {
+  const key = queueKey(task);
+  const message = runMessages.get(key);
+  const before = messagesBack.get(key);
+  if (message?.back === undefined) {
+    // Another window sent or removed the words, so they leave this box too, unless the user changed them here.
+    if (before && messageDrafts.get(key) === before.text) messageDrafts.delete(key);
+    if (before && rejectDrafts.get(task.name) === before.text) rejectDrafts.delete(task.name);
+    messagesBack.delete(key);
+    return;
+  }
+  if (!place) return;
+  const box = place === "reject" ? "reject" : "own";
+  if (before?.at === message.at && before.box === box) return;
+  // Words that stood in the box of the run already move on as the user left them.
+  const own = messageDrafts.get(key) ?? "";
+  const words = before?.at === message.at && own.trim() !== "" ? own : message.text;
+  messagesBack.set(key, { at: message.at, box, text: words });
+  if (box === "own") return void messageDrafts.set(key, withWords(words, own));
+  rejectDrafts.set(task.name, withWords(words, rejectDrafts.get(task.name) ?? ""));
+  if (before?.at === message.at) messageDrafts.delete(key);
+}
+
+/** The last words of the user to the run of this task came back, and the user did not send or remove them yet. */
+function wordsCameBack(task: Task): boolean {
+  return runMessages.get(queueKey(task))?.back !== undefined;
+}
+
+/** The user sent the words that came back in another way, or emptied their box: they hold nothing more. */
+function dropBackWords(task: Task): void {
+  if (wordsCameBack(task)) changeCard(queueKey(task), { message: null });
+}
+
+/**
+ * The row for the user's own words to the run (ticket the-card-of-a-working-task-has-a-box), or null: the
+ * words that wait or that the run read, and a box with Send while a run works. Words that came back stand in
+ * the box with their reason, also after the end of the run.
+ */
+function messageRow(task: Task): HTMLElement | null {
+  const key = queueKey(task);
+  const { place, live } = messageFacts(task);
+  bringBackWords(task, place);
+  const message = runMessages.get(key) ?? null;
+  const sending = messageSends.has(key);
+  const draft = messageDrafts.get(key) ?? "";
+  const row = document.createElement("div");
+  row.className = "task-stop task-message";
+  const merges = !!task.info?.branch && autoMergeFacts(task).on;
+  for (const line of messageLines({ message, job: live?.id ?? null, place, blocked: live?.state === "blocked", draft: draft.trim() !== "", merges, clock: chatTime })) {
+    const made = document.createElement("div");
+    made.className = line.reason ? "card-reason" : "task-stop-text";
+    made.textContent = line.text;
+    row.append(made);
+  }
+  if (place === "run" || place === "reply") {
+    const waits = messageWaits(message);
+    const blocked = sending || (place === "reply" && (busyTasks.has(task) || mergeRunning(task)));
+    const words = document.createElement("textarea");
+    words.placeholder = MESSAGE_PLACEHOLDER;
+    words.value = draft;
+    words.disabled = blocked;
+    const send = document.createElement("button");
+    send.textContent = sending ? "Sending…" : "Send";
+    send.title = waits ? MESSAGE_WAIT_TIP : place === "run" ? MESSAGE_TIP : MERGE_MESSAGE_TIP;
+    send.disabled = blocked || waits || draft.trim() === "";
+    words.addEventListener("input", () => {
+      messageDrafts.set(key, words.value);
+      send.disabled = blocked || waits || words.value.trim() === "";
+      if (words.value.trim() === "") dropBackWords(task);
+    });
+    words.addEventListener("blur", renderAfterBlur);
+    send.addEventListener("click", () => void sendRunMessage(task, place, live));
+    row.append(words, send);
+    if (place === "reply") {
+      const error = actionError(task);
+      if (error) row.append(error);
+    }
+  }
+  return row.childElementCount > 0 ? row : null;
+}
+
+/**
+ * Sends the words of the box into the run that works, or to the worker of the ended run as the message
+ * of the Merge card does. `place` and `live` are those of the box that the user saw: a run that ended since
+ * refuses the words, and nothing starts again. Words that cannot go out stay in the box with the reason.
+ */
+async function sendRunMessage(task: Task, place: MessagePlace, live: Worker | undefined): Promise<void> {
+  const key = queueKey(task);
+  const text = (messageDrafts.get(key) ?? "").trim();
+  if (!text || messageSends.has(key)) return;
+  if (place === "reply") {
+    if (await replyOwnWords(task, text)) {
+      messageDrafts.delete(key);
+      changeCard(key, { message: null });
+    }
+    return renderChats();
+  }
+  if (place !== "run" || !live) return renderChats();
+  const message: SharedMessage = { text, at: Date.now(), job: live.id, run: workerRun(task, live) === "work" ? "work" : "plan", mark: "" };
+  messageSends.add(key);
+  renderChats();
+  try {
+    const mark = await call<string>(taskHost(task), "worker_message", { job: live.id, text });
+    messageDrafts.delete(key);
+    changeCard(key, { message: { ...message, mark } });
+    // The run mostly reads the words within seconds; the next worker read asks again.
+    setTimeout(() => void askMessages(), 2000);
+  } catch (error) {
+    // The box still holds the words.
+    messagesBack.set(key, { at: message.at, box: "own", text });
+    changeCard(key, { message: { ...message, back: messageRefusal(error) } });
+  } finally {
+    messageSends.delete(key);
+    renderChats();
+  }
+}
+
+/** The question to the hosts about waiting words runs now. */
+let messagesAsked = false;
+
+/** Asks for each message that waits whether its run read it. Only the window that writes the board does. */
+async function askMessages(): Promise<void> {
+  if (messagesAsked) return;
+  messagesAsked = true;
+  try {
+    for (const [key, message] of [...runMessages]) {
+      const host = keyHost(key, LOCAL);
+      if (!messageWaits(message) || !writesQueue(host)) continue;
+      try {
+        const { state, takenAt } = await call<{ state: string; takenAt: string | null }>(host, "worker_message_state", { job: message.job, mark: message.mark });
+        // Another window or a new send changed the message in the meantime.
+        if (state === "waiting" || runMessages.get(key)?.at !== message.at) continue;
+        changeCard(key, { message: state === "taken" ? { ...message, takenAt: Date.parse(takenAt ?? "") || Date.now() } : { ...message, back: RUN_ENDED } });
+        requestDraw();
+      } catch (error) {
+        console.warn("the state of a message is not known", key, error);
+      }
+    }
+  } finally {
+    messagesAsked = false;
+  }
+}
+
 /** The line of "Details" with the output file of the background command that a run waits on, or null. */
 function stuckOutput(task: Task): HTMLElement | null {
   const wait = stuckWorker(task.workers)?.stuck ?? quietWorker(task.workers)?.quiet;
@@ -10379,7 +10566,7 @@ function taskNow(task: Task, state: NowState): NowFacts {
       if (info?.state === "stopped") return { state: "stopped", at: ended, resume: task.workers.length > 0, merge: off ? null : base };
       const auto = autoMergeFacts(task);
       const failed = (auto.tried || isMergeRefusal(actionErrors.get(task) ?? "")) && auto.conflict !== "joining";
-      const comes = auto.on && auto.gate && auto.done && !mergeStuck(task);
+      const comes = auto.on && auto.gate && auto.done && !mergeStuck(task) && !wordsHold(task);
       return { state, at: report, base, step: off ? "blocked" : failed ? "failed" : comes ? "auto" : "click", hold: auto.hold };
     }
     case "merge-runs": {
@@ -14976,7 +15163,9 @@ function ticketCard(
   const state = mapElement("span", `ticket-state${endFailed(ticket) ? " failed" : ""}`, ticketState(project, ticket, queueIds, record));
   // An approved ticket: its state line in blue and bold (ticket when-ticket-is-approved-i-need-more, user decision 3).
   const tickets = record?.tickets ?? [];
-  const ticketTask = ticket.status === "in-progress" && record ? projectTaskList(record).find((one) => one.name === (ticket.task || ticket.id)) : undefined;
+  const ownTask = record && (ticket.status === "in-progress" || runMessages.size > 0) ? projectTaskList(record).find((one) => one.name === (ticket.task || ticket.id)) : undefined;
+  // A ticket that is done keeps its task card while words that came back stand in its box.
+  const ticketTask = ownTask && (ticket.status === "in-progress" || wordsCameBack(ownTask)) ? ownTask : undefined;
   if (ticketTask && approvedMark(ticketTask)) state.classList.add("approved");
   // A run that works now (also a running merge) shows a turning spinner at the start of the top line.
   const running = !!ticketTask && (taskStatus(ticketTask).kind === "working" || mergeRunning(ticketTask));
@@ -15525,13 +15714,13 @@ function taskCopyButton(task: Task, key: string): HTMLElement {
 
 /**
  * A task with a header that opens and closes its rows: workers, plan, report. Without a choice of
- * the user it is open while it runs or waits. The card of something that waits shows also when it
+ * the user it is open while it runs or waits, or while words that came back stand in its box. The card of something that waits shows also when it
  * is closed. `alwaysOpen` has no fold.
  */
 function taskElement(task: Task, alwaysOpen = false): HTMLElement {
   const key = `${projectKey(task.project?.host ?? LOCAL, task.project?.cwd ?? "")}|${task.name}`;
   const status = taskStatus(task);
-  const open = alwaysOpen || (taskOpenChoice.get(key) ?? status.kind !== "done");
+  const open = alwaysOpen || (taskOpenChoice.get(key) ?? (status.kind !== "done" || wordsCameBack(task)));
   const made = document.createElement("div");
   made.className = `task ${status.kind}${open ? " open" : ""}${attentionClasses(taskSignal(task))}`;
   made.dataset.task = task.name;
@@ -15756,6 +15945,9 @@ function taskElement(task: Task, alwaysOpen = false): HTMLElement {
     // A run that hangs on a background command: its command and the way to end only that (ticket 1-2).
     const stuck = stuckRow(task);
     if (stuck) body.append(stuck);
+    // The user's own words for the run that works, or the words that came back (ticket the-card-of-a-working-task-has-a-box).
+    const words = messageRow(task);
+    if (words) body.append(words);
     // A stopped task has no Stop row, so its Resume row takes that place.
     const resume = resumeRow(task);
     if (resume) body.append(resume);
@@ -15833,6 +16025,7 @@ async function refreshWorkers(poll = false): Promise<void> {
     worker.prompt = { ...worker.prompt, secondsLeft: null, blocksAt };
   }
   for (const key of promptDeadlines.keys()) if (!prompts.has(key)) promptDeadlines.delete(key);
+  void askMessages();
   const shown = JSON.stringify(workers);
   if (shown === workersShown) return;
   workersShown = shown;

@@ -13,6 +13,7 @@ use crate::core::actions::{self, Action, ActionList, ActionResume, ActionRun};
 use crate::core::archive;
 use crate::core::builds::{self, BuildFolders, CleanResult};
 use crate::core::chats::{self, Chat, ChatView, Worker};
+use crate::core::claude::message;
 use crate::core::context::{self, ContextUsage};
 use crate::core::flow::{self, FlowFile};
 use crate::core::info::{self, DirList, FileEntry, GitState, PaneInfo};
@@ -202,6 +203,16 @@ pub fn worker_end(id: String) -> Result<String, String> {
 #[tauri::command(async)]
 pub fn worker_stop_command(core: State<Core>, job: String, task: String) -> Result<String, String> {
     chats::stop_command(&core, job, task)
+}
+
+#[tauri::command(async)]
+pub fn worker_message(core: State<Core>, job: String, text: String) -> Result<String, String> {
+    message::send(&core, job, text)
+}
+
+#[tauri::command(async)]
+pub fn worker_message_state(core: State<Core>, job: String, mark: String) -> Result<message::MessageState, String> {
+    message::state(&core, job, mark)
 }
 
 #[tauri::command(async)]

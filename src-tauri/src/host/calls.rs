@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use dispatch_lib::core::claude::message;
 use dispatch_lib::core::{actions, archive, builds, chats, context, decisioncount, flow, info, pictures, pipeline, plandescriptions, plangroups, pty, push, rules, rules_check, status, store, sudo, tickets, tokens, Core};
 
 use crate::clients::{Clients, Spawn, PROJECT_TERMINAL};
@@ -213,6 +214,8 @@ pub fn run(
         "worker_list" => json(chats::worker_list(core)?),
         "worker_end" => json(chats::end_session(a.req("id")?)?),
         "worker_stop_command" => json(chats::stop_command(core, a.req("job")?, a.req("task")?)?),
+        "worker_message" => json(message::send(core, a.req("job")?, a.req("text")?)?),
+        "worker_message_state" => json(message::state(core, a.req("job")?, a.req("mark")?)?),
         "pipeline_plan" => json(pipeline::pipeline_plan_shared(a.req("cwd")?)?),
         "pipeline_apply" => json(pipeline::pipeline_apply(a.req("cwd")?, a.req("rules")?)?),
         "pipeline_commit" => json(pipeline::pipeline_commit(a.req("cwd")?)?),

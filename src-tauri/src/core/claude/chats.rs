@@ -734,7 +734,7 @@ fn modified_ms(path: &Path) -> Option<u64> {
 }
 
 /// The transcript `<project>/<session id>.jsonl` of a session, as `worker_error` finds it.
-fn transcript_path(projects: &[PathBuf], session_id: &str) -> Option<PathBuf> {
+pub(super) fn transcript_path(projects: &[PathBuf], session_id: &str) -> Option<PathBuf> {
     // The id becomes a part of a path.
     if session_id.is_empty() || !session_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
@@ -958,7 +958,7 @@ pub(super) fn worker_error(projects: &[PathBuf], session_id: &str) -> Option<(St
 
 /// The text of a terminal screen without its control codes: a cursor position (CSI `H` or `f`) starts
 /// a new line, a cursor forward (CSI `C`) gives its spaces, every other CSI and OSC code and `\r` go.
-fn screen_text(screen: &str) -> String {
+pub(super) fn screen_text(screen: &str) -> String {
     let mut out = String::with_capacity(screen.len());
     let mut chars = screen.chars();
     while let Some(c) = chars.next() {
@@ -1045,7 +1045,7 @@ fn block(lines: &[&str]) -> String {
 /// first row is the title ("Bash command"), a row "Tip: …" can follow; dashed rules (`╌`) frame
 /// the command; the row "Do you want to …" ends the box, and the options and "Esc to cancel"
 /// follow. None when the screen has no such box.
-fn permission_prompt(screen: &str) -> Option<WorkerPrompt> {
+pub(super) fn permission_prompt(screen: &str) -> Option<WorkerPrompt> {
     let rows = screen_rows(&screen_text(screen));
     let question = rows.iter().rposition(|row| row.trim_start().starts_with("Do you want to"))?;
     let top = rows[..question].iter().rposition(|row| is_rule(row, '─'))?;

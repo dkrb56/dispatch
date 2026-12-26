@@ -35,7 +35,7 @@ test("the board of an older host is null, and a broken board has no entries", ()
   assert.equal(parseShared({ nights: {} }).board, null, "the window keeps these facts itself");
   assert.equal(parseShared({ board: null }).board, null);
   for (const board of [{}, [], "text", 3]) assert.deepEqual(parseShared({ board }).board, {}, JSON.stringify(board));
-  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} };
+  const none = { answered: {}, replies: {}, sent: {}, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {}, messages: {} };
   assert.deepEqual(parseShared({ board: { a: null, b: { sent: [1], replies: "x" } } }).board, { a: none, b: none });
 });
 
@@ -216,11 +216,21 @@ test("the merge numbers: only a changed entry is written, and equal numbers writ
   assert.deepEqual(numberChanges(stored, new Map([["b", place(1, true)]]), 7), { b: { number: 1, waits: true, at: 7 }, a: null }, "a task without a number loses its entry");
 });
 
+test("the board: a message to a run keeps its state, and a broken one goes", () => {
+  const waits = { text: "Stop that test.", at: 9, job: "a1", run: "work", mark: "abcdefghkm" };
+  const taken = { ...waits, takenAt: 12 };
+  const back = { ...waits, mark: "", back: "The run ended." };
+  const entries = { waits, taken, back, "odd-fields": { ...waits, takenAt: "x", back: 3 }, "no-at": { ...waits, at: undefined }, "no-job": { ...waits, job: 1 }, "no-run": { ...waits, run: "chat" }, "no-mark": { ...waits, mark: null }, "no-text": { ...waits, text: null }, none: null };
+  assert.deepEqual(boardOf("messages", entries)?.messages, { waits, taken, back, "odd-fields": waits });
+  const patch: BoardPatch = { "d:\\p": { messages: { waits: null } } };
+  assert.deepEqual(patchedBoard(parseShared({ board: { "d:\\p": { messages: { waits, back } } } }).board!, patch)["d:\\p"].messages, { back }, "a patch writes the kind");
+});
+
 test("a change that waits for the host stands over a read of the board", () => {
   const sent = (at: number) => ({ modified: 7, at, auto: false });
   const board = parseShared({ board: { a: { sent: { x: sent(1), y: sent(2) } }, b: { sent: { z: sent(3) } } } }).board!;
   const patch: BoardPatch = { a: { sent: { x: null, w: sent(4) } } };
-  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {} } });
+  assert.deepEqual(patchedBoard(board, patch), { a: { answered: {}, replies: {}, sent: { y: sent(2), w: sent(4) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {}, messages: {} }, b: { answered: {}, replies: {}, sent: { z: sent(3) }, approvals: {}, places: {}, first: {}, rechecks: {}, numbers: {}, regates: {}, ranks: {}, conflicts: {}, messages: {} } });
   assert.deepEqual(board.a.sent, { x: sent(1), y: sent(2) }, "the read board stays as it is");
 });
 

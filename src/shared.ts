@@ -109,6 +109,21 @@ export interface SharedNumber {
   at: number;
 }
 
+/**
+ * The last words of the user for the run of a task that works (ticket the-card-of-a-working-task-has-a-box). `at`: the
+ * time of the send. `job` and `run`: the run that gets them. `mark`: how the host finds them in the run, empty when they never went out.
+ * `takenAt`: the time at which the run read them. `back`: why they came back into the box.
+ */
+export interface SharedMessage {
+  text: string;
+  at: number;
+  job: string;
+  run: "plan" | "work";
+  mark: string;
+  takenAt?: number;
+  back?: string;
+}
+
 /** The board of one project: for each kind the entries by task name. */
 export interface ProjectBoard {
   answered: Record<string, SharedAnswer>;
@@ -122,6 +137,7 @@ export interface ProjectBoard {
   regates: Record<string, SharedRegate>;
   ranks: Record<string, SharedRank>;
   conflicts: Record<string, SharedConflict>;
+  messages: Record<string, SharedMessage>;
 }
 
 /** The boards of the projects of a backend, by path key (no host). */
@@ -209,6 +225,16 @@ export function readRank(value: unknown): SharedRank | null {
 export function readConflict(value: unknown): SharedConflict | null {
   const { base, branch, modified, at } = fields(value);
   return typeof base === "string" && typeof branch === "string" && typeof modified === "number" && typeof at === "number" ? { base, branch, modified, at } : null;
+}
+
+/** An entry of the kind `messages`, or null when a field that every message has is missing. */
+export function readMessage(value: unknown): SharedMessage | null {
+  const { text, at, job, run, mark, takenAt, back } = fields(value);
+  if (typeof text !== "string" || typeof at !== "number" || typeof job !== "string" || (run !== "plan" && run !== "work") || typeof mark !== "string") return null;
+  const message: SharedMessage = { text, at, job, run, mark };
+  if (typeof takenAt === "number") message.takenAt = takenAt;
+  if (typeof back === "string") message.back = back;
+  return message;
 }
 
 /** An entry of the kind `places`, or null when one of its two numbers is missing. */
@@ -340,8 +366,8 @@ function readKind<Entry>(value: unknown, read: (entry: unknown) => Entry | null)
 function readBoard(value: unknown): SharedBoard {
   const board: SharedBoard = {};
   for (const [project, kinds] of Object.entries(fields(value))) {
-    const { answered, replies, sent, approvals, places, first, rechecks, numbers, regates, ranks, conflicts } = fields(kinds);
-    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck), numbers: readKind(numbers, readNumber), regates: readKind(regates, readRegate), ranks: readKind(ranks, readRank), conflicts: readKind(conflicts, readConflict) };
+    const { answered, replies, sent, approvals, places, first, rechecks, numbers, regates, ranks, conflicts, messages } = fields(kinds);
+    board[project] = { answered: readKind(answered, readAnswer), replies: readKind(replies, readReply), sent: readKind(sent, readSent), approvals: readKind(approvals, readApproval), places: readKind(places, readPlace), first: readKind(first, readFirst), rechecks: readKind(rechecks, readRecheck), numbers: readKind(numbers, readNumber), regates: readKind(regates, readRegate), ranks: readKind(ranks, readRank), conflicts: readKind(conflicts, readConflict), messages: readKind(messages, readMessage) };
   }
   return board;
 }
@@ -361,7 +387,7 @@ export function parseShared(value: unknown): SharedState {
 }
 
 /** The kinds of the board. */
-const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks", "numbers", "regates", "ranks", "conflicts"] as const;
+const KINDS = ["answered", "replies", "sent", "approvals", "places", "first", "rechecks", "numbers", "regates", "ranks", "conflicts", "messages"] as const;
 /** A patch without the types of its kinds, for the functions that treat every kind the same way. */
 type Loose = Record<string, Record<string, Record<string, unknown>>>;
 

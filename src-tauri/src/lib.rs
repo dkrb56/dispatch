@@ -67,6 +67,8 @@ pub fn run() {
             commands::worker_list,
             commands::worker_end,
             commands::worker_stop_command,
+            commands::worker_message,
+            commands::worker_message_state,
             commands::pipeline_plan,
             commands::pipeline_apply,
             commands::pipeline_commit,

@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-use super::{chats, flow, session, FIELDS};
+use super::{chats, flow, message, session, FIELDS};
 
 /// The session of the samples, the id of its agent, its start folder and the project folder name.
 const SESSION: &str = "5f0c7a2e-1b3d-4c8e-9a6f-2d4b8e1c0a77";
@@ -351,6 +351,13 @@ fn each_reader_reads_only_the_listed_fields() {
         key: "sleep 2400".to_string(),
     }));
     assert_eq!(chats::worker_error(&[project.clone()], SESSION), Some(("Usage limit reached, resets at 3pm".to_string(), Some("rate_limit".to_string()))));
+
+    // Words of the user for the running session.
+    assert_eq!(
+        serde_json::to_value(message::state_in(&transcript, "abcdefghkm")).unwrap(),
+        json!({"state": "taken", "takenAt": at("02:30")}),
+    );
+    assert_eq!(message::state_in(&transcript, "kmkmkmkmkm"), None);
 
     fs::remove_dir_all(&claude).unwrap();
 }
