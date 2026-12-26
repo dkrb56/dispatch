@@ -172,7 +172,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { agentViewLine } from "./claude.ts";
 import { type FileEntry, type FileInfo, imageFileUrl, initViewer, onHost, openShown, openViewer, showGallery, statFile } from "./files";
 import { type ArchiveDaily, type ArchiveMonths, type ArchiveTask, type ArchiveTickets, ARCHIVE_SIZE_KEY, archiveButton, archiveCount, dailyCallNow, dailyMoved, monthName, monthOf, monthOrder, monthsToAsk, pictureGroups, PLAN_RUN, requestTurns, SEARCH_WAIT_MS, splitProof, TASKS_GROUP, TASKS_GROUP_NAME, type TaskPicturesReply, WORK_RUN } from "./archive";
-import { addMessage, askNote, buttonText, canMeet, clampLimit, cleanSubject, clickEnd, DEFAULT_LIMIT, endText, failMeeting, fileText, grewText, holdReason as meetingHold, isOver, lastNote, listText, type Meeting, type MeetingReply, missedReply, newMeeting, nextStep as nextMeetingStep, noteTag, readReply, recordText, remindNote, REPLY_WAIT_MS, resultNote, savedList, savedMeeting, type SavedMeeting, setResult, sideNames, startReason, toText, turnState, typedBefore } from "./meeting";
+import { addLater, addMessage, allTexts, askNote, buttonText, canMeet, clampLimit, cleanSubject, clickEnd, DEFAULT_LIMIT, endText, failMeeting, grewText, holdReason as meetingHold, isOver, lastNote, listText, type Meeting, type MeetingReply, type MeetingWords, type MeetingWork, missedReply, newMeeting, nextStep as nextMeetingStep, noteTag, readReply, recordText, remindNote, REPLY_WAIT_MS, resultNote, savedList, savedMeeting, type SavedMeeting, type SavedText, sendReason, setResult, sideNames, startReason, talkOn, talkOnReason, textsAfter, toText, turnState, typedBefore, unreadText, userNote, wordsFor } from "./meeting";
 import { newRound, type ReadRound, roundRead } from "./roundreads";
 import { applyPush, type KeptPush, type TaskPush, taskReadDue, watchChanged } from "./taskpush";
 import { durationText, runTime } from "./duration";
@@ -11939,6 +11939,8 @@ function initArchive(): void {
 // is; the messages of the other chats stand in a file that the note names.
 // `src/meeting.ts` has the rules and the texts. One meeting at a time per window; it goes on while
 // its window is closed. It starts, approves and answers nothing in Dispatch.
+// After the talk the user writes to all chats or to one, reads their answers and can let them talk on
+// (ticket in-the-meeting-window-i-should-have-an). This goes on until New meeting.
 
 const meetingDialog = document.querySelector<HTMLDialogElement>("#meeting")!;
 const meetingOpenEl = document.querySelector<HTMLButtonElement>("#meeting-open")!;
@@ -11952,6 +11954,12 @@ const meetingLimitEl = document.querySelector<HTMLInputElement>("#meeting-limit"
 const meetingStartEl = document.querySelector<HTMLButtonElement>("#meeting-start")!;
 const meetingReasonEl = document.querySelector<HTMLElement>("#meeting-reason")!;
 const meetingTalkEl = document.querySelector<HTMLElement>("#meeting-talk")!;
+const meetingWriteEl = document.querySelector<HTMLElement>("#meeting-write")!;
+const meetingBoxesEl = document.querySelector<HTMLElement>("#meeting-boxes")!;
+const meetingSendEl = document.querySelector<HTMLButtonElement>("#meeting-send")!;
+const meetingOnEl = document.querySelector<HTMLButtonElement>("#meeting-on")!;
+const meetingOnLimitEl = document.querySelector<HTMLInputElement>("#meeting-on-limit")!;
+const meetingWriteReasonEl = document.querySelector<HTMLElement>("#meeting-write-reason")!;
 const meetingFootEl = document.querySelector<HTMLElement>("#meeting-foot")!;
 const meetingStatusEl = document.querySelector<HTMLElement>("#meeting-status")!;
 const meetingEndEl = document.querySelector<HTMLButtonElement>("#meeting-end")!;
@@ -11980,6 +11988,16 @@ interface MeetingChat {
   title: string;
 }
 
+/** What Dispatch knows and does with one chat of the meeting. */
+interface MeetingSideState extends MeetingWork {
+  /** How many of all texts of the meeting (`allTexts`) this chat got. */
+  got: number;
+  /** It got its first note of the present talk. */
+  asked: boolean;
+  /** The line beside its box: what Dispatch waits for, or why a message did not go out. */
+  note: string;
+}
+
 /** The meeting of this window, from Start until the user makes a new one. */
 interface MeetingRun {
   meeting: Meeting;
@@ -11993,10 +12011,17 @@ interface MeetingRun {
   notes: number;
   /** What happens now, or why the note waits. */
   status: string;
-  /** No note goes out any more: the keys of the terminals are free. */
+  /** The talk and its last notes are over. A message of the user can still go out. */
   done: boolean;
   /** The record could not be written. */
   saveError: string;
+  /** The last write of the record. */
+  saved: Promise<void>;
+  chats: MeetingSideState[];
+  /** What the user wrote for the present further talk; null: this is the first talk. */
+  words: MeetingWords | null;
+  /** After a click on "Let them talk on", Dispatch looks whether the chats are still there. */
+  starts: boolean;
 }
 
 /** The reply of `chat_view`, with the fields that a meeting reads. */
@@ -12019,6 +12044,8 @@ let meetingTicks = new Set<string>();
 let meetingTicked = false;
 /** The number of blocks that the window shows, so a redraw adds only the new ones. */
 let meetingDrawn = { id: "", blocks: 0 };
+/** The boxes below the talk, made once for each meeting: a half-written text stays. */
+let meetingBoxes: { id: string; shared: HTMLTextAreaElement; own: HTMLTextAreaElement[]; notes: HTMLElement[] } | null = null;
 let meetingTimer = 0;
 /** The number of the last read of the list of old meetings; an earlier read that ends later is dropped. */
 let meetingListReads = 0;
@@ -12035,9 +12062,9 @@ const meetingHeadTitles = [meetingCountEl.title, meetingFactsEl.title];
 
 const meetingPause = () => new Promise((resolve) => setTimeout(resolve, MEETING_POLL_MS));
 
-/** The keys of this terminal decide whether a note waits. */
+/** The keys of this terminal decide whether a note or a message of the user waits: until New meeting. */
 function paneMeets(pane: Pane): boolean {
-  return !!meetingRun && !meetingRun.done && meetingRun.meeting.sides.some((side) => side.pane === pane.id);
+  return !!meetingRun && meetingRun.meeting.sides.some((side) => side.pane === pane.id);
 }
 
 /** The open chats that can meet, with their project and title. */
@@ -12062,8 +12089,8 @@ async function meetingCall<T>(run: MeetingRun, side: number, command: string, ar
       return await call<T>(pane.host, command, args);
     } catch (error) {
       if (String(error).includes("unknown command")) throw new MeetingStop(`The Dispatch on the computer of ${run.names[side]} is too old for a meeting. Update it there.`);
-      if (Date.now() > until || run.meeting.end === "now" || terminalGone(error)) throw meetingLost(run, side, error);
-      setMeetingStatus(run, `Dispatch does not reach ${run.names[side]} and tries again.`);
+      if (Date.now() > until || (run.meeting.end === "now" && !run.done) || terminalGone(error)) throw meetingLost(run, side, error);
+      sayMeetingChat(run, side, `Dispatch does not reach ${run.names[side]} and tries again.`);
     }
   }
 }
@@ -12099,21 +12126,49 @@ function setMeetingStatus(run: MeetingRun, text: string): void {
   renderMeeting();
 }
 
-async function saveMeeting(run: MeetingRun): Promise<void> {
-  try {
-    await windowCall("meeting_save", { name: run.meeting.id, data: recordText(run.meeting) });
-    run.saveError = "";
-  } catch (error) {
-    run.saveError = `The meeting is not saved: ${error}`;
+/** Says what happens with a chat: beside its box while it has a message of the user, else in the status line. */
+function sayMeetingChat(run: MeetingRun, side: number, text: string): void {
+  const chat = run.chats[side];
+  if (chat.busy !== "message" && chat.busy !== "shell") {
+    setMeetingStatus(run, text);
+    return;
   }
+  if (chat.note === text) return;
+  chat.note = text;
+  renderMeeting();
+}
+
+/** Two chats can answer at the same time: the writes go one after the other, each with the newest state. */
+function saveMeeting(run: MeetingRun): Promise<void> {
+  run.saved = run.saved.then(async () => {
+    try {
+      await windowCall("meeting_save", { name: run.meeting.id, data: recordText(run.meeting) });
+      run.saveError = "";
+    } catch (error) {
+      run.saveError = `The meeting is not saved: ${error}`;
+    }
+  });
+  return run.saved;
+}
+
+/**
+ * Writes what a chat did not read yet into the file for the note `n`; null: there is nothing. `upTo`:
+ * how many of all texts the chat has once this note is out.
+ */
+async function meetingUnread(run: MeetingRun, side: number, n: number): Promise<{ file: string | null; upTo: number }> {
+  const upTo = allTexts(run.meeting).length;
+  const text = unreadText(run.meeting, side, run.chats[side].got);
+  const file = text === null ? null : await meetingCall<string>(run, side, "meeting_note", { name: `${run.meeting.id}-${n}`, text });
+  return { file, upTo };
 }
 
 /**
  * Types a note into a chat as soon as its prompt is free: the session is idle, no question menu
  * shows, and the user does not type there. Between the last check and the paste there is no wait.
- * `held` gets the reason while the note waits. False: `stopped` came first, and nothing was typed.
+ * `held` gets the reason while the note waits; `then` says in it what follows. False: `stopped` came
+ * first, and nothing was typed.
  */
-async function sendMeetingNote(run: MeetingRun, side: number, note: string, stopped: () => boolean, held = (reason: string) => setMeetingStatus(run, reason)): Promise<boolean> {
+async function sendMeetingNote(run: MeetingRun, side: number, note: string, stopped: () => boolean, held = (reason: string) => sayMeetingChat(run, side, reason), then?: string): Promise<boolean> {
   for (let gone = 0; ; await meetingPause()) {
     if (stopped()) return false;
     const pane = meetingPane(run, side);
@@ -12123,14 +12178,14 @@ async function sendMeetingNote(run: MeetingRun, side: number, note: string, stop
     if (gone >= MEETING_GONE_READS) throw new MeetingStop(`Claude Code ended in the terminal of ${run.names[side]}.`);
     if (!info.session) continue;
     if (info.session.id !== run.meeting.sides[side].chat) throw new MeetingStop(`The terminal of ${run.names[side]} shows another chat now.`);
-    const hold = meetingHold({ name: run.names[side], status: info.session.status, menu: parseMenu(menuLines(pane.term)) !== null, types: userTypes(pane) });
+    const hold = meetingHold({ name: run.names[side], status: info.session.status, menu: parseMenu(menuLines(pane.term)) !== null, types: userTypes(pane) }, then);
     if (hold) {
       held(hold);
       continue;
     }
     pasteFromDispatch(pane, note);
     await new Promise((resolve) => setTimeout(resolve, RC_ENTER_WAIT_MS));
-    // No second try of the Enter: a lost connection ends the meeting, and the user sees the text there.
+    // No second try of the Enter: a lost connection ends the talk, and the user sees the text there.
     await call(pane.host, "pty_write", { id: pane.id, data: KEY_ENTER }).catch((error) => {
       throw meetingLost(run, side, error);
     });
@@ -12177,14 +12232,15 @@ async function meetingTurn(run: MeetingRun, side: number, kind: "ask" | "result"
   // A closed terminal ends the meeting, also the one of a chat that nobody asks now.
   if (kind === "ask") run.meeting.sides.forEach((_, index) => meetingPane(run, index));
   const n = ++run.notes;
-  const text = fileText(run.meeting, side);
-  const file = text === null ? null : await meetingCall<string>(run, side, "meeting_note", { name: `${run.meeting.id}-${n}`, text });
+  const { file, upTo } = await meetingUnread(run, side, n);
   await readMeetingChat(run, side);
   const speaks = run.names.length > 2 ? "speaks" : side === 0 ? "asks" : "answers";
   const wait = kind === "result" ? `${run.names[side]} writes the result.` : `${run.names[side]} ${speaks}.`;
   let note = kind === "result" ? resultNote(run.meeting, n, file) : askNote(run.meeting, n, file);
   for (let missed = 0; ; missed++) {
     if (!(await sendMeetingNote(run, side, note, stopped))) return null;
+    run.chats[side].got = upTo;
+    if (kind === "ask") run.chats[side].asked = true;
     const reply = await waitMeetingReply(run, side, run.notes, wait);
     await readMeetingTokens(run, side);
     if (reply || stopped()) return reply;
@@ -12202,14 +12258,16 @@ async function readMeetingTokens(run: MeetingRun, side: number): Promise<void> {
 }
 
 /**
- * Tells each chat except the first that the meeting is over. The notes go out side by side: a chat
- * that is not free holds no other. Gives the reasons why a chat got no note.
+ * Tells each chat except the first that the meeting is over, with the result and the texts that it did
+ * not read yet. The notes go out side by side: a chat that is not free holds no other. Gives the
+ * reasons why a chat got no note; its texts then come with the next message of the user.
  */
 async function sendLastNotes(run: MeetingRun): Promise<string> {
   const until = Date.now() + REPLY_WAIT_MS;
   const holds = new Map<number, string>();
   const showHolds = () => setMeetingStatus(run, [...holds.values()].join(" "));
   const others = run.meeting.sides.map((_, side) => side).slice(1);
+  for (const side of others) run.chats[side].busy = "note";
   const failed = await Promise.all(
     others.map(async (side) => {
       const held = (reason: string) => {
@@ -12217,21 +12275,27 @@ async function sendLastNotes(run: MeetingRun): Promise<string> {
         showHolds();
       };
       try {
-        const sent = await sendMeetingNote(run, side, lastNote(run.meeting, ++run.notes), () => Date.now() > until || meetingRun !== run, held);
+        const n = ++run.notes;
+        const { file, upTo } = await meetingUnread(run, side, n);
+        // The result is unread for each of these chats, so there is a file.
+        const sent = await sendMeetingNote(run, side, lastNote(run.meeting, n, file!), () => Date.now() > until || meetingRun !== run, held);
+        if (sent) run.chats[side].got = upTo;
         return sent ? "" : `${run.names[side]} was not free, so it got no note that the meeting is over.`;
       } catch (error) {
         if (!(error instanceof MeetingStop)) console.error("a last note of the meeting failed", error);
         return `${run.names[side]} got no note that the meeting is over: ${error instanceof MeetingStop ? error.message : error}`;
       } finally {
+        run.chats[side].busy = "";
         holds.delete(side);
         showHolds();
+        renderMeeting();
       }
     }),
   );
   return failed.filter(Boolean).join(" ");
 }
 
-/** Runs a meeting from its first note to its end. */
+/** Runs a talk from its first note to its end: the first one of a meeting, or a further one. */
 async function runMeeting(run: MeetingRun): Promise<void> {
   try {
     await saveMeeting(run);
@@ -12250,12 +12314,203 @@ async function runMeeting(run: MeetingRun): Promise<void> {
     await saveMeeting(run);
   } finally {
     run.done = true;
-    for (const side of run.meeting.sides) {
-      const pane = panes.get(side.pane);
-      if (pane) pane.typed = undefined;
-    }
+    returnUnsaidWords(run);
     renderMeeting();
   }
+}
+
+// After the talk: the messages of the user, the answers, and a further talk.
+
+const meetingWords = (): MeetingWords => ({ shared: meetingBoxes?.shared.value ?? "", own: meetingBoxes?.own.map((box) => box.value) ?? [] });
+
+/** Puts a text that did not go out back into its box, before what the user wrote there since. */
+function returnWords(box: HTMLTextAreaElement | undefined, words: string): void {
+  if (box) box.value = [words, box.value].filter((text) => text.trim() !== "").join("\n\n");
+}
+
+/** After a further talk: the words for a chat that did not speak in it stand in the boxes again. */
+function returnUnsaidWords(run: MeetingRun): void {
+  const { words, chats } = run;
+  run.words = null;
+  if (!words || !meetingBoxes) return;
+  // Nobody was asked: the boxes are as before the click.
+  if (chats.every((chat) => !chat.asked)) {
+    returnWords(meetingBoxes.shared, words.shared);
+    meetingBoxes.own.forEach((box, side) => returnWords(box, words.own[side]));
+    return;
+  }
+  for (const [side, chat] of chats.entries()) {
+    const text = wordsFor(words.shared, words.own[side]);
+    if (chat.asked || text === "") continue;
+    returnWords(meetingBoxes.own[side], text);
+    chat.note = `${chat.name} did not speak in this talk and did not get your words. They stand in its box again.`;
+  }
+}
+
+/** A click on Send: each chat with a text gets one message. The chats do not wait for each other. */
+function sendMeetingWords(): void {
+  const run = meetingRun;
+  if (!run || !isOver(run.meeting) || !meetingBoxes) return;
+  const { shared, own } = meetingWords();
+  if (sendReason(run.chats, shared, own) !== "") return;
+  for (const box of [meetingBoxes.shared, ...meetingBoxes.own]) box.value = "";
+  if (run.done) run.status = "";
+  for (const side of run.chats.keys()) {
+    const words = wordsFor(shared, own[side]);
+    if (words !== "") void tellMeetingChat(run, side, words);
+  }
+  renderMeeting();
+}
+
+/** Sends a message of the user to one chat and waits for its answer. An error stands beside the box; it ends no meeting. */
+async function tellMeetingChat(run: MeetingRun, side: number, words: string): Promise<void> {
+  const chat = run.chats[side];
+  chat.busy = "message";
+  chat.note = "";
+  let sent = false;
+  try {
+    const n = ++run.notes;
+    const { file, upTo } = await meetingUnread(run, side, n);
+    sent = await sendMeetingNote(run, side, userNote(run.meeting, n, words, file), () => meetingRun !== run, undefined, "your message goes out");
+    if (!sent) return;
+    chat.got = upTo;
+    run.meeting = addLater(run.meeting, { kind: "user", side: null, to: [side], text: words, at: Date.now() });
+    await saveMeeting(run);
+    renderMeeting();
+    chat.note = await waitMeetingAnswer(run, side, n);
+  } catch (error) {
+    if (!(error instanceof MeetingStop)) console.error("a message to a chat of the meeting failed", error);
+    const reason = error instanceof MeetingStop ? error.message : `Dispatch had an error: ${error}`;
+    chat.note = sent ? reason : `Your message did not go out. ${reason}`;
+    if (!sent && meetingRun === run) returnWords(meetingBoxes?.own[side], words);
+  } finally {
+    chat.busy = "";
+    renderMeeting();
+  }
+}
+
+/**
+ * Waits for the end of the turn that a message of the user started, without a time limit, and adds the
+ * last text of the turn to the talk. When a command of the chat still runs after the turn, the wait
+ * goes on, and a later text comes too. Gives the line for the box at the end.
+ */
+async function waitMeetingAnswer(run: MeetingRun, side: number, n: number): Promise<string> {
+  const chat = run.chats[side];
+  const start = Date.now();
+  const tag = noteTag(run.meeting.id, n);
+  const items: MeetingRead["items"] = [];
+  let idleReads = 0;
+  let gone = 0;
+  let shown = 0;
+  for (;;) {
+    await meetingPause();
+    if (meetingRun !== run) return "";
+    const read = await readMeetingChat(run, side);
+    if (meetingRun !== run) return "";
+    items.push(...read.items);
+    gone = read.running ? 0 : gone + 1;
+    if (gone >= MEETING_GONE_READS) throw new MeetingStop(`Claude Code ended in the terminal of ${chat.name}.`);
+    idleReads = read.status === "idle" ? idleReads + 1 : 0;
+    const texts = textsAfter(items, tag);
+    const isNew = texts !== null && texts.length > shown;
+    // The time counts only until the note shows: a long job of the chat has no limit.
+    const state = turnState({ noteSeen: texts !== null, status: read.status, idleReads, reply: isNew, waitedMs: texts === null ? Date.now() - start : 0 });
+    if (state === "late") throw new MeetingStop(`Your message does not show in the chat of ${chat.name}. Look at its terminal.`);
+    if (state === "over" && isNew) {
+      shown = texts.length;
+      run.meeting = addLater(run.meeting, { kind: "answer", side, to: [], text: texts[shown - 1], at: Date.now() });
+      await saveMeeting(run);
+      await readMeetingTokens(run, side);
+    }
+    if (state === "over" && read.status === "idle") return shown === 0 ? `${chat.name} ended its turn without a text.` : "";
+    chat.busy = read.status === "shell" && shown > 0 ? "shell" : "message";
+    const works = chat.busy === "shell" ? `A command of ${chat.name} still runs. A later answer shows here too.` : `${chat.name} works on your message.`;
+    sayMeetingChat(run, side, state === "prompt" ? meetingHold({ name: chat.name, status: "waiting", menu: true, types: false }, "it goes on with your message")! : works);
+    if (isNew && shown === texts.length) renderMeeting();
+  }
+}
+
+/** Why a chat of the meeting is not there any more; empty: it is. */
+async function meetingChatGone(run: MeetingRun, side: number): Promise<string> {
+  try {
+    const pane = meetingPane(run, side);
+    const info = await call<PaneInfo>(pane.host, "pane_info", { id: pane.id, cwd: pane.cwd }).catch((error) => {
+      throw meetingLost(run, side, error);
+    });
+    if (!info.session) return `Claude Code ended in the terminal of ${run.names[side]}.`;
+    return info.session.id === run.meeting.sides[side].chat ? "" : `The terminal of ${run.names[side]} shows another chat now.`;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** A click on "Let them talk on": the same chats start a further talk. When one is gone, the boxes keep their text. */
+async function startFurtherTalk(): Promise<void> {
+  const run = meetingRun;
+  if (!run || meetingOnEl.disabled) return;
+  run.starts = true;
+  renderMeeting();
+  const gone = await Promise.all(run.names.map((_, side) => meetingChatGone(run, side)));
+  run.starts = false;
+  if (meetingRun !== run) return;
+  const limit = clampLimit(meetingOnLimitEl.value);
+  // The user can click Send while Dispatch looks at the chats.
+  if (gone.some(Boolean) || talkOnReason(run.chats, limit) !== "" || !meetingBoxes) {
+    for (const [side, reason] of gone.entries()) if (reason !== "") run.chats[side].note = reason;
+    renderMeeting();
+    return;
+  }
+  run.words = meetingWords();
+  for (const box of [meetingBoxes.shared, ...meetingBoxes.own]) box.value = "";
+  for (const chat of run.chats) Object.assign(chat, { asked: false, note: "" });
+  run.meeting = talkOn(run.meeting, run.words, limit, Date.now());
+  run.done = false;
+  run.status = "";
+  renderMeeting();
+  void runMeeting(run);
+}
+
+/** One box: its title, the line for its chat, and the text. */
+function meetingBox(title: string, hint: string): { text: HTMLTextAreaElement; note: HTMLElement } {
+  const box = mapElement("label", "meeting-box");
+  const head = mapElement("span", "meeting-box-head");
+  const note = mapElement("span", "meeting-box-note");
+  const text = mapElement("textarea", "");
+  note.setAttribute("role", "status");
+  text.rows = 2;
+  text.placeholder = hint;
+  text.addEventListener("input", renderMeetingWrite);
+  text.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.ctrlKey || event.isComposing) return;
+    event.preventDefault();
+    sendMeetingWords();
+  });
+  head.append(mapElement("b", "", title), note);
+  box.append(head, text);
+  meetingBoxesEl.append(box);
+  return { text, note };
+}
+
+/** Draws the boxes of the meeting, the lines beside them and the two buttons. */
+function renderMeetingWrite(): void {
+  const run = meetingRun;
+  if (!run || !isOver(run.meeting)) return;
+  if (meetingBoxes?.id !== run.meeting.id) {
+    meetingBoxesEl.replaceChildren();
+    const many = run.names.length > 2;
+    const shared = meetingBox(many ? "All chats" : "Both chats", `Your message to ${many ? "all" : "both"} chats`).text;
+    const own = run.names.map((name) => meetingBox(name, `Your message to ${name} only`));
+    meetingBoxes = { id: run.meeting.id, shared, own: own.map(({ text }) => text), notes: own.map(({ note }) => note) };
+    meetingOnLimitEl.value = String(run.meeting.limit);
+    meetingOnLimitEl.min = String(run.names.length);
+  }
+  for (const [side, note] of meetingBoxes.notes.entries()) if (note.textContent !== run.chats[side].note) note.textContent = run.chats[side].note;
+  const { shared, own } = meetingWords();
+  const send = sendReason(run.chats, shared, own);
+  const on = talkOnReason(run.chats, clampLimit(meetingOnLimitEl.value));
+  meetingSendEl.disabled = send !== "" || run.starts;
+  meetingOnEl.disabled = on !== "" || run.starts || !run.done;
+  meetingWriteReasonEl.textContent = run.starts ? "Dispatch looks at the chats…" : [...new Set([send, on])].filter(Boolean).join(" ");
 }
 
 /** A click on Start: checks each ticked chat again and starts the meeting. */
@@ -12295,6 +12550,10 @@ async function startMeeting(): Promise<void> {
       status: "",
       done: false,
       saveError: "",
+      saved: Promise.resolve(),
+      chats: names.map((name) => ({ name, got: 0, asked: false, busy: "", note: "" })),
+      words: null,
+      starts: false,
     };
     // The first read of each chat gives the end of its file, and the texts that it got: what else
     // the user typed there before the meeting still stands at the prompt.
@@ -12377,15 +12636,17 @@ function fillMeetingFirst(): void {
 }
 
 /**
- * One block of the talk: a message of a chat, or the result. The text is not trusted, as in the chat
+ * One block of the talk: a text of a chat, of the user, or the result. The text is not trusted, as in the chat
  * view. `paneId` is the terminal of the chat; an old meeting has none. `to`: whom the message asks.
  */
 function meetingBlock(paneId: string | undefined, kind: string, name: string, at: number | null, text: string, to = ""): HTMLElement {
   const block = mapElement("section", `meeting-message ${kind}`);
   const head = mapElement("div", "meeting-message-head");
   head.append(mapElement("b", "", name), ...(to === "" ? [] : [mapElement("span", "", to)]), mapElement("span", "", at === null ? "" : clockTime(at)));
-  const body = mapElement("div", "markdown");
-  body.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false }), { ALLOWED_URI_REGEXP: MEETING_LINK });
+  const body = mapElement("div", kind === "user" ? "meeting-words" : "markdown");
+  // The user's own text stands as they wrote it.
+  if (kind === "user") body.textContent = text;
+  else body.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false }), { ALLOWED_URI_REGEXP: MEETING_LINK });
   body.addEventListener("click", (event) => {
     const link = (event.target as HTMLElement).closest("a");
     if (!link) return;
@@ -12400,6 +12661,14 @@ function meetingBlock(paneId: string | undefined, kind: string, name: string, at
   return block;
 }
 
+/** The block of one text of the talk. `paneIds`: the terminals of the chats; an old meeting has none. */
+function meetingTextBlock({ kind, side, to, text, at }: SavedText, names: readonly string[], paneIds: readonly string[] = []): HTMLElement {
+  if (side === null) return meetingBlock(undefined, "user", "You", at, text, toText(to, names));
+  if (kind === "result") return meetingBlock(paneIds[side], "result", "Result", at, text);
+  if (kind === "answer") return meetingBlock(paneIds[side], `${meetingColour(side)} answer`, names[side], at, text, "to you");
+  return meetingBlock(paneIds[side], meetingColour(side), names[side], at, text, toText(to, names));
+}
+
 /** The addresses that a link in a message can have. */
 const MEETING_LINK = /^(?:(?:https?|mailto|file):|[a-z]:[\\/]|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
 
@@ -12411,7 +12680,11 @@ function renderMeeting(): void {
   if (meetingOpenEl.textContent !== text) meetingOpenEl.textContent = text;
   if (!meetingDialog.open) return;
   meetingFormEl.hidden = run !== null || old !== null;
+  // The boxes take room from the talk: look first whether the user reads its end.
+  const atEnd = meetingTalkEl.scrollHeight - meetingTalkEl.scrollTop - meetingTalkEl.clientHeight < 40;
+  const hadBoxes = !meetingWriteEl.hidden;
   meetingTalkEl.hidden = meetingFootEl.hidden = run === null && old === null;
+  meetingWriteEl.hidden = run === null || !isOver(run.meeting);
   meetingCountEl.hidden = run === null && !old?.readable;
   meetingEndEl.hidden = run === null;
   meetingBackEl.hidden = meetingDeleteEl.hidden = old === null;
@@ -12427,24 +12700,20 @@ function renderMeeting(): void {
     meetingDrawn = { id: meeting.id, blocks: 0 };
     meetingTalkEl.replaceChildren(mapElement("p", "meeting-subject", meeting.subject));
   }
-  const atEnd = meetingTalkEl.scrollHeight - meetingTalkEl.scrollTop - meetingTalkEl.clientHeight < 40;
-  const before = meetingDrawn.blocks;
-  for (; meetingDrawn.blocks < meeting.messages.length; meetingDrawn.blocks++) {
-    const message = meeting.messages[meetingDrawn.blocks];
-    meetingTalkEl.append(meetingBlock(meeting.sides[message.side].pane, meetingColour(message.side), run.names[message.side], message.at, message.text, toText(message.to, run.names)));
-  }
-  if (meeting.result !== null && !meetingTalkEl.querySelector(".meeting-message.result")) {
-    meetingTalkEl.append(meetingBlock(meeting.sides[0].pane, "result", "Result", meeting.endedAt ?? Date.now(), meeting.result));
-    meetingDrawn.blocks++;
-  }
-  if (atEnd && meetingDrawn.blocks > before) meetingTalkEl.lastElementChild?.scrollIntoView({ block: "start" });
+  renderMeetingWrite();
+  const added = allTexts(meeting).slice(meetingDrawn.blocks);
+  const paneIds = meeting.sides.map(({ pane }) => pane);
+  meetingTalkEl.append(...added.map((text) => meetingTextBlock(text, run.names, paneIds)));
+  meetingDrawn.blocks += added.length;
+  // The user's own message always comes into view.
+  if ((atEnd && (added.length > 0 || hadBoxes === meetingWriteEl.hidden)) || added.some(({ kind }) => kind === "user")) meetingTalkEl.lastElementChild?.scrollIntoView({ block: "start" });
   const ended = isOver(meeting);
-  const ends = ended && meeting.result === null ? (meeting.end === "failed" ? `The meeting ended: ${meeting.reason}` : "You ended the meeting without a result.") : "";
-  const over = meeting.result !== null ? `The meeting is over. ${run.names.length > 2 ? "All" : "Both"} chats wait for your own words.` : ends;
+  const without = meeting.end === "failed" ? `The meeting ended: ${meeting.reason}` : `You ended ${meeting.opening === null ? "the meeting" : "this talk"} without a result.`;
+  const over = !ended ? "" : meeting.result !== null ? "The meeting is over. Write to the chats, or let them talk on." : `${without} You can still write to the chats.`;
   meetingStatusEl.textContent = [over, run.status, run.saveError].filter((line) => line !== "").join(" ");
   meetingEndEl.textContent = ended ? "New meeting" : meeting.end === null ? "End" : "End now, without a result";
   meetingEndEl.title = ended
-    ? "Close this talk and pick the chats for a new meeting. The talk stays saved on this computer"
+    ? "Close this talk and pick the chats for a new meeting. Dispatch then waits for no answer here, and a text that did not go out is lost; the chats go on in their terminals. The talk stays saved on this computer"
     : meeting.end === null
       ? "No new message goes out; the first chat then writes the result"
       : "End the meeting at once. Nobody writes a result";
@@ -12533,8 +12802,8 @@ async function showOldMeeting(listed: SavedMeeting): Promise<void> {
   const { result, names } = meeting;
   meetingTalkEl.replaceChildren(
     mapElement("p", "meeting-subject", meeting.subject),
-    ...(result === null ? [] : [meetingBlock(undefined, "result", "Result", meeting.endedAt, result)]),
-    ...meeting.messages.map((message) => meetingBlock(undefined, meetingColour(message.side), names[message.side], message.at, message.text, toText(message.to, names))),
+    ...(result === null ? [] : [meetingBlock(undefined, "result", "Result", meeting.resultAt, result)]),
+    ...meeting.texts.map((text) => meetingTextBlock(text, names)),
   );
   renderMeeting();
   meetingTalkEl.scrollTop = 0;
@@ -12586,7 +12855,12 @@ function meetingFootClick(): void {
   if (!run) return;
   if (isOver(run.meeting)) {
     if (!run.done) return;
+    // Each wait of this meeting looks at `meetingRun` and stops.
     meetingRun = null;
+    for (const side of run.meeting.sides) {
+      const pane = panes.get(side.pane);
+      if (pane) pane.typed = undefined;
+    }
     renderMeeting();
     void fillMeetingLists();
     void loadOldMeetings();
@@ -12610,6 +12884,9 @@ function initMeeting(): void {
   for (const input of [meetingFirstEl, meetingSubjectEl, meetingLimitEl]) input.addEventListener("input", renderMeetingForm);
   meetingStartEl.addEventListener("click", () => void startMeeting());
   meetingEndEl.addEventListener("click", meetingFootClick);
+  meetingSendEl.addEventListener("click", sendMeetingWords);
+  meetingOnEl.addEventListener("click", () => void startFurtherTalk());
+  meetingOnLimitEl.addEventListener("input", renderMeetingWrite);
   meetingBackEl.addEventListener("click", leaveOldMeeting);
   meetingDeleteEl.addEventListener("click", () => void meetingDeleteClick());
 }

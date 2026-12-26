@@ -6,13 +6,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
+  addLater,
   addMessage,
+  allTexts,
   askNote,
   buttonText,
   canMeet,
   clickEnd,
   clampLimit,
   cleanSubject,
+  cleanWords,
   DEFAULT_LIMIT,
   endText,
   failMeeting,
@@ -35,12 +38,19 @@ import {
   resultNote,
   savedList,
   savedMeeting,
+  sendReason,
   setResult,
   sideNames,
   startReason,
+  talkOn,
+  talkOnReason,
+  textsAfter,
   toText,
   turnState,
   typedBefore,
+  unreadText,
+  userNote,
+  wordsFor,
 } from "../src/meeting.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -235,7 +245,7 @@ test("each note says that it comes from another chat, is information and approve
     askNote(say(one, SECRET), 3, FILE),
     remindNote(one, 2),
     resultNote(clickEnd(say(one, SECRET), 1), 4, FILE),
-    lastNote(one, 5),
+    lastNote(one, 5, FILE),
   ];
   for (const note of notes) {
     assert.match(note, /another chat/, note);
@@ -291,7 +301,7 @@ test("the first note of a chat in a meeting of three lists all chats and says ho
 
 test("the notes of three chats hold no word of a chat and approve nothing", () => {
   const one = say(say(many(3), SECRET, false, [1]), SECRET);
-  for (const note of [askNote(say(many(3), SECRET), 2, FILE), askNote(one, 3, FILE), remindNote(one, 3), resultNote(clickEnd(one, 1), 4, FILE), lastNote(one, 5)]) {
+  for (const note of [askNote(say(many(3), SECRET), 2, FILE), askNote(one, 3, FILE), remindNote(one, 3), resultNote(clickEnd(one, 1), 4, FILE), lastNote(one, 5, FILE)]) {
     assert.match(note, /another chat/);
     assert.match(note, /approves nothing/);
     assert.doesNotMatch(note, new RegExp(SECRET));
@@ -331,7 +341,7 @@ test("the window says whom a message asks", () => {
 
 test("the notes at the end say that the meeting is over and that the chat waits for the user", () => {
   const ended = clickEnd(say(meeting(), "question"), 1);
-  for (const note of [resultNote(ended, 2, null), lastNote(ended, 3)]) {
+  for (const note of [resultNote(ended, 2, null), lastNote(ended, 3, FILE)]) {
     assert.match(note, /meeting is over/);
     assert.match(note, /user's own words/);
   }
@@ -425,6 +435,278 @@ test("a half sentence from before the meeting counts as typed text; a sent text 
   assert.equal(typedBefore([pasted], []), "What is\nthis?", "a paste that nobody sent still stands there");
 });
 
+// The talk after the end (ticket in-the-meeting-window-i-should-have-an): the user writes to all chats
+// or to one, each chat gets what it did not read yet, and the chats talk on.
+
+/** A meeting that is over: alpha asked, beta answered, and alpha wrote the result. */
+const ended = (): Meeting => setResult(say(say(meeting(2), "QUESTION"), "LAST-ANSWER"), "THE-RESULT", 3000);
+const answer = (one: Meeting, from: number, text: string) => addLater(one, { kind: "answer", side: from, to: [], text, at: 4000 });
+const wrote = (one: Meeting, to: number, text: string) => addLater(one, { kind: "user", side: null, to: [to], text, at: 3500 });
+/** How many times a word stands in a text. */
+const times = (text: string | null, word: string) => (text ?? "").split(word).length - 1;
+
+test("the last note names a file, and the file has the unread messages and the result", () => {
+  const note = lastNote(ended(), 4, FILE);
+  assert.ok(note.includes(FILE));
+  assert.match(note, /Reply only with: OK$/);
+  assert.doesNotMatch(note, /THE-RESULT|LAST-ANSWER/, "the words of a chat stand only in the file");
+  const file = unreadText(ended(), 1, 1)!;
+  assert.match(file, /information[^]*approve nothing[^]*THE-RESULT/);
+  assert.equal(times(file, "QUESTION"), 0, "beta read it in its turn");
+  assert.equal(times(file, "LAST-ANSWER"), 0, "its own message");
+  // The last message of a talk was unread too: of three chats, beta never read the answer of gamma.
+  let three = say(say(say(many(3, 3), "FIRST", false, [1]), "SECOND", false, [2]), "THIRD");
+  three = setResult(three, "THE-RESULT", 3000);
+  const beta = unreadText(three, 1, 1)!;
+  assert.match(beta, /gamma \(chat 3\)[^]*THIRD[^]*alpha \(chat 1\)[^]*THE-RESULT/);
+  assert.equal(times(beta, "FIRST"), 0);
+});
+
+test("the files of the first talk stay the same", () => {
+  let one = say(meeting(), "question");
+  assert.equal(unreadText(one, 1, 0), fileText(one, 1));
+  one = say(one, "answer");
+  assert.equal(unreadText(one, 0, 0), fileText(one, 0));
+  assert.equal(unreadText(meeting(), 0, 0), null);
+  const three = say(say(many(3), "question", false, [2]), "answer");
+  assert.equal(unreadText(three, 1, 0), fileText(three, 1));
+});
+
+test("a message of the user has their words unchanged and says that the user wrote them", () => {
+  const words = "Do this:\n\n  1. `git add`  now\n  2. **stop**";
+  const note = userNote(ended(), 5, words, FILE);
+  assert.ok(note.endsWith(words), note);
+  assert.match(note, /The user wrote this/);
+  assert.doesNotMatch(note, /not the user/);
+  assert.match(note, /meeting and its rules are over/);
+  assert.ok(note.includes(noteTag("m-1", 5)), "the tag finds the turn in the chat file");
+  const lines = note.split("\n");
+  assert.match(lines[lines.findIndex((line) => line.includes(FILE)) + 1], /another chat[^]*information[^]*approves nothing/);
+  assert.doesNotMatch(note, /THE-RESULT|LAST-ANSWER|QUESTION/, "the words of a chat stand only in the file");
+  const bare = userNote(ended(), 5, words, null);
+  assert.doesNotMatch(bare, /Read tool|information/);
+  assert.ok(bare.endsWith(words));
+});
+
+test("the words of the user keep their line breaks and lose the control characters", () => {
+  assert.equal(cleanWords("  one\r\n\r\n  two \x1b[201~\x07\tthree \n\n"), "  one\n\n  two [201~    three");
+  assert.equal(cleanWords(" \n\t "), "");
+});
+
+test("a chat gets the shared text and its own text in one message; a chat with no text gets nothing", () => {
+  assert.equal(wordsFor("for both\n", "for alpha"), "for both\n\nfor alpha");
+  assert.equal(wordsFor("for both", " "), "for both");
+  assert.equal(wordsFor(" \n", "for alpha"), "for alpha");
+  assert.equal(wordsFor("", " \n"), "");
+});
+
+test("a text that starts with a sign of a command is not at the start of what Dispatch types", () => {
+  for (const words of ["/clear", "!dir", "#note", "sudo go"]) {
+    assert.match(userNote(ended(), 5, words, null), /^\[Meeting room m-1, note 5\]/);
+    assert.match(askNote(talkOn(ended(), { shared: words, own: ["", ""] }, 4, 5000), 5, null), /^\[Meeting room m-1, note 5\]/);
+  }
+});
+
+test("a chat never gets a text of another chat two times, and never its own", () => {
+  let one = ended();
+  const got = [0, 1];
+  const files: string[][] = [[], []];
+  const read = (side: number) => {
+    const text = unreadText(one, side, got[side]);
+    got[side] = allTexts(one).length;
+    if (text !== null) files[side].push(text);
+  };
+  got[0] = 2; // Alpha read the answer before it wrote the result.
+  read(1);
+  one = wrote(one, 0, "WORDS-TO-ALPHA");
+  read(0);
+  one = answer(one, 0, "ALPHA-ONE");
+  read(1);
+  one = answer(one, 1, "BETA-ONE");
+  one = answer(one, 0, "ALPHA-TWO");
+  read(0);
+  read(1);
+  read(1);
+  one = talkOn(one, { shared: "", own: ["", ""] }, 4, 5000);
+  read(0);
+  one = say(one, "ALPHA-THREE");
+  read(1);
+  one = say(one, "BETA-TWO");
+  read(0);
+  const alpha = files[0].join("\n");
+  const beta = files[1].join("\n");
+  for (const word of ["BETA-ONE", "BETA-TWO"]) assert.deepEqual([times(alpha, word), times(beta, word)], [1, 0], word);
+  for (const word of ["THE-RESULT", "ALPHA-ONE", "ALPHA-TWO", "ALPHA-THREE"]) assert.deepEqual([times(alpha, word), times(beta, word)], [0, 1], word);
+  assert.equal(times(alpha + beta, "WORDS-TO-ALPHA"), 0, "the words of the user do not go to the other chat");
+  assert.equal(unreadText(one, 1, allTexts(one).length), null, "nothing is unread");
+});
+
+test("a text that did not go out comes with the next file", () => {
+  const one = answer(ended(), 0, "ALPHA-ONE");
+  assert.match(unreadText(one, 1, 1)!, /THE-RESULT[^]*ALPHA-ONE/);
+});
+
+test("the answer of a chat is the last text of its turn", () => {
+  const tag = noteTag("m-1", 5);
+  const item = (kind: string, text: string) => ({ kind, text });
+  const items = [item("assistant", "old"), item("user", `<pasted_content>\n${tag} The user wrote this`), item("assistant", "I look."), item("tool", "Read"), item("assistant", "Done.")];
+  assert.deepEqual(textsAfter(items, tag), ["I look.", "Done."]);
+  assert.equal(textsAfter(items.slice(0, 1), tag), null, "the note does not show yet");
+  assert.deepEqual(textsAfter(items.slice(0, 2), tag), []);
+  // The time counts only until the note shows: a long job has no limit.
+  assert.equal(turnState({ noteSeen: true, status: "busy", idleReads: 0, reply: false, waitedMs: 0 }), "runs");
+});
+
+test("Send is grey with a reason", () => {
+  const free = [{ name: "alpha", busy: "" as const }, { name: "beta", busy: "" as const }];
+  assert.equal(sendReason(free, "for both", ["", ""]), "");
+  assert.equal(sendReason(free, "", ["", "for beta"]), "");
+  assert.match(sendReason(free, " \n", ["", " "]), /text/);
+  const works = [free[0], { name: "beta", busy: "message" as const }];
+  assert.match(sendReason(works, "for both", ["", ""]), /beta/);
+  assert.match(sendReason(works, "", ["", "for beta"]), /beta/);
+  assert.equal(sendReason(works, "", ["for alpha", ""]), "", "a busy chat does not hold the other");
+  assert.match(sendReason([free[0], { name: "beta", busy: "note" as const }], "for both", ["", ""]), /beta[^]*last note/);
+  assert.match(sendReason([free[0], { name: "beta", busy: "shell" as const }], "for both", ["", ""]), /command of beta/);
+});
+
+test("the button for a further talk is grey with a reason", () => {
+  const free = ["alpha", "beta", "gamma"].map((name) => ({ name, busy: "" as const }));
+  assert.equal(talkOnReason(free, 12), "");
+  assert.equal(talkOnReason(free, 3), "");
+  assert.match(talkOnReason(free, 2), /3 to 100/);
+  assert.match(talkOnReason(free, clampLimit("101")), /3 to 100/);
+  assert.match(talkOnReason(free, clampLimit("")), /3 to 100/);
+  for (const busy of ["note", "message", "shell"] as const) assert.match(talkOnReason([free[0], { name: "beta", busy }, free[2]], 12), /beta/, busy);
+});
+
+test("a further talk starts with the first chat, counts from 0 and has its own end", () => {
+  const start = () => talkOn(answer(ended(), 1, "BETA-ONE"), { shared: "", own: ["", ""] }, 4, 5000);
+  let one = start();
+  assert.deepEqual(nextStep(one), { kind: "ask", side: 0 });
+  assert.deepEqual([one.messages.length, one.limit, one.end, one.result, one.endedAt], [0, 4, null, null, null]);
+  assert.equal(buttonText(one), "Meeting 0 of 4");
+  for (const text of ["a", "b", "c"]) one = say(one, text);
+  assert.equal(one.end, null, "the messages of the first talk do not count");
+  one = say(one, "d");
+  assert.equal(one.end, "limit");
+  assert.deepEqual(nextStep(one), { kind: "result" });
+  one = setResult(one, "SECOND-RESULT", 6000);
+  assert.deepEqual(allTexts(one).filter((text) => text.kind === "result").map((text) => text.text), ["THE-RESULT", "SECOND-RESULT"]);
+  assert.equal(say(say(start(), "a", true), "b", true).end, "finished");
+  assert.equal(clickEnd(say(start(), "a"), 1).end, "click");
+  assert.equal(clickEnd(clickEnd(say(start(), "a"), 1), 2).end, "now");
+  assert.equal(nextStep(talkOn(one, { shared: "", own: ["", ""] }, 2, 7000)).kind, "ask", "a third talk");
+});
+
+test("a further talk also starts after a meeting without a result", () => {
+  const one = talkOn(failMeeting(say(meeting(), "QUESTION"), "beta gave no reply.", 3000), { shared: "", own: ["", ""] }, 4, 5000);
+  assert.deepEqual([one.end, one.reason], [null, ""]);
+  assert.deepEqual(allTexts(one).map((text) => text.text), ["QUESTION"]);
+});
+
+test("the list of all texts only grows, in the order of their time", () => {
+  const steps = [say(meeting(2), "QUESTION")];
+  const add = (change: (one: Meeting) => Meeting) => steps.push(change(steps[steps.length - 1]));
+  add((one) => say(one, "LAST-ANSWER"));
+  add((one) => setResult(one, "THE-RESULT", 3000));
+  add((one) => wrote(one, 0, "words"));
+  add((one) => answer(one, 0, "ALPHA-ONE"));
+  add((one) => talkOn(one, { shared: "for both", own: ["", "for beta"] }, 2, 5000));
+  add((one) => say(one, "a"));
+  add((one) => say(one, "b"));
+  add((one) => setResult(one, "SECOND-RESULT", 6000));
+  for (let at = 1; at < steps.length; at++) assert.deepEqual(allTexts(steps[at]).slice(0, allTexts(steps[at - 1]).length), allTexts(steps[at - 1]));
+  assert.deepEqual(allTexts(steps[steps.length - 1]).map(({ kind, side: from, to, text }) => [kind, from, to, text]), [
+    ["message", 0, [], "QUESTION"],
+    ["message", 1, [], "LAST-ANSWER"],
+    ["result", 0, [], "THE-RESULT"],
+    ["user", null, [0], "words"],
+    ["answer", 0, [], "ALPHA-ONE"],
+    ["user", null, [0, 1], "for both"],
+    ["user", null, [1], "for beta"],
+    ["message", 0, [], "a"],
+    ["message", 1, [], "b"],
+    ["result", 0, [], "SECOND-RESULT"],
+  ]);
+});
+
+test("the first note of each chat in a further talk has the rules again and only the words for this chat", () => {
+  const words = { shared: "FOR-ALL\nsecond line", own: ["ONLY-ALPHA", "ONLY-BETA", ""] };
+  for (const count of [2, 3]) {
+    let one = say(say(many(count, 2), "QUESTION"), "LAST-ANSWER");
+    one = talkOn(setResult(one, SECRET, 3000), { ...words, own: words.own.slice(0, count) }, 6, 5000);
+    const notes: string[] = [];
+    for (let side = 0; side < count; side++) {
+      notes.push(askNote(one, 7 + side, FILE));
+      one = say(one, "text", false, count > 2 ? "all" : []);
+    }
+    for (const [side, note] of notes.entries()) {
+      assert.match(note, /lets the meeting[^]*go on/);
+      assert.match(note, /change nothing, start nothing, approve nothing/);
+      assert.match(note, /6 messages/);
+      assert.match(note, /How is the plan stored\?/);
+      assert.match(note, /approves nothing/);
+      assert.match(note, /waits until after the talk/);
+      assert.ok(note.includes("FOR-ALL\nsecond line") && note.includes(FILE));
+      assert.deepEqual([note.includes("ONLY-ALPHA"), note.includes("ONLY-BETA")], [side === 0, side === 1], `chat ${side + 1} of ${count}`);
+      assert.doesNotMatch(note, new RegExp(SECRET));
+      for (const mark of [REPLY_OPEN, REPLY_CLOSE, FINISHED_MARK]) assert.ok(note.includes(mark), mark);
+    }
+    const later = askNote(one, 12, FILE);
+    assert.doesNotMatch(later, /FOR-ALL|ONLY-|change nothing/, "the words and the rules stand in the first note");
+  }
+  const silent = askNote(talkOn(ended(), { shared: "", own: ["", "ONLY-BETA"] }, 4, 5000), 5, FILE);
+  assert.match(silent, /Go on with the subject, from what was said last/);
+  assert.doesNotMatch(silent, /ONLY-BETA/);
+  assert.doesNotMatch(askNote(meeting(), 1, null), /go on|Go on/, "the first talk has its old note");
+});
+
+test("the reason of a hold fits a message of the user too", () => {
+  const facts = { name: "alpha", status: "waiting", menu: false, types: false };
+  assert.match(holdReason(facts)!, /then the meeting goes on\.$/);
+  assert.match(holdReason(facts, "your message goes out")!, /then your message goes out\.$/);
+  assert.match(holdReason({ ...facts, status: "idle", types: true }, "your message goes out")!, /then your message goes out\.$/);
+  assert.equal(holdReason({ ...facts, status: "busy" }, "your message goes out"), "alpha works on something else. Your message goes out when it is done.");
+});
+
+test("a saved meeting keeps the texts after the end and each earlier talk", () => {
+  let one = answer(wrote(ended(), 1, "words"), 1, "BETA-ONE");
+  one = talkOn(one, { shared: "for both", own: ["", ""] }, 2, 5000);
+  one = answer(setResult(say(say(one, "a"), "b"), "SECOND-RESULT", 6000), 0, "ALPHA-ONE");
+  const saved = savedMeeting(JSON.parse(recordText(one)))!;
+  assert.equal(saved.result, "SECOND-RESULT");
+  assert.equal(endText(saved), "");
+  assert.equal(saved.count, 4, "the messages of both talks");
+  assert.deepEqual(saved.texts.map((text) => text.text), ["QUESTION", "LAST-ANSWER", "THE-RESULT", "words", "BETA-ONE", "for both", "a", "b", "ALPHA-ONE"], "the newest result stands at the top");
+  assert.deepEqual(saved.texts.map((text) => text.kind), ["message", "message", "result", "user", "answer", "user", "message", "message", "answer"]);
+  assert.deepEqual(saved.texts[5].to, [0, 1]);
+});
+
+test("a record without the texts after the end still shows, and a wrong one breaks nothing", () => {
+  const { earlier, later, ...old } = JSON.parse(recordText(ended()));
+  assert.deepEqual([earlier, later], [[], []]);
+  const saved = savedMeeting(old)!;
+  assert.deepEqual([saved.result, saved.count, saved.texts.map((text) => text.text)], ["THE-RESULT", 2, ["QUESTION", "LAST-ANSWER"]]);
+  const wrong = savedMeeting({ ...old, earlier: "x", later: [null, 4, { kind: "odd", side: 0, text: "x" }, { kind: "answer", side: 9, text: "x" }, { kind: "answer", side: null, text: "x" }, { kind: "user", side: 0, text: 5 }, { kind: "user", side: null, to: [1, 7], text: "kept", at: "x" }] })!;
+  assert.deepEqual(wrong.texts.slice(2), [{ kind: "user", side: null, to: [1], text: "kept", at: null }]);
+});
+
+test("a record that stops in the middle of a further talk still shows the earlier result", () => {
+  const one = say(talkOn(ended(), { shared: "", own: ["", ""] }, 4, 5000), "a");
+  const record = JSON.parse(recordText(one));
+  assert.equal(record.end, "closed");
+  const saved = savedMeeting(record)!;
+  assert.equal(saved.result, "THE-RESULT");
+  assert.deepEqual(saved.texts.map((text) => text.text), ["QUESTION", "LAST-ANSWER", "a"]);
+  assert.match(endText(saved), /earlier talk[^]*Dispatch closed/);
+  const { messages, ...listedOne } = record;
+  const [line] = savedList([{ ...listedOne, messageCount: messages.length }], null);
+  assert.deepEqual([line.result, line.count], ["THE-RESULT", 3], "the list has no messages of the last talk, only their number");
+  const stopped = savedMeeting(JSON.parse(recordText(clickEnd(clickEnd(one, 1), 2))))!;
+  assert.match(endText(stopped), /You ended the last talk without a result\./);
+});
+
 /** A record as the list of the program gives it: without its messages, with their number. */
 const listed = (id: string, startedAt: number) => ({ id, subject: `Subject ${id}`, startedAt, endedAt: startedAt + 10, end: "limit", reason: "", result: "Agreed", sides: [side("alpha"), side("beta")], messageCount: 4 });
 
@@ -502,9 +784,10 @@ test("the page has the Meeting button outside the view switch, and the window", 
   assert.match(html, /<dialog id="meeting" /);
   assert.match(html, /id="meeting-chats"/);
   assert.doesNotMatch(html, /id="meeting-second"/);
-  for (const id of ["meeting-old-list", "meeting-back", "meeting-delete"]) assert.ok(html.includes(`id="${id}"`), id);
+  for (const id of ["meeting-old-list", "meeting-back", "meeting-delete", "meeting-write", "meeting-boxes", "meeting-send", "meeting-on", "meeting-on-limit"]) assert.ok(html.includes(`id="${id}"`), id);
   assert.match(read("../src/backend.ts"), /"meeting_save"/);
   assert.doesNotMatch(read("../src/backend.ts"), /"meeting_note"/, "the note file is on the computer of the chat");
+  assert.ok(html.indexOf('id="meeting-talk"') < html.indexOf('id="meeting-write"') && html.indexOf('id="meeting-write"') < html.indexOf('id="meeting-foot"'), "the boxes stand below the talk");
   // A meeting starts, approves and answers nothing in Dispatch.
   const block = main.slice(main.indexOf("// ---- The Meeting room"), main.indexOf("// ---- The Actions panel"));
   assert.ok(block.length > 1000, "the block of the Meeting room");

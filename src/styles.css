@@ -3870,6 +3870,18 @@ button.ticket-level {
   border-color: var(--wait-line);
 }
 
+/* A text that the user wrote after the talk. */
+.meeting-message.user {
+  margin: 0 30px 12px;
+  border-color: var(--accent-line);
+  background: var(--accent-bg);
+}
+
+.meeting-words {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .meeting-message-head {
   display: flex;
   gap: 10px;
@@ -3882,6 +3894,96 @@ button.ticket-level {
 
 .meeting-message .markdown {
   overflow-wrap: anywhere;
+}
+
+/* The boxes after the talk (ticket in-the-meeting-window-i-should-have-an). With many chats the boxes
+   scroll, and the talk keeps its room. */
+#meeting-write {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 45%;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hairline);
+}
+
+#meeting-write[hidden] {
+  display: none;
+}
+
+#meeting-boxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.meeting-box {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* The box for all chats stands alone in the first row. */
+.meeting-box:first-child {
+  flex-basis: 100%;
+}
+
+.meeting-box-head {
+  display: flex;
+  gap: 10px;
+}
+
+.meeting-box-head b {
+  flex: none;
+}
+
+.meeting-box-note,
+#meeting-write-reason {
+  color: var(--muted);
+}
+
+#meeting-write-reason {
+  flex: 1;
+}
+
+.meeting-box textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.meeting-box textarea:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+#meeting-write .meeting-row label {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  color: var(--muted);
+}
+
+#meeting-on-limit {
+  width: 60px;
+}
+
+#meeting-send:enabled {
+  border-color: transparent;
+  background: var(--accent-bg);
+  color: var(--accent);
 }
 
 #meeting-foot {
