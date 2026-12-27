@@ -349,7 +349,7 @@ fn work_folders_rule_of(reports: &str, count: u8) -> String {
         return work_folders_rule(reports);
     }
     format!(
-        "- Work folder is on in this project with {count} work folders: a work run works in one of the work folders `{reports}/work/1` to `{reports}/work/{count}`, git worktrees of the project, on its task branch; one task per work folder at a time, so up to {count} tasks are in their work run at the same time. The project folder stays on the base branch. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folders have no copy of them. When the newer commits of the base conflict with the task branch, the work run merges the base into its branch itself, commits the merge there and asks the user only when the conflict needs a choice of the user. A build or test output folder that the project rules share between runs gets the suffix `-<n>` in work folder `<n>` (none in work folder 1); the prompt names the number of the folder.
+        "- Work folder is on in this project with {count} work folders: a work run works in one of the work folders `{reports}/work/1` to `{reports}/work/{count}`, git worktrees of the project, on its task branch; one task per work folder at a time, so up to {count} tasks are in their work run at the same time. The project folder stays on the base branch. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folders have no copy of them. When the newer commits of the base conflict with the task branch, or a check of the project says that the branch is behind the base, the work run merges the base into its branch itself, commits the merge there and asks the user only when a conflict needs a choice of the user. A build or test output folder that the project rules share between runs gets the suffix `-<n>` in work folder `<n>` (none in work folder 1); the prompt names the number of the folder.
 "
     )
 }
@@ -27082,9 +27082,13 @@ the line of t-2");
             let rule = work_folders_rule_of(".dispatch", 2);
             assert!(body.contains(&rule) && !body.contains(&work_folders_rule(".dispatch")), "{body}");
             assert!(rule.contains("`.dispatch/work/1` to `.dispatch/work/2`") && rule.contains("one task per work folder at a time, so up to 2 tasks"), "{rule}");
+            assert!(rule.contains("When the newer commits of the base conflict with the task branch, or a check of the project says that the branch is behind the base, the work run merges the base into its branch itself, commits the merge there and asks the user only when a conflict needs a choice of the user."), "{rule}");
             assert!(body.contains("a work run works in one of the work folders `.dispatch/work/1` to `.dispatch/work/2`"), "{body}");
             let detail = step(&project);
             assert!(detail.contains(".dispatch/work/1 to .dispatch/work/2") && detail.contains("one first build") && detail.contains("A folder above the number stays on the disk"), "{detail}");
+            // Setup pipeline writes the rule into the project.
+            apply(&project, &[]).unwrap();
+            assert!(read(&project.instructions()).contains(&rule));
             clean(&project);
         }
 
