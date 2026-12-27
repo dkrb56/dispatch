@@ -122,17 +122,17 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("worker list", "cwd", "chats::workers_of (the project of a run, the next job of the same name), pipeline::worker_runs_in and running_worker_in (the project root or a work folder), archive::old_workers, the worker script block (Own-Worker)."),
     ("worker list", "sessionId", "chats::workers_of (the transcript and the agents of a worker, the transcript of the stuck check), the worker script block (the session of a resume); message::send and message::state (the transcript of the run)."),
     ("worker list", "startedAt", "chats::workers_of (milliseconds; the newest job of a name, the result of a run), pipeline::worker_runs_in and running_worker_in (the newest run), archive::old_workers (the age), the worker script block (the order of the runs)."),
-    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), chats::stop_command (only `working`, or `blocked` with a status other than `waiting`), the worker script block. A work run that is `blocked`, or `working` and `idle`, with background work in flight counts as `working`, also with a written report, in chats::workers_of and in Worker-State of the worker script; message::send and message::state (only `working` or `blocked` gets words)."),
-    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`; the stuck check skips `waiting`; a `blocked` run with background work in flight needs a status or a pid to count as `working`; an `idle` work run with background work in flight is not ended by its report), pipeline::worker_runs_in and running_worker_in, chats::stop_command, the worker script block (the same); message::send and message::state (no words at `waiting`)."),
+    ("worker list", "state", "chats::workers_of (`working`, `blocked`, `done`, `failed`, `stopped`), pipeline::worker_runs_in and running_worker_in (`working`, or `blocked` with status `waiting`, runs), archive::old_workers (only `done`, `failed`, `stopped`), chats::stop_command (only `working`, or `blocked` or `done` with a status other than `waiting`), the worker script block. A work run that is `blocked` or `done`, or `working` and `idle`, with background work in flight counts as `working`, also with a written report, in chats::workers_of and in Worker-State of the worker script; message::send and message::state (only `working` or `blocked`, or `done` with background work in flight, gets words)."),
+    ("worker list", "status", "chats::workers_of (`waiting` at a prompt, `idle` after the turn, `busy`; the stuck check skips `waiting`; a `blocked` or `done` run with background work in flight needs a status or a pid to count as `working`; an `idle` work run with background work in flight is not ended by its report), pipeline::worker_runs_in and running_worker_in, chats::stop_command, the worker script block (the same); message::send and message::state (no words at `waiting`)."),
     ("worker list", "waitingFor", "chats::workers_of: why a blocked worker waits; `settle` drops it for a worker that is done."),
-    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session; the session process above the open commands whose processor time chats::command_signs samples; a `blocked` run with background work in flight and no status), archive::old_workers (a session with a process stays), chats::stop_command (the session process above the command), the worker script block (as chats::workers_of, a `blocked` run); message::send and message::state (a run without a process gets no words)."),
+    ("worker list", "pid", "chats::workers_of (Claude Code still holds the session; the session process above the open commands whose processor time chats::command_signs samples; a `blocked` or `done` run with background work in flight and no status), archive::old_workers (a session with a process stays), chats::stop_command (the session process above the command), the worker script block (as chats::workers_of, a `blocked` or `done` run); message::send and message::state (a run without a process gets no words)."),
     ("session file", "pid", "session::running_sessions and find_claude_session: the process of the session below the shell of a terminal."),
     ("session file", "sessionId", "session::find_claude_session: the transcript of the side panel and of the chat view."),
     ("session file", "kind", "session::find_claude_session: an `interactive` session comes first."),
     ("session file", "name", "info: the name of the session in the side panel."),
     ("session file", "status", "info and chats::chat_view: the status of the session, for example `idle` or `busy`. session::session_status: `shell` when the turn ended and a background command still runs."),
     ("session file", "bridgeSessionId", "info: Remote Control is connected while the field is there."),
-    ("job state", "inFlight.tasks", "chats::job_finished: 0 with inFlight.queued 0 means nothing left in flight; else a work run that is `blocked` or `idle` still works and keeps its work folder. Not counted when inFlight.kinds names only `artifact_watch`. Job-InFlight of the worker script block, the same."),
+    ("job state", "inFlight.tasks", "chats::job_finished: 0 with inFlight.queued 0 means nothing left in flight; else a work run that is `blocked`, `done` or `idle` still works and keeps its work folder; message::send and message::state: a `done` run then gets words. Not counted when inFlight.kinds names only `artifact_watch`. Job-InFlight of the worker script block, the same."),
     ("job state", "inFlight.queued", "chats::job_finished and Job-InFlight of the worker script block, as inFlight.tasks, but only for 10 minutes after the last change of the file: Claude Code can keep an old number for weeks."),
     ("job state", "inFlight.kinds[]", "chats::job_finished and Job-InFlight of the worker script block: only `artifact_watch`, the watch of a published page, means that inFlight.tasks does not count."),
     ("job state", "needs", "chats::job_needs: why a job stopped, as text."),
@@ -222,7 +222,7 @@ pub(crate) struct WaitingRun {
     pub(crate) expected: &'static str,
 }
 
-/// The states of a work run that is blocked or whose turn ended (tickets
+/// The states of a work run that is blocked or done or whose turn ended (tickets
 /// a-run-keeps-its-work-folder-while-its and the-window-shows-a-run-as-done-only-when). The test of the
 /// worker script and the test of `chats::workers_of` read this one table, so both sides agree.
 #[cfg(test)]
@@ -250,6 +250,20 @@ pub(crate) const WAITING_RUNS: &[WaitingRun] = &[
     WaitingRun { state: "working", status: Some("idle"), report: false, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "working" },
     // The turn still goes on.
     WaitingRun { state: "working", status: Some("busy"), report: true, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "working" },
+    // Claude Code marked the run done from the words of its last message, but its command still runs
+    // (ticket a-run-that-claude-code-marks-done-keeps).
+    WaitingRun { state: "done", status: Some("busy"), report: false, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "working" },
+    WaitingRun { state: "done", status: Some("idle"), report: false, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "working" },
+    WaitingRun { state: "done", status: Some("busy"), report: true, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "working" },
+    WaitingRun { state: "done", status: Some("idle"), report: false, tasks: 0, queued: 1, kinds: &[], old: false, expected: "working" },
+    WaitingRun { state: "done", status: Some("idle"), report: false, tasks: 2, queued: 0, kinds: &["artifact_watch", "local_bash"], old: false, expected: "working" },
+    // Nothing in flight, no session any more, a prompt, an old notice or only the watch of a page: done.
+    WaitingRun { state: "done", status: Some("idle"), report: false, tasks: 0, queued: 0, kinds: &[], old: false, expected: "done" },
+    WaitingRun { state: "done", status: Some("busy"), report: false, tasks: 0, queued: 0, kinds: &[], old: false, expected: "done" },
+    WaitingRun { state: "done", status: None, report: false, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "done" },
+    WaitingRun { state: "done", status: Some("waiting"), report: false, tasks: 1, queued: 0, kinds: &["local_bash"], old: false, expected: "done" },
+    WaitingRun { state: "done", status: Some("idle"), report: false, tasks: 0, queued: 1, kinds: &[], old: true, expected: "done" },
+    WaitingRun { state: "done", status: Some("idle"), report: false, tasks: 1, queued: 0, kinds: &["artifact_watch"], old: false, expected: "done" },
 ];
 
 #[cfg(test)]

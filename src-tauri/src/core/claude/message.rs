@@ -24,7 +24,7 @@ use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::core::claude::chats::{check_session_id, permission_prompt, screen_text, transcript_path};
+use crate::core::claude::chats::{check_session_id, permission_prompt, screen_text, transcript_path, worker_finished};
 use crate::core::claude::{cli, files, flow};
 use crate::core::{err, Core};
 
@@ -94,15 +94,27 @@ fn text_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// The session still runs: it has a process, and it works or waits.
-fn runs(entry: &Value) -> bool {
-    entry.get("pid").and_then(Value::as_u64).is_some() && matches!(text_of(entry, "state"), Some("working" | "blocked"))
+/// The session still runs: it has a process, and it works or waits. A session that Claude Code marks
+/// `done` waits only while its background work is `in_flight` and it is not at a prompt (ticket
+/// a-run-that-claude-code-marks-done-keeps), as in `Worker::can_park`.
+fn runs(entry: &Value, in_flight: bool) -> bool {
+    entry.get("pid").and_then(Value::as_u64).is_some()
+        && match text_of(entry, "state") {
+            Some("working" | "blocked") => true,
+            Some("done") => in_flight && text_of(entry, "status") != Some("waiting"),
+            _ => false,
+        }
+}
+
+/// Whether the job file of the run `job` names background work in flight.
+fn work_in_flight(core: &Core, job: &str) -> Result<bool, String> {
+    Ok(worker_finished(&core.home_dir()?.join(".claude"), job, SystemTime::now()) == Some(false))
 }
 
 /// Why no words can go into a session now, or `None`.
-fn refusal(entry: Option<&Value>) -> Option<&'static str> {
+fn refusal(entry: Option<&Value>, in_flight: bool) -> Option<&'static str> {
     match entry {
-        Some(entry) if runs(entry) => (text_of(entry, "status") == Some("waiting")).then_some(AT_PROMPT),
+        Some(entry) if runs(entry, in_flight) => (text_of(entry, "status") == Some("waiting")).then_some(AT_PROMPT),
         _ => Some(ENDED),
     }
 }
@@ -305,7 +317,7 @@ pub fn send(core: &Core, job: String, words: String) -> Result<String, String> {
     }
     let list = sessions()?;
     let entry = entry_of(&list, &job);
-    if let Some(reason) = refusal(entry) {
+    if let Some(reason) = refusal(entry, work_in_flight(core, &job)?) {
         return Err(reason.to_string());
     }
     let transcript = transcript_of(core, entry)?.ok_or("Dispatch found no chat file of this run.")?;
@@ -370,7 +382,8 @@ pub fn state(core: &Core, job: String, mark: String) -> Result<MessageState, Str
         }
         rests = meta.modified().ok().and_then(|time| SystemTime::now().duration_since(time).ok()).is_none_or(|age| age >= REST);
     }
-    let lost = rests && !entry.is_some_and(runs);
+    let in_flight = work_in_flight(core, &job)?;
+    let lost = rests && !entry.is_some_and(|entry| runs(entry, in_flight));
     Ok(MessageState { state: if lost { "lost" } else { "waiting" }, taken_at: None })
 }
 
@@ -445,12 +458,20 @@ mod tests {
             json!({"id": "a4", "kind": "background", "state": "done", "status": "idle", "pid": 1}),
             json!({"id": "a5", "kind": "background", "state": "working"}),
             json!({"id": "a6", "kind": "interactive", "state": "working", "pid": 1}),
+            json!({"id": "a8", "kind": "background", "state": "done", "status": "busy"}),
+            json!({"id": "a9", "kind": "background", "state": "done", "status": "waiting", "pid": 1}),
         ];
-        let reason = |job: &str| refusal(entry_of(&list, job));
+        let reason = |job: &str| refusal(entry_of(&list, job), false);
         assert_eq!((reason("a1"), reason("a2")), (None, None));
         assert_eq!(reason("a3"), Some(AT_PROMPT));
         for job in ["a4", "a5", "a6", "a7"] {
             assert_eq!(reason(job), Some(ENDED), "{job}");
+        }
+        // Claude Code marked the run done, but its background command still runs.
+        let waits = |job: &str| refusal(entry_of(&list, job), true);
+        assert_eq!(waits("a4"), None);
+        for job in ["a5", "a6", "a7", "a8", "a9"] {
+            assert_eq!(waits(job), Some(ENDED), "{job}");
         }
     }
 

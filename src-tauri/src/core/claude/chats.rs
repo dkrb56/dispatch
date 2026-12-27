@@ -222,8 +222,8 @@ pub struct Worker {
     /// follow-up continues the run. The state stays `working`, so the run still holds its task.
     #[serde(skip_deserializing)]
     idle: bool,
-    /// True for a work run that `keep_in_flight` keeps at `working`, from `blocked` or from `working`
-    /// and `idle`: its turn ended while its background work goes on. Only for the later steps of
+    /// True for a work run that `keep_in_flight` keeps at `working`, from `blocked`, from `done` or from
+    /// `working` and `idle`: its turn ended while its background work goes on. Only for the later steps of
     /// `workers_of`.
     #[serde(skip)]
     parked: bool,
@@ -297,12 +297,13 @@ impl Worker {
     }
 
     /// Whether this is a work run whose turn ended and whose background command can still run. Claude
-    /// Code marks it `blocked` and it is not at a prompt, or `working` with the status `idle` (`busy`
-    /// and `shell` can still have a turn). A dead job can keep its old numbers after a restart of the
-    /// computer, so a blocked run needs a process or a status.
+    /// Code marks it `blocked`, or `done` from the words of its last message (ticket
+    /// a-run-that-claude-code-marks-done-keeps), and it is not at a prompt, or `working` with the
+    /// status `idle` (`busy` and `shell` can still have a turn). A dead job can keep its old numbers
+    /// after its session ended, so a blocked or done run needs a process or a status.
     fn can_park(&self) -> bool {
         let turn_ended = match self.state.as_deref() {
-            Some("blocked") => self.status.as_deref() != Some("waiting") && (self.pid.is_some() || self.status.is_some()),
+            Some("blocked" | "done") => self.status.as_deref() != Some("waiting") && (self.pid.is_some() || self.status.is_some()),
             Some("working") => self.status.as_deref() == Some("idle"),
             _ => false,
         };
@@ -341,7 +342,7 @@ impl Worker {
     /// result (the plan or the report) in this run is done. `busy` and `shell` still run: a
     /// background command can go on by itself. `held` stays: Claude Code still holds the session.
     /// A result of a later job of the same task (`later_result`) ends an older idle run too
-    /// (ticket a-finished-work-run-that-claude-code). A `parked` run, blocked or idle, ends only by such
+    /// (ticket a-finished-work-run-that-claude-code). A `parked` run, blocked, done or idle, ends only by such
     /// a later result: its own report can be written while its command still runs.
     fn settle_turn_end(&mut self, result_written: bool, later_result: bool) {
         let ended = if self.parked { later_result } else { self.status.as_deref() == Some("idle") && (result_written || later_result) };
@@ -893,7 +894,7 @@ fn job_age(claude: &Path, id: &str, now: SystemTime) -> Option<Duration> {
 }
 
 /// `job_finished` of `<home>/.claude/jobs/<id>/state.json`.
-fn worker_finished(claude: &Path, id: &str, now: SystemTime) -> Option<bool> {
+pub(super) fn worker_finished(claude: &Path, id: &str, now: SystemTime) -> Option<bool> {
     job_finished(&job_state(claude, id)?, job_age(claude, id, now))
 }
 
@@ -1837,10 +1838,24 @@ fn command_process(parents: &HashMap<u32, u32>, started_ms: impl Fn(u32) -> Opti
         .map(|(pid, _)| *pid)
 }
 
+/// Whether this list entry is the background session `job` whose command `stop_command` can end: it is
+/// `working`, or `blocked` or `done` but not at a prompt.
+fn takes_stop(session: &Value, job: &str) -> bool {
+    let text = |key: &str| session.get(key).and_then(Value::as_str);
+    text("id") == Some(job)
+        && text("kind") == Some("background")
+        && match text("state") {
+            Some("working") => true,
+            // The run waits for its command (`Worker::keep_in_flight`).
+            Some("blocked" | "done") => text("status") != Some("waiting"),
+            _ => false,
+        }
+}
+
 /// Ends one background command of a run with its child processes (ticket 1-2): the button "Stop the
 /// command" of a stuck run. Claude Code then sees the command end and sends the run its usual
-/// notice, so the run goes on. Only a background session that is `working`, or `blocked` but not at a
-/// prompt, with a process and a task of its job state is touched; a process counts only below that session process and near the start of
+/// notice, so the run goes on. Only a background session of `takes_stop` with a process and a task of
+/// its job state is touched; a process counts only below that session process and near the start of
 /// the task.
 pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, String> {
     check_session_id(&job)?;
@@ -1852,16 +1867,7 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
     let sessions: Vec<Value> = serde_json::from_slice(&output.stdout).map_err(err)?;
-    let entry = sessions.iter().find(|session| {
-        session.get("id").and_then(Value::as_str) == Some(job.as_str())
-            && session.get("kind").and_then(Value::as_str) == Some("background")
-            && match session.get("state").and_then(Value::as_str) {
-                Some("working") => true,
-                // The run waits for its command (`Worker::keep_in_flight`).
-                Some("blocked") => session.get("status").and_then(Value::as_str) != Some("waiting"),
-                _ => false,
-            }
-    });
+    let entry = sessions.iter().find(|session| takes_stop(session, &job));
     let session = entry
         .and_then(|session| session.get("pid")?.as_u64())
         .and_then(|pid| u32::try_from(pid).ok())
@@ -1886,7 +1892,7 @@ pub fn stop_command(core: &Core, job: String, task: String) -> Result<String, St
 #[cfg(test)]
 mod stuck_tests {
     use super::{
-        background_output, command_process, command_processes, is_work, job_ended, job_fan, quiet_wait, stuck_of, waits_on, BackgroundCommand, CommandWork, EndedTask, FanTask, ProcessSample, WorkSign,
+        background_output, command_process, command_processes, is_work, job_ended, job_fan, quiet_wait, stuck_of, takes_stop, waits_on, BackgroundCommand, CommandWork, EndedTask, FanTask, ProcessSample, WorkSign,
         COMMAND_CHARS, STUCK_LIMIT_MS,
     };
     use std::collections::HashMap;
@@ -1895,6 +1901,22 @@ mod stuck_tests {
 
     fn task(id: &str, started_at: u64) -> FanTask {
         FanTask { id: id.to_string(), label: format!("sleep {id}"), started_at }
+    }
+
+    /// Ticket a-run-that-claude-code-marks-done-keeps: the card offers "Stop the command" for each run
+    /// that waits for its command.
+    #[test]
+    fn stop_the_command_takes_a_run_that_waits() {
+        let takes = |state: &str, status: &str| takes_stop(&serde_json::json!({ "id": "c1", "kind": "background", "state": state, "status": status }), "c1");
+        for (state, status) in [("working", "busy"), ("working", "idle"), ("blocked", "idle"), ("done", "busy"), ("done", "idle")] {
+            assert!(takes(state, status), "{state} {status}");
+        }
+        for (state, status) in [("blocked", "waiting"), ("done", "waiting"), ("stopped", "idle"), ("failed", "idle")] {
+            assert!(!takes(state, status), "{state} {status}");
+        }
+        let other = serde_json::json!({ "id": "c1", "kind": "interactive", "state": "working", "status": "busy" });
+        assert!(!takes_stop(&other, "c1"));
+        assert!(!takes_stop(&serde_json::json!({ "id": "c2", "kind": "background", "state": "working" }), "c1"));
     }
 
     /// The form of `fan` in `~/.claude/jobs/<id>/state.json` (Claude Code 2.1.337, job b5119916).
@@ -3018,6 +3040,47 @@ mod worker_tests {
         let newer = bench.entry("c2", "t-1 [work]", "done", 2000);
         let workers = bench.call(5, &[sessions[0].clone(), newer]);
         assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c1").superseded), (Some("done"), true));
+    }
+
+    /// Ticket a-run-that-claude-code-marks-done-keeps: Claude Code marked a work run `done` from the
+    /// words of its last message while its background command still runs. The run is not done.
+    #[test]
+    fn a_done_run_with_a_command_in_flight_works() {
+        let mut bench = Bench::new("done-in-flight");
+        bench.transcript("c1");
+        let mut session = bench.entry("c1", "t-1 [work]", "done", 1000);
+        session["status"] = serde_json::json!("busy");
+        let sessions = [session];
+        bench.flight("c1", 1, 0, &["local_bash"]);
+        for report in [false, true] {
+            if report {
+                bench.report("t-1", "done");
+            }
+            let workers = bench.call(5, &sessions);
+            let worker = find(&workers, "c1");
+            assert_eq!((worker.state.as_deref(), worker.idle, worker.held, worker.result), (Some("working"), false, true, None), "report: {report}");
+            assert_eq!(worker.waits.as_ref().map(|wait| wait.command.as_str()), Some("npm run visual"), "report: {report}");
+        }
+
+        // The command has ended: the run is done, and the state of its report shows.
+        bench.flight("c1", 0, 0, &[]);
+        let workers = bench.call(5, &sessions);
+        let worker = find(&workers, "c1");
+        assert_eq!((worker.state.as_deref(), worker.result, worker.report_state.as_deref()), (Some("done"), Some(true), Some("done")));
+
+        // The result of a newer job of the same task ends the older run also while its command runs.
+        bench.flight("c1", 1, 0, &["local_bash"]);
+        let newer = bench.entry("c2", "t-1 [work]", "done", 2000);
+        let workers = bench.call(5, &[sessions[0].clone(), newer]);
+        assert_eq!((find(&workers, "c1").state.as_deref(), find(&workers, "c1").superseded), (Some("done"), true));
+
+        // A plan run stays done: it uses no work folder.
+        std::fs::write(bench.project.join(".dispatch").join("plans").join("t-2.md"), "# Plan\n").unwrap();
+        bench.flight("c3", 1, 0, &["local_bash"]);
+        let mut plan = bench.entry("c3", "t-2 [plan]", "done", 1000);
+        plan["status"] = serde_json::json!("busy");
+        let workers = bench.call(5, &[plan]);
+        assert_eq!((find(&workers, "c3").state.as_deref(), find(&workers, "c3").result), (Some("done"), Some(true)));
     }
 
     /// Ticket the-window-shows-a-run-as-done-only-when: Claude Code left a run at `working` after its

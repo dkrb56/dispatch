@@ -2773,17 +2773,18 @@ function Claude-Stop($JobId) { & claude stop $JobId }
 # wrote its plan or report at or after its start is done. Without that file it is idle: the turn
 # ended with no result and waits for a follow-up, unless its job still has background work in flight
 # (ticket a-worker-that-waits-with-no-turn-does). Busy and shell still run.
-# A blocked run "<ticket> [work]" that is not at a prompt and whose job has background work in flight
-# is working, also with a report: its command still uses the folder (ticket
-# a-run-keeps-its-work-folder-while-its). It needs a process id or a status: after a restart of the
-# computer a dead job can keep its old numbers. A run "<ticket> [work]" that is working and idle with
+# A blocked or done run "<ticket> [work]" that is not at a prompt and whose job has background work in
+# flight is working, also with a report: its command still uses the folder (tickets
+# a-run-keeps-its-work-folder-while-its and a-run-that-claude-code-marks-done-keeps: Claude Code gives
+# done from the words of the last message). It needs a process id or a status: a dead job can keep its
+# old numbers after its session ended. A run "<ticket> [work]" that is working and idle with
 # background work in flight is working too, before the look at its report (ticket
 # the-window-shows-a-run-as-done-only-when). The worker list of Dispatch has the same rules.
 function Worker-State($Worker) {
   if ($null -eq $Worker) { return '' }
   $state = "$($Worker.state)"
   if (-not $state) { return "$($Worker.status)" }
-  if ($state -eq 'blocked' -and "$($Worker.status)" -ne 'waiting' -and ("$($Worker.pid)" -or "$($Worker.status)") -and "$($Worker.name)" -match '^.+ \[work\]$' -and (Job-InFlight $Worker)) { return 'working' }
+  if (($state -eq 'blocked' -or $state -eq 'done') -and "$($Worker.status)" -ne 'waiting' -and ("$($Worker.pid)" -or "$($Worker.status)") -and "$($Worker.name)" -match '^.+ \[work\]$' -and (Job-InFlight $Worker)) { return 'working' }
   if ($state -eq 'blocked' -and "$($Worker.status)" -ne 'waiting') { return 'done' }
   if ($state -eq 'working' -and "$($Worker.status)" -eq 'idle' -and "$($Worker.name)" -match '^.+ \[work\]$' -and (Job-InFlight $Worker)) { return 'working' }
   if ($state -eq 'working' -and "$($Worker.status)" -eq 'idle' -and "$($Worker.name)" -match '^(.+) \[(plan|work)\]$') {
@@ -3380,7 +3381,7 @@ function Listed-Workers {
 # The ticket that holds a work folder: the script of the record still runs (a record with the use
 # start holds only then), or the use is work and
 # the work run of that ticket still runs, waits at a prompt, waits for its own background command (also
-# when Claude Code marks it blocked) or is idle with no turn (a follow-up
+# when Claude Code marks it blocked or done) or is idle with no turn (a follow-up
 # continues it in that folder), or stopped at a connection error in the last 10 minutes (Error-Hold).
 # Else $null: a stale record is
 # overwritten by the next user. No file time and no reflog decides; the time of the record only
@@ -26329,6 +26330,46 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             let (code, out) = run_in_flight(&project, &fake, "working/idle", &home, &["approve", "t-3"]);
             assert_eq!(code, 0, "{out}");
             assert_eq!(folder_branch(&one), "task/t-3");
+            clean(&project);
+        }
+
+        /// Ticket a-run-that-claude-code-marks-done-keeps: Claude Code marks the work run of t-1 done
+        /// from the words of its last message while its background command runs. Its folder stays with
+        /// it. With nothing in flight, or only the watch of a published page, the folder is free.
+        #[test]
+        fn a_done_run_with_a_command_in_flight_keeps_its_folder() {
+            let (project, fake, _base) = work_project("work-done-in-flight");
+            let (one, two) = (project.work_folder_at(1), project.work_folder_at(2));
+            plan_and_approve(&project, &fake, "t-1");
+            for ticket in ["t-2", "t-3", "t-4"] {
+                plan_only(&project, &fake, ticket);
+            }
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let home = flight_home(&project, 1, 0, &["local_bash"]);
+            let (code, out) = run_in_flight(&project, &fake, "done/busy", &home, &["approve", "t-2"]);
+            assert_eq!(code, 2, "{out}");
+            assert!(out.contains("the work folder of this project is in use (task t-1); the run starts when it is free"), "{out}");
+            assert_eq!(folder_branch(&one), "task/t-1");
+
+            // With 2 work folders t-2 takes the second one.
+            set_work_folder_count(&project, 2);
+            let (code, out) = run_in_flight(&project, &fake, "done/busy", &home, &["approve", "t-2"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!((folder_branch(&one), folder_branch(&two)), ("task/t-1".to_string(), "task/t-2".to_string()));
+
+            // The command has ended: the next task takes the folder.
+            set_work_folder_count(&project, 1);
+            let home = flight_home(&project, 0, 0, &[]);
+            let (code, out) = run_in_flight(&project, &fake, "done/busy", &home, &["approve", "t-3"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-3");
+
+            // t-1 has the folder again and published a page.
+            write_folder_record(&project, 1, "t-1", "work", NO_PROCESS);
+            let home = flight_home(&project, 1, 0, &["artifact_watch"]);
+            let (code, out) = run_in_flight(&project, &fake, "done/busy", &home, &["approve", "t-4"]);
+            assert_eq!(code, 0, "{out}");
+            assert_eq!(folder_branch(&one), "task/t-4");
             clean(&project);
         }
 
