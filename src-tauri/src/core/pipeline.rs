@@ -10506,7 +10506,8 @@ fn task_files(project: &Project, ticket: &str, branch: Option<&BranchInfo>) -> V
 /// Switches the main checkout back to the base of a task whose work run has ended (decision 3 of
 /// task-branches): the report is newer than the state file (a reply makes the state newer), or the
 /// task was stopped; a report time that the last checkout of the task branch wrote does not count,
-/// and a work run that still runs holds the checkout on the branch (ticket branch-switch-on-reply;
+/// and a work run that still runs, or waits for its own background command, holds the checkout on the
+/// branch (tickets branch-switch-on-reply and a-run-that-waits-for-its-own-background;
 /// a worker list that Dispatch cannot read holds nothing). Only while no uncommitted change touches a file of the task (ticket
 /// leftover-files-block-tasks); other changes go along with the checkout. When the run surely ended,
 /// its own changes in task files go onto the branch first as a WIP commit (`own_changes`, ticket
@@ -10844,7 +10845,7 @@ fn work_run_runs(project: &Project, ticket: &str) -> Option<bool> {
     if !output.status.success() {
         return None;
     }
-    worker_runs_in(&String::from_utf8_lossy(&output.stdout), &project.root, ticket)
+    worker_runs_in(&String::from_utf8_lossy(&output.stdout), &project.root, ticket, crate::core::claude::files::home_dir().as_deref())
 }
 
 /// The tests never run the real `claude`: they set the answer per project root. No answer: None.
@@ -10860,11 +10861,24 @@ fn work_run_override() -> &'static std::sync::Mutex<std::collections::HashMap<Pa
     RUNS.get_or_init(Default::default)
 }
 
+/// Whether an entry of `claude agents --json --all` runs: its state is `working`, or `blocked` with the
+/// status `waiting`, or it is a work run that waits for its own background command
+/// (`command_in_flight`, ticket a-run-that-waits-for-its-own-background). `claude` is the folder
+/// `.claude` with the job records; without it no command counts.
+fn session_runs(session: &Value, claude: Option<&Path>) -> bool {
+    let text = |key: &str| session.get(key).and_then(Value::as_str);
+    match text("state") {
+        Some("working") => true,
+        Some("blocked") if text("status") == Some("waiting") => true,
+        _ => claude.is_some_and(|claude| crate::core::claude::chats::command_in_flight(session, claude)),
+    }
+}
+
 /// Whether the work run of a ticket runs, from the JSON of `claude agents --json --all`: the newest
 /// worker named `<ticket> [work]` or `<ticket>` (an older script) whose folder is the project root
-/// (a worker without a folder counts) runs when its state is `working`, or `blocked` with the
-/// status `waiting`. No such worker: false. Bad JSON: None.
-pub(crate) fn worker_runs_in(json: &str, root: &Path, ticket: &str) -> Option<bool> {
+/// (a worker without a folder counts) runs by `session_runs`, so also while it waits for its own
+/// background command. No such worker: false. Bad JSON: None.
+pub(crate) fn worker_runs_in(json: &str, root: &Path, ticket: &str, claude: Option<&Path>) -> Option<bool> {
     let sessions: Vec<Value> = serde_json::from_str(json).ok()?;
     let folder = |path: &str| {
         let path = path.replace('\\', "/").to_lowercase();
@@ -10879,22 +10893,18 @@ pub(crate) fn worker_runs_in(json: &str, root: &Path, ticket: &str) -> Option<bo
         .filter(|session| text(session, "name").is_some_and(|name| names.contains(&name)))
         .filter(|session| text(session, "cwd").is_none_or(|cwd| folder(&cwd) == root))
         .max_by_key(|session| session.get("startedAt").and_then(Value::as_u64).unwrap_or(0));
-    Some(newest.is_some_and(|session| match text(session, "state").as_deref() {
-        Some("working") => true,
-        Some("blocked") => text(session, "status").as_deref() == Some("waiting"),
-        _ => false,
-    }))
+    Some(newest.is_some_and(|session| session_runs(session, claude)))
 }
 
 /// The run of a worker of the project that runs now, from the JSON of `claude agents --json --all`
 /// (ticket five-problems-seen-today-in-setup): the newest session named `<ticket> [plan]` or
-/// `<ticket> [work]` whose folder is the project root or a folder under it (a work folder), in the
-/// state `working`, or `blocked` with the status `waiting`. It gives "the plan run of <ticket>" or
+/// `<ticket> [work]` whose folder is the project root or a folder under it (a work folder), that runs
+/// by `session_runs`, so also a work run that waits for its own background command. It gives "the plan run of <ticket>" or
 /// "the work run of <ticket>". A session without a folder does not count: the list holds the sessions
 /// of every project. A bare ticket id (a worker of an older script) counts when `is_task` says that
 /// the project has task files for it: a chat has none. It gives "the worker of
 /// <ticket>". No such worker: `Some(None)`. Bad JSON: None.
-pub(crate) fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) -> bool) -> Option<Option<String>> {
+pub(crate) fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) -> bool, claude: Option<&Path>) -> Option<Option<String>> {
     let sessions: Vec<Value> = serde_json::from_str(json).ok()?;
     let folder = |path: &str| {
         let path = path.replace('\\', "/").to_lowercase();
@@ -10903,18 +10913,13 @@ pub(crate) fn running_worker_in(json: &str, root: &Path, is_task: impl Fn(&str) 
     };
     let root = folder(&root.to_string_lossy());
     let text = |session: &Value, key: &str| session.get(key).and_then(Value::as_str).map(str::to_string);
-    let runs = |session: &Value| match text(session, "state").as_deref() {
-        Some("working") => true,
-        Some("blocked") => text(session, "status").as_deref() == Some("waiting"),
-        _ => false,
-    };
     let newest = sessions
         .iter()
         .filter(|session| text(session, "cwd").is_some_and(|cwd| {
             let cwd = folder(&cwd);
             cwd == root || cwd.strip_prefix(&root).is_some_and(|rest| rest.starts_with('/'))
         }))
-        .filter(|session| runs(session))
+        .filter(|session| session_runs(session, claude))
         .filter_map(|session| {
             let name = text(session, "name")?;
             let run = match name.strip_suffix(" [plan]").map(|ticket| (ticket, "plan")).or_else(|| name.strip_suffix(" [work]").map(|ticket| (ticket, "work"))) {
@@ -10943,7 +10948,7 @@ fn running_worker(project: &Project) -> Result<Option<String>, String> {
             folder.join(format!("{ticket}.state")).is_file() || folder.join(format!("{ticket}.md")).is_file() || folder.join("briefs").join(format!("{ticket}.md")).is_file()
         })
     };
-    running_worker_in(&String::from_utf8_lossy(&output.stdout), &project.root, is_task).ok_or_else(|| "claude agents gave a list that Dispatch cannot read".to_string())
+    running_worker_in(&String::from_utf8_lossy(&output.stdout), &project.root, is_task, crate::core::claude::files::home_dir().as_deref()).ok_or_else(|| "claude agents gave a list that Dispatch cannot read".to_string())
 }
 
 /// The tests never run the real `claude`: they set the answer per project root. No answer: no
@@ -31352,7 +31357,7 @@ the line of t-2");
     #[test]
     fn running_worker_in_reads_the_list() {
         let root = Path::new(r"D:\Projects\Starminer");
-        let list = |workers: Value| running_worker_in(&workers.to_string(), root, |name| name.starts_with("t-") && name != "t-9");
+        let list = |workers: Value| running_worker_in(&workers.to_string(), root, |name| name.starts_with("t-") && name != "t-9", None);
         let one = |name: &str, state: &str, status: Option<&str>, cwd: Option<&str>| {
             let mut worker = json!({ "id": "bg-1", "name": name, "state": state, "startedAt": 5 });
             if let Some(status) = status {
@@ -31383,7 +31388,7 @@ the line of t-2");
         older["startedAt"] = json!(1);
         assert_eq!(list(json!([older, one("t-4 [work]", "working", None, here)])), runs("the work run of t-4"));
         assert_eq!(list(json!([])), Some(None));
-        assert_eq!(running_worker_in("not json", root, |_| true), None);
+        assert_eq!(running_worker_in("not json", root, |_| true, None), None);
     }
 
     /// Ticket five-problems-seen-today-in-setup, problem 2: a zero-filled `.git/HEAD` shows the
@@ -31437,7 +31442,7 @@ the line of t-2");
     #[test]
     fn the_worker_list_tells_whether_the_work_run_runs() {
         let root = Path::new(r"D:\Projects\Starminer");
-        let list = |workers: Value| worker_runs_in(&workers.to_string(), root, "t-1");
+        let list = |workers: Value| worker_runs_in(&workers.to_string(), root, "t-1", None);
         let one = |name: &str, state: &str, status: Option<&str>, cwd: Option<&str>| {
             let mut worker = json!({ "id": "bg-1", "name": name, "state": state, "startedAt": 5 });
             if let Some(status) = status {
@@ -31462,7 +31467,49 @@ the line of t-2");
         old["startedAt"] = json!(1);
         assert_eq!(list(json!([one("t-1 [work]", "done", None, here), old])), Some(false));
         assert_eq!(list(json!([])), Some(false));
-        assert_eq!(worker_runs_in("not json", root, "t-1"), None);
+        assert_eq!(worker_runs_in("not json", root, "t-1", None), None);
+    }
+
+    /// Ticket a-run-that-waits-for-its-own-background: a run whose own command is in flight runs for the
+    /// switch back and for Setup pipeline, with the table of the worker script and of the window.
+    #[test]
+    fn both_run_checks_follow_the_table_of_waiting_runs() {
+        let project = scratch("waiting-runs");
+        let claude = project.root.join(".claude");
+        let job = claude.join("jobs").join("bg-1");
+        fs::create_dir_all(&job).unwrap();
+        let ask = |name: &str, state: &str, status: Option<&str>| {
+            let mut worker = json!({ "id": "bg-1", "name": name, "cwd": project.root, "state": state, "startedAt": 5 });
+            if let Some(status) = status {
+                worker["status"] = json!(status);
+            }
+            // An entry that the window cannot read does not end the check of the others.
+            let list = json!([{ "name": "t-2 [work]", "cwd": project.root, "state": "done", "status": "idle" }, worker]).to_string();
+            let back = worker_runs_in(&list, &project.root, "t-1", Some(&claude));
+            (back, running_worker_in(&list, &project.root, |_| false, Some(&claude)))
+        };
+        let mut wrong = Vec::new();
+        for case in crate::core::claude::WAITING_RUNS {
+            let file = job.join("state.json");
+            fs::write(&file, json!({ "inFlight": { "tasks": case.tasks, "queued": case.queued, "kinds": case.kinds } }).to_string()).unwrap();
+            if case.old {
+                fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+            }
+            // A run at a prompt runs, and so does each run that Claude Code lists as working (user decision 1).
+            let runs = case.expected != "done" || case.state == "working";
+            let got = ask("t-1 [work]", case.state, case.status);
+            if got != (Some(runs), Some(runs.then(|| "the work run of t-1".to_string()))) {
+                wrong.push(format!("{} {:?} tasks {} queued {} {:?} old {}: {got:?}, not {runs}", case.state, case.status, case.tasks, case.queued, case.kinds, case.old));
+            }
+        }
+        // A plan run with a command in flight stays ended.
+        fs::write(job.join("state.json"), json!({ "inFlight": { "tasks": 1, "queued": 0, "kinds": ["local_bash"] } }).to_string()).unwrap();
+        let got = ask("t-1 [plan]", "done", Some("idle"));
+        if got != (Some(false), Some(None)) {
+            wrong.push(format!("a plan run: {got:?}"));
+        }
+        clean(&project);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The two new files that the work run of screen 1 wrote and did not commit (ticket

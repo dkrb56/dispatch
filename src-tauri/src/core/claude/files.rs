@@ -23,10 +23,15 @@ pub(crate) fn jobs_dir(home: &Path) -> PathBuf {
     dir(home).join("jobs")
 }
 
-/// The folder of the transcripts in the home folder of the environment (`USERPROFILE`, else `HOME`).
-pub(crate) fn home_projects_dir() -> Option<PathBuf> {
+/// The folder `.claude` of the home folder of the environment (`USERPROFILE`, else `HOME`).
+pub(crate) fn home_dir() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(projects_dir(Path::new(&home)))
+    Some(dir(Path::new(&home)))
+}
+
+/// The folder of the transcripts in `home_dir`.
+pub(crate) fn home_projects_dir() -> Option<PathBuf> {
+    Some(home_dir()?.join("projects"))
 }
 
 /// The folder name that Claude Code makes from a start folder: each character that is no letter or

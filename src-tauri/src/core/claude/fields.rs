@@ -183,8 +183,8 @@ fn each_reader_reads_only_the_listed_fields() {
         json!([worker("a1b2c3d4", "Chart work", 1765620000000, "done", "idle", None), worker("e5f6a7b8", "t-1 [work]", 1765620600000, "working", "busy", Some(5150))]),
         "the workers of the worker list"
     );
-    assert_eq!(crate::core::pipeline::worker_runs_in(&agents, Path::new(CWD), "t-1"), Some(true));
-    assert_eq!(crate::core::pipeline::running_worker_in(&agents, Path::new(CWD), |_| false), Some(Some("the work run of t-1".to_string())));
+    assert_eq!(crate::core::pipeline::worker_runs_in(&agents, Path::new(CWD), "t-1", Some(&claude)), Some(true));
+    assert_eq!(crate::core::pipeline::running_worker_in(&agents, Path::new(CWD), |_| false, Some(&claude)), Some(Some("the work run of t-1".to_string())));
 
     // The session file.
     let sessions = session::running_sessions(&claude);

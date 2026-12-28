@@ -898,6 +898,14 @@ pub(super) fn worker_finished(claude: &Path, id: &str, now: SystemTime) -> Optio
     job_finished(&job_state(claude, id)?, job_age(claude, id, now))
 }
 
+/// Whether an entry of the worker list is a work run whose turn ended while its own background work is
+/// in flight: the rule of `keep_in_flight`, for the checks of the pipeline that read the list themselves
+/// (ticket a-run-that-waits-for-its-own-background). An entry that is no `Worker` gives false.
+pub(crate) fn command_in_flight(session: &Value, claude: &Path) -> bool {
+    serde_json::from_value::<Worker>(session.clone())
+        .is_ok_and(|worker| worker.can_park() && worker_finished(claude, &worker.id, SystemTime::now()) == Some(false))
+}
+
 /// The error of a transcript, from the text of its end: the text of its last `user` or `assistant`
 /// line when that line is a message of the model that Claude Code wrote as an API error
 /// (`isApiErrorMessage`), trimmed and at most 200 characters (ticket a-run-that-stopped-at-a-login-or-limit).
