@@ -2,6 +2,13 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.34 (2026-12-28)
+- The switch back to the base and Setup pipeline treat a blocked or done work run as running while its own background command runs, with the rule of the window.
+- An error of the watcher that names folders of known projects marks only these projects; an error with no path or an unknown path still marks each project.
+- The rule line for one work folder says that the work run merges the base into its branch itself and asks only when a conflict needs a choice of the user.
+- The refusal of a merge sends the worker to the checkout of its task branch, which is correct with Work folder on and off; what the guard refuses stays the same.
+- The error of a git command that writes no text names its exit code; an error with a text of git stays the same.
+
 ## 0.2.33 (2026-12-28)
 - The open card of a task whose run works has a box with Send; the run gets the words in its own session at its next step, and the card shows them as waiting and then the time of the read; words that cannot go out come back into the box with the reason, also after the end of the run, and the task does not merge by itself meanwhile; the Help says so.
 - A command without a description shows cut to 60 characters as "A long command (…)" on the card and the phone; the whole command stands under Details and in the tooltip; the Help says so.
