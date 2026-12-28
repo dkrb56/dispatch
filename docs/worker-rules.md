@@ -23,7 +23,7 @@ The rules of the section Background workers that say "never", "only", "no" or "a
 | Rule (who) | Kind | How | In the section |
 |---|---|---|---|
 | Never `git push` (work run) | checkable | guard hook: refuses each `git push` | refused list: "for example `git push`" |
-| Never merges (work run); the one merge of the base into the task branch after a conflict is allowed | checkable | guard hook: refuses `git merge` and `git pull` unless HEAD of the folder (`-C`, else the folder of the session) is on a `task/` branch; `--abort`, `--continue` and `--quit` always pass | — (the refusal reason tells the worker) |
+| Never merges (work run); only the merge of the base into the task branch is allowed, after a conflict and when a check says that the branch is behind the base | checkable | guard hook: refuses `git merge` and `git pull` unless HEAD of the folder (`-C`, else the folder of the session) is on a `task/` branch; `--abort`, `--continue` and `--quit` always pass | — (the refusal reason tells the worker) |
 | Switches no branch (work run) | checkable | guard hook: refuses `git switch`, and `git checkout` without `--` | refused list: "a branch switch" |
 | Never `git add -A`, `git add .` (work run) | checkable | guard hook: refuses `-A`, `--all`, `-u`, `--update`, `--no-ignore-removal`, a short option group with `A` or `u`, and the paths `.`, `./`, `:/`, `*` (also `git stage`) | refused list: "`git add -A`"; start text: "never run git add -A, git add . or git commit -a" |
 | Never `git commit -a` (work run) | checkable | guard hook: refuses `-a`, `--all`, and a short option group with `a` before a letter that takes a value (`-am` is refused, `-ma` is the message "a") | start text: "never run git add -A, git add . or git commit -a" |

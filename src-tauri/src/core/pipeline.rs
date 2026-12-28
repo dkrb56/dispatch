@@ -5388,9 +5388,8 @@ function Align-Tasks([string]$Branch, [bool]$branchTracks, [bool]$headTracks) {
 # two-tasks-on-the-same-files-run-together and a-finished-task-whose-merge-has-a): the run joins the
 # base itself. $Folder tells the work folder from the checkout of the project folder.
 function Join-Instruction([string]$Base, [bool]$Folder) {
-  $said = if ($Folder) { 'the folder sentence' } else { 'the start prompt' }
   $where = if ($Folder) { 'the work folder' } else { 'the checkout' }
-  " This one merge is allowed, although $said says merge nothing: in $where, on the task branch, run git merge --no-ff $Base. Join each conflict so that the intent of both sides stays, and check that no file keeps a conflict marker. A path under .dispatch takes the version of $Base. Commit the merge on the task branch, and name the joined files in the report. When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."
+  " This one merge is allowed, make it now: in $where, on the task branch, run git merge --no-ff $Base. Join each conflict so that the intent of both sides stays, and check that no file keeps a conflict marker. A path under .dispatch takes the version of $Base. Commit the merge on the task branch, and name the joined files in the report. When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."
 }
 
 # The sentence for the prompt of a run when Sync-Base did not bring the newer commits of the base, else
@@ -5675,6 +5674,13 @@ function Work-Prompt {
   $prompt
 }
 
+# The words of the start prompt about branch, push and merge (ticket
+# the-start-prompt-of-a-work-run-forbids): the run merges nothing into the base, and it merges the base
+# into its own task branch itself.
+function Branch-Words([string]$Base) {
+  "switch no branch, push nothing, and merge nothing into $Base. One merge is yours to make without a question: when a check of the project says that this branch is behind $Base, run git merge --no-ff $Base with this checkout as the folder of the shell. Ask under ## Questions only when a conflict needs a choice of the user; run git merge --abort before you ask."
+}
+
 # The sentence of the work folder for the prompt of a new work run (ticket work-run-in-the-work-folder).
 # With more than one work folder (ticket up-to-4-work-folders-more-than-one-task) it names the number
 # of the folder, and a build folder that the project rules share between runs gets that number (user
@@ -5683,9 +5689,9 @@ function Folder-Sentence {
   $info = Read-BranchFile $Id
   $count = Folder-Count
   if ($count -eq 1 -and $script:FolderNo -eq 1) {
-    return " Work folder is on: this run works in the folder $(Work-Folder), a checkout of the branch $($info.branch) of this task; the project folder $Project stays on $($info.base). Commit in the work folder; switch no branch, merge nothing, push nothing. Write the report and every task file by their full paths in $Reports; the work folder has no copy of them. When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP."
+    return " Work folder is on: this run works in the folder $(Work-Folder), a checkout of the branch $($info.branch) of this task; the project folder $Project stays on $($info.base). Commit in the work folder; $(Branch-Words $info.base) Write the report and every task file by their full paths in $Reports; the work folder has no copy of them. When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP."
   }
-  " Work folder is on: this run works in the work folder $script:FolderNo of $count, the folder $(Work-Folder), a checkout of the branch $($info.branch) of this task; the project folder $Project stays on $($info.base). Commit in the work folder; switch no branch, merge nothing, push nothing. Write the report and every task file by their full paths in $Reports; the work folder has no copy of them. When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP. Up to $count work runs of this project run at the same time, one per work folder: a build or test output folder that the project rules share between runs keeps its name in work folder 1 and gets the suffix -<n> in work folder <n>, so this run uses the suffix -$script:FolderNo when its number is above 1 (the variable DISPATCH_WORK_FOLDER is $script:FolderNo), and two runs never write into one such folder."
+  " Work folder is on: this run works in the work folder $script:FolderNo of $count, the folder $(Work-Folder), a checkout of the branch $($info.branch) of this task; the project folder $Project stays on $($info.base). Commit in the work folder; $(Branch-Words $info.base) Write the report and every task file by their full paths in $Reports; the work folder has no copy of them. When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP. Up to $count work runs of this project run at the same time, one per work folder: a build or test output folder that the project rules share between runs keeps its name in work folder 1 and gets the suffix -<n> in work folder <n>, so this run uses the suffix -$script:FolderNo when its number is above 1 (the variable DISPATCH_WORK_FOLDER is $script:FolderNo), and two runs never write into one such folder."
 }
 
 # True when $Worker started in another folder than a work folder of this project (ticket
@@ -5851,7 +5857,7 @@ switch ($Verb) {
       $prompt += $note
     } elseif (Branches-On) {
       $back = Enter-TaskBranch
-      $prompt += " Task branches is on: the checkout is on the branch $((Read-BranchFile $Id).branch) of this task. Commit there; switch no branch, merge nothing, push nothing. When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP."
+      $prompt += " Task branches is on: the checkout is on the branch $((Read-BranchFile $Id).branch) of this task. Commit there; $(Branch-Words (Read-BranchFile $Id).base) When this run stops with a question or fails, first commit its own changed files by name on this branch with the message $Id WIP."
       # An existing branch (a new plan after an earlier work run) takes the newer commits of the base.
       $note = Sync-Note
       $prompt += $note
@@ -19730,6 +19736,12 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         fs::read_to_string(project.reports.join("fake-name.txt")).unwrap_or_default()
     }
 
+    /// The words of the start prompt of a work run about its branch: the one forbidden merge, and the one
+    /// merge that the run makes itself.
+    fn branch_words(base: &str) -> String {
+        format!("switch no branch, push nothing, and merge nothing into {base}. One merge is yours to make without a question: when a check of the project says that this branch is behind {base}, run git merge --no-ff {base} with this checkout as the folder of the shell. Ask under ## Questions only when a conflict needs a choice of the user; run git merge --abort before you ask.")
+    }
+
     /// The arguments of the last `claude` call that the fake recorded.
     pub(crate) fn last_call(fake: &Path) -> Vec<String> {
         let calls = read(&fake.join("args.txt"));
@@ -25222,6 +25234,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         assert!(prompt.contains(&format!("Work folder is on: this run works in the folder {}, a checkout of the branch task/t-1 of this task; the project folder {} stays on {base}.", folder.display(), project.root.display())), "{prompt}");
         assert!(prompt.contains(&format!("Write the report to {}.", project.reports.join("t-1.md").display())), "{prompt}");
         assert!(!prompt.contains("Task branches is on: the checkout"), "{prompt}");
+        assert!(prompt.contains(&format!("Commit in the work folder; {}", branch_words(&base))), "{prompt}");
         let record = read(&project.work_record());
         assert!(record.starts_with("ticket: t-1\nuse: work\npid: ") && record.contains("\njob: -\n"), "{record}");
         // The folder holds no task files and is out of git of the project.
@@ -26024,6 +26037,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             let prompt = &last_call(&fake)[0];
             assert!(prompt.contains(&format!("Work folder is on: this run works in the work folder 2 of 2, the folder {}, a checkout of the branch task/t-2 of this task;", two.display())), "{prompt}");
             assert!(prompt.contains("so this run uses the suffix -2 when its number is above 1 (the variable DISPATCH_WORK_FOLDER is 2)"), "{prompt}");
+            assert!(prompt.contains(&format!("Commit in the work folder; {}", branch_words(&base))), "{prompt}");
             let list = task_list(project.root.to_string_lossy().into_owned()).unwrap();
             assert_eq!(list.work_folder_count, 2);
             assert_eq!(list.work_folder_users, vec![Some("t-1".to_string()), Some("t-2".to_string())]);
@@ -26914,7 +26928,7 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
             let text = &last_call(&fake)[0];
             assert!(text.starts_with("Answer to question 1: This way Dispatch could not bring the newer commits of "), "{text}");
             assert!(text.contains(&format!(" Dispatch could not bring the newer commits of {base} into this branch: these files changed on both sides: shared.txt.")), "{text}");
-            assert!(text.contains(&format!("This one merge is allowed, although the folder sentence says merge nothing: in the work folder, on the task branch, run git merge --no-ff {base}.")), "{text}");
+            assert!(text.contains(&format!("This one merge is allowed, make it now: in the work folder, on the task branch, run git merge --no-ff {base}.")), "{text}");
             assert!(text.contains("When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."), "{text}");
 
             // The work run joins both sides and commits the merge on its task branch.
@@ -26978,7 +26992,7 @@ the line of t-2");
             let text = &last_call(&fake)[0];
             assert!(text.starts_with(follow), "{text}");
             assert!(text.contains(&format!(" Dispatch could not bring the newer commits of {base} into this branch: these files changed on both sides: work-t-1.txt.")), "{text}");
-            assert!(text.contains(&format!("This one merge is allowed, although the folder sentence says merge nothing: in the work folder, on the task branch, run git merge --no-ff {base}.")), "{text}");
+            assert!(text.contains(&format!("This one merge is allowed, make it now: in the work folder, on the task branch, run git merge --no-ff {base}.")), "{text}");
 
             // The run joins both sides and commits the merge on the task branch.
             let joined = run_git(&one, &["merge", "--no-ff", &base]);
@@ -29174,6 +29188,7 @@ the line of t-2");
         // The worker ran on the task branch and committed there; the base did not move.
         assert_eq!(read(&fake.join("branches.txt")), "t-1 task/t-1\n");
         assert!(last_call(&fake)[0].contains("Task branches is on: the checkout is on the branch task/t-1"));
+        assert!(last_call(&fake)[0].contains(&format!("Commit there; {}", branch_words(&base))), "{}", last_call(&fake)[0]);
         assert_eq!(current_branch(&project).as_deref(), Some("task/t-1"));
         assert_eq!(git_out(&project, &["log", "-1", "--format=%s", "task/t-1"]), "t-1 work");
         assert_eq!(git_out(&project, &["rev-parse", &base]), base_head);
@@ -30683,7 +30698,7 @@ the line of t-2");
         let text = &last_call(&fake)[0];
         assert!(text.starts_with(follow), "{text}");
         assert!(text.contains(&format!(" Dispatch could not bring the newer commits of {base} into this branch: these files changed on both sides: work-t-1.txt.")), "{text}");
-        assert!(text.contains(&format!("This one merge is allowed, although the start prompt says merge nothing: in the checkout, on the task branch, run git merge --no-ff {base}.")), "{text}");
+        assert!(text.contains(&format!("This one merge is allowed, make it now: in the checkout, on the task branch, run git merge --no-ff {base}.")), "{text}");
         assert!(text.contains("When the two sides want different results for the same thing, run git merge --abort first, then ask the user under ## Questions."), "{text}");
 
         // The run joins both sides and commits the merge on the task branch.
