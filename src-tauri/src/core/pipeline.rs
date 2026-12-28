@@ -337,7 +337,7 @@ fn branches_rule() -> String {
 /// on (ticket work-run-in-the-work-folder). `reports` is the reports folder with `/`.
 fn work_folders_rule(reports: &str) -> String {
     format!(
-        "- Work folder is on in this project: a work run works in the work folder `{reports}/work/1`, a git worktree of the project, on its task branch; the project folder stays on the base branch. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folder has no copy of them.
+        "- Work folder is on in this project: a work run works in the work folder `{reports}/work/1`, a git worktree of the project, on its task branch; the project folder stays on the base branch. The worker writes its report and every other task file by their full paths in `{reports}` of the project folder; the work folder has no copy of them. When the newer commits of the base conflict with the task branch, or a check of the project says that the branch is behind the base, the work run merges the base into its branch itself, commits the merge there and asks the user only when a conflict needs a choice of the user.
 "
     )
 }
@@ -27093,6 +27093,7 @@ the line of t-2");
             let body = project.section_body();
             assert!(body.contains(&work_folders_rule(".dispatch")), "{body}");
             assert!(body.contains("a work run works in the work folder `.dispatch/work/1`, a git worktree"), "{body}");
+            assert!(body.contains("When the newer commits of the base conflict with the task branch, or a check of the project says that the branch is behind the base, the work run merges the base into its branch itself, commits the merge there and asks the user only when a conflict needs a choice of the user."), "{body}");
             let step = |project: &Project| plan(project).unwrap().steps.into_iter().last().unwrap().detail;
             assert!(step(&project).starts_with("The work run of a task works in the work folder .dispatch/work/1,"), "{}", step(&project));
             // At 2: both folders, one task per folder, and what one more folder costs.
