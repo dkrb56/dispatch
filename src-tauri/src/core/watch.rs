@@ -110,6 +110,12 @@ pub(crate) fn test_full_look_due(root: &Path) {
     }
 }
 
+/// A lib test sends an error of the system that names `path`, as a watch that ended gives it.
+#[cfg(test)]
+pub(crate) fn test_lost_signal_at(path: &Path) {
+    on_event(Err(notify::Error::generic("a lost signal of a lib test").add_path(path.to_path_buf())));
+}
+
 /// The trail of each project for the message of a lib test that fails: each signal that counts,
 /// each mark by hand, each start of a read and each request that is no answer from memory, with
 /// the milliseconds of the clock. The watch log hides such a failure, and it goes to no test.
@@ -699,6 +705,8 @@ fn unix_millis() -> u128 {
 /// A signal of the system, on the thread of the watcher. A signal with a path sets the mark of the
 /// projects of its watched folder when it counts. An error, a rescan flag or a signal with no path
 /// says that signals were lost: each project gets its mark and a new list of its watched folders.
+/// An error whose paths all belong to watched folders does this only for the projects of these
+/// folders (`projects_of_error`).
 /// A signal in the task folders keeps its path for the read; a signal of git sets the git mark and
 /// keeps the paths; a lost signal and a watched folder that left set the flag "more than task
 /// files changed".
@@ -727,6 +735,18 @@ fn on_event(result: notify::Result<Event>) {
             if let Some(claude) = named.and_then(|path| claude_folder_of(&state, path, &key(path))).map(|(claude, _, _)| claude) {
                 if let Some(record) = state.claude.get_mut(&claude) {
                     record.lost();
+                }
+                return;
+            }
+            // An error that names folders of known projects marks only these projects (ticket
+            // the-watcher-test-of-a-changed-report).
+            if let Some(roots) = other.as_ref().err().and_then(|error| projects_of_error(&state.folders, &error.paths)) {
+                for root in &roots {
+                    #[cfg(test)]
+                    trail(root, format!("signal lost: {other:?}"));
+                    if let Some(record) = state.records.get_mut(root) {
+                        record.lost();
+                    }
                 }
                 return;
             }
@@ -1620,6 +1640,29 @@ impl ClaudeRecord {
     }
 }
 
+/// The projects that an error of the watcher names: those of the nearest watched folder of each
+/// path, the path itself or a folder above it. None when the error has no path, or a path that no
+/// watched folder holds: then each project can have lost signals.
+fn projects_of_error(folders: &HashMap<String, Watched>, paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let path_key = key(path);
+        let mut at = path_key.as_str();
+        let folder = loop {
+            if let Some(folder) = folders.get(at) {
+                break folder;
+            }
+            at = at.rsplit_once(MAIN_SEPARATOR)?.0;
+        };
+        for root in &folder.roots {
+            if !roots.contains(root) {
+                roots.push(root.clone());
+            }
+        }
+    }
+    (!roots.is_empty()).then_some(roots)
+}
+
 /// The `.claude` folder, the place of the watched folder and the path below it (none for the folder
 /// itself) of a signal for the path with the key `path_key`; none for a path of no Claude folder.
 fn claude_folder_of(state: &State, path: &Path, path_key: &str) -> Option<(PathBuf, usize, Option<String>)> {
@@ -2367,6 +2410,32 @@ mod tests {
         assert!(record.mark && record.relist && record.more, "the task list reads the whole project again");
         assert!(record.setup, "the setup mark");
         assert!(record.setup_relist, "the next setup build watches its folders again");
+    }
+
+    #[test]
+    fn a_lost_signal_with_a_path_names_its_projects() {
+        // An unknown path marks each record of the process in `on_event`; the lib tests run side by
+        // side, so this test asks the function with folders of its own.
+        let (one, two) = (at(&["lost-one"]), at(&["lost-two"]));
+        let common = at(&["lost-common", ".git"]);
+        let mut folders = HashMap::new();
+        for (path, kind, roots) in [
+            (one.join(".dispatch").join("plans"), Kind::Plain, vec![one.clone()]),
+            (two.join(".dispatch").join("plans"), Kind::Plain, vec![two.clone()]),
+            (common.join("refs"), Kind::Refs, vec![one.clone(), two.clone()]),
+        ] {
+            folders.insert(key(&path), Watched { path, kind, roots });
+        }
+        let named = |paths: &[PathBuf]| projects_of_error(&folders, paths);
+        let plans = one.join(".dispatch").join("plans");
+        let unknown = at(&["lost-unknown", ".dispatch"]);
+        assert_eq!(named(&[plans.clone()]), Some(vec![one.clone()]), "a watched folder");
+        assert_eq!(named(&[plans.join("sub").join("t-1.txt")]), Some(vec![one.clone()]), "an entry below it");
+        assert_eq!(named(&[common.join("refs").join("heads")]), Some(vec![one.clone(), two.clone()]), "a folder of two projects");
+        assert_eq!(named(&[plans.clone(), two.join(".dispatch").join("plans")]), Some(vec![one.clone(), two.clone()]), "two paths");
+        assert_eq!(named(&[unknown.clone()]), None, "an unknown path");
+        assert_eq!(named(&[plans, unknown]), None, "a known and an unknown path");
+        assert_eq!(named(&[]), None, "no path");
     }
 
     #[test]

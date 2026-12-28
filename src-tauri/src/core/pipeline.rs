@@ -34617,6 +34617,22 @@ The second words.
         clean_watched(&project);
     }
 
+    /// Ticket the-watcher-test-of-a-changed-report: a lost signal that names a folder of another
+    /// project gives this project no read.
+    #[test]
+    fn own_change_a_lost_signal_of_another_project_gives_no_read() {
+        let (other, ..) = small_read_project("own-lost-other");
+        let (project, cwd, _) = small_read_project("own-lost");
+        settled_list(&project, &cwd);
+        let before = small_read_counts(&project);
+        crate::core::watch::test_lost_signal_at(&other.plans());
+        assert!(crate::core::watch::test_marked(&other.root), "the project that the error names has no change mark");
+        task_list_shared(cwd.clone()).unwrap();
+        assert_eq!(small_read_counts(&project), before, "the lost signal of another project gave a read; the trail of the project: {:#?}", crate::core::watch::test_trail(&project.root));
+        clean_watched(&project);
+        clean_watched(&other);
+    }
+
     /// Ticket the-git-ticket-action-and-save-steps-run: a full look of a quiet project opens no run
     /// file of an action. With the signals of the project dropped, a changed run file does not
     /// show before the full look; the full look opens that run file alone and shows the change.
