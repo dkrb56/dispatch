@@ -14281,9 +14281,19 @@ fn left_out_files(code: Option<i32>, text: &str) -> Result<Vec<(String, String)>
         }
     }
     if whole || reason.is_some() || (code == Some(1) && left.is_empty()) {
-        return Err(format!("git add failed: {}", text.trim()));
+        return Err(git_failure("add", code, text.trim()));
     }
     Ok(left)
+}
+
+/// The error text of a git command that ended with an error: the text of git, or its exit code when
+/// git wrote no text (ticket the-error-of-a-git-command-without-text).
+fn git_failure(verb: &str, code: Option<i32>, text: &str) -> String {
+    match code {
+        _ if !text.is_empty() => format!("git {verb} failed: {text}"),
+        Some(code) => format!("git {verb} failed: git ended with exit code {code} and no text"),
+        None => format!("git {verb} failed: git ended with no exit code and no text"),
+    }
 }
 
 /// `run_git` on another index file than the one of the repository, when `index` names one. A commit
@@ -14303,7 +14313,7 @@ fn run_git_index(cwd: &Path, index: Option<&Path>, args: &[&str]) -> Result<Stri
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let text = if stderr.is_empty() { String::from_utf8_lossy(&output.stdout).trim().to_string() } else { stderr };
-    Err(format!("git {} failed: {text}", args.first().copied().unwrap_or_default()))
+    Err(git_failure(args.first().copied().unwrap_or_default(), output.status.code(), &text))
 }
 
 /// Commits the setup files that git shows as changed, and no other file. A setup file that git
@@ -15523,7 +15533,7 @@ fn joined_tasks_tree(project: &Project, index: &Path, local: &str, remote: &str)
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
     if !matches!(output.status.code(), Some(0 | 1)) {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(format!("git merge-tree failed: {}", if stderr.is_empty() { text.trim().to_string() } else { stderr }));
+        return Err(git_failure("merge-tree", output.status.code(), if stderr.is_empty() { text.trim() } else { &stderr }));
     }
     let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
     let Some(tree) = lines.next() else { return Err("git merge-tree gave no tree".to_string()) };
@@ -21789,6 +21799,32 @@ if (args[0] === 'agents' && fs.existsSync(__dirname + '/agents.json')) {
         for (code, text) in [(Some(1), full.to_string()), (Some(128), open.to_string()), (Some(1), format!("{open}fatal: adding files failed\n")), (Some(1), format!("{open}{full}")), (Some(1), String::new()), (None, String::new())] {
             assert!(left_out_files(code, &text).is_err(), "{code:?}: {text}");
         }
+        assert_eq!(left_out_files(Some(1), ""), Err("git add failed: git ended with exit code 1 and no text".to_string()));
+    }
+
+    /// Ticket the-error-of-a-git-command-without-text: the exit code tells a crash of git from a
+    /// program that ended git.
+    #[test]
+    fn a_git_error_without_text_names_the_exit_code() {
+        assert_eq!(git_failure("rm", Some(1), ""), "git rm failed: git ended with exit code 1 and no text");
+        assert_eq!(git_failure("rm", Some(-1073741819), ""), "git rm failed: git ended with exit code -1073741819 and no text");
+        assert_eq!(git_failure("rm", None, ""), "git rm failed: git ended with no exit code and no text");
+        let project = git_scratch("git-error-without-text");
+        assert_eq!(
+            run_git(&project.root, &["rev-parse", "--verify", "--quiet", "refs/heads/no-such"]),
+            Err("git rev-parse failed: git ended with exit code 1 and no text".to_string())
+        );
+    }
+
+    /// Ticket the-error-of-a-git-command-without-text: a text of git stays word for word.
+    #[test]
+    fn a_git_error_with_text_stays_as_it_is() {
+        assert_eq!(git_failure("rm", Some(128), "fatal: one line"), "git rm failed: fatal: one line");
+        assert_eq!(git_failure("rm", Some(1), "error: first\nerror: second"), "git rm failed: error: first\nerror: second");
+        let project = git_scratch("git-error-with-text");
+        let error = run_git(&project.root, &["rev-parse", "--verify", "no-such"]).unwrap_err();
+        assert!(error.starts_with("git rev-parse failed: fatal: "), "{error}");
+        assert!(!error.contains("exit code"), "{error}");
     }
 
     /// Ticket one-file-with-a-too-long-path-must-not, user decision 1: the browser profile of a test
