@@ -2285,7 +2285,7 @@ function Guard-Why([string]$Rule) {
   $tasks = Split-Path -Leaf $Reports
   switch ($Rule) {
     'push' { 'a worker never pushes; the user decides the push.' }
-    'merge' { 'a worker merges nothing; only the Merge button of Dispatch merges a task into its base. The one merge that a worker may make is git merge --no-ff <base> on its task branch, when its prompt tells it to join the base; git merge --abort always works.' }
+    'merge' { 'a worker merges nothing; only the Merge button of Dispatch merges a task into its base. The one merge that a worker may make is git merge --no-ff <base> on its task branch, and only when the folder of the shell is the checkout of that branch. The guard does not follow a cd inside a command: go to the work folder with cd in a call of its own, then run the merge in the next call. git merge --abort always works.' }
     'switch' { 'a worker switches no branch; it commits on the branch of the checkout. To take a file from another version, name the file: git checkout <version> -- <file> or git restore --source <version> <file>.' }
     'add' { 'a worker stages only the files that it changed, each by name (git add <file> <file>), never with git add -A, git add --all, git add -u or git add .' }
     'commit' { 'a worker commits only the files that it staged by name, never with git commit -a or git commit --all.' }
@@ -29967,6 +29967,11 @@ the line of t-2");
             let reason = reason.as_deref().unwrap_or_else(|| panic!("{command}: passed, but the rule {rule} refuses it"));
             assert!(reason.starts_with(&format!("Dispatch refused this call: {}", guard_marker(rule))), "{command}: {reason}");
             assert!(reason.ends_with("This is a rule of the worker guard, not a missing permission: go on without this call."), "{command}: {reason}");
+            if *rule == "merge" {
+                assert!(reason.contains("only when the folder of the shell is the checkout of that branch"), "{command}: {reason}");
+                assert!(reason.contains("go to the work folder with cd in a call of its own"), "{command}: {reason}");
+                assert!(!reason.contains("prompt"), "{command}: {reason}");
+            }
         }
         assert!(!tickets.exists());
         clean(&project);
