@@ -2,6 +2,14 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.33 (2026-12-28)
+- The open card of a task whose run works has a box with Send; the run gets the words in its own session at its next step, and the card shows them as waiting and then the time of the read; words that cannot go out come back into the box with the reason, also after the end of the run, and the task does not merge by itself meanwhile; the Help says so.
+- A command without a description shows cut to 60 characters as "A long command (…)" on the card and the phone; the whole command stands under Details and in the tooltip; the Help says so.
+- A work run that Claude Code marks done stays at work and keeps its work folder while its own background command runs, in the worker script and in the window; its card names the command, Stop the command works and the run gets the words of the user; with nothing in flight or only the watch of a published page the run is done as before.
+- The work folder rule says that the work run merges the base into its branch itself also when a check of the project says that the branch is behind the base; it asks only when a conflict needs a choice of the user.
+- A work run merges the base into its own task branch itself, with git merge --no-ff <base> and without a question, when a check of the project says that the branch is behind the base; the start prompt forbids only a merge into the base, and the run asks only when a conflict needs a choice of the user.
+- The refusal of a merge names the true condition, the folder of the shell is the checkout of the task branch, and tells the worker to go there with cd in a call of its own and to repeat the merge in the next call; what the guard refuses stays the same.
+
 ## 0.2.32 (2026-12-26)
 - A Claude chat that was open in a terminal opens again in that terminal after a restart or an update of Dispatch, and after a new start of a host; a chat that ended comes back as a plain shell; the Help says so.
 - After a talk the Meeting window has a box for all chats and one for each chat; one Send sends them, the answers show in the window, and "Let them talk on" starts a further talk with its own limit and result; each chat also gets the result and what the others said that it did not read; a message that cannot go out comes back into its box; the Help says so.
