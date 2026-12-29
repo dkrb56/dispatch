@@ -71,6 +71,15 @@ const CASES: [NowFacts, string][] = [
   [{ state: "reply-waits", at, reply: "merged", waits: null }, "The other tasks are merged, and this task goes on soon. You need to do nothing."],
   [{ state: "reply-waits", at, reply: "error", waits: "the merge of Blue buttons" }, "The connection to Claude failed, and this task waits for the merge of Blue buttons, since 22 Dec, 09:25. You need to do nothing."],
   [{ state: "reply-waits", at, reply: "error", waits: null }, "The connection to Claude failed, and this task goes on soon. You need to do nothing."],
+  // Ticket fully-autonomous-starts-a-stopped-run: Dispatch starts the run again by itself.
+  [{ state: "reply-waits", at, reply: "stopped", waits: "a free work folder" }, "The run stopped, and this task waits for a free work folder, since 22 Dec, 09:25. You need to do nothing."],
+  [{ state: "reply-waits", at, reply: "stopped", waits: null }, "The run stopped, and this task goes on soon. You need to do nothing."],
+  [{ state: "goes-on", run: "work", stop: "work", next: "14:03", tries: "try 1 of 3" }, "The work run stopped, and Dispatch starts it again at 14:03 (try 1 of 3). You need to do nothing."],
+  [{ state: "goes-on", run: "plan", stop: "replan", next: "", tries: "try 3 of 3" }, "The plan run stopped, and Dispatch starts it again soon (try 3 of 3). You need to do nothing."],
+  [{ state: "goes-on", run: "work", stop: "idle", next: "", tries: "" }, "The work run stopped, and Dispatch starts it again soon. You need to do nothing."],
+  [{ state: "goes-on", run: "work", stop: "limit", next: "30 Dec, 09:02", tries: "try 1 of 3" }, "The usage limit of Claude stopped the work run, and Dispatch goes on at 30 Dec, 09:02 (try 1 of 3). You need to do nothing."],
+  [{ state: "goes-on", run: "work", stop: "stuck", next: "", tries: "try 1 of 3" }, "A command of the work run hangs, and Dispatch ends it soon (try 1 of 3). You need to do nothing."],
+  [{ state: "goes-on", run: "work", stop: "start", next: "14:03", tries: "try 2 of 3" }, "The work run did not start, and Dispatch starts it again at 14:03 (try 2 of 3). You need to do nothing."],
   [{ state: "reply-waits", at, reply: "regate", waits: "a free work folder" }, "The new check after a merge waits for a free work folder, since 22 Dec, 09:25. You need to do nothing."],
   [{ state: "reply-waits", at, reply: "regate", waits: null }, "The new check after a merge starts soon. You need to do nothing."],
   [{ state: "reply-sending" }, "Your answer goes to the worker now. You need to do nothing."],
@@ -145,7 +154,7 @@ test("each state has a case, two sentences, and an action or no need to act at t
     "plan-starts": true, run: true, "plan-ready": true, "plan-night": true, "approval-waits": true, "work-starts": true,
     quiet: true, stuck: true, prompt: true, question: true, "check-result": true, permission: true, "no-question": true,
     repeated: true, "reply-waits": true, "reply-sending": true, answered: true, "merge-wait": true, limit: true, ended: true,
-    connection: true, merge: true, "merge-runs": true, "checks-pick": true, "checks-run": true, "checks-picked": true,
+    connection: true, "goes-on": true, merge: true, "merge-runs": true, "checks-pick": true, "checks-run": true, "checks-picked": true,
     "checks-failed": true, away: true, unverified: true, stopped: true, failed: true, done: true,
   };
   assert.deepEqual([...new Set(CASES.map(([facts]) => facts.state))].sort(), Object.keys(all).sort());

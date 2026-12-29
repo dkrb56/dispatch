@@ -190,6 +190,7 @@ import { type Tldr, type TaskPhase, taskTldr, tldrTitle } from "./tldr";
 import { countdownText, keepDeadline, promptKey } from "./permissionprompt";
 import { answerWait, type FolderWork, namedFacts, type WaitFacts, type WaitReason, waitReason } from "./waitreason";
 import { countStop, ERROR_CONTINUE_TITLE, ERROR_STOP_TEXT, ERROR_TAKE_BACK_TIP, errorContinueLine, errorStop, type ErrorStop, errorStopRow, errorStopStatus, isConnectionError, isErrorContinue, type StopCount } from "./errorstop";
+import { countRunStop, ENDED_ROW, ENDED_STATUS, isStopContinue, runStop, type RunStop, type RunStopFacts, runStopRow, runStopStatus, STOP_CONTINUE_TITLE, STOP_TAKE_BACK_TIP, stopContinueLine, stopGoesOn, type StopRecord, stopWaitsStatus, tryText, userTookStop } from "./stoppedrun";
 import { autoContinueLine, countsMerged, isAutoContinue, type MergeWait, mergeWait, mergeWaitLines, mergeWaitShort, mergeWaitText, mergeWaitTitle, sentReplyText, type WaitTask } from "./mergewait";
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { chatStarts, paneChat, withoutOldRole } from "./savedlayout";
@@ -2996,6 +2997,8 @@ function approvePlans(): void {
     continueMergeWaits(project, tasks);
     // So does a work run that stopped at a connection error, before another task takes its place.
     continueErrorStops(project, tasks);
+    // "Fully autonomous" starts every other stopped run again (ticket fully-autonomous-starts-a-stopped-run).
+    if (autonomousOf(project.host, project.cwd)) retryStops(tasks);
     // The pick of the checks of a done report, once per report (ticket test-picker-an-agent-picks-the-checks);
     // at night the picked checks run without a click, unless they run at the merge.
     startPicks(project, tasks);
@@ -3070,7 +3073,8 @@ function approvePlans(): void {
         // approve-during-a-merge-is-refused-by-the), or a work folder (ticket
         // the-page-lets-more-than-one-work-run): the approval waits at the end of the queue again.
         // Or the running work run of another task (ticket an-approval-waits-while-a-running-work).
-        if (started || !approval || !takeWait(task)) return;
+        if (started || !approval) return;
+        if (!takeWait(task)) return startFailed(task, approval.planTime);
         queueApproval(key, approval.planTime, approval.at);
         markApproval(task, approval.planTime);
         renderChats();
@@ -3078,7 +3082,8 @@ function approvePlans(): void {
     } else if (step.start === "night") {
       // Night mode: every decision keeps the earlier answer of the user, else it takes its recommended option, and the plan records it.
       // "Fully autonomous" also answers a decision without options, and the plan names it in place of the user.
-      const decisions = task.info.decisions ?? [];
+      // A failed start can have written them already: a second write would add them again.
+      const decisions = decisionsWritten(task) ? [] : (task.info.decisions ?? []);
       const autonomous = autonomousOf(project.host, project.cwd);
       const choices = autonomous ? autonomousChoices(decisions) : approvalChoices(decisions);
       let written = null as number | null;
@@ -3382,11 +3387,14 @@ function startRefused(task: Task): boolean {
  * worker script refused for a work folder (ticket the-page-lets-more-than-one-work-run), a merge or the
  * branch of another task (ticket a-test-holds-the-wait-texts-of-the): the plan has its decisions
  * already, so the approval waits in the queue with the time of the written plan and starts when the
- * project is free for it.
+ * project is free for it. Any other failure is a start that failed (`startFailed`).
  */
 function queueRefused(task: Task, started: boolean, written: number | null): void {
   const planTime = queueRefusedRule({ started, written, waits: () => takeWait(task) });
-  if (planTime === null) return;
+  if (planTime === null) {
+    if (!started) startFailed(task, written);
+    return;
+  }
   queueApproval(queueKey(task), planTime, Date.now());
   markApproval(task, planTime);
   renderChats();
@@ -3457,11 +3465,13 @@ function nextQueued(project: ProjectTasks, tasks: Task[]): Task | undefined {
  * for, and no worker of it runs. Else the worker went on without it.
  */
 function replyStands(task: Task, reply: QueuedReply): boolean {
+  // An idle run has the state `working`, and the Continue of "Fully autonomous" is for just that run.
+  const idle = isStopContinue(reply.line) && idleRun(lostWorkers(task)) !== null;
   return replyStandsRule({
     state: task.info?.state ?? null,
     report: task.info?.report?.modified ?? null,
-    lost: workLostOf(task) || planLost(task),
-    live: task.workers.some((worker) => worker.state === "working" || worker.state === "blocked"),
+    lost: workLostOf(task) || planLost(task) || idle,
+    live: !idle && task.workers.some((worker) => worker.state === "working" || worker.state === "blocked"),
     replyReport: reply.record.modified,
   });
 }
@@ -3543,13 +3553,14 @@ async function sendQueuedReply(task: Task, reply: QueuedReply): Promise<void> {
   if (await taskAction(task, "task_reply", { id: task.name, text: reply.text })) {
     changeCard(reply.key, {
       answered: { ...sentRecord(answeredReports.get(reply.key), reply.record, reply.text, workers) },
-      sent: { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined },
+      sent: { modified: reply.record.modified, at: Date.now(), auto: isAutoContinue(reply.line) || isStopContinue(reply.line), message: isMergeMessage(reply.line) ? reply.text : undefined },
     });
     questionChoices.delete(task.name);
     confirmDrafts.delete(task.name);
     mergeDrafts.delete(task.name);
     dropAnswerDrafts(task.name);
     sendingReplies.set(reply.key, { modified: reply.record.modified, sentAt: Date.now() });
+    stopSent(reply.key);
   } else if (takeWait(task)) {
     // The checkout, a work folder (ticket
     // the-page-lets-more-than-one-work-run) or the merge of the task in the merge folder: the reply waits in its place again.
@@ -3648,10 +3659,11 @@ function mergeContinueKey(key: string, modified: number): string {
 
 /**
  * Records that the send of a reply failed, so an answer of night mode or a Continue after a merge goes out
- * again. Any other reply changes no mark: a failed answer of the user keeps night mode off the question.
+ * again, and the Continue of a stopped run gets its next try. Any other reply changes no mark: a failed answer of the user keeps night mode off the question.
  */
 function sendFailed(key: string, modified: number, line: string): void {
   if (isNightAnswer(line)) sendOnce.failed(nightAnswerKey(key, modified), Date.now());
+  else if (isStopContinue(line)) stopTried(key, false);
   else if (isAutoContinue(line) && !isErrorContinue(line)) sendOnce.failed(mergeContinueKey(key, modified), Date.now());
 }
 
@@ -3688,10 +3700,10 @@ function autonomousTurn(task: Task): AutonomousTurn | null {
   const wait = mergeWaitOf(task);
   let stuck: string[] | null = null;
   if (wait?.kind === "problem") {
-    // A task that stopped at a connection error counts as failed, but Dispatch still sends it Continue.
+    // A task that stopped at a connection error counts as failed, but Dispatch still sends it Continue. So does a stopped run with a try left.
     const named = new Set(wait.problems.map((problem) => problem.task.name));
     const others = task.project ? projectTaskList(task.project, false) : [];
-    if (!others.some((other) => named.has(other.name) && errorHeld(other))) stuck = wait.problems.map((problem) => `${problem.task.name}: ${problem.reason}`);
+    if (!others.some((other) => named.has(other.name) && (errorHeld(other) || runStopGoesOn(other)))) stuck = wait.problems.map((problem) => `${problem.task.name}: ${problem.reason}`);
   }
   return autonomousReply({
     permission: reportWaits(task) && task.info?.header?.needs === "permission",
@@ -3774,6 +3786,79 @@ function continueErrorStops(project: ProjectTasks, tasks: Task[]): void {
     nightDone.add(errorTryKey(folder, task));
     queueReply(task, answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue"), "Continue", errorContinueLine(task.name, stop.count));
   }
+}
+
+/**
+ * Starts the stopped runs of a project with "Fully autonomous" on again, each when its try is due (ticket
+ * fully-autonomous-starts-a-stopped-run, `runStop`). After the last try it stops a run that is idle or hangs,
+ * once, because that run still holds its work folder; a run that ended holds nothing. A busy task waits
+ * for the next poll, and a reply that waits or goes out goes in place of a try.
+ */
+function retryStops(tasks: Task[]): void {
+  for (const task of tasks) {
+    if (busyTasks.has(task) || queuedReplyOf(task) || replySendingOf(task) || claimedReplies.has(queueKey(task))) continue;
+    const stop = runStopOf(task);
+    if (stop?.step === "end") endStoppedRun(task);
+    if (stop?.step !== "act") continue;
+    const key = queueKey(task);
+    const record = runStops.get(key);
+    if (record) runStops.set(key, { ...record, count: stop.count, tried: "open" });
+    if (stop.kind === "start") startAgain(task);
+    else if (stop.kind === "replan") tryStop(task, "task_replan", { id: task.name });
+    else if (stop.kind === "stuck") {
+      const worker = stuckWorker(task.workers);
+      if (worker) tryStop(task, "worker_stop_command", { job: worker.id, task: worker.stuck.task });
+    } else queueReply(task, answeredRecord(task.info?.report?.modified ?? 0, [], new Map(), "Continue"), "Continue", stopContinueLine(task.name, stop.count));
+  }
+}
+
+/** One try that is a call: its end counts, and the card then says when the next try comes. */
+function tryStop(task: Task, command: string, args: Record<string, string>): void {
+  const key = queueKey(task);
+  stopCalls.add(key);
+  void taskAction(task, command, args).then((done) => {
+    stopCalls.delete(key);
+    stopTried(key, done);
+    renderChats();
+  });
+}
+
+/** Stops the run of a task that still works or is idle after the last try, once per run (user decision 3). Resume brings the task back. */
+function endStoppedRun(task: Task): void {
+  const worker = newestWorker(task.workers);
+  if (!worker || !task.workers.some((one) => one.state === "working") || endedRuns.get(queueKey(task)) === worker.id) return;
+  endedRuns.set(queueKey(task), worker.id);
+  void taskAction(task, "task_stop", { id: task.name });
+}
+
+/**
+ * Records a start of a work run that failed and does not wait in the queue. `written` as in `queueRefused`.
+ * The decisions that Dispatch wrote make no new plan, so the count of the tries goes on.
+ */
+function startFailed(task: Task, written: number | null): void {
+  const key = queueKey(task);
+  const before = task.info?.plan?.modified ?? 0;
+  const planTime = written ?? autoApproved.get(task) ?? before;
+  const record = runStops.get(key);
+  if (record?.plan === before) runStops.set(key, { ...record, plan: planTime });
+  failedStarts.set(key, { planTime, at: Date.now(), approved: written !== null, decided: planTime !== before || decisionsWritten(task) });
+  renderChats();
+}
+
+/** The decisions of the plan of a failed start stand in the plan already. */
+function decisionsWritten(task: Task): boolean {
+  const failed = failedStarts.get(queueKey(task));
+  return !!failed?.decided && failed.planTime === task.info?.plan?.modified;
+}
+
+/** Lets the failed start of a task go again: the approval joins the queue, or a plan whose write failed gets its one automatic start again. */
+function startAgain(task: Task): void {
+  const failed = failedStarts.get(queueKey(task));
+  if (!failed) return;
+  if (!failed.approved) return autoApproved.delete(task);
+  queueApproval(queueKey(task), failed.planTime, Date.now());
+  markApproval(task, failed.planTime);
+  renderChats();
 }
 
 /** The Night button and the switch "Fully autonomous" of each project: the text, the tooltip and the pressed state. */
@@ -5320,7 +5405,8 @@ function slotsOf(project: ProjectTasks | undefined): number {
 
 /** The running work runs of a project and the number of its work folders: the facts of `projectBusy`. */
 function runFacts(project: ProjectTasks, tasks: Task[]): { runs: WorkRun[]; slots: number } {
-  return { runs: workRuns(tasks).map((task) => ({ task: task.name, held: errorHeld(task) })), slots: slotsOf(project) };
+  // The place of an idle run does not hold its own Continue, also with one work folder (ticket fully-autonomous-starts-a-stopped-run).
+  return { runs: workRuns(tasks).map((task) => ({ task: task.name, held: errorHeld(task) || (stopContinueWaits(task) && idleRun(lostWorkers(task)) !== null) })), slots: slotsOf(project) };
 }
 
 /**
@@ -5551,7 +5637,8 @@ function mergeWaitOf(task: Task): MergeWait | null {
     const live = other.workers.some((worker) => worker.state === "working" || worker.state === "blocked");
     const reportState = own?.report ? (own.header?.state ?? null) : null;
     const merged = countsMerged({ branchMerge: own?.branch ? own.branch.merge : null, reportState, live });
-    const failed = reportState === "failed" || (!own?.report && other.workers.some((worker) => worker.state === "failed"));
+    // A stopped run with no try left ended `done` or `stopped` in the list, but nothing brings it back (ticket fully-autonomous-starts-a-stopped-run).
+    const failed = reportState === "failed" || (!own?.report && other.workers.some((worker) => worker.state === "failed")) || runStopOf(other)?.step === "end";
     const closed = own?.state === "stopped" ? "stopped" : failed ? "failed" : (known?.closed ?? null);
     others.set(other.name, {
       name: other.name,
@@ -6003,6 +6090,9 @@ function planCard(task: Task): HTMLElement {
     note.textContent = setupLine;
     card.append(note);
   }
+  // The start failed and "Fully autonomous" tries it again (ticket fully-autonomous-starts-a-stopped-run).
+  const tries = stopTryLine(task);
+  if (tries) card.append(tries);
   approve.addEventListener("click", () => {
     if (queued) return cancelQueued(task);
     // Every decision keeps the earlier answer of the user, else it takes its recommended option. The plan
@@ -6181,6 +6271,7 @@ async function approveForSteps(task: Task, choices: DecisionAnswer[], saved?: ()
  */
 async function approveOrQueue(task: Task, choices: DecisionAnswer[], saved?: () => void): Promise<boolean> {
   if (busyTasks.has(task) || startingOf(task)) return false;
+  userRestarts(task);
   if (needsPlanSteps(task, choices)) return approveForSteps(task, choices, saved);
   const wait = approveWait(task);
   if (!wait) {
@@ -7587,10 +7678,10 @@ function replyWait(task: Task): string {
   return replyReason(task)?.full ?? (autoContinueOf(task) ? "Dispatch sends Continue to the worker at the next check of the project." : "Your answers go to the worker at the next check of the project.");
 }
 
-/** The waiting reply of a task is the Continue that Dispatch sends by itself after the merges. */
+/** The waiting reply of a task is a Continue that Dispatch sends by itself: after the merges, a connection error or another stop. */
 function autoContinueOf(task: Task): boolean {
   const reply = queuedReplyOf(task);
-  return !!reply && isAutoContinue(reply.line);
+  return !!reply && (isAutoContinue(reply.line) || isStopContinue(reply.line));
 }
 
 /** Why the waiting reply of a task does not go out yet, in two lengths, or null. */
@@ -7602,6 +7693,9 @@ function replyReason(task: Task): WaitReason | null {
 function takeBackReply(task: Task): void {
   if (!queuedReplies.has(queueKey(task))) return;
   changeCard(queueKey(task), { reply: null });
+  // The user took the task over: this stop gets no try more (ticket fully-autonomous-starts-a-stopped-run).
+  const stop = runStops.get(queueKey(task));
+  if (stop) runStops.set(queueKey(task), { ...stop, tried: "open" });
   // A reply that the worker script kept goes on the host too, or the next read queues it again (ticket keep-a-reply-that-the-worker-script).
   cancelKeptReply(task);
   renderChats();
@@ -7618,7 +7712,8 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
   title.className = "card-title";
   // The automatic Continue is not a reply of the user (ticket question-possible-bug-a-waiting-task).
   const afterError = isErrorContinue(reply.line);
-  title.textContent = afterError ? ERROR_CONTINUE_TITLE : isAutoContinue(reply.line)
+  const afterStop = isStopContinue(reply.line);
+  title.textContent = afterError ? ERROR_CONTINUE_TITLE : afterStop ? STOP_CONTINUE_TITLE : isAutoContinue(reply.line)
     ? "Dispatch sends Continue by itself when the reason below is gone"
     : reply.record.questions.length > 0 ? "Your answers wait to go to the worker" : "Your reply waits to go to the worker";
   const text = document.createElement("div");
@@ -7631,7 +7726,7 @@ function waitingReplyCard(task: Task, reply: QueuedReply): HTMLElement {
   actions.className = "actions";
   const back = document.createElement("button");
   back.textContent = "Take back";
-  back.title = afterError ? ERROR_TAKE_BACK_TIP : "Keep the reply here: the questions show again with your choices";
+  back.title = afterError ? ERROR_TAKE_BACK_TIP : afterStop ? STOP_TAKE_BACK_TIP : "Keep the reply here: the questions show again with your choices";
   back.disabled = busyTasks.has(task);
   back.addEventListener("click", () => takeBackReply(task));
   actions.append(back);
@@ -10032,9 +10127,12 @@ function resumeRow(task: Task): HTMLElement | null {
   row.className = "task-stop";
   const button = document.createElement("button");
   button.textContent = "Resume";
+  const tries = stopTryLine(task);
+  if (tries) row.append(tries);
   button.title = `Start the stopped ${run} of ${labelOf(task)} again where it stopped`;
   button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
+    userRestarts(task);
     void taskAction(task, "task_resume", { id: task.name });
   });
   row.append(button);
@@ -10145,6 +10243,121 @@ function clockTime(millis: number): string {
   return new Date(millis).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
+/** The same with the day when it is not today: a weekly limit can end days later. */
+function stopTime(millis: number): string {
+  return new Date(millis).toDateString() === new Date().toDateString() ? clockTime(millis) : chatTime(millis);
+}
+
+/** The stops that "Fully autonomous" counts (ticket fully-autonomous-starts-a-stopped-run), by `queueKey`: memory only, as `errorStops`. */
+const runStops = new Map<string, StopRecord>();
+
+/**
+ * The starts of a work run that failed, by `queueKey`: the time of the plan then and of the failure. `approved`:
+ * the plan was ready for the start, so its approval can wait in the queue; `decided`: its decisions stand in it.
+ */
+const failedStarts = new Map<string, { planTime: number; at: number; approved: boolean; decided: boolean }>();
+
+/** The run that Dispatch stopped after the last try, by `queueKey`: a newer run of the task ends the mark. */
+const endedRuns = new Map<string, string>();
+
+/** The tasks, by `queueKey`, whose try is a call that has not ended: `taskAction` draws the card before its caller knows the end. */
+const stopCalls = new Set<string>();
+
+/**
+ * The stop of a task that "Fully autonomous" handles, or null: with the switch off, for a task that is
+ * stopped, closed or ran on another computer, while a worker of it waits at a permission prompt, and for a work
+ * run at a connection error, which has its own rule. It reads no task list, because `taskStatus` asks it.
+ */
+function stopFactsOf(task: Task): RunStopFacts | null {
+  const info = task.info;
+  if (!info || info.state === "stopped" || !autonomousOf(taskHost(task), taskCwd(task))) return null;
+  if (task.workers.some((worker) => worker.state === "blocked") || errorStopOf(task)) return null;
+  const closed = () => {
+    const status = task.project?.tickets.find((ticket) => (ticket.task || ticket.id) === task.name)?.status;
+    return status === "done" || status === "canceled";
+  };
+  const times = { report: info.report?.modified ?? null, plan: info.plan?.modified ?? null };
+  const stuck = stuckWorker(task.workers);
+  if (stuck) return closed() ? null : { kind: "stuck", id: `${stuck.id}#${stuck.stuck.task}`, startedAt: stuck.startedAt, endedAt: stuck.stuck.since, ...times };
+  const idle = idleRun(lostWorkers(task)) !== null;
+  const plan = !idle && planLost(task);
+  if (idle || plan || workLostOf(task)) {
+    const worker = newestWorker(idle ? task.workers.filter((one) => one.state === "working" && one.idle === true) : task.workers);
+    if (!worker || closed()) return null;
+    const limit = limitStopOf(task);
+    // As the buttons of `replanRow`: Continue only after an error.
+    const kind = limit ? "limit" : idle ? "idle" : !plan ? "work" : worker.error || worker.state === "failed" ? "plan" : "replan";
+    const ended = Date.parse(worker.reapedAt ?? worker.endedAt ?? "");
+    return { kind, id: worker.id, startedAt: worker.startedAt, endedAt: Number.isNaN(ended) ? null : ended, message: limit?.message, finished: idle ? null : worker.finished, ...times };
+  }
+  const failed = failedStarts.get(queueKey(task));
+  if (!failed || failed.planTime !== times.plan || !planReady(task) || approvalQueued(task) || startingOf(task) || closed()) return null;
+  return { kind: "start", id: `start:${failed.at}`, startedAt: null, endedAt: failed.at, ...times };
+}
+
+/** What Dispatch does about the stopped run of a task with "Fully autonomous" on, or null: the rule `runStop` of src/stoppedrun.ts. */
+function runStopOf(task: Task): RunStop | null {
+  const stop = stopFactsOf(task);
+  if (!stop) return null;
+  const key = queueKey(task);
+  const now = Date.now();
+  const counted = countRunStop(runStops.get(key), stop, now);
+  // Another window can have queued the Continue: this window then sends no second one, also after Take back.
+  const record: StopRecord = stopContinueWaits(task) ? { ...counted, tried: "open" } : counted;
+  runStops.set(key, record);
+  const host = taskHost(task);
+  const reads = leaseReads(host, projectKey(host, taskCwd(task)));
+  const busy = busyTasks.has(task) || stopCalls.has(key) || sendingReplies.get(key)?.sentAt === null;
+  return runStop(record, stop, now, { busy, read: Math.min(reads.tasks, reads.workers) });
+}
+
+/** The waiting reply of a task is the Continue that "Fully autonomous" sends to a stopped run. */
+function stopContinueWaits(task: Task): boolean {
+  const reply = queuedReplyOf(task);
+  return !!reply && isStopContinue(reply.line);
+}
+
+/** Dispatch still tries the stopped run of a task: a try comes, waits in the queue or goes out. */
+function runStopGoesOn(task: Task): boolean {
+  return stopGoesOn(runStopOf(task)) || stopContinueWaits(task) || claimedReplies.has(queueKey(task));
+}
+
+/** A try of a stopped run ended: it went, or it failed and the same stop gets its next try after the pause. */
+function stopTried(key: string, ok: boolean): void {
+  const record = runStops.get(key);
+  if (record?.tried === "open") runStops.set(key, { ...record, tried: { at: Date.now(), ok } });
+}
+
+/** A reply went to the run of a task, also a Continue of the user that waited in the queue: the lists show its effect later. */
+function stopSent(key: string): void {
+  const record = runStops.get(key);
+  if (record) runStops.set(key, { ...record, tried: { at: Date.now(), ok: true } });
+}
+
+/** The user starts the run of a task with a click: the count of the tries starts again. */
+function userRestarts(task: Task): void {
+  const record = runStops.get(queueKey(task));
+  if (record) runStops.set(queueKey(task), userTookStop(record, Date.now()));
+}
+
+/** Dispatch stopped this task after the last try, and no newer run of it came. */
+function endedByDispatch(task: Task): boolean {
+  const ended = endedRuns.get(queueKey(task));
+  return task.info?.state === "stopped" && ended !== undefined && newestWorker(task.workers)?.id === ended;
+}
+
+/** The line about the tries above the buttons of a stopped run, or null. */
+function stopTryLine(task: Task): HTMLElement | null {
+  if (queuedReplyOf(task) || replySendingOf(task)) return null;
+  const stop = runStopOf(task);
+  const text = stop ? runStopRow(stop, stopTime) : endedByDispatch(task) ? ENDED_ROW : null;
+  if (!text) return null;
+  const line = document.createElement("div");
+  line.className = "card-reason";
+  line.textContent = text;
+  return line;
+}
+
 /**
  * The Plan again row of a task whose plan run ended without a plan, or null (ticket
  * a-plan-run-that-ends-without-a-plan). One click starts a new plan run from the brief. A plan run
@@ -10156,6 +10369,8 @@ function replanRow(task: Task): HTMLElement | null {
   if (!planLost(task)) return null;
   const row = document.createElement("div");
   row.className = "task-stop";
+  const tries = stopTryLine(task);
+  if (tries) row.append(tries);
   const failed = newestWorker(task.workers)?.state === "failed";
   if ((lostError(task) || failed) && !replySendingOf(task) && !queuedReplyOf(task)) row.append(...continueParts(task, "plan"));
   const button = document.createElement("button");
@@ -10163,6 +10378,7 @@ function replanRow(task: Task): HTMLElement | null {
   button.title = `Start a new plan run of ${labelOf(task)} from its brief`;
   button.disabled = busyTasks.has(task);
   button.addEventListener("click", () => {
+    userRestarts(task);
     void taskAction(task, "task_replan", { id: task.name });
   });
   row.append(button);
@@ -10251,6 +10467,7 @@ function continueParts(task: Task, run: "plan" | "work"): HTMLElement[] {
   button.addEventListener("click", async () => {
     if (replySendingOf(task) || queuedReplyOf(task) || busyTasks.has(task)) return;
     button.disabled = true;
+    userRestarts(task);
     // Continue without a change leaves the file as it is, and the run keeps its model.
     const chosen = { model: model.value, effort: effort.value };
     if (chosen.model !== current.model || chosen.effort !== current.effort) {
@@ -10315,6 +10532,8 @@ function continueRow(task: Task): HTMLElement | null {
     line.textContent = errorStopRow(stop, clockTime);
     row.append(line);
   }
+  const tries = stopTryLine(task);
+  if (tries) row.append(tries);
   row.append(...continueParts(task, "work"));
   // A refused reply shows its reason under the row until the next click.
   const error = actionError(task);
@@ -10331,6 +10550,8 @@ function idleRow(task: Task): HTMLElement | null {
   if (!idle || replySendingOf(task) || queuedReplyOf(task)) return null;
   const row = document.createElement("div");
   row.className = "task-stop";
+  const tries = stopTryLine(task);
+  if (tries) row.append(tries);
   row.append(...continueParts(task, idle.run === "plan" ? "plan" : "work"));
   const error = actionError(task);
   if (error) row.append(error);
@@ -10363,6 +10584,8 @@ Background task: ${wait.task}`;
   };
   row.append(line(`Waits on: ${waitName(wait)}`));
   if (!worker) return row;
+  const tries = stopTryLine(task);
+  if (tries) row.append(tries);
   const { stuck } = worker;
   const button = (text: string, title: string, click: () => void) => {
     const made = document.createElement("button");
@@ -10373,6 +10596,7 @@ Background task: ${wait.task}`;
     return made;
   };
   const stopCommand = button("Stop the command", "End this background command. The run gets its end notice and goes on", () => {
+    userRestarts(task);
     void taskAction(task, "worker_stop_command", { job: worker.id, task: stuck.task });
   });
   const what = document.createElement("span");
@@ -10563,10 +10787,15 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
     const why = replyReason(task)?.short.replace(/\.$/, "");
     // A waiting Continue after a connection error names the stop, also the Continue of the user (ticket a-work-run-that-ends-on-an-api-error).
     if (errorStopOf(task)) return { kind: "done", text: `${ERROR_STOP_TEXT} · ${why ?? "Continue goes out at the next check"}`, now: "reply-waits" };
+    if (stopContinueWaits(task)) return { kind: "done", text: stopWaitsStatus(why), now: "reply-waits" };
     if (!why) return { kind: "done", text: auto ? "tasks merged · Continue goes out at the next check" : "answered · goes out when the project is free for it", now: "reply-waits" };
     return { kind: "done", text: `${auto ? "tasks merged" : "answered"} · ${why}`, now: "reply-waits" };
   }
   if (replySendingOf(task)) return { kind: "working", text: SENDING_STATUS, now: "reply-sending" };
+  // "Fully autonomous" tries a stopped run again, also a plan whose start failed, or it tried three times (ticket fully-autonomous-starts-a-stopped-run).
+  const tries = runStopOf(task);
+  const tried = tries && runStopStatus(tries, stopTime);
+  if (tries && tried) return { ...tried, now: tries.step !== "end" ? "goes-on" : tries.kind === "start" ? "plan-ready" : tries.kind === "limit" || tries.kind === "stuck" ? tries.kind : "ended" };
   const night = nightPlanOf(task);
   if (night?.approves) return { kind: "done", text: `plan ready · ${night.text}`, now: "plan-night" };
   if (night) return { kind: "waits", text: `plan ready · waits for you · ${night.why}`, now: "plan-night" };
@@ -10611,7 +10840,7 @@ function taskStatus(task: Task): { kind: "waits" | "working" | "failed" | "done"
   if (awayRun(task)) return { kind: "waits", text: "ran on another computer · no worker here", now: "away" };
   if (planLost(task)) return { kind: "failed", text: lostError(task) ? PLAN_ERROR_TEXT : "failed · the plan run ended without a plan", now: "ended" };
   if (workLostOf(task)) return { kind: "failed", text: lostError(task) ? WORK_ERROR_TEXT : WORK_LOST_TEXT, now: "ended" };
-  if (task.info?.state === "stopped") return { kind: "failed", text: "stopped", now: "stopped" };
+  if (task.info?.state === "stopped") return { kind: "failed", text: endedByDispatch(task) ? ENDED_STATUS : "stopped", now: "stopped" };
   if (!task.info?.report && task.workers.some((worker) => worker.state === "failed")) return { kind: "failed", text: "failed", now: "failed" };
   if (reportUnverified(task)) return { kind: "waits", text: `report not verified · ${unverifiedText(task.info?.unverified ?? [], "status")}`, now: "unverified" };
   if (task.info?.taken) return { kind: "done", text: "done · taken as done", now: "done" };
@@ -10633,6 +10862,8 @@ function taskAttentionWait(task: Task): AttentionWait | null {
   if (approvalQueued(task)) return null;
   // A plan that night mode approves waits for nobody (ticket task-card-show-that-night-mode-will).
   if (nightPlanOf(task)?.approves) return null;
+  // So does a run that hangs or a plan whose start failed while Dispatch still tries it (ticket fully-autonomous-starts-a-stopped-run).
+  if (stopGoesOn(runStopOf(task))) return null;
   // A part without the night box waits for the click of the user at night, as a HOLD plan (ticket subtickets).
   // A plan that only a guarded file holds waits for Approve, not for a choice.
   const holds = (!!info?.hold && !guardedOf(task)) || (!!info?.nightHold && nightOf(task.project?.host ?? LOCAL, task.project?.cwd));
@@ -10680,7 +10911,7 @@ function taskNow(task: Task, state: NowState): NowFacts {
       return { state, at: clock(queuedApprovals.get(queueKey(task))?.at), waits, files: waits !== null && waitsFor({ ...facts, dirty: [] }) === null, step: step ? Number(step[1]) : null };
     }
     case "reply-waits": {
-      const reply = regateWaits(task) ? "regate" : errorStopOf(task) ? "error" : autoContinueOf(task) ? "merged" : "answer";
+      const reply = regateWaits(task) ? "regate" : errorStopOf(task) ? "error" : stopContinueWaits(task) ? "stopped" : autoContinueOf(task) ? "merged" : "answer";
       return { state, at: clock(queuedReplyOf(task)?.at), reply, waits: waitsFor(shownFacts(task), true), kept: answerKeptOf(task) !== null };
     }
     case "plan-ready":
@@ -10715,6 +10946,12 @@ function taskNow(task: Task, state: NowState): NowFacts {
     case "connection": {
       const stop = errorStopOf(task);
       return { state, at: ended, next: !stop || stop.step === "ask" ? null : stop.step === "wait" ? clockTime(stop.at) : "", kept: answerKeptOf(task) !== null };
+    }
+    case "goes-on": {
+      const stop = runStopOf(task);
+      if (!stop || !("count" in stop)) return { state: "run", run, since: live?.startedAt ?? null };
+      const plan = stop.kind === "plan" || stop.kind === "replan" || (stop.kind !== "start" && newest !== null && workerRun(task, newest) === "plan");
+      return { state, run: plan ? "plan" : "work", stop: stop.kind, next: stop.step === "wait" ? stopTime(stop.at) : "", tries: tryText(stop.count) };
     }
     case "stuck": {
       const wait = stuckWorker(task.workers)?.stuck;
@@ -15236,6 +15473,8 @@ function ticketState(project: string, ticket: Ticket, queueIds: string[], record
     // A run whose worker the list does not show yet: the state file says that it starts.
     const status = taskStatus(task);
     const phase = taskPhase(task);
+    // An idle or hanging plan run that Dispatch starts again keeps its own words.
+    if (status.now === "goes-on") return status.text;
     if (status.kind === "done" && phase === "planning") return "Plan run starts";
     if (status.kind === "done" && phase === "starting") return "Work run starts";
     return status.text;
@@ -16424,7 +16663,7 @@ function currentWaits(): { waits: Wait[]; scopes: string[] } {
       // What "Fully autonomous" leaves to the user alerts also at night; the kind "question" does not.
       const turn = autonomous ? autonomousTurn(task) : null;
       const base = { key: `${key}|${task.name}`, scope, name: task.name, title: ticketTitle(project.tickets, task.name), project: projectName({ host: project.host, root: project.cwd }), text: taskStatus(task).text };
-      if (planReady(task) && !approvalQueued(task) && info?.plan && !nightPlanOf(task)?.approves && !busyTasks.has(task) && startHolder(project.host, project.cwd) !== task.name) {
+      if (planReady(task) && !approvalQueued(task) && info?.plan && !nightPlanOf(task)?.approves && !stopGoesOn(runStopOf(task)) && !busyTasks.has(task) && startHolder(project.host, project.cwd) !== task.name) {
         // A part without the night box waits for the click of the user at night (ticket subtickets).
         const holds = info.hold || (!!info.nightHold && nightOf(project.host, project.cwd));
         waits.push({ ...base, kind: holds ? "hold" : "plan", stamp: String(info.plan.modified) });
@@ -16891,6 +17130,8 @@ function limitStops(): { key: string; project: string; task: string; title: stri
     projectTaskList(record).flatMap((task) => {
       // A Continue that goes out or waits in the queue ends the stop for the bar.
       if (replySendingOf(task) || queuedReplyOf(task)) return [];
+      // So does a run that Dispatch starts again by itself after the reset (ticket fully-autonomous-starts-a-stopped-run).
+      if (stopGoesOn(runStopOf(task))) return [];
       const stop = limitStopOf(task);
       const project = projectLabel(folderName(record.cwd), backendName(record.host), backends().length > 1);
       return stop ? [{ key, project, task: task.name, title: labelOf(task), message: stop.message }] : [];

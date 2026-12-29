@@ -610,7 +610,7 @@ test("main.ts: an Approve click and a queued approval that a merge refuses wait 
   assert.match(direct, /queueApproval\(queueKey\(task\), written, Date\.now\(\)\);/);
   const poll = fn("approvePlans");
   const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
-  assert.match(queued, /if \(started \|\| !approval \|\| !takeWait\(task\)\) return;/);
+  assert.match(queued, /if \(started \|\| !approval\) return;\n\s*if \(!takeWait\(task\)\) return startFailed\(task, approval\.planTime\);/);
   assert.match(queued, /queueApproval\(key, approval\.planTime, approval\.at\);/, "it keeps its click time and goes to the end");
 });
 
@@ -687,7 +687,7 @@ test("main.ts: a start that a running work run refuses waits in the queue, and t
   assert.match(direct, /takeWait\(task\)/);
   const poll = fn("approvePlans");
   const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
-  assert.match(queued, /!takeWait\(task\)\) return;/);
+  assert.match(queued, /!takeWait\(task\)\) return startFailed\(/);
   assert.match(fn("queueRefused"), /waits: \(\) => takeWait\(task\)/);
   assert.match(fn("approvalHolds"), /otherRun: \(\) => runWaitOf\(task\) !== null,/);
   assert.match(fn("waitFacts"), /const editing = workRuns\(tasks\)\[0\]\?\.name \?\? leased \?\? runWaitOf\(task\);/);
@@ -819,7 +819,7 @@ test("main.ts: the poll counts the runs against the work folders and holds no ta
   assert.doesNotMatch(step, /changeCard\(|\.delete\(|\.set\(|nextQueued\(|waitingReplies\(/, "a draw of the Queue view removes no approval and no reply");
   assert.match(step, /busy: busyTasks\.has\(task\) \|\| startRefused\(task\) \|\| startingOf\(task\) !== null,/);
   const facts = body("runFacts");
-  assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name, held: errorHeld\(task\) \}\)\)/);
+  assert.match(facts, /workRuns\(tasks\)\.map\(\(task\) => \(\{ task: task\.name, held: errorHeld\(task\) \|\| \(stopContinueWaits\(task\) && idleRun\(lostWorkers\(task\)\) !== null\) \}\)\)/);
   assert.match(facts, /slots: slotsOf\(project\)/);
   assert.match(body("slotsOf"), /project\?\.workFolders \? Math\.max\(1, project\.workFolderCount\) : 1/);
   assert.match(MAIN, /workFolderCount: reply\.workFolderCount \?\? 1,\n\s*workFolderUsers: reply\.workFolderUsers \?\? \[\],/);
@@ -1290,10 +1290,10 @@ test("main.ts: the start, the queue, the card and night mode follow the limit of
 // place until the Continue of Dispatch went out.
 const heldRun = (task: string): WorkRun => ({ task, held: true });
 
-/** `workRuns` and `runFacts` of main.ts as they stand there, with the rule of the stop from the test. */
-function pageRuns(held: string): (project: object, tasks: object[]) => { runs: WorkRun[]; slots: number } {
+/** `workRuns` and `runFacts` of main.ts as they stand there, with the rule of the stop from the test. `idle`: a run that is idle, and its Continue of "Fully autonomous" waits. */
+function pageRuns(held: string, idle = ""): (project: object, tasks: object[]) => { runs: WorkRun[]; slots: number } {
   const source = ["workRuns", "slotsOf", "runFacts"].map((name) => `${body(name)}\n}\n`).join("\n");
-  return new Function("errorHeld", "workRunsRule", `${stripTypeScriptTypes(source)}\nreturn runFacts;`)((task: { name: string }) => task.name === held, workRuns);
+  return new Function("errorHeld", "workRunsRule", "stopContinueWaits", "idleRun", "lostWorkers", `${stripTypeScriptTypes(source)}\nreturn runFacts;`)((task: { name: string }) => task.name === held, workRuns, (task: { name: string }) => task.name === idle, () => ({}), () => []);
 }
 
 test("the incident of 2026-12-21: the approval of another task does not get the folder of the stopped run", () => {
@@ -1310,6 +1310,14 @@ test("the incident of 2026-12-21: the approval of another task does not get the 
   // Three minutes later its Continue goes out.
   const queue: QueuedFacts = { merging: null, leased: null, ...facts, checkout: null, replies: [{ task: STOPPED, at: 1_000, folder: null }] };
   assert.equal(chooseQueued(queue), STOPPED);
+});
+
+// Ticket fully-autonomous-starts-a-stopped-run: an idle run holds its place, so its own Continue would wait for ever.
+test("the Continue to an idle run goes out also with one work folder", () => {
+  const tasks = [{ name: "t-idle", info: { state: "working", report: null }, workers: [{ id: "w-1", state: "working" }] }];
+  const queue = (idle: string): QueuedFacts => ({ merging: null, leased: null, ...pageRuns("", idle)({}, tasks), checkout: null, replies: [{ task: "t-idle", at: 1_000, folder: null }] });
+  assert.equal(chooseQueued(queue("t-idle")), "t-idle");
+  assert.equal(chooseQueued(queue("")), null, "any other reply waits as before");
 });
 
 test("a held run blocks a start and a merge like a running one", () => {
@@ -2086,13 +2094,14 @@ const REFUSED = { name: "t-9" };
 
 /** `queueRefused` of main.ts with the helpers that it asks, after a start that the script refused with `error`. */
 const refusedStart = (error: string) => {
-  const world = { queued: [] as unknown[][], marked: [] as unknown[][], actionErrors: new Map([[REFUSED, error]]), folderWaits: new Map<typeof REFUSED, unknown>() };
+  const world = { queued: [] as unknown[][], marked: [] as unknown[][], failed: [] as unknown[][], actionErrors: new Map([[REFUSED, error]]), folderWaits: new Map<typeof REFUSED, unknown>() };
   const helpers = MAIN.slice(MAIN.indexOf("function takeWait("), MAIN.indexOf("function runWaitOf("));
   const stubs: Record<string, unknown> = {
     ...world, runWaits: new Map(), waitOf, pauseOf, queueRefusedRule: queueRefused, renderChats: () => {},
     queueKey: (task: { name: string }) => task.name,
     queueApproval: (...args: unknown[]) => world.queued.push(args),
     markApproval: (task: { name: string }, time: number) => world.marked.push([task.name, time]),
+    startFailed: (task: { name: string }, written: number | null) => world.failed.push([task.name, written]),
   };
   const code = stripTypeScriptTypes(`${helpers.slice(0, helpers.lastIndexOf("\n}\n") + 3)}${body("queueRefused")}\n}`);
   const run = new Function(...Object.keys(stubs), `${code}\nreturn queueRefused;`)(...Object.values(stubs)) as (task: unknown, started: boolean, written: number | null) => void;
@@ -2106,7 +2115,7 @@ test("queueRefused: a start that the script refused with a wait text waits in th
   const stuck = texts.filter((text) => {
     const start = refusedStart(`refused: ${text}\n`);
     start.run(100);
-    return start.queued.length !== 1 || start.marked.length !== 1 || start.actionErrors.size !== 0;
+    return start.queued.length !== 1 || start.marked.length !== 1 || start.failed.length !== 0 || start.actionErrors.size !== 0;
   });
   assert.deepEqual(stuck, [], "a start with these texts does not go back into the queue");
   // The checkout on another branch pauses the start for 60 s and names no holder.
@@ -2116,15 +2125,17 @@ test("queueRefused: a start that the script refused with a wait text waits in th
   const real = refusedStart("refused: the checkout has an unfinished merge");
   real.run(100);
   assert.deepEqual([real.queued, real.marked, real.actionErrors.size], [[], [], 1], "a text that is no wait stays on the card");
+  assert.deepEqual(real.failed, [["t-9", 100]], "and counts as a start that failed");
   const unwritten = refusedStart("refused: a merge of this project runs (task t-1); try again when it has ended");
   unwritten.run(null);
   assert.deepEqual([unwritten.queued, unwritten.actionErrors.size], [[], 1], "without a written plan nothing waits");
+  assert.deepEqual(unwritten.failed, [["t-9", null]]);
 });
 
 test("main.ts: each start, answer and automatic merge asks the one reader of the waits", () => {
   const poll = body("approvePlans");
   const queued = poll.slice(poll.indexOf('step.start === "queued"'), poll.indexOf('step.start === "night"'));
-  assert.match(queued, /!takeWait\(task\)\) return;/);
+  assert.match(queued, /!takeWait\(task\)\) return startFailed\(/);
   assert.equal(poll.split("queueRefused(task, started, written)").length - 1, 3, "the night, plain and automatic starts");
   assert.match(body("approveOrQueue"), /!takeWait\(task\)\) return false;/);
   assert.equal(MAIN.split("takeWait(task)").length - 1, 5, "a queued and a clicked start, a queued and a clicked reply, and queueRefused");

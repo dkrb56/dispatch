@@ -89,6 +89,8 @@ test("the switch Fully autonomous says what it takes, and that a refused permiss
     for (const text of ["a question without options", "needs a decision but asks nothing", "asks again what has an answer", "the merge of a task that cannot finish", "the worker then decides by itself"]) assert.ok(look.title.includes(text), text);
     // Ticket fully-autonomous-merges-every-finished.
     for (const text of ["merges every finished task", "changed a guarded file", "a project without a merge test", "A failed merge test goes back to the worker"]) assert.ok(look.title.includes(text), text);
+    // Ticket fully-autonomous-starts-a-stopped-run.
+    assert.ok(look.title.includes("A run that stopped, hangs on a command, met the usage limit or did not start goes on by itself, three tries at most."));
     assert.doesNotMatch(look.title, /nothing (at all )?waits/i);
   }
   assert.match(autonomousButton(true).title, /Click to turn it off/);
@@ -130,6 +132,8 @@ test("the Help names the switch and the wait for a refused permission", () => {
   assert.doesNotMatch(leaves.slice(0, leaves.indexOf(".")), /question without options/, "the switch answers it now");
   // Ticket fully-autonomous-merges-every-finished: what merges, what nobody tests, and what still waits.
   for (const text of ["merges every finished task without your click", "Without a merge test, nothing tests the joined code", "A task that changed a guarded file merges too", "at most three times per task", "A merge that stopped halfway gets one new try", "With <b>Push after the merge</b> on, Dispatch also pushes these merges"]) assert.ok(section.includes(text), text);
-  assert.match(leaves, /^These also wait for you: a plan or a finished task whose files you changed and did not commit, a merge that still fails after three repairs, and a run that failed or stopped\./);
+  assert.match(leaves, /^These also wait for you: a plan or a finished task whose files you changed and did not commit, a merge that still fails after three repairs, and a run that still stops after three tries\./);
+  // Ticket fully-autonomous-starts-a-stopped-run: the five cases, the pause, the tries, the end and what stays asleep.
+  for (const text of ["a plan run without a plan, a work run without a report, a run at a usage limit, a run that hangs on a background command, and a plan whose start failed", "waits three minutes before each try", "the reset time that Claude names", "which of the three tries comes and when", "After the third try the task shows as failed", "<b>Resume</b> brings it back", "A task that you stopped stays stopped", "more than 24 hours ago"]) assert.ok(section.includes(text), text);
   assert.doesNotMatch(section, /a merge that needs your click/);
 });

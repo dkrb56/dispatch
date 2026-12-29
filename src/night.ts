@@ -10,12 +10,14 @@ export const AUTONOMOUS_LABEL = "Fully autonomous";
  * The text and the tooltip of the switch "Fully autonomous" of a project (ticket
  * add-a-fully-autonomous-switch-right-to). A refused permission waits for the user also with the switch on
  * (user decision 4), so no text says that nothing waits. The merges: ticket fully-autonomous-merges-every-finished.
+ * The stopped runs: ticket fully-autonomous-starts-a-stopped-run.
  */
 export function autonomousButton(on: boolean): { text: string; title: string } {
   const takes =
     "Dispatch starts every ready plan by itself and takes the recommended option of each decision without you, also of the decisions that Night leaves to you. " +
     "It also answers a worker that asks a question without options, needs a decision but asks nothing, asks again what has an answer, or waits for the merge of a task that cannot finish: the worker then decides by itself and gives its reason in the report. " +
     "It merges every finished task, also one that changed a guarded file and also in a project without a merge test. A failed merge test goes back to the worker. " +
+    "A run that stopped, hangs on a command, met the usage limit or did not start goes on by itself, three tries at most. " +
     "A refused permission still waits for you. ";
   return {
     text: AUTONOMOUS_LABEL,

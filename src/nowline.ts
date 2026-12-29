@@ -3,6 +3,7 @@
 // facts, because only it knows the workers, the queues and the merges. No access to the page, so a test
 // can load this file with Node (tests/nowline.test.ts).
 import { durationText } from "./duration.ts";
+import type { StopKind } from "./stoppedrun.ts";
 import { holdingMerge, type WaitFacts } from "./waitreason.ts";
 
 export type NowRun = "plan" | "work" | null;
@@ -34,13 +35,18 @@ export type NowFacts =
   | { state: "prompt" | "limit"; run: NowRun }
   | { state: "question"; at: string; count: number }
   | { state: "check-result" | "permission" | "no-question" | "repeated" | "done"; at: string }
-  /** `reply`: an answer of the user, or a message of Dispatch after merges, after a connection error or for a new check. */
+  /** `reply`: an answer of the user, or a message of Dispatch after merges, after a connection error, to a stopped run or for a new check. */
   /** `kept`: the user answered the report before the connection error (ticket an-answer-stays-given-when-its-run-loses). */
-  | { state: "reply-waits"; at: string; reply: "answer" | "merged" | "error" | "regate"; waits: string | null; kept?: boolean }
+  | { state: "reply-waits"; at: string; reply: "answer" | "merged" | "error" | "stopped" | "regate"; waits: string | null; kept?: boolean }
   | { state: "merge-wait"; at: string; titles: readonly string[]; wait: "waits" | "ready" | "problem" }
   | { state: "ended"; run: NowRun; button: "Continue" | "Plan again" }
   /** `next`: the time of the Continue of Dispatch, empty for the next check, null when the user must click. `kept` as above. */
   | { state: "connection"; at: string; next: string | null; kept?: boolean }
+  /**
+   * "Fully autonomous" starts the run again by itself (ticket fully-autonomous-starts-a-stopped-run). `next` as
+   * above, `tries` like "try 1 of 3", empty after a click of the user.
+   */
+  | { state: "goes-on"; run: NowRun; stop: StopKind; next: string; tries: string }
   /**
    * `blocked`: the Merge button is off, and the card says why. `hold`: for `auto`, the title of the task that merges
    * first and the clock time at which that wait ends at the latest (ticket a-task-that-repeats-its-gate-holds-the).
@@ -198,7 +204,7 @@ export function nowLine(facts: NowFacts): NowLine {
       if (reply === "answer") return line(`Your answer ${wait || "goes to the worker soon."}`);
       if (reply === "regate") return line(`The new check after a merge ${wait || "starts soon."}`);
       if (reply === "error" && facts.kept) return line(wait ? `Your answer is kept; after the connection error this task ${wait}` : KEPT);
-      return line(`${reply === "error" ? "The connection to Claude failed" : "The other tasks are merged"}, and this task ${wait || "goes on soon."}`);
+      return line(`${reply === "error" ? "The connection to Claude failed" : reply === "stopped" ? "The run stopped" : "The other tasks are merged"}, and this task ${wait || "goes on soon."}`);
     }
     case "reply-sending":
       return line("Your answer goes to the worker now.");
@@ -220,6 +226,11 @@ export function nowLine(facts: NowFacts): NowLine {
       if (facts.kept) return line(facts.next ? `${KEPT.slice(0, -1)}, at ${facts.next}.` : KEPT);
       if (facts.next === null) return line(`The connection to Claude stopped the work run${commaAt(facts.at)}.`, "Click Continue.");
       return line(`The connection to Claude failed, and Dispatch sends Continue ${facts.next ? `at ${facts.next}` : "soon"}.`);
+    case "goes-on": {
+      const run = runName(facts.run);
+      const what = facts.stop === "stuck" ? `A command of the ${run} hangs, and Dispatch ends it` : facts.stop === "start" ? "The work run did not start, and Dispatch starts it again" : facts.stop === "limit" ? `The usage limit of Claude stopped the ${run}, and Dispatch goes on` : `The ${run} stopped, and Dispatch starts it again`;
+      return line(`${what} ${facts.next ? `at ${facts.next}` : "soon"}${facts.tries ? ` (${facts.tries})` : ""}.`);
+    }
     case "merge": {
       const done = `The work is done${from(facts.at)}`;
       if (facts.step === "auto" && facts.hold) return line(`${done}, and waits for the merge of ${facts.hold.title}, until ${facts.hold.until} at the latest.`);
@@ -320,6 +331,7 @@ function phoneAction(facts: NowFacts, continues: boolean): string {
     case "reply-sending":
     case "reply-waits":
     case "answered":
+    case "goes-on":
     case "checks-pick":
     case "checks-run":
     case "run":

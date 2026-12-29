@@ -18,7 +18,7 @@ export function pauseButton(paused: boolean): { text: string; title: string } {
 }
 
 /** What goes on by itself with "Fully autonomous" on (ticket add-a-fully-autonomous-switch-right-to); a permission always waits for the user. */
-const AUTONOMOUS_DETAIL = "takes the recommended option of each decision, HOLD decisions too, and answers questions with the recommended choice; without a choice, the worker decides by itself; merges every finished task; permissions wait for you.";
+const AUTONOMOUS_DETAIL = "takes the recommended option of each decision, HOLD decisions too, and answers questions with the recommended choice; without a choice, the worker decides by itself; merges every finished task; starts a stopped run again, three tries at most; permissions wait for you.";
 
 /** The switch above the tickets board: on while tickets start by themselves, off while paused. */
 export function autoSwitch(paused: boolean, night: boolean, autonomous = false): { label: string; on: boolean; detail: string; tip: string; title: string; kind: "on" | "paused" } {
