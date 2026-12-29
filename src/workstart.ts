@@ -562,6 +562,11 @@ export interface MergeFacts extends BusyFacts {
   night: boolean;
   /** The switch "Auto-merge finished tasks" of the project (ticket create-project-settings-option-to-auto). */
   auto?: boolean;
+  /**
+   * The switch "Fully autonomous" of the project (`StartFacts.autonomous`, ticket
+   * fully-autonomous-merges-every-finished): it counts as `auto` and needs no gate command.
+   */
+  autonomous?: boolean;
   /** The project has a gate command: Dispatch merges by itself only behind a check that passes. */
   gate: boolean;
   /** The tasks in the order of the task list. */
@@ -579,10 +584,13 @@ export interface MergeFacts extends BusyFacts {
  * skipped and keeps its try. The merge runs the gate first, so a check that fails merges nothing and
  * the branch waits for the user. With "Merge folder" on (ticket a-work-folder-that-only-merges) the merge
  * takes no work folder, so the work runs do not hold it: only another merge or a start in flight does.
+ * "Fully autonomous" merges as the switch "Auto-merge finished tasks", also without a gate command (ticket
+ * fully-autonomous-merges-every-finished).
  */
 export function chooseNightMerge(facts: MergeFacts): string | null {
   const busy = facts.mergeFolder ? facts.merging !== null || facts.leased !== null : projectBusy(facts);
-  if ((!facts.night && !facts.auto) || !facts.gate || busy || facts.tasks.some((task) => task.busy)) return null;
+  const auto = facts.auto || facts.autonomous;
+  if ((!facts.night && !auto) || (!facts.gate && !facts.autonomous) || busy || facts.tasks.some((task) => task.busy)) return null;
   // The order of the done reports (ticket auto-merge-keep-finish-order-and-re-gate): the oldest report first,
   // a task without a report time last. A tried task was refused and waits for the user; a held task (with the
   // switch on) waits for the user too, and the next task merges meanwhile.
@@ -591,7 +599,7 @@ export function chooseNightMerge(facts: MergeFacts): string | null {
     .sort((a, b) => (a.reportTime ?? null) === (b.reportTime ?? null) ? 0 : a.reportTime == null ? 1 : b.reportTime == null ? -1 : a.reportTime - b.reportTime);
   for (const task of order) {
     if (task.tried) continue;
-    if (facts.auto && task.held) continue;
+    if (auto && task.held) continue;
     return task.name;
   }
   return null;
@@ -791,7 +799,7 @@ export function nextStep(given: StepFacts): Step | null {
   const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder, mergeGroup };
   // The merges that may not go stay in the list: a click that runs on one of them stops every merge.
   const merge = (may: (name: string) => boolean, now: BusyFacts = busy, merges = facts.merges): Step | null => {
-    const task = chooseNightMerge({ ...now, night, auto: facts.autoMerge, gate: facts.gate, tasks: merges.map((one) => (may(one.name) ? one : { ...one, waits: false })) });
+    const task = chooseNightMerge({ ...now, night, auto: facts.autoMerge, autonomous, gate: facts.gate, tasks: merges.map((one) => (may(one.name) ? one : { ...one, waits: false })) });
     return task === null ? null : { kind: "merge", task };
   };
   let startWaits = false;
@@ -867,7 +875,7 @@ function answerWaits(facts: StepFacts): boolean {
 function ruleStep(facts: StepFacts, answers = answerWaits(facts)): Step | null {
   const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, autonomous, checkout, pipeline } = facts;
   const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder, mergeGroup };
-  const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
+  const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, autonomous, gate: facts.gate, tasks: [...facts.merges] });
   if (merge !== null) return { kind: "merge", task: merge };
   const reply = chooseQueued({ ...busy, checkout, replies: facts.replies.filter((one) => !one.waits) });
   if (reply !== null) return { kind: "reply", task: reply };
@@ -906,7 +914,7 @@ function freed(facts: StepFacts): StepFacts {
   // The hold stays only while a step of its task can still come; else the held merges would leave the list.
   const holds =
     facts.replies.some((one) => one.task === facts.mergeHold) ||
-    facts.merges.some((one) => one.name === facts.mergeHold && one.waits && one.state === "done" && !one.tried && !(facts.autoMerge && one.stuck));
+    facts.merges.some((one) => one.name === facts.mergeHold && one.waits && one.state === "done" && !one.tried && !((facts.autoMerge || facts.autonomous) && one.stuck));
   return {
     ...facts,
     merging: null,

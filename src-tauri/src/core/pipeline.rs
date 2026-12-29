@@ -16178,11 +16178,19 @@ fn only_fresh_failed(error: &str) -> bool {
 /// The merge of night mode and of "Auto-merge finished tasks" (ticket judge-files-need-the-user-s-click):
 /// a task that changed a judge path waits for the Merge click, and the refusal names each file;
 /// else, with a kept click, and in a project without the list, it merges as `task_merge`.
-pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
+/// `autonomous`: see `auto_click`.
+pub fn task_auto_merge(cwd: String, id: String, autonomous: bool) -> Result<String, String> {
     check_ticket(&id)?;
     let project = Project::find(&cwd)?;
-    let click = judge_click(&project, &id)?;
+    let click = auto_click(&project, &id, autonomous)?;
     merge_task(&project, &id, click)
+}
+
+/// The kept click for the merge that Dispatch makes by itself, or the refusal of `judge_click`. With
+/// `autonomous`, the switch "Fully autonomous" (ticket fully-autonomous-merges-every-finished), that
+/// refusal stops no merge: the task then merges without a kept click.
+fn auto_click(project: &Project, id: &str, autonomous: bool) -> Result<Option<KeptClick>, String> {
+    judge_click(project, id).or_else(|refusal| if autonomous { Ok(None) } else { Err(refusal) })
 }
 
 /// The refusal of a merge without the Merge click for a task that changed a judge path. An earlier
@@ -16298,8 +16306,8 @@ pub struct GroupResult {
 /// dispatch-merges-finished-tasks-together): `ids` in the order of the queue. Each task first goes
 /// through the checks of `task_auto_merge` and of `task_merge`; a task that they refuse leaves the
 /// group. Gives one result per task, in the same order. An error concerns the whole group, and then
-/// nothing merged.
-pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult>, String> {
+/// nothing merged. `autonomous`: see `auto_click`.
+pub fn task_merge_group(cwd: String, ids: Vec<String>, autonomous: bool) -> Result<Vec<GroupResult>, String> {
     let mut seen = std::collections::HashSet::new();
     for id in &ids {
         check_ticket(id)?;
@@ -16312,7 +16320,7 @@ pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult
     let mut results: Vec<GroupResult> = Vec::new();
     let mut ready: Vec<&str> = Vec::new();
     for id in &ids {
-        match judge_click(&project, id).and_then(|_| merge_ready(&project, id)) {
+        match auto_click(&project, id, autonomous).and_then(|_| merge_ready(&project, id)) {
             Ok(()) => ready.push(id),
             Err(why) => results.push(result(id, "refused", why)),
         }
@@ -16374,6 +16382,16 @@ pub(crate) mod tests {
     use super::*;
     use std::process::Command;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// The call of the page with the switch "Fully autonomous" off.
+    fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
+        super::task_auto_merge(cwd, id, false)
+    }
+
+    /// The call of the page with the switch "Fully autonomous" off.
+    fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult>, String> {
+        super::task_merge_group(cwd, ids, false)
+    }
 
     /// A scratch project with its task folder `.dispatch` in the temp folder. It is in no git
     /// repository, thus `Project::find` would not take a parent folder in its place.
@@ -28486,6 +28504,15 @@ the line of t-2");
             assert!(has_branch(&project, "t-1") && has_branch(&project, "t-2") && !has_branch(&project, "t-3") && !has_branch(&project, "t-4"));
             set_commands(&project, &["# none"]);
             assert!(call(&["t-1", "t-2"]).is_ok(), "no task is left, so the script does not run");
+
+            // Ticket fully-autonomous-merges-every-finished: with the switch on, the guarded file stops no merge.
+            set_commands(&project, &["echo passed"]);
+            finished(&project, &base, "t-5", &[("five.txt", "text\n")]);
+            let ids = ["t-1", "t-2", "t-5"].map(str::to_string).to_vec();
+            let results = super::super::task_merge_group(cwd.clone(), ids, true).unwrap();
+            assert_eq!(results.iter().map(|one| (one.ticket.as_str(), one.state.as_str())).collect::<Vec<_>>(), [("t-1", "refused"), ("t-2", "merged"), ("t-5", "merged")], "{results:?}");
+            assert_eq!(results[0].text, "the report of t-1 says needs-decision; Merge waits until its work run reports done");
+            assert!(has_branch(&project, "t-1") && !has_branch(&project, "t-2"));
             clean(&project);
         }
 
@@ -33306,6 +33333,33 @@ process.exit(result.status === null ? 1 : result.status);
         let merged = task_merge(cwd, "t-1".to_string()).unwrap();
         assert!(merged.starts_with("merged task/t-1"), "{merged}");
         assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:tests/gate.ps1")]).is_some());
+        clean(&project);
+    }
+
+    /// Ticket fully-autonomous-merges-every-finished: with the switch on, the same branch merges without
+    /// the click and keeps none; a report that is not done still refuses the merge.
+    #[test]
+    fn judge_path_on_the_branch_merges_with_fully_autonomous() {
+        let (project, fake, base) = branch_project("judge-autonomous");
+        let cwd = project.root.to_string_lossy().into_owned();
+        write_file(&project.judge_paths_file(), "tests/\n").unwrap();
+        judge_approve(&project, &fake);
+        branch_commit(&project, "task/t-1", &[("tests/gate.ps1", "exit 0\n")]);
+        let head = git_out(&project, &["rev-parse", &base]);
+        let done = read(&project.reports.join("t-1.md"));
+
+        write_file(&project.reports.join("t-1.md"), "state: needs-decision\nneeds: decision\nfiles: none\nplan: p\n\nA question.\n").unwrap();
+        let open = super::task_auto_merge(cwd.clone(), "t-1".to_string(), true).unwrap_err();
+        assert_eq!(open, "the report of t-1 says needs-decision; Merge waits until its work run reports done");
+        write_file(&project.reports.join("t-1.md"), &done).unwrap();
+        let off = task_auto_merge(cwd.clone(), "t-1".to_string()).unwrap_err();
+        assert_eq!(off, "Auto-merge waits for your Merge click: task/t-1 changed the judge file tests/gate.ps1, a file that passes or fails tasks.");
+        assert_eq!(git_out(&project, &["rev-parse", &base]), head, "the base did not move");
+
+        let merged = super::task_auto_merge(cwd, "t-1".to_string(), true).unwrap();
+        assert!(merged.starts_with("merged task/t-1"), "{merged}");
+        assert!(git(&project.root, &["cat-file", "-e", &format!("{base}:tests/gate.ps1")]).is_some());
+        assert!(!project.merge_dir().join("t-1.click").exists(), "the user made no click");
         clean(&project);
     }
 

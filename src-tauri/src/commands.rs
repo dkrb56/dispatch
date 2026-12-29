@@ -647,13 +647,13 @@ pub fn task_merge(cwd: String, id: String) -> Result<String, String> {
 }
 
 #[tauri::command(async)]
-pub fn task_auto_merge(cwd: String, id: String) -> Result<String, String> {
-    pipeline::task_auto_merge(cwd, id)
+pub fn task_auto_merge(cwd: String, id: String, autonomous: Option<bool>) -> Result<String, String> {
+    pipeline::task_auto_merge(cwd, id, autonomous.unwrap_or(false))
 }
 
 #[tauri::command(async)]
-pub fn task_merge_group(cwd: String, ids: Vec<String>) -> Result<Vec<GroupResult>, String> {
-    pipeline::task_merge_group(cwd, ids)
+pub fn task_merge_group(cwd: String, ids: Vec<String>, autonomous: Option<bool>) -> Result<Vec<GroupResult>, String> {
+    pipeline::task_merge_group(cwd, ids, autonomous.unwrap_or(false))
 }
 
 #[tauri::command(async)]

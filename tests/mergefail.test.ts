@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { checkAgainHeadline, checkAgainLine, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, gateRefusal, isCheckAgain, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText, groupAloneText, groupFailedLine, groupHeadline, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isGroupFailed } from "../src/mergefail.ts";
+import { checkAgainHeadline, checkAgainLine, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, FAIL_CUT, failLines, freshOnly, GATE_FAILED_MOST, gateFailedLine, gateFailedText, gateGoesBack, gateRefusal, isCheckAgain, isGateFailed, isMergeMessage, lastLines, logName, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText, groupAloneText, groupFailedLine, groupHeadline, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isGroupFailed } from "../src/mergefail.ts";
 import { autoContinueLine } from "../src/mergewait.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -455,4 +455,48 @@ test("the refusal of a bad task names every task of the joined test, not only th
     assert.equal(groupRefusedWith(text, []), text);
   }
   assert.equal(groupRefusedWith("refused: something else", ["t-1"]), "refused: something else");
+});
+
+// Ticket fully-autonomous-merges-every-finished: a failed gate command goes back to the worker.
+test("the worker gets the failed merge test, its log and its last lines, in one line without double quotes", () => {
+  const gate = { ...gateRefusal(refusal('npm run "all tests"', ["", "net-join: \u001b[31mbroken\u001b[0m", "tests: FAIL 3 of 40"]))! };
+  const text = gateFailedText("main", gate);
+  assert.match(text, /^Dispatch ran the merge test of the project on the code of this task joined with main\./);
+  assert.ok(text.includes(`failed with exit code ${gate.code}, so nothing was merged: npm run 'all tests' (the whole output is in ${gate.log}). Its last lines: net-join: broken / tests: FAIL 3 of 40.`), text);
+  assert.match(text, /repair it on the task branch, and run this command again until it passes/);
+  assert.match(text, /write the report again with state: done/);
+  assert.match(text, /ask the user under ## Questions/);
+  assert.doesNotMatch(text, /["\r\n\u001b]/);
+  assert.ok(gateFailedText("main", { ...gate, missing: MISSING.trim() }).includes(`${MISSING} Its last lines: `), "the missing session log");
+  assert.match(gateFailedText("main", { ...gate, tail: [] }), /It gave no output\./);
+  const long = Array.from({ length: 40 }, (_, n) => `${n} `.padEnd(900, "x"));
+  assert.ok(gateFailedText("main", { ...gate, gate: "y".repeat(7000), missing: "z".repeat(7000), tail: long }).length < 7000, "short enough for a command line");
+});
+
+test("a failed merge test goes back to the worker three times; fresh and an open merge do not", () => {
+  const gate = gateRefusal(refusal(GATE, FIXTURE))!;
+  assert.equal(GATE_FAILED_MOST, 3, "user decision 2");
+  assert.deepEqual([0, 1, 2, 3, 4].map((sent) => gateGoesBack(gate, sent)), [true, true, true, false, false]);
+  assert.equal(gateGoesBack({ ...gate, tail: ["fresh: FAIL the base moved"] }, 0), false, "a new gate run repairs it");
+  assert.equal(gateGoesBack({ ...gate, tail: ["fresh: FAIL the base moved", "tests: FAIL one"] }, 0), true, "a test failed too");
+  assert.equal(gateGoesBack({ ...gate, tail: [] }, 0), true);
+  assert.equal(gateGoesBack({ ...gate, undo: UNDO }, 0), false, "only the user can end the open merge");
+});
+
+test("the mark of a failed merge test that Dispatch sent", () => {
+  const line = gateFailedLine("t-1", "main", "npm test");
+  assert.ok(isGateFailed(line) && line.includes("npm test"), line);
+  assert.ok(!isCheckAgain(line) && !isGroupFailed(line) && !isGateFailed(checkAgainLine("t-1", "main", "npm test")));
+});
+
+test("main.ts: with Fully autonomous on, a failed merge test goes to the worker, once per pair of commits and through the queue", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  const send = fn("sendFailedGate");
+  assert.match(send, /if \(!branch \|\| !autonomousMerges\(fresh\) \|\| !gateGoesBack\(refusal, sent\) \|\| gateFailedSent\(fresh\) \|\| replyComes\(fresh\)\) return;/, "switch off: the failed merge waits for the user");
+  assert.match(send, /gateFailedCounts\.set\(queueKey\(fresh\), sent \+ 1\);/);
+  assert.ok(send.indexOf("gateFailedSent(") < send.indexOf("checkAgainSent.set(") && send.indexOf("saveOwnFacts();") < send.indexOf("await replyOrQueue("), "the pair is saved before the send");
+  assert.match(fn("gateFailedKey"), /`gate:\$\{projectKey\(/);
+  const merge = fn("mergeTask");
+  assert.ok(merge.indexOf("if (refused) await sendFailedGate(task, refused);") > merge.indexOf("if (regate) await regateTask("), "after the finally block");
+  for (const name of ["mergeTask", "mergeTogether"]) assert.match(fn(name), /gateFailedCounts\.delete\(key\);/, `${name}: a merge sets the count back`);
 });

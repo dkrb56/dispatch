@@ -83,6 +83,23 @@ export interface AutoMergeFacts {
    * the-merge-click-on-a-judge-file-task); absent or empty without one.
    */
   clicked?: string;
+  /**
+   * The switch "Fully autonomous" is on (ticket fully-autonomous-merges-every-finished): the note names it
+   * in place of "Auto-merge"; absent or false without it.
+   */
+  autonomous?: boolean;
+  /** The last merge stopped halfway; without `tried` its one new try still comes; absent or false without one. */
+  halfway?: boolean;
+}
+
+/**
+ * Whether Dispatch merges a task no more by itself for this report. `tried`: this window tried it. `aborted`: a merge
+ * of it stopped halfway and Dispatch undid it (ticket title-auto-merge-left-the-main-checkout, user decision 3): the
+ * user reads the reason on the card and clicks Merge. With "Fully autonomous" on, such a merge gets one new try
+ * for the report (ticket fully-autonomous-merges-every-finished); `again`: that try was made.
+ */
+export function mergeTriedNow(facts: { tried: boolean; aborted: boolean; autonomous: boolean; again: boolean }): boolean {
+  return facts.autonomous && facts.aborted ? facts.again : facts.tried || facts.aborted;
 }
 
 /** The sentence of a Merge click that still holds after a refusal that was only `fresh`; empty without a click. */
@@ -98,24 +115,26 @@ function joinNames(names: readonly string[]): string {
 
 /**
  * The sentence of the merge card about the automatic merge (ticket
- * create-project-settings-option-to-auto), or an empty text with the switch off.
+ * create-project-settings-option-to-auto), or an empty text with the switch off. With "Fully autonomous" on it
+ * names that switch, and says that a merge that stopped halfway gets its new try.
  */
 export function autoMergeNote(facts: AutoMergeFacts, base: string): string {
   if (!facts.on) return "";
+  const name = facts.autonomous ? "Fully autonomous" : "Auto-merge";
   if (!facts.gate) return "Auto-merge needs a gate command, so this branch waits for your Merge click.";
-  if (!facts.done) return "Auto-merge takes only a done report, so this branch waits for your Merge click.";
-  if (facts.tried && facts.conflict === "joining") return `The merge had a conflict. Dispatch asked the task to join ${base} into its branch; auto-merge tries again after its new report.`;
+  if (!facts.done) return `${name} takes only a done report, so this branch waits for your Merge click.`;
+  if (facts.tried && facts.conflict === "joining") return `The merge had a conflict. Dispatch asked the task to join ${base} into its branch; ${facts.autonomous ? name : "auto-merge"} tries again after its new report.`;
   if (facts.tried && facts.conflict === "again") return `The merge still has a conflict after the task joined ${base}. Answer the task with a follow-up, or join the branch yourself.`;
   if (facts.tried) return "The automatic merge did not go through. Fix the cause, or click Merge.";
   // The merge still comes: first the click that holds, then what the merge waits for.
-  const click = facts.clicked ? `${clickHolds(facts.clicked)} ` : "";
-  if (facts.hold) return `${click}Auto-merge waits for ${facts.hold.title}, which had to check again after another merge and merges first. It waits until ${facts.hold.until} at the latest.${facts.held ? "" : " A click on Merge works now."}`;
-  if (facts.folders && facts.folders.length > 0) return `${click}Auto-merge waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
-  if (facts.mergeFolder && facts.folder) return `${click}Auto-merge waits for a folder that ${facts.folder} uses, and tries again when it is free.`;
-  if (facts.folder) return `${click}Auto-merge waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;
-  if (facts.held) return `${click}Auto-merge waits until the checkout is on ${base} and the files of this task have no uncommitted changes.`;
-  if (facts.mergeFolder) return `${click}Auto-merge starts in the merge folder when no other merge runs in this project.`;
-  return `${click}Auto-merge starts when no other work runs in this project.`;
+  const click = (facts.clicked ? `${clickHolds(facts.clicked)} ` : "") + (facts.halfway ? "The last merge stopped halfway, so Dispatch tries it one more time. " : "");
+  if (facts.hold) return `${click}${name} waits for ${facts.hold.title}, which had to check again after another merge and merges first. It waits until ${facts.hold.until} at the latest.${facts.held ? "" : " A click on Merge works now."}`;
+  if (facts.folders && facts.folders.length > 0) return `${click}${name} waits for a work folder: ${joinNames(facts.folders)} use them. It tries again when one is free.`;
+  if (facts.mergeFolder && facts.folder) return `${click}${name} waits for a folder that ${facts.folder} uses, and tries again when it is free.`;
+  if (facts.folder) return `${click}${name} waits for the work folder, which ${facts.folder} uses, and tries again when it is free.`;
+  if (facts.held) return `${click}${name} waits until the checkout is on ${base} and the files of this task have no uncommitted changes.`;
+  if (facts.mergeFolder) return `${click}${name} starts in the merge folder when no other merge runs in this project.`;
+  return `${click}${name} starts when no other work runs in this project.`;
 }
 
 /** The facts of a task that decide whether Dispatch offers its Merge (ticket 1). */

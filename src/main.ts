@@ -201,9 +201,9 @@ import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
 import { type CommandFacts, type RunFacts, type UsualTimes, usualTimes } from "./queuetimes";
 import { type QueueTask, type QueueView, queueView } from "./queueview";
 import { type Action, type ActionList, type ActionResume, type ActionRun, actionsButtonText, checkAction, checkSchedule, EMPTY_ACTIONS, expandPlaceholders, keepEndedRuns, lastRun, lastRunText, NEW_SCHEDULE, nextStartText, PLACEHOLDERS, refusedStartText, RELEASE_EXAMPLE, repeatTicketWarning, resumeButtonText, resumeStep, runButtonState, runningCount, runReady, runStateWord, schedulesButtonText, schedulesOn, shortTime, type Step, stepSummary, type StepTask, stepWord, takenText, uniqueId, WEEKDAYS } from "./actions";
-import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
+import { checkAgainHeadline, checkAgainLine, type CheckAgainRefusal, checkAgainRefusal, checkAgainText, EARLIER_CHOICE, failLines, freshOnly, type GateRefusal, gateRefusal, groupAloneText, groupFailedLine, groupHeadline, type GroupRefusal, groupRefusal, groupRefusedWith, groupTestedWith, groupText, gateFailedLine, gateFailedText, gateGoesBack, isMergeMessage, lastLines, logName, MERGE_MESSAGE_PLACEHOLDER, MERGE_MESSAGE_TIP, mergeMessageLine, mergeMessageSent, refusalHeadline, regateText } from "./mergefail";
 import { mergedSince, mergeHold, nextRecheck, recheckShown, recheckText } from "./recheck";
-import { autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes } from "./merged";
+import { autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, mergeTriedNow, missingFileGone, pushWords, refusalGoes } from "./merged";
 import { approvalHolds as approvalHoldsRule, mergeWaits as mergeWaitsRule, queueRefused as queueRefusedRule, replyStands as replyStandsRule, waitingReplies as waitingRepliesRule, workRuns as workRunsRule } from "./pollrules";
 import { type ContextBlock, TLDR_LABEL, contextBlocks, formatLines, sourceLine, tldrBlock, wordPictures } from "./decisions-context";
 import {
@@ -3044,6 +3044,7 @@ function approvePlans(): void {
         continue;
       }
       nightDone.add(mergeTryKey(task));
+      markHalfway(task);
       void mergeTask(task, night ? "night" : "auto");
       continue;
     }
@@ -8671,12 +8672,23 @@ function mergeStuck(task: Task): boolean {
   return !!task.info?.branch?.checkedOut || leftovers.length > 0;
 }
 
-/** What the card and the alert know about "Auto-merge finished tasks" for this task. */
+/** "Fully autonomous" is on for the project of this task (ticket fully-autonomous-merges-every-finished). */
+function autonomousMerges(task: Task): boolean {
+  return autonomousOf(taskHost(task), taskCwd(task));
+}
+
+/**
+ * What the card and the alert know about "Auto-merge finished tasks" for this task. "Fully autonomous" counts
+ * as that switch and needs no gate command, as in `chooseNightMerge`.
+ */
 function autoMergeFacts(task: Task): AutoMergeFacts {
+  const autonomous = autonomousMerges(task);
   const holders = (task.project?.mergeFolder ? refusedHolders(task) : folderHolders(task)).map((name) => labelIn(task.project, name));
   return {
-    on: task.project ? task.project.autoMerge : autoMerge,
-    gate: (task.project ? task.project.gate : gateCommand).trim() !== "",
+    on: autonomous || (task.project ? task.project.autoMerge : autoMerge),
+    gate: autonomous || (task.project ? task.project.gate : gateCommand).trim() !== "",
+    autonomous,
+    halfway: autonomous && !!task.info?.branch?.aborted,
     done: task.info?.header?.state === "done",
     tried: mergeTried(task),
     held: mergeHeld(task),
@@ -8698,11 +8710,33 @@ function clickTime(task: Task): string {
 
 /**
  * Auto-merge tried this task: in this window for this report, or a merge of it stopped halfway and
- * Dispatch undid it (ticket title-auto-merge-left-the-main-checkout, user decision 3): the user
- * reads the reason on the card and clicks Merge.
+ * Dispatch undid it. `mergeTriedNow` of src/merged.ts has the rule.
  */
 function mergeTried(task: Task): boolean {
-  return nightDone.has(mergeTryKey(task)) || !!task.info?.branch?.aborted;
+  const again = checkAgainSent.get(halfwayKey(task));
+  return mergeTriedNow({
+    tried: nightDone.has(mergeTryKey(task)),
+    aborted: !!task.info?.branch?.aborted,
+    autonomous: autonomousMerges(task),
+    again: !!again && again.modified === (task.info?.report?.modified ?? 0),
+  });
+}
+
+/** The key in `checkAgainSent` of the one new try after a merge that stopped halfway: a restart of Dispatch keeps it. */
+function halfwayKey(task: Task): string {
+  return `halfway:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+}
+
+/** Notes the new try of a merge that stopped halfway, before its call: the script takes the text of the stop away. */
+function markHalfway(task: Task): void {
+  if (!task.info?.branch?.aborted) return;
+  checkAgainSent.set(halfwayKey(task), { ...commitPair(task), modified: task.info.report?.modified ?? 0, at: Date.now() });
+  saveOwnFacts();
+}
+
+/** Takes the mark of `markHalfway` back after a wait of the script, which is no try. `task` is from before the call. */
+function forgetHalfway(task: Task): void {
+  if (task.info?.branch?.aborted && checkAgainSent.delete(halfwayKey(task))) saveOwnFacts();
 }
 
 /** Dispatch will merge this branch by itself, so the task does not wait for the user. */
@@ -9002,6 +9036,44 @@ async function sendGroupFailed(task: Task, error: string): Promise<void> {
   await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, groupFailedLine(fresh.name, branch.base, refusal.command));
 }
 
+/** The key in `checkAgainSent` of the follow-up after a failed gate command. */
+function gateFailedKey(task: Task): string {
+  return `gate:${projectKey(taskHost(task), taskCwd(task))}:${task.name}`;
+}
+
+/** The follow-up after a failed gate command went out for the commits of now. */
+function gateFailedSent(task: Task): boolean {
+  const sent = checkAgainSent.get(gateFailedKey(task));
+  const pair = commitPair(task);
+  return !!sent && sent.base === pair.base && sent.branch === pair.branch;
+}
+
+/**
+ * How many follow-ups after a failed gate command went to each task since its last merge, by `queueKey` (ticket
+ * fully-autonomous-merges-every-finished, user decision 2). In memory: it starts again after a restart.
+ */
+const gateFailedCounts = new Map<string, number>();
+
+/**
+ * With "Fully autonomous" on, sends the failed gate command and its last lines to the work run (ticket
+ * fully-autonomous-merges-every-finished, user decision 1), as `sendFailedCheck`: once per pair of base and
+ * branch commits, as often as `gateGoesBack` allows, and through the queue of the project.
+ */
+async function sendFailedGate(task: Task, error: string): Promise<void> {
+  const refusal = gateRefusal(error);
+  if (!refusal) return;
+  const fresh = currentTask(task);
+  const branch = fresh.info?.branch;
+  const sent = gateFailedCounts.get(queueKey(fresh)) ?? 0;
+  if (!branch || !autonomousMerges(fresh) || !gateGoesBack(refusal, sent) || gateFailedSent(fresh) || replyComes(fresh)) return;
+  const modified = fresh.info?.report?.modified ?? 0;
+  gateFailedCounts.set(queueKey(fresh), sent + 1);
+  checkAgainSent.set(gateFailedKey(fresh), { ...commitPair(fresh), modified, at: Date.now() });
+  saveOwnFacts();
+  const text = gateFailedText(branch.base, refusal);
+  await replyOrQueue(fresh, answeredRecord(modified, [], new Map(), text), text, gateFailedLine(fresh.name, branch.base, refusal.gate));
+}
+
 /** The kept refusal of the last joined test that the task broke, until its new report or its next merge, or null. */
 function oldGroupOf(task: Task): GroupRefusal | null {
   const old = regated.get(queueKey(task))?.old;
@@ -9053,6 +9125,7 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
   groupStarts.set(groupKey, names);
   for (const task of tasks) {
     nightDone.add(mergeTryKey(task));
+    markHalfway(task);
     busyTasks.add(task);
   }
   for (const task of tasks) {
@@ -9072,13 +9145,14 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
         await call(host, "task_pick_choice", { cwd, id: task.name, names: choiceNames(task.info.checks ?? [], pickChoice(task)) });
       }
     }
-    const results = await call<{ ticket: string; state: "merged" | "refused" | "waiting"; text: string }[]>(host, "task_merge_group", { cwd, ids: names });
+    const results = await call<{ ticket: string; state: "merged" | "refused" | "waiting"; text: string }[]>(host, "task_merge_group", { cwd, ids: names, autonomous: autonomousOf(host, cwd) });
     let held = false;
     for (const task of tasks) {
       const result = results.find((one) => one.ticket === task.name);
       const key = queueKey(task);
       if (result?.state === "merged") {
         merged.add(task.name);
+        gateFailedCounts.delete(key);
         folderWaits.delete(task);
         if (recheckMarks.has(key)) changeCard(key, { recheck: null });
       } else if (result?.state === "refused") {
@@ -9092,6 +9166,7 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
         const holders = wait && pauseOf(wait);
         if (holders) folderWaits.set(task, { holders, at: Date.now() });
         held ||= holders !== null;
+        forgetHalfway(task);
       }
     }
     // The card and the worker of a bad task get every task of the joined test, not only the ones of its last part.
@@ -9115,6 +9190,7 @@ async function mergeTogether(project: ProjectTasks, tasks: Task[]): Promise<void
     for (const task of tasks) {
       if (!wait) mergesAlone.set(mergeTryKey(task), String(error));
       else if (holders) folderWaits.set(task, { holders, at: Date.now() });
+      if (wait) forgetHalfway(task);
     }
   } finally {
     groupStarts.delete(groupKey);
@@ -9172,9 +9248,11 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
       await call(host, "task_pick_choice", { cwd, id: task.name, names: choiceNames(task.info.checks ?? [], pickChoice(task)) });
     }
     // Night mode and auto-merge leave a task that changed a judge file to the click (ticket
-    // judge-files-need-the-user-s-click); the refusal names the file on the card.
-    await call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name });
+    // judge-files-need-the-user-s-click); the refusal names the file on the card. "Fully autonomous" merges it.
+    if (by === "click") await call<string>(host, "task_merge", { cwd, id: task.name });
+    else await call<string>(host, "task_auto_merge", { cwd, id: task.name, autonomous: autonomousMerges(task) });
     merged = true;
+    gateFailedCounts.delete(key);
     folderWaits.delete(task);
     if (recheckMarks.has(key)) changeCard(key, { recheck: null });
   } catch (error) {
@@ -9187,6 +9265,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
     const holders = wait && pauseOf(wait);
     const refusal = gateRefusal(refused);
     if (wait) nightDone.delete(mergeTryKey(task));
+    if (wait && by !== "click") forgetHalfway(task);
     if (holders) folderWaits.set(task, { holders, at: Date.now() });
     else folderWaits.delete(task);
     if (!wait || by === "click") actionErrors.set(task, String(error));
@@ -9212,6 +9291,7 @@ async function mergeTask(task: Task, by: "click" | "night" | "auto" = "click"): 
   freshRefusals.delete(key);
   if (refused) await sendConflictFollowUp(task, refused);
   if (refused) await sendFailedCheck(task, refused);
+  if (refused) await sendFailedGate(task, refused);
 }
 
 /** The card of a branch that waits for the Merge click: what Merge does, the gate, and the button. */

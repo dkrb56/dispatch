@@ -2134,3 +2134,47 @@ test("main.ts: each start, answer and automatic merge asks the one reader of the
   assert.match(merge, /if \(!wait \|\| by === "click"\) actionErrors\.set\(/, "only a click shows it");
   assert.match(body("stepFacts"), /held: mergeHeld\(task\) \|\| startRefused\(task\),/, "a wait without a task name holds the merge for 60 s too");
 });
+
+// Ticket fully-autonomous-merges-every-finished: the switch merges each finished task, also without a merge test.
+const autonomousMerge = (tasks: MergeCandidate[], more: Partial<MergeFacts> = {}) => mergeNight(tasks, { autonomous: true, gate: false, ...more });
+
+test("Fully autonomous merges a done task without a gate command; Night and Auto-merge wait", () => {
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a")])), "a");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a")], { gate: true })), "a");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a")], { night: false })), "a", "the switch alone is enough");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a")], { autonomous: false })), null, "only Night on");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a")], { autonomous: false, auto: true })), null, "Auto-merge finished tasks on");
+});
+
+test("Fully autonomous: a task with changed files of the user is skipped, and it merges when it is free", () => {
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a", { held: true }), waiting("b", { reportTime: 200 })])), "b");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a", { held: true })])), null, "no try, so it stays the next one");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a", { held: false }), waiting("b", { reportTime: 200 })])), "a");
+  // The Queue view: the hold of a task that the user's changes hold ends, and the others come.
+  const held = stepFacts({ night: true, autonomous: true, gate: false, mergeHold: "x", merges: [waiting("x", { held: true, stuck: true } as Partial<StepMerge>), waiting("m")] });
+  assert.deepEqual(names(takeOrder(held)), ["m"]);
+});
+
+test("Fully autonomous: a tried task, a report that is not done, a busy project and a click still give no merge", () => {
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a", { tried: true })])), null, "one try per report");
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a", { waits: false })])), null);
+  for (const state of ["failed", "needs-decision", "working", null]) assert.equal(chooseNightMerge(autonomousMerge([waiting("a", { state })])), null, String(state));
+  for (const busy of [{ merging: "b" }, { runs: [{ task: "b", files: [] }] }, { leased: "b" }]) assert.equal(chooseNightMerge(autonomousMerge([waiting("a")], busy)), null, JSON.stringify(busy));
+  assert.equal(chooseNightMerge(autonomousMerge([waiting("a"), { ...waiting("b"), waits: false, busy: true }])), null, "a click of another task runs");
+});
+
+test("Fully autonomous without a gate command: the poll, the Queue view and the groups take the merge, with and without an order", () => {
+  for (const order of [[], ["a"]]) {
+    const facts = stepFacts({ night: true, autonomous: true, gate: false, order, merges: [waiting("a")] });
+    const step = { kind: "merge", task: "a" };
+    assert.deepEqual(nextStep(facts), step);
+    assert.deepEqual(takeOrder(facts), [step]);
+    for (const off of [{ autonomous: false }, { autonomous: false, autoMerge: true }]) {
+      assert.equal(nextStep({ ...facts, ...off }), null, "the finished task waits for Merge");
+      assert.deepEqual(takeOrder({ ...facts, ...off }), []);
+    }
+    const group = groupFacts([groupMerge("a", 1), groupMerge("b", 2), groupMerge("c", 3, { held: true })], { autoMerge: false, night: true, autonomous: true, gate: false, order });
+    assert.deepEqual(groupNow(group), ["a", "b"], "the task with changed files stays out");
+    assert.equal(nextStep({ ...group, autonomous: false }), null);
+  }
+});

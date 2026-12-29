@@ -223,6 +223,50 @@ export function checkAgainLine(task: string, base: string, command: string): str
   return `${CHECK_AGAIN} to ${task}: ${base} changed after its gate, and this check command failed on the merged code: ${command}. The work run repairs it; the merge runs again after its new report.`;
 }
 
+/** How often the work run of one task gets a failed gate command with "Fully autonomous" on, until the task merges (user decision 2). */
+export const GATE_FAILED_MOST = 3;
+
+/**
+ * Whether a failed gate command goes back to the work run with "Fully autonomous" on (ticket
+ * fully-autonomous-merges-every-finished). Not when only `fresh` failed, because the request for a new gate run
+ * repairs that. Not when the merge is still open in the project folder, because only the user can end it. Not
+ * after `GATE_FAILED_MOST` messages (`sent`): then the task waits for the user.
+ */
+export function gateGoesBack(refusal: GateRefusal, sent: number): boolean {
+  return !refusal.undo && !freshOnly(refusal.tail) && sent < GATE_FAILED_MOST;
+}
+
+/**
+ * The words of the follow-up for the work run after a failed gate command: the command, its exit code, its
+ * log, its last lines and the sentence about a missing session log. In one line and without double quotes,
+ * as `checkAgainText`.
+ */
+export function gateFailedText(base: string, refusal: GateRefusal): string {
+  const command = refusal.gate.length > COMMAND_CUT ? `${refusal.gate.slice(0, COMMAND_CUT - 1)}…` : refusal.gate;
+  const lines = lastLines(refusal.tail);
+  const output = lines.length > 0 ? `Its last lines: ${lines.join(" / ")}.` : "It gave no output.";
+  const missing = refusal.missing ? `${refusal.missing.replace(/\s+/g, " ").slice(0, COMMAND_CUT)} ` : "";
+  return (
+    `Dispatch ran the merge test of the project on the code of this task joined with ${base}. ` +
+    `The test failed with exit code ${refusal.code}, so nothing was merged: ${command} (the whole output is in ${refusal.log}). ${missing}${output} ` +
+    `Dispatch brings the newer commits of ${base} into the task branch with this message. Find the cause, repair it on the task branch, and run this command again until it passes. ` +
+    "Then commit, and write the report again with state: done. When the cause is not in the work of this task, ask the user under ## Questions."
+  ).replace(/"/g, "'");
+}
+
+/** The start of the mark of this follow-up: no click of the user made it. */
+const GATE_FAILED = "Dispatch sent a failed merge test by itself";
+
+/** Whether the mark of a reply is that of the follow-up after a failed gate command. */
+export function isGateFailed(line: string): boolean {
+  return line.startsWith(GATE_FAILED);
+}
+
+/** The mark of the reply with the failed gate command. */
+export function gateFailedLine(task: string, base: string, command: string): string {
+  return `${GATE_FAILED} to ${task}: this command failed on its code joined with ${base}: ${command}. The work run repairs it; the merge runs again after its new report.`;
+}
+
 /**
  * The parts of the refusal of a task whose joined test failed (ticket dispatch-starts-the-groups-and-the-cards):
  * Dispatch tested several finished tasks together, and this one is the task that broke the test.

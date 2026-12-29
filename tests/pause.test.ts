@@ -62,6 +62,7 @@ test("the strip above the board shows the state and the action (ticket i-need-mo
     const autonomous = autoSwitch(pausedNow, true, true);
     assert.match(autonomous.detail, /Fully autonomous is on: .*HOLD decisions too/);
     assert.match(autonomous.detail, /without a choice, the worker decides by itself/);
+    assert.match(autonomous.detail, /merges every finished task/);
     assert.match(autonomous.detail, /permissions wait for you\.$/, "a permission always waits for the user");
     assert.doesNotMatch(autonomous.detail, /Night is on/);
     assert.equal(autonomous.on, !pausedNow, "the switch changes no Run queue");

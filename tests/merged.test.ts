@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { autoMergeNote, clickHolds, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
+import { autoMergeNote, clickHolds, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isConflictFollowUp, isMergeRefusal, mergedWords, mergeOffered, mergeParts, mergeTriedNow, missingFileGone, pushWords, refusalGoes } from "../src/merged.ts";
 import { waitOf } from "../src/waitmark.ts";
 
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -123,7 +123,7 @@ test("an error of another card is no merge refusal and stays", () => {
 });
 
 test("main.ts: the branch row, the task lists and the refusal rule use the module", () => {
-  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
+  assert.match(MAIN, /import \{ autoMergeNote, type AutoMergeFacts, clickHolds, type CommitPair, conflictFiles, conflictFollowUp, conflictFollowUpLine, conflictFollowUpText, isMergeRefusal, mergedWords, mergeTriedNow, missingFileGone, pushWords, refusalGoes \} from "\.\/merged";/);
   const row = MAIN.slice(MAIN.indexOf("function branchRow("), MAIN.indexOf("function stopRow("));
   assert.match(row, /mergedWords\(branch\.merge\)/);
   const store = MAIN.slice(MAIN.indexOf("function storeProjectTasks("), MAIN.indexOf("/** The last reply of the `task_list` command"));
@@ -309,7 +309,9 @@ test("main.ts: a refusal for the work folder is no try of auto-merge", () => {
 
 test("main.ts: night mode and auto-merge merge through task_auto_merge, the click through task_merge", () => {
   const body = MAIN.slice(MAIN.indexOf("async function mergeTask("), MAIN.indexOf("function mergeCard("));
-  assert.ok(body.includes('call<string>(host, by === "click" ? "task_merge" : "task_auto_merge", { cwd, id: task.name })'), "the judge files hold only night mode and auto-merge");
+  // Ticket fully-autonomous-merges-every-finished: the state of the switch goes with the automatic merge only.
+  assert.match(body, /if \(by === "click"\) await call<string>\(host, "task_merge", \{ cwd, id: task\.name \}\);\s*else await call<string>\(host, "task_auto_merge", \{ cwd, id: task\.name, autonomous: autonomousMerges\(task\) \}\);/, "the judge files hold only night mode and auto-merge");
+  assert.equal(MAIN.split('"task_merge"').length - 1, 1, "only a click sends it");
 });
 
 test("index.html: the Setup dialog and the Help name Auto-merge finished tasks", () => {
@@ -461,4 +463,61 @@ test("styles.css: the reason under the Stop row wraps inside the card", () => {
   assert.ok(rule, "the rule .task-stop .card-reason");
   assert.match(rule[1], /min-width: 0;/);
   assert.match(rule[1], /overflow-wrap: anywhere;/);
+});
+
+// Ticket fully-autonomous-merges-every-finished.
+test("mergeTriedNow: a merge that stopped halfway waits for the click, and with Fully autonomous it gets one new try", () => {
+  const facts = { tried: false, aborted: false, autonomous: false, again: false };
+  for (const autonomous of [false, true]) {
+    assert.equal(mergeTriedNow({ ...facts, autonomous }), false);
+    assert.equal(mergeTriedNow({ ...facts, autonomous, tried: true }), true, "one try per report, also when the switch is on");
+    assert.equal(mergeTriedNow({ ...facts, autonomous, tried: true, again: true }), true, "the new try did not go through");
+  }
+  for (const tried of [false, true]) {
+    const stopped = { ...facts, tried, aborted: true };
+    assert.equal(mergeTriedNow(stopped), true, "switch off: the user clicks Merge");
+    assert.equal(mergeTriedNow({ ...stopped, autonomous: true }), false, "the new try comes, also after a restart");
+    assert.equal(mergeTriedNow({ ...stopped, autonomous: true, again: true }), true, "a second stop waits");
+    assert.equal(mergeTriedNow({ ...stopped, again: true }), true);
+  }
+});
+
+test("autoMergeNote: with Fully autonomous on the note names that switch; without it each text stays", () => {
+  const states = [{}, { done: false }, { tried: true, conflict: "joining" as const }, { hold: { title: "Blue buttons", until: "20:05" } }, { folders: ["t-1", "t-2"] }, { folder: "t-1" }, { mergeFolder: true, folder: "t-1" }, { held: true }, { mergeFolder: true }, { clicked: "25 Dec, 17:37" }];
+  for (const more of states) {
+    const off = autoMergeNote({ ...AUTO, ...more }, "main");
+    assert.match(off, /auto-merge/i);
+    assert.equal(autoMergeNote({ ...AUTO, ...more, autonomous: false, halfway: false }, "main"), off);
+    assert.equal(autoMergeNote({ ...AUTO, ...more, autonomous: true }, "main"), off.replace(/auto-merge/i, "Fully autonomous"));
+  }
+  assert.equal(autoMergeNote({ ...AUTO, autonomous: true, tried: true }, "main"), "The automatic merge did not go through. Fix the cause, or click Merge.");
+});
+
+test("autoMergeNote: the new try of a merge that stopped halfway, until it was made", () => {
+  const stopped = { ...AUTO, autonomous: true, halfway: true };
+  assert.equal(autoMergeNote(stopped, "main"), "The last merge stopped halfway, so Dispatch tries it one more time. Fully autonomous starts when no other work runs in this project.");
+  assert.match(autoMergeNote({ ...stopped, held: true }, "main"), /^The last merge stopped halfway, .* no uncommitted changes\.$/);
+  assert.equal(autoMergeNote({ ...stopped, tried: true }, "main"), "The automatic merge did not go through. Fix the cause, or click Merge.");
+});
+
+test("main.ts: Fully autonomous counts as Auto-merge without a gate command for the card, the alert and the status line", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(fn("autonomousMerges"), /return autonomousOf\(taskHost\(task\), taskCwd\(task\)\);/);
+  const facts = fn("autoMergeFacts");
+  assert.match(facts, /on: autonomous \|\| \(task\.project \? task\.project\.autoMerge : autoMerge\),/);
+  assert.match(facts, /gate: autonomous \|\| \(task\.project \? task\.project\.gate : gateCommand\)\.trim\(\) !== "",/);
+  assert.match(facts, /autonomous,\s*halfway: autonomous && !!task\.info\?\.branch\?\.aborted,/);
+  assert.match(fn("mergeTogether"), /"task_merge_group", \{ cwd, ids: names, autonomous: autonomousOf\(host, cwd\) \}\)/);
+});
+
+test("main.ts: the new try of a stopped merge is saved before the call, and a wait of the script takes it back", () => {
+  const fn = (name: string) => MAIN.slice(MAIN.indexOf(`function ${name}(`)).split("\n}\n")[0];
+  assert.match(fn("mergeTried"), /mergeTriedNow\(\{\s*tried: nightDone\.has\(mergeTryKey\(task\)\),\s*aborted: !!task\.info\?\.branch\?\.aborted,\s*autonomous: autonomousMerges\(task\),\s*again: !!again && again\.modified === \(task\.info\?\.report\?\.modified \?\? 0\),/, "a new report gives a new try");
+  assert.match(fn("halfwayKey"), /`halfway:\$\{projectKey\(/);
+  assert.match(fn("markHalfway"), /if \(!task\.info\?\.branch\?\.aborted\) return;[^]*checkAgainSent\.set\([^]*saveOwnFacts\(\);/, "a restart keeps it");
+  assert.match(fn("approvePlans"), /nightDone\.add\(mergeTryKey\(task\)\);\s*markHalfway\(task\);\s*void mergeTask\(/);
+  const group = fn("mergeTogether");
+  assert.ok(group.indexOf("markHalfway(task);") > 0 && group.indexOf("markHalfway(task);") < group.indexOf('"task_merge_group"'));
+  assert.match(group, /if \(wait\) forgetHalfway\(task\);/, "a group that failed or stopped is a try");
+  assert.match(fn("mergeTask"), /if \(wait && by !== "click"\) forgetHalfway\(task\);/);
 });
