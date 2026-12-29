@@ -17,13 +17,18 @@ export function pauseButton(paused: boolean): { text: string; title: string } {
       };
 }
 
+/** What goes on by itself with "Fully autonomous" on (ticket add-a-fully-autonomous-switch-right-to); a permission always waits for the user. */
+const AUTONOMOUS_DETAIL = "takes the recommended option of each decision, HOLD decisions too, and answers questions with the recommended choice; permissions wait for you.";
+
 /** The switch above the tickets board: on while tickets start by themselves, off while paused. */
-export function autoSwitch(paused: boolean, night: boolean): { label: string; on: boolean; detail: string; tip: string; title: string; kind: "on" | "paused" } {
+export function autoSwitch(paused: boolean, night: boolean, autonomous = false): { label: string; on: boolean; detail: string; tip: string; title: string; kind: "on" | "paused" } {
   if (paused) {
-    const detail = night ? PAUSE_BANNER + " Night is on: Dispatch still approves plans and answers questions." : PAUSE_BANNER;
+    const detail = autonomous ? `${PAUSE_BANNER} Fully autonomous is on: Dispatch still starts every ready plan, ${AUTONOMOUS_DETAIL}` : night ? PAUSE_BANNER + " Night is on: Dispatch still approves plans and answers questions." : PAUSE_BANNER;
     return { label: "Run queue", on: false, detail, tip: detail + " Click to resume.", title: pauseButton(true).title, kind: "paused" };
   }
-  const detail = night
+  const detail = autonomous
+    ? `Run queue: Dispatch takes the New tickets one by one. Fully autonomous is on: Dispatch starts every ready plan, ${AUTONOMOUS_DETAIL}`
+    : night
     ? "Run queue: Dispatch takes the New tickets one by one. Night is on: Dispatch approves plans and answers questions with the recommended choice; HOLD items and permissions wait for you."
     : "Run queue: Dispatch takes the New tickets one by one. Night is off: each work run starts after you approve its plan. Turn Night on when you go away, and Dispatch approves plans by itself.";
   return { label: "Run queue", on: true, detail, tip: detail + " Click to pause.", title: pauseButton(false).title, kind: "on" };

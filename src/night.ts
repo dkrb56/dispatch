@@ -1,10 +1,31 @@
 // Night mode (ticket nightmode-switch-sync): the switch of Dispatch is the one state. Each project
 // has its own switch, the Night button next to Pause, kept in `shared.json` of the program that does
 // the work (ticket i-need-per-project-nightmode-option). This module holds the look of the button and
-// the rules of a changed shared file. No DOM, no imports: tests/night.test.ts imports it in Node.
+// the rules of a changed shared file, and the look of the switch "Fully autonomous" beside it. No DOM, no imports: tests/night.test.ts imports it in Node.
 
-/** The text and the tooltip of the Night button of a project. */
-export function nightButton(on: boolean): { text: string; title: string } {
+/** The label of the switch right of Night, also the name of Dispatch in the decisions that this switch takes. */
+export const AUTONOMOUS_LABEL = "Fully autonomous";
+
+/**
+ * The text and the tooltip of the switch "Fully autonomous" of a project (ticket
+ * add-a-fully-autonomous-switch-right-to). A refused permission waits for the user also with the switch on
+ * (user decision 4), so no text says that nothing waits.
+ */
+export function autonomousButton(on: boolean): { text: string; title: string } {
+  const takes =
+    "Dispatch starts every ready plan by itself and takes the recommended option of each decision without you, also of the decisions that Night leaves to you. " +
+    "A refused permission still waits for you. ";
+  return {
+    text: AUTONOMOUS_LABEL,
+    title: on
+      ? `${AUTONOMOUS_LABEL} is on for this project: ${takes}Click to turn it off; Night then goes back to your own setting.`
+      : `Turn on ${AUTONOMOUS_LABEL} for this project: ${takes}It includes Night. Other projects stay as they are. The setting is kept over a restart.`,
+  };
+}
+
+/** The text and the tooltip of the Night button of a project. `included`: "Fully autonomous" is on and holds Night on. */
+export function nightButton(on: boolean, included = false): { text: string; title: string } {
+  if (included) return { text: "Night", title: `Night is on because ${AUTONOMOUS_LABEL} includes it. Turn ${AUTONOMOUS_LABEL} off to change it; Night then goes back to your own setting.` };
   return on
     ? {
         text: "Night",

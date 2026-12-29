@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { nightButton, nightChanges } from "../src/night.ts";
+import { AUTONOMOUS_LABEL, autonomousButton, nightButton, nightChanges } from "../src/night.ts";
 
 const HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -70,8 +70,54 @@ test("main.ts: night mode per project, no switch of a whole computer", () => {
   assert.match(MAIN, /shared_set", \{ nights: \{ \[path\]: on \} \}/, "a click writes only its own project");
   assert.doesNotMatch(MAIN, /#night-mode/, "the switch of the top bar is gone");
   assert.doesNotMatch(HTML, /id="night-mode"/, "the switch of the top bar is gone");
-  // The Night switch stands right after the Run queue switch (in Focus no detail text follows).
-  assert.match(MAIN, /autoEl\.append\([^;]*autoButton, autoNight\)/);
+  // The Night switch stands right after the Run queue switch, then Fully autonomous (in Focus no detail text follows).
+  assert.match(MAIN, /autoEl\.append\([^;]*autoButton, autoNight, autoAutonomous\)/);
+  assert.match(MAIN, /\.before\(ticketsNightEl, ticketsAutonomousEl\)/, "the same order in the Tickets window");
   assert.match(MAIN, /setAttribute\("role", "switch"\)/);
   assert.match(MAIN, /auto-switch-night/);
+});
+
+// Ticket add-a-fully-autonomous-switch-right-to.
+
+test("the switch Fully autonomous says what it takes, and that a refused permission waits", () => {
+  for (const on of [true, false]) {
+    const look = autonomousButton(on);
+    assert.equal(look.text, "Fully autonomous");
+    assert.match(look.title, /takes the recommended option of each decision without you/);
+    assert.match(look.title, /A refused permission still waits for you\./);
+    assert.doesNotMatch(look.title, /nothing (at all )?waits/i);
+  }
+  assert.match(autonomousButton(true).title, /Click to turn it off/);
+  assert.match(autonomousButton(false).title, /^Turn on Fully autonomous/);
+});
+
+test("Night says that Fully autonomous includes it, also when its own switch is off", () => {
+  assert.equal(nightButton(true, true).text, "Night");
+  assert.match(nightButton(true, true).title, /because Fully autonomous includes it/);
+  assert.deepEqual(nightButton(false, true), nightButton(true, true));
+  assert.equal(AUTONOMOUS_LABEL, autonomousButton(true).text);
+});
+
+test("main.ts: Fully autonomous turns night mode on without a change of the own Night switch", () => {
+  const fn = (name: string) => {
+    const start = MAIN.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `main.ts has the function ${name}`);
+    return MAIN.slice(start, MAIN.indexOf("\n}\n", start));
+  };
+  assert.match(fn("nightOf"), /return nightSwitchOn\(host, root\) \|\| autonomousOf\(host, root\);/);
+  assert.match(fn("setProjectNight"), /nightSwitchOn\(ref\.host, ref\.root\) === on/, "the click reads the own state");
+  assert.match(fn("showNightButtons"), /button\.disabled = !own && included;/, "Night is locked");
+  const set = fn("setProjectAutonomous");
+  assert.match(set, /shared_set", \{ autonomous: \{ \[path\]: on \} \}/, "a click writes only its own project");
+  assert.doesNotMatch(set, /nightStates/);
+  assert.match(set, /if \(on\) approvePlans\(\);/);
+  // Each read takes both switches; a `||` between the two calls would skip the second one.
+  for (const body of [fn("applyShared"), pollBody()]) assert.match(body, /takeNights\(\w+, state\.nights\);\n\s+(const autonomous = )?takeNights\(\w+, state\.autonomous, autonomousStates\);/);
+});
+
+test("the Help names the switch and the wait for a refused permission", () => {
+  const section = HTML.slice(HTML.indexOf("<h3>Night mode</h3>"), HTML.indexOf("<h3>Tasks and chats of a column</h3>"));
+  assert.match(section, /<b>Fully autonomous<\/b>, right of Night/);
+  assert.match(section, /A refused permission always waits for you/);
+  assert.match(section, /after you change the rule and click <b>Continue<\/b>/);
 });

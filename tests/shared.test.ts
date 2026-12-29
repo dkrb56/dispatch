@@ -5,13 +5,13 @@ import { test } from "node:test";
 import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, droppedPlaces, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, queuePlaces, SHARED_POLL_MS, type SharedApproval, unsavedPatch } from "../src/shared.ts";
 
 test("a full reply keeps the night mode of each project, and the old field `triage` of the host is not read", () => {
-  const reply = { nights: { "d:\\p": true as const }, board: {} };
+  const reply = { nights: { "d:\\p": true as const }, autonomous: { "d:\\q": true as const }, board: {} };
   assert.deepEqual(parseShared(reply), reply);
   assert.ok(!("triage" in parseShared({ ...reply, triage: { "d:\\p": { chat: "X", role: "r1" } } })));
 });
 
 test("a reply without fields gives no project in night mode", () => {
-  for (const reply of [null, undefined, {}, "text", 3]) assert.deepEqual(parseShared(reply), { nights: {}, board: null }, String(reply));
+  for (const reply of [null, undefined, {}, "text", 3]) assert.deepEqual(parseShared(reply), { nights: {}, autonomous: {}, board: null }, String(reply));
 });
 
 test("night mode per project: only the boolean true is on, and the old switch of the PC counts no more", () => {
@@ -19,6 +19,14 @@ test("night mode per project: only the boolean true is on, and the old switch of
   assert.deepEqual(parseShared({ nights: ["d:\\p"] }).nights, {}, "a list is no map");
   assert.deepEqual(parseShared({ nights: "d:\\p" }).nights, {}, "a text is no map");
   assert.deepEqual(parseShared({ night: true }).nights, {}, "the old switch turns no project on");
+});
+
+test("Fully autonomous per project: read as night mode, and an older host gives no project", () => {
+  const state = parseShared({ nights: { a: true }, autonomous: { b: true, c: "true", d: false } });
+  assert.deepEqual(state.autonomous, { b: true });
+  assert.deepEqual(state.nights, { a: true }, "the two switches are apart");
+  assert.deepEqual(parseShared({ autonomous: ["b"] }).autonomous, {}, "a list is no map");
+  assert.deepEqual(parseShared({ nights: { a: true }, board: {} }).autonomous, {}, "an older host has no such field");
 });
 
 test("a claim of the lease waits less than one poll", () => {

@@ -194,7 +194,7 @@ import { autoContinueLine, countsMerged, isAutoContinue, type MergeWait, mergeWa
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { chatStarts, paneChat, withoutOldRole } from "./savedlayout";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./terminalrules";
-import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
+import { ANSWERED_MARK, answerCount, approvalChoices, autonomousChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { pauseOf, waitOf, withoutMark } from "./waitmark";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
@@ -245,7 +245,7 @@ import { initRules, openRules } from "./rules";
 import { claudeTest, initStatusBar, redrawStatusBar } from "./statusbar";
 import { limitPart } from "./status";
 import { terminalTheme, themeName, themeTokens, TICKET_COLORS, ticketColors } from "./theme";
-import { isNightAnswer, nightAnswerLine, nightButton, nightChanges } from "./night";
+import { AUTONOMOUS_LABEL, autonomousButton, isNightAnswer, nightAnswerLine, nightButton, nightChanges } from "./night";
 import { SendOnce } from "./sendonce";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
 import { holdLine, holdsMerge, MESSAGE_PLACEHOLDER, MESSAGE_TIP, MESSAGE_WAIT_TIP, messageLines, type MessagePlace, messagePlace, messageRefusal, messageWaits, RUN_ENDED, withWords } from "./workmessage";
@@ -3074,10 +3074,12 @@ function approvePlans(): void {
       });
     } else if (step.start === "night") {
       // Night mode: every decision keeps the earlier answer of the user, else it takes its recommended option, and the plan records it.
+      // "Fully autonomous" also answers a decision without options, and the plan names it in place of the user.
       const decisions = task.info.decisions ?? [];
-      const choices = approvalChoices(decisions);
+      const autonomous = autonomousOf(project.host, project.cwd);
+      const choices = autonomous ? autonomousChoices(decisions) : approvalChoices(decisions);
       let written = null as number | null;
-      void approveWithDecisions(task, choices, (time) => (written = time)).then((started) => queueRefused(task, started, written));
+      void approveWithDecisions(task, choices, (time) => (written = time), autonomous ? AUTONOMOUS_LABEL : undefined).then((started) => queueRefused(task, started, written));
     } else if (step.start === "plain") {
       // A plan without decisions with "Start plans without decisions" on (ticket simpler-process):
       // the recommended checks go into the plan, as with "Approve plans automatically".
@@ -3115,6 +3117,7 @@ function stepFacts(project: ProjectTasks, tasks: Task[], busy: BusyFacts, other:
     mergeGroup: project.mergeGroup,
     groupSize: project.groupSize,
     night,
+    autonomous: autonomousOf(project.host, project.cwd),
     auto: project.autoApprove,
     plain: project.startPlain,
     autoMerge: project.autoMerge,
@@ -3579,9 +3582,25 @@ function taskLeftovers(project: ProjectTasks, info: TaskInfo | null | undefined)
  */
 const nightStates = new Map<HostId, Set<string>>();
 
-/** Whether night mode is on for a project of a backend. */
-function nightOf(host: HostId, root: string | null | undefined): boolean {
+/**
+ * The switch "Fully autonomous" of each project, by backend, as `nightStates` (field `autonomous` of
+ * the shared file, ticket add-a-fully-autonomous-switch-right-to). An older host drops the field, so there it goes off at the next read.
+ */
+const autonomousStates = new Map<HostId, Set<string>>();
+
+/** Whether "Fully autonomous" is on for a project of a backend. */
+function autonomousOf(host: HostId, root: string | null | undefined): boolean {
+  return autonomousStates.get(host)?.has(pathKey(root)) ?? false;
+}
+
+/** The own state of the Night switch of a project: only its button and its click ask for it, all else asks `nightOf`. */
+function nightSwitchOn(host: HostId, root: string | null | undefined): boolean {
   return nightStates.get(host)?.has(pathKey(root)) ?? false;
+}
+
+/** Whether night mode is on for a project of a backend: by its own switch, or because "Fully autonomous" includes it. */
+function nightOf(host: HostId, root: string | null | undefined): boolean {
+  return nightSwitchOn(host, root) || autonomousOf(host, root);
 }
 
 /** The projects that this window shows: each workspace and each Focus column, each once. */
@@ -3598,13 +3617,13 @@ function nightAny(): boolean {
 }
 
 /**
- * Takes the night mode of each project of one backend from its shared file: a project missing in
- * the file is off. Gives true when a project turned on.
+ * Takes the night mode of each project of one backend from its shared file, or with `states` its
+ * switch "Fully autonomous": a project missing in the file is off. Gives true when a project turned on.
  */
-function takeNights(host: HostId, saved: Readonly<Record<string, true>>): boolean {
-  const { on, off } = nightChanges(nightStates.get(host) ?? new Set(), saved);
+function takeNights(host: HostId, saved: Readonly<Record<string, true>>, states = nightStates): boolean {
+  const { on, off } = nightChanges(states.get(host) ?? new Set(), saved);
   if (on.length === 0 && off.length === 0) return false;
-  nightStates.set(host, new Set(Object.keys(saved)));
+  states.set(host, new Set(Object.keys(saved)));
   showNightButtons();
   return on.length > 0;
 }
@@ -3713,11 +3732,15 @@ function continueErrorStops(project: ProjectTasks, tasks: Task[]): void {
   }
 }
 
-/** The Night button of each project: its text, tooltip and pressed state. */
+/** The Night button and the switch "Fully autonomous" of each project: the text, the tooltip and the pressed state. */
 function showNightButtons(): void {
-  for (const button of document.querySelectorAll<HTMLButtonElement>(".project-night")) {
-    const on = nightOf(button.dataset.host ?? LOCAL, button.dataset.root);
-    const look = nightButton(on);
+  for (const button of document.querySelectorAll<HTMLButtonElement>(".project-night, .project-autonomous")) {
+    const own = button.classList.contains("project-autonomous");
+    const included = autonomousOf(button.dataset.host ?? LOCAL, button.dataset.root);
+    const on = own ? included : nightOf(button.dataset.host ?? LOCAL, button.dataset.root);
+    const look = own ? autonomousButton(on) : nightButton(on, included);
+    // "Fully autonomous" holds Night on: its button works again when that switch is off.
+    button.disabled = !own && included;
     const label = button.querySelector(".auto-switch-label");
     if (label) label.textContent = look.text;
     else button.textContent = look.text;
@@ -3728,7 +3751,8 @@ function showNightButtons(): void {
     const button = el.querySelector<HTMLButtonElement>(".project-night");
     const night = button ? nightOf(button.dataset.host ?? LOCAL, button.dataset.root) : false;
     const detail = el.querySelector(".auto-switch-detail");
-    const look = autoSwitch(projectPaused(el.dataset.project ?? ""), night);
+    const autonomous = button ? autonomousOf(button.dataset.host ?? LOCAL, button.dataset.root) : false;
+    const look = autoSwitch(projectPaused(el.dataset.project ?? ""), night, autonomous);
     if (detail) detail.textContent = look.detail;
     const start = el.querySelector<HTMLButtonElement>(".auto-switch-start");
     if (start) start.title = look.tip;
@@ -3740,7 +3764,7 @@ function showNightButtons(): void {
  * use.
  */
 function setProjectNight(ref: ProjectRef, on: boolean): void {
-  if (nightOf(ref.host, ref.root) === on) return;
+  if (nightSwitchOn(ref.host, ref.root) === on) return;
   const path = pathKey(ref.root);
   const keys = nightStates.get(ref.host) ?? new Set<string>();
   if (on) keys.add(path);
@@ -3748,6 +3772,19 @@ function setProjectNight(ref: ProjectRef, on: boolean): void {
   nightStates.set(ref.host, keys);
   // The switch is kept in the shared file of the host, so every window shows it (remote-shared-state).
   void call(ref.host, "shared_set", { nights: { [path]: on } }).catch((error) => console.error("save of the night switch failed", error));
+  showNightButtons();
+  if (on) approvePlans();
+}
+
+/** Sets "Fully autonomous" of one project, as `setProjectNight`. The own state of Night stays, so Night is as before when this goes off. */
+function setProjectAutonomous(ref: ProjectRef, on: boolean): void {
+  if (autonomousOf(ref.host, ref.root) === on) return;
+  const path = pathKey(ref.root);
+  const keys = autonomousStates.get(ref.host) ?? new Set<string>();
+  if (on) keys.add(path);
+  else keys.delete(path);
+  autonomousStates.set(ref.host, keys);
+  void call(ref.host, "shared_set", { autonomous: { [path]: on } }).catch((error) => console.error("save of the switch Fully autonomous failed", error));
   showNightButtons();
   if (on) approvePlans();
 }
@@ -4900,6 +4937,7 @@ function claimDriver(): void {
  */
 function applyShared(host: HostId, state: SharedState, began: number): void {
   takeNights(host, state.nights);
+  takeNights(host, state.autonomous, autonomousStates);
   if (takeBoard(host, state.board, began)) boardChanged();
 }
 
@@ -4921,8 +4959,9 @@ async function pollShared(): Promise<void> {
       const began = await boardBefore(LOCAL);
       const state = parseShared(await call(LOCAL, "shared_load"));
       const nights = takeNights(LOCAL, state.nights);
+      const autonomous = takeNights(LOCAL, state.autonomous, autonomousStates);
       if (takeBoard(LOCAL, state.board, began)) boardChanged();
-      else if (nights) approvePlans();
+      else if (nights || autonomous) approvePlans();
     } catch (error) {
       console.warn("shared state read failed", backendName(LOCAL), error);
     }
@@ -5988,10 +6027,10 @@ function decisionLines(choices: DecisionAnswer[]): string[] {
  * Writes the decisions into the plan, then approves it.
  * Without decisions it only approves.
  */
-async function approveWithDecisions(task: Task, choices: DecisionAnswer[], wrote?: (time: number) => void): Promise<boolean> {
+async function approveWithDecisions(task: Task, choices: DecisionAnswer[], wrote?: (time: number) => void, who?: string): Promise<boolean> {
   // The start counts from here: the lease holds the project for this work run (ticket one-work-run-race).
   return leasedStart(task, async () => {
-    const written = await writeDecisions(task, choices);
+    const written = await writeDecisions(task, choices, who);
     if (written === null) return false;
     wrote?.(written);
     return taskAction(task, "task_approve", { id: task.name });
@@ -6004,14 +6043,14 @@ async function approveWithDecisions(task: Task, choices: DecisionAnswer[], wrote
  * plan file then (that of the plan as it is without decisions and checks), or null when a write
  * failed; the card shows the failure.
  */
-async function writeDecisions(task: Task, choices: DecisionAnswer[]): Promise<number | null> {
+async function writeDecisions(task: Task, choices: DecisionAnswer[], who?: string): Promise<number | null> {
   const checks = task.info?.checks ?? [];
   const names = choiceNames(checks, checkChoice(task));
   // The work run takes the change of the user on the card, else the advice of the plan (ticket
   // ticket-form-optional-fields-on-a-new); empty values remove the line, and the lists above Workers apply.
   const planTime = task.info?.plan?.modified ?? 0;
   const work = workChoiceOf(task);
-  let written = await writeDecisionLines(task, choices);
+  let written = await writeDecisionLines(task, choices, who);
   if (written === null) return written;
   // With "Pick the checks after the work run" on, the plan gets no choice: the checks come after the run.
   if (checks.length > 0 && !pickOn(task)) {
@@ -6037,12 +6076,12 @@ async function writeDecisions(task: Task, choices: DecisionAnswer[]): Promise<nu
   return written;
 }
 
-/** Writes the decisions into the plan, as `writeDecisions` says; without decisions it writes nothing. */
-async function writeDecisionLines(task: Task, choices: DecisionAnswer[]): Promise<number | null> {
+/** Writes the decisions into the plan, as `writeDecisions` says; without decisions it writes nothing. `who` took them. */
+async function writeDecisionLines(task: Task, choices: DecisionAnswer[], who = "The user"): Promise<number | null> {
   if (choices.length === 0) return task.info?.plan?.modified ?? 0;
   const stamp = new Date().toLocaleString("sv-SE", { dateStyle: "short", timeStyle: "short" });
   const text = [
-    `The user took these decisions in Dispatch on ${stamp}. Each replaces the Default, HOLD and Other options of the decision with the same number.`,
+    `${who} took these decisions in Dispatch on ${stamp}. Each replaces the Default, HOLD and Other options of the decision with the same number.`,
     "",
     ...decisionLines(choices),
   ].join("\n");
@@ -6231,6 +6270,7 @@ function nightPlanOf(task: Task) {
   };
   return nightPlan({
     night,
+    autonomous: autonomousOf(project.host, project.cwd),
     hold: !!task.info?.hold,
     guarded: guardedOf(task) !== null,
     nightHold: !!task.info?.nightHold,
@@ -10739,6 +10779,8 @@ const ticketsErrorEl = document.querySelector<HTMLElement>("#tickets-error")!;
 const ticketsAutoEl = document.querySelector<HTMLElement>("#tickets-auto")!;
 // The Night button of the strip of the Tickets window (ticket nightmode-button-should-be-moved-in-this); initTickets puts it in.
 const ticketsNightEl = nightSwitchButton(() => ticketsRef);
+// The switch "Fully autonomous" right of it (ticket add-a-fully-autonomous-switch-right-to).
+const ticketsAutonomousEl = autonomousSwitchButton(() => ticketsRef);
 const ticketsSearchEl = document.querySelector<HTMLInputElement>("#tickets-search")!;
 /** The button Archive in the head of the board (ticket the-archive-list-in-the-window); `renderTickets` shows or hides it. */
 const ticketsArchiveEl = document.querySelector<HTMLButtonElement>("#tickets-archive")!;
@@ -10915,7 +10957,17 @@ function nightSwitchButton(project: () => ProjectRef | null): HTMLButtonElement 
   const button = stripSwitch("auto-switch-toggle auto-switch-night project-night");
   button.addEventListener("click", () => {
     const ref = project();
-    if (ref) setProjectNight(ref, !nightOf(ref.host, ref.root));
+    if (ref) setProjectNight(ref, !nightSwitchOn(ref.host, ref.root));
+  });
+  return button;
+}
+
+/** The switch "Fully autonomous" of a strip above a board, right of Night: `showNightButtons` sets its look too. */
+function autonomousSwitchButton(project: () => ProjectRef | null): HTMLButtonElement {
+  const button = stripSwitch("auto-switch-toggle auto-switch-autonomous project-autonomous");
+  button.addEventListener("click", () => {
+    const ref = project();
+    if (ref) setProjectAutonomous(ref, !autonomousOf(ref.host, ref.root));
   });
   return button;
 }
@@ -10933,7 +10985,8 @@ function initTickets(): void {
     if (ticketsRef) openArchive(ticketsRef);
   });
   ticketsNightEl.dataset.project = "";
-  ticketsAutoEl.insertBefore(ticketsNightEl, ticketsAutoEl.querySelector(".auto-switch-detail"));
+  ticketsAutonomousEl.dataset.project = "";
+  ticketsAutoEl.querySelector(".auto-switch-detail")!.before(ticketsNightEl, ticketsAutonomousEl);
   document.querySelector("#tickets-auto .auto-switch-start")!.addEventListener("click", () => {
     if (ticketsRef) void setPaused(ticketsRef, !projectPaused(refKey(ticketsRef)));
   });
@@ -14411,6 +14464,9 @@ function renderTickets(): void {
   ticketsNightEl.dataset.project = key;
   ticketsNightEl.dataset.host = ticketsRef.host;
   ticketsNightEl.dataset.root = ticketsRef.root;
+  ticketsAutonomousEl.dataset.project = key;
+  ticketsAutonomousEl.dataset.host = ticketsRef.host;
+  ticketsAutonomousEl.dataset.root = ticketsRef.root;
   showNightButtons();
   fillTicketColumns(ticketsColumnsEl, key, ticketsSearchEl.value);
   showFamilyChip(ticketsFamilyEl, ticketsColumnsEl, key);
@@ -18735,7 +18791,12 @@ function focusColumn(ref: ProjectRef): FocusColumn {
   autoNight.dataset.project = key;
   autoNight.dataset.host = ref.host;
   autoNight.dataset.root = ref.root;
-  autoEl.append(autoButton, autoNight);
+  // "Fully autonomous" right of Night (ticket add-a-fully-autonomous-switch-right-to).
+  const autoAutonomous = autonomousSwitchButton(() => ref);
+  autoAutonomous.dataset.project = key;
+  autoAutonomous.dataset.host = ref.host;
+  autoAutonomous.dataset.root = ref.root;
+  autoEl.append(autoButton, autoNight, autoAutonomous);
   tabRowEl.append(tabButtons.tickets, tabButtons.queue, tabButtons.workers, chats, terminal, autoEl);
   const boardColumnsEl = mapElement("div", "tickets-columns");
   boardEl.append(boardHead, boardColumnsEl);
@@ -24684,6 +24745,7 @@ async function start(): Promise<void> {
   // Night mode of each project (ticket i-need-per-project-nightmode-option): the old switch of a
   // whole PC and the old browser value turn no project on.
   for (const [host, state] of shared) nightStates.set(host, new Set(Object.keys(state?.nights ?? {})));
+  for (const [host, state] of shared) autonomousStates.set(host, new Set(Object.keys(state?.autonomous ?? {})));
   // The approvals that this window kept itself come first: the first board of a backend decides about them.
   loadQueued();
   // The answers, the waiting replies and the approvals of the board, before the first task read shows a card.

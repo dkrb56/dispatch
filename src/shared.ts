@@ -150,6 +150,8 @@ export type BoardPatch = Record<string, { [Kind in keyof ProjectBoard]?: Record<
 export interface SharedState {
   /** The projects with night mode on, by path key (no host); a project that is missing is off. */
   nights: Record<string, true>;
+  /** The projects with "Fully autonomous" on, as `nights`; empty from an older host (ticket add-a-fully-autonomous-switch-right-to). */
+  autonomous: Record<string, true>;
   /** By project key. Null from an older host, which keeps no board: the window then keeps these facts itself. */
   board: SharedBoard | null;
 }
@@ -378,12 +380,15 @@ function readBoard(value: unknown): SharedBoard {
  * field `triage`, which an older host sends, is not read.
  */
 export function parseShared(value: unknown): SharedState {
-  const saved = (value && typeof value === "object" ? value : {}) as { nights?: unknown; board?: unknown };
-  const nights: Record<string, true> = {};
-  if (saved.nights && typeof saved.nights === "object" && !Array.isArray(saved.nights)) {
-    for (const [key, on] of Object.entries(saved.nights as Record<string, unknown>)) if (on === true) nights[key] = true;
-  }
-  return { nights, board: saved.board === undefined || saved.board === null ? null : readBoard(saved.board) };
+  const saved = (value && typeof value === "object" ? value : {}) as { nights?: unknown; autonomous?: unknown; board?: unknown };
+  const switches = (field: unknown): Record<string, true> => {
+    const on: Record<string, true> = {};
+    if (field && typeof field === "object" && !Array.isArray(field)) {
+      for (const [key, value] of Object.entries(field as Record<string, unknown>)) if (value === true) on[key] = true;
+    }
+    return on;
+  };
+  return { nights: switches(saved.nights), autonomous: switches(saved.autonomous), board: saved.board === undefined || saved.board === null ? null : readBoard(saved.board) };
 }
 
 /** The kinds of the board. */

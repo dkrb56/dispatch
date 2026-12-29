@@ -218,17 +218,16 @@ static SHARED_LOCK: Mutex<()> = Mutex::new(());
 /// i-need-per-project-nightmode-option); a missing or broken field takes `{}`, and an entry that is not
 /// `true` is dropped, as is a field that this version does not know. The old switch `night` of the
 /// whole data folder no longer counts: it stays `false`, so that an older window reads it as off.
-/// `board` goes through `clean_board`.
+/// `autonomous` has the same form as `nights`: the switch "Fully autonomous" of each project (ticket
+/// add-a-fully-autonomous-switch-right-to). `board` goes through `clean_board`.
 fn clean_shared(value: &Value) -> Value {
-    let mut nights = Map::new();
-    if let Some(entries) = value.get("nights").and_then(Value::as_object) {
-        for (key, on) in entries {
-            if on.as_bool() == Some(true) {
-                nights.insert(key.clone(), Value::Bool(true));
-            }
-        }
-    }
-    json!({ "night": false, "nights": nights, "board": clean_board(value.get("board")) })
+    json!({ "night": false, "nights": clean_switches(value.get("nights")), "autonomous": clean_switches(value.get("autonomous")), "board": clean_board(value.get("board")) })
+}
+
+/// A switch of each project: only the entries with the value `true` stay.
+fn clean_switches(value: Option<&Value>) -> Map<String, Value> {
+    let entries = value.and_then(Value::as_object).into_iter().flatten();
+    entries.filter(|(_, on)| on.as_bool() == Some(true)).map(|(key, on)| (key.clone(), on.clone())).collect()
 }
 
 /// The board keeps this number of entries of each kind of a project: the newest by `at`.
@@ -303,17 +302,19 @@ fn load_in(dir: &Path) -> Result<Value, String> {
     Ok(shared)
 }
 
-/// Puts each entry of `nights` (`true` turns night mode of the project on, `false` or `null` turns it
-/// off) and each entry of `board`.
-fn set_in(dir: &Path, nights: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+/// Puts each entry of `nights` and of `autonomous` (`true` turns the switch of the project on, `false` or
+/// `null` turns it off) and each entry of `board`.
+fn set_in(dir: &Path, nights: Option<Map<String, Value>>, autonomous: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
     let _guard = SHARED_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut shared = load_in(dir)?;
-    for (key, on) in nights.unwrap_or_default() {
-        let entries = shared["nights"].as_object_mut().expect("clean_shared gives an object");
-        if on.as_bool() == Some(true) {
-            entries.insert(key, Value::Bool(true));
-        } else {
-            entries.remove(&key);
+    for (field, changes) in [("nights", nights), ("autonomous", autonomous)] {
+        let entries = shared[field].as_object_mut().expect("clean_shared gives an object");
+        for (key, on) in changes.unwrap_or_default() {
+            if on.as_bool() == Some(true) {
+                entries.insert(key, Value::Bool(true));
+            } else {
+                entries.remove(&key);
+            }
         }
     }
     patch_board(object_at(shared.as_object_mut().expect("clean_shared gives an object"), "board"), board.unwrap_or_default());
@@ -322,12 +323,13 @@ fn set_in(dir: &Path, nights: Option<Map<String, Value>>, board: Option<Map<Stri
     Ok(shared)
 }
 
-/// The computer stays awake while at least one project of this data folder has night mode on.
+/// The computer stays awake while at least one project of this data folder has night mode or "Fully
+/// autonomous" on.
 fn awake_wanted(shared: &Value) -> bool {
-    shared["nights"].as_object().is_some_and(|nights| !nights.is_empty())
+    ["nights", "autonomous"].iter().any(|field| shared[field].as_object().is_some_and(|on| !on.is_empty()))
 }
 
-/// The program keeps the computer awake while a project has night mode on (ticket night-keep-awake).
+/// The program keeps the computer awake while a project has one of the two switches on (ticket night-keep-awake).
 /// A failure goes to stderr: the switch must still reach the file.
 fn follow_night(shared: &Value) {
     let on = awake_wanted(shared);
@@ -336,7 +338,7 @@ fn follow_night(shared: &Value) {
     }
 }
 
-/// Night mode of each project and the board that every window of this data folder shares.
+/// The two switches of each project and the board that every window of this data folder shares.
 pub fn shared_load(core: &Core) -> Result<Value, String> {
     let dir = core.data_dir()?;
     let shared = {
@@ -364,8 +366,8 @@ fn merge_numbers_in(dir: &Path, cwd: &str) -> Result<Value, String> {
 }
 
 /// Changes the shared state and gives it back.
-pub fn shared_set(core: &Core, nights: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
-    let shared = set_in(&core.data_dir()?, nights, board)?;
+pub fn shared_set(core: &Core, nights: Option<Map<String, Value>>, autonomous: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+    let shared = set_in(&core.data_dir()?, nights, autonomous, board)?;
     follow_night(&shared);
     Ok(shared)
 }
@@ -587,17 +589,22 @@ mod tests {
         dir
     }
 
+    /// `set_in` without a change of the switch "Fully autonomous".
+    fn set_in(dir: &Path, nights: Option<Map<String, Value>>, board: Option<Map<String, Value>>) -> Result<Value, String> {
+        super::set_in(dir, nights, None, board)
+    }
+
     #[test]
     fn an_old_state_json_and_an_old_shared_file_load_without_the_old_chat_record() {
         let dir = scratch("migrate");
         let old = r#"{"tabs":[],"active":null,"night":true,"triage":{"d:\\p":{"chat":"X","role":"r1"},"d:\\q":{"chat":"Y"}}}"#;
         fs::write(dir.join("state.json"), old).unwrap();
         let shared = load_in(&dir).unwrap();
-        assert_eq!(shared, json!({ "night": false, "nights": {}, "board": {} }), "the old switch turns no project on");
+        assert_eq!(shared, json!({ "night": false, "nights": {}, "autonomous": {}, "board": {} }), "the old switch turns no project on");
         assert_eq!(read_json(&dir.join(SHARED_FILE)).unwrap(), shared, "the file is written");
         // A shared file of an older version: the rest loads, and the next write drops the old record.
         fs::write(dir.join(SHARED_FILE), r#"{"night":false,"nights":{"d:\\p":true},"triage":{"d:\\p":{"chat":"X","role":null}},"board":{"d:\\p":{"answered":{"t-1":{"at":1}}}}}"#).unwrap();
-        let old = json!({ "night": false, "nights": { "d:\\p": true }, "board": { "d:\\p": { "answered": { "t-1": { "at": 1 } } } } });
+        let old = json!({ "night": false, "nights": { "d:\\p": true }, "autonomous": {}, "board": { "d:\\p": { "answered": { "t-1": { "at": 1 } } } } });
         assert_eq!(load_in(&dir).unwrap(), old);
         set_in(&dir, None, None).unwrap();
         assert_eq!(read_json(&dir.join(SHARED_FILE)).unwrap(), old);
@@ -607,9 +614,9 @@ mod tests {
     #[test]
     fn without_any_file_the_switch_is_off() {
         let dir = scratch("empty");
-        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "board": {} }));
+        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "autonomous": {}, "board": {} }));
         fs::write(dir.join(SHARED_FILE), "{ broken").unwrap();
-        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "board": {} }), "a broken file counts as none");
+        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": {}, "autonomous": {}, "board": {} }), "a broken file counts as none");
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -622,9 +629,9 @@ mod tests {
         set_in(&dir, None, entry("a", "answered", "t-1", json!({ "at": 1 }))).unwrap();
         let shared = set_in(&dir, records(json!({ "b": true })), None).unwrap();
         let board = json!({ "a": { "answered": { "t-1": { "at": 1 } } } });
-        assert_eq!(shared, json!({ "night": false, "nights": { "a": true, "b": true }, "board": board }));
+        assert_eq!(shared, json!({ "night": false, "nights": { "a": true, "b": true }, "autonomous": {}, "board": board }));
         let shared = set_in(&dir, records(json!({ "a": false })), None).unwrap();
-        assert_eq!(shared, json!({ "night": false, "nights": { "b": true }, "board": board }));
+        assert_eq!(shared, json!({ "night": false, "nights": { "b": true }, "autonomous": {}, "board": board }));
         assert_eq!(load_in(&dir).unwrap(), shared);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -640,7 +647,7 @@ mod tests {
         let shared = set_in(&dir, entries(json!({ "d:\\q": null, "d:\\r": "yes" })), None).unwrap();
         assert_eq!(shared["nights"], json!({}), "null removes a project and a value that is not true counts as off");
         fs::write(dir.join(SHARED_FILE), r#"{"night":true,"nights":{"a":true,"b":1,"c":false},"triage":{}}"#).unwrap();
-        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": { "a": true }, "board": {} }), "only true entries stay");
+        assert_eq!(load_in(&dir).unwrap(), json!({ "night": false, "nights": { "a": true }, "autonomous": {}, "board": {} }), "only true entries stay");
         fs::write(dir.join(SHARED_FILE), r#"{"night":true,"triage":{}}"#).unwrap();
         assert_eq!(load_in(&dir).unwrap()["nights"], json!({}), "an old file with the switch on turns no project on");
         fs::remove_dir_all(&dir).unwrap();
@@ -735,6 +742,28 @@ mod tests {
         assert!(awake_wanted(&json!({ "night": false, "nights": { "d:\\p": true } })));
         assert!(!awake_wanted(&json!({ "night": false, "nights": {} })));
         assert!(!awake_wanted(&clean_shared(&json!({ "night": true }))), "the old switch keeps no computer awake");
+    }
+
+    /// Ticket add-a-fully-autonomous-switch-right-to: the second switch of each project.
+    #[test]
+    fn fully_autonomous_is_set_and_removed_per_project_beside_night_mode() {
+        let dir = scratch("autonomous");
+        let entries = |value: Value| value.as_object().cloned();
+        let board = set_in(&dir, entries(json!({ "d:\\p": true })), entry("d:\\p", "answered", "t-1", json!({ "at": 1 }))).unwrap()["board"].clone();
+        let shared = super::set_in(&dir, None, entries(json!({ "d:\\p": true, "d:\\q": true })), None).unwrap();
+        assert_eq!(shared["autonomous"], json!({ "d:\\p": true, "d:\\q": true }));
+        assert_eq!(shared["nights"], json!({ "d:\\p": true }), "night mode stays");
+        assert_eq!(shared["board"], board, "the board stays");
+        assert_eq!(load_in(&dir).unwrap(), shared, "a restart keeps the switch");
+        assert_eq!(set_in(&dir, entries(json!({ "d:\\p": false })), None).unwrap()["autonomous"], shared["autonomous"], "a change of night mode keeps it");
+        let shared = super::set_in(&dir, None, entries(json!({ "d:\\p": false, "d:\\r": "yes" })), None).unwrap();
+        assert_eq!(shared["autonomous"], json!({ "d:\\q": true }), "false removes only that project, and only true turns one on");
+        assert!(shared["nights"] == json!({}) && awake_wanted(&shared), "this switch alone keeps the computer awake");
+        let shared = super::set_in(&dir, None, entries(json!({ "d:\\q": null })), None).unwrap();
+        assert!(shared["autonomous"] == json!({}) && !awake_wanted(&shared));
+        fs::write(dir.join(SHARED_FILE), r#"{"autonomous":{"a":true,"b":1,"c":false}}"#).unwrap();
+        assert_eq!(load_in(&dir).unwrap()["autonomous"], json!({ "a": true }), "only true entries stay");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

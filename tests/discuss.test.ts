@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
-import { ANSWERED_MARK, answerCount, approvalChoices, ASK_FIRST, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askChatLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
+import { ANSWERED_MARK, answerCount, approvalChoices, autonomousChoices, WORKER_DECIDES, ASK_FIRST, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, DISCUSS_LABEL, discussLine, FOOTER_HINTS, FOOTER_LABELS, askAbout, askChatLine, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason } from "../src/discuss.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const MAIN = read("../src/main.ts");
@@ -259,6 +259,20 @@ test("Approve all and night mode keep the earlier answers and take the first opt
   assert.deepEqual(approvalChoices([{ number: 1, title: "Colour", options: [] }]).map(({ answer }) => answer), [""]);
   assert.deepEqual(approvalChoices([asked(1, { text: "Third", own: false, option: null })]).map(({ answer }) => answer), ["First 1"]);
   assert.equal(MAIN.match(/approvalChoices\(decisions\)/g)?.length, 2, "the click on the card and the night start");
+});
+
+// Ticket add-a-fully-autonomous-switch-right-to.
+test("Fully autonomous takes the choices of night mode, but a decision without options goes to the worker", () => {
+  assert.deepEqual(autonomousChoices(FOURTEEN), approvalChoices(FOURTEEN), "the earlier answers stay, else the first option");
+  const none = { number: 1, title: "Colour", options: [] };
+  assert.deepEqual(autonomousChoices([none]), [{ decision: none, answer: WORKER_DECIDES }]);
+  assert.match(WORKER_DECIDES, /worker decides .* reason in the report/);
+  const own = { ...none, answered: { text: "Red", own: true, option: null } };
+  assert.deepEqual(autonomousChoices([own]).map(({ answer }) => answer), ["Red"], "own words of the user stay");
+  const poll = MAIN.slice(MAIN.indexOf('step.start === "night"'), MAIN.indexOf('step.start === "plain"'));
+  assert.match(poll, /autonomous \? autonomousChoices\(decisions\) : approvalChoices\(decisions\)/);
+  assert.match(poll, /autonomous \? AUTONOMOUS_LABEL : undefined\)/, "the record in the plan names the switch");
+  assert.match(MAIN, /`\$\{who\} took these decisions in Dispatch on \$\{stamp\}\./, "tokens.rs finds the time by these words");
 });
 
 test("Revise without a click sends no earlier answer, also not own words in the box", () => {

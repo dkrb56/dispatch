@@ -110,6 +110,14 @@ export function approvalChoices<T extends AnswerableDecision>(decisions: readonl
   });
 }
 
+/** The answer of "Fully autonomous" to a decision without options: an empty answer tells the worker nothing. */
+export const WORKER_DECIDES = "The worker decides and gives its reason in the report";
+
+/** The answers of "Fully autonomous" (ticket add-a-fully-autonomous-switch-right-to): as `approvalChoices`, but no answer is empty. */
+export function autonomousChoices<T extends AnswerableDecision>(decisions: readonly T[]): { decision: T; answer: string; own?: boolean }[] {
+  return approvalChoices(decisions).map((choice) => (choice.answer === "" ? { ...choice, answer: WORKER_DECIDES } : choice));
+}
+
 /**
  * What Revise writes into the plan before its message: every earlier answer, the changed ones with
  * the new words, or nothing when the user changed none. Without this write the old answer comes back

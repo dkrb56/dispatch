@@ -340,6 +340,8 @@ export interface StartFacts extends BusyFacts {
   auto: boolean;
   /** Night mode of the host of the project. */
   night: boolean;
+  /** The switch "Fully autonomous" of the project (ticket add-a-fully-autonomous-switch-right-to); absent = off. */
+  autonomous?: boolean;
   /** The setting "Start plans without decisions" of the project (ticket simpler-process); absent = off. */
   plain?: boolean;
   /** The other task whose branch the main checkout is on, or null: no start until the switch back. */
@@ -368,7 +370,9 @@ export type StartKind = "queued" | "night" | "auto" | "plain";
  * the same file start at the same time (ticket two-tasks-on-the-same-files-run-together). A pipeline
  * task over the limit of pipeline work runs waits, also as the queued approval, and the next task can
  * start (ticket pipeline-tickets-use-at-most-a-set). While a merge runs in the merge folder, only the
- * merging task is skipped (ticket new-tasks-and-answers-start-while-a).
+ * merging task is skipped (ticket new-tasks-and-answers-start-while-a). With "Fully autonomous" on, a
+ * HOLD, a guess and a missing night box hold no plan (ticket add-a-fully-autonomous-switch-right-to, user
+ * decision 1): the kind is then "night", because only that way writes the choices into the plan.
  */
 export function chooseStart(facts: StartFacts): { task: string; kind: StartKind } | null {
   if (projectBusy(facts)) return null;
@@ -380,8 +384,8 @@ export function chooseStart(facts: StartFacts): { task: string; kind: StartKind 
   const plain = (task: StartCandidate) => !!facts.plain && !!task.plain;
   // A part without the night box does not start by night mode; the other ways start it as by day (ticket subtickets).
   // Nor a plan with a guessed recommended option; the other ways start it (ticket a-recommended-option-shows-where-it, user decision 2).
-  const night = (task: StartCandidate) => facts.night && !task.nightHold && !task.guess;
-  const task = facts.tasks.find((task) => !held(task.name) && !merges(task.name) && task.ready && !task.hold && !task.busy && !task.blocked && !capped(task.name) && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
+  const night = (task: StartCandidate) => !!facts.autonomous || (facts.night && !task.nightHold && !task.guess);
+  const task = facts.tasks.find((task) => !held(task.name) && !merges(task.name) && task.ready && (!task.hold || !!facts.autonomous) && !task.busy && !task.blocked && !capped(task.name) && task.planTime !== null && task.tried !== task.planTime && (facts.auto || night(task) || !!task.auto || plain(task)));
   if (!task) return null;
   return { task: task.name, kind: plain(task) ? "plain" : night(task) ? "night" : "auto" };
 }
@@ -439,6 +443,8 @@ export function chooseQueued(facts: QueuedFacts): string | null {
 export interface NightPlanFacts {
   /** Night mode of the host of the project. */
   night: boolean;
+  /** The switch "Fully autonomous" of the project (`StartFacts.autonomous`). */
+  autonomous?: boolean;
   /** The plan has a HOLD decision, or it changes a guarded file. */
   hold: boolean;
   /** Only a guarded file holds the plan: no choice is open (`TaskInfo.guarded`). */
@@ -498,16 +504,19 @@ export function changesOfRun(since: number | null | undefined, runs: readonly { 
  * Changes of the running work run clear with its commit, so they do not hold the plan. Until then
  * `chooseStart` starts nothing, because that run holds the project; changes that it leaves behind
  * hold the plan again, for the run is gone then. A plan that only another automatic start takes (`auto`)
- * gets the words of Dispatch and `byDay` (ticket small-faults-of-the-start-and-merge).
+ * gets the words of Dispatch and `byDay` (ticket small-faults-of-the-start-and-merge), and so does each
+ * plan with "Fully autonomous" on, which no HOLD, guess or missing night box holds.
  */
 export function nightPlan(facts: NightPlanFacts): { approves: true; text: string; byDay?: true } | { approves: false; why: string } | null {
-  if (!facts.night) return null;
-  if (facts.hold) return { approves: false, why: facts.guarded ? "a guarded file" : "a HOLD decision" };
-  if (facts.guess && !facts.auto) return { approves: false, why: "a recommended option that the planner guessed or left out" };
-  if (facts.nightHold && !facts.auto) return { approves: false, why: "night mode may not start this part" };
+  const autonomous = !!facts.autonomous;
+  if (!facts.night && !autonomous) return null;
+  const auto = facts.auto || autonomous;
+  if (facts.hold && !autonomous) return { approves: false, why: facts.guarded ? "a guarded file" : "a HOLD decision" };
+  if (facts.guess && !auto) return { approves: false, why: "a recommended option that the planner guessed or left out" };
+  if (facts.nightHold && !auto) return { approves: false, why: "night mode may not start this part" };
   if (facts.blocked && !facts.blockedBy) return { approves: false, why: "changed files of this task" };
   if (facts.tried) return { approves: false, why: "night mode does not try this plan again" };
-  const byDay = facts.guess || facts.nightHold;
+  const byDay = autonomous || facts.guess || facts.nightHold;
   const approves = (when: string) => ({ approves: true as const, text: `${byDay ? "Dispatch approves it by itself" : "night mode approves it"} ${when}`, ...(byDay ? { byDay: true as const } : {}) });
   if (facts.merging) return approves(`after the merge of ${facts.merging}`);
   if (facts.folders && facts.folders.length > 0) return approves(`when a work folder is free (${facts.folders.join(", ")} ${facts.folders.length === 1 ? "uses one" : "use them"})`);
@@ -692,6 +701,8 @@ export interface StepMerge extends MergeCandidate {
 export interface StepFacts extends BusyFacts {
   /** Night mode of the host of the project. */
   night: boolean;
+  /** The switch "Fully autonomous" of the project (`StartFacts.autonomous`). */
+  autonomous?: boolean;
   /** The setting "Approve plans automatically". */
   auto: boolean;
   /** The setting "Start plans without decisions". */
@@ -773,7 +784,7 @@ export function userOrdered(names: readonly string[], order: readonly string[]):
 export function nextStep(given: StepFacts): Step | null {
   // The held merges stay in the list too, for the same reason as below.
   const facts = given.mergeHold ? { ...given, merges: given.merges.map((one) => (one.name === given.mergeHold ? one : { ...one, waits: false })) } : given;
-  const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
+  const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, autonomous, checkout, pipeline } = facts;
   const order = facts.order ?? [];
   const first = facts.first ?? null;
   if (order.length === 0) return ruleStep(facts);
@@ -792,7 +803,7 @@ export function nextStep(given: StepFacts): Step | null {
   };
   const start = (name: string, busy: BusyFacts, approvals = facts.approvals): Step | null => {
     const approved = approvals.some((one) => one.task === name && !one.blocked && !one.waits);
-    const one = chooseStart({ ...busy, checkout, queued: approved ? name : null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => task.name === name) });
+    const one = chooseStart({ ...busy, checkout, queued: approved ? name : null, auto: facts.auto, night, autonomous, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => task.name === name) });
     return one ? { kind: "start", task: one.task, start: one.kind } : null;
   };
   // The reply or the merge of the first task that could go if no work run used a folder.
@@ -854,7 +865,7 @@ function answerWaits(facts: StepFacts): boolean {
  * start. No start goes while a reply of any task waits for a work folder (`answers`).
  */
 function ruleStep(facts: StepFacts, answers = answerWaits(facts)): Step | null {
-  const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, checkout, pipeline } = facts;
+  const { merging, runs, slots, leased, mergeFolder, mergeGroup, night, autonomous, checkout, pipeline } = facts;
   const busy: BusyFacts = { merging, runs, slots, leased, mergeFolder, mergeGroup };
   const merge = chooseNightMerge({ ...busy, night, auto: facts.autoMerge, gate: facts.gate, tasks: [...facts.merges] });
   if (merge !== null) return { kind: "merge", task: merge };
@@ -865,7 +876,7 @@ function ruleStep(facts: StepFacts, answers = answerWaits(facts)): Step | null {
     // The first approval with no hold.
     // The approval of a task whose merge runs in the merge folder waits for that merge and holds no other one.
     const approval = facts.approvals.find((one) => own(one.task) && !one.blocked && !one.waits && mergeHolder(busy, one.task) === null && pipelineHolders(pipeline, slots, runs, one.task).length === 0);
-    return chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => own(task.name)) });
+    return chooseStart({ ...busy, checkout, queued: approval?.task ?? null, auto: facts.auto, night, autonomous, plain: facts.plain, pipeline, tasks: facts.starts.filter((task) => own(task.name)) });
   };
   const next = (name: string) => !!facts.next?.includes(name);
   const start = startOf(next) ?? startOf((name) => !next(name));

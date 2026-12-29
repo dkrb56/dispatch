@@ -58,6 +58,13 @@ test("the strip above the board shows the state and the action (ticket i-need-mo
   assert.equal(paused.on, false);
   assert.equal(paused.detail, PAUSE_BANNER);
   assert.equal(autoSwitch(true, true).detail, PAUSE_BANNER + " Night is on: Dispatch still approves plans and answers questions.");
+  for (const pausedNow of [false, true]) {
+    const autonomous = autoSwitch(pausedNow, true, true);
+    assert.match(autonomous.detail, /Fully autonomous is on: .*HOLD decisions too/);
+    assert.match(autonomous.detail, /permissions wait for you\.$/, "a permission always waits for the user");
+    assert.doesNotMatch(autonomous.detail, /Night is on/);
+    assert.equal(autonomous.on, !pausedNow, "the switch changes no Run queue");
+  }
   assert.equal(paused.title, pauseButton(true).title);
   assert.equal(on.tip, on.detail + " Click to pause.");
   assert.equal(paused.tip, PAUSE_BANNER + " Click to resume.");

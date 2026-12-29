@@ -377,9 +377,9 @@ pub fn run(
         "build_folders" => json(builds::build_folders(a.req("cwd")?)?),
         "build_clean" => json(builds::build_clean(a.req("cwd")?)?),
         "dir_list" => json(info::dir_list(core, a.opt("path")?)?),
-        // Night mode of each project and the board that all windows share (remote-shared-state).
+        // The switches Night and "Fully autonomous" of each project and the board that all windows share (remote-shared-state).
         "shared_load" => json(store::shared_load(core)?),
-        "shared_set" => json(store::shared_set(core, a.opt("nights")?, a.opt("board")?)?),
+        "shared_set" => json(store::shared_set(core, a.opt("nights")?, a.opt("autonomous")?, a.opt("board")?)?),
         // The merge numbers of one project, for the phone page.
         "merge_numbers" => json(store::merge_numbers(core, &a.req::<String>("cwd")?)?),
         // The open projects of each window: the phone page shows the union of the live windows.

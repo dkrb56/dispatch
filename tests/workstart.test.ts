@@ -444,6 +444,49 @@ test("nightPlan: night mode approves a plan without HOLD after the running work 
   assert.deepEqual(nightPlan({ ...base, tried: true }), { approves: false, why: "night mode does not try this plan again" });
 });
 
+// Ticket add-a-fully-autonomous-switch-right-to: the switch takes the plans that night mode leaves to the user.
+test("Fully autonomous starts a plan with a HOLD, a guess or no night box, and the card says so", () => {
+  const start: StartFacts = { merging: null, runs: [], leased: null, queued: null, auto: false, night: true, tasks: [] };
+  const base: NightPlanFacts = { night: true, hold: false, nightHold: false, guess: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  const now = { approves: true, text: "Dispatch approves it by itself now", byDay: true };
+  for (const fact of [{ hold: true }, { guess: true }, { nightHold: true }]) {
+    const facts = { ...start, tasks: [{ ...candidate("t"), ...fact }] };
+    const label = JSON.stringify(fact);
+    assert.equal(chooseStart(facts), null, `${label}: night mode alone waits`);
+    assert.deepEqual(chooseStart({ ...facts, autonomous: true }), { task: "t", kind: "night" }, label);
+    assert.equal(nightPlan({ ...base, ...fact })?.approves, false, label);
+    assert.deepEqual(nightPlan({ ...base, ...fact, autonomous: true }), now, label);
+    // `nextStep` hands the switch on with and without an order of the user, and the Queue view lists the plan.
+    for (const order of [[], ["t"]]) {
+      const step = { kind: "start", task: "t", start: "night" };
+      assert.deepEqual(nextStep(stepFacts({ night: true, autonomous: true, order, starts: facts.tasks })), step, label);
+      assert.deepEqual(takeOrder(stepFacts({ night: true, autonomous: true, order, starts: facts.tasks })), [step], label);
+      assert.equal(nextStep(stepFacts({ night: true, order, starts: facts.tasks })), null, label);
+    }
+  }
+  assert.deepEqual(nightPlan({ ...base, hold: true, guarded: true, autonomous: true }), now, "a guarded file holds no plan");
+  assert.deepEqual(nightPlan({ ...base, autonomous: true }), now);
+  assert.deepEqual(nightPlan({ ...base, hold: true, autonomous: true, running: "t-a" }), { approves: true, text: "Dispatch approves it by itself after the work run of t-a", byDay: true });
+});
+
+test("Fully autonomous: a blocked, a busy and an already tried plan still wait", () => {
+  const start = (fact: Partial<StartCandidate>) => chooseStart({ merging: null, runs: [], leased: null, queued: null, auto: false, night: true, autonomous: true, tasks: [{ ...candidate("t"), hold: true, ...fact }] });
+  assert.equal(start({ blocked: true }), null, "changed files of the user");
+  assert.equal(start({ busy: true }), null);
+  assert.equal(start({ tried: 100 }), null);
+  assert.equal(start({ ready: false }), null);
+  const base: NightPlanFacts = { night: true, autonomous: true, hold: true, nightHold: false, guess: false, blocked: false, tried: false, merging: null, running: null, checkout: null };
+  assert.deepEqual(nightPlan({ ...base, blocked: true }), { approves: false, why: "changed files of this task" });
+  assert.equal(nightPlan({ ...base, tried: true })?.approves, false);
+});
+
+test("Fully autonomous with Approve plans automatically: a HOLD plan gets the kind that writes the choices", () => {
+  const facts: StartFacts = { merging: null, runs: [], leased: null, queued: null, auto: true, night: true, autonomous: true, tasks: [{ ...candidate("t"), hold: true }] };
+  assert.deepEqual(chooseStart(facts), { task: "t", kind: "night" });
+  assert.equal(chooseStart({ ...facts, autonomous: false }), null, "the setting alone leaves a HOLD to the user");
+  for (const name of ["stepFacts", "nightPlanOf"]) assert.match(body(name), /autonomous: autonomousOf\(project\.host, project\.cwd\),/, name);
+});
+
 // The facts of one night with one work folder (ticket night-mode-does-not-hold-a-plan-for-the): the plan
 // waits, its files have changes, and the oldest of them is from `since`.
 const changesOfRun = (since: number | null | undefined, runs: { task: string; started: number | null }[]): string | null => workstart.changesOfRun(since, runs);
