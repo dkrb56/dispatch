@@ -85,6 +85,8 @@ test("the switch Fully autonomous says what it takes, and that a refused permiss
     assert.equal(look.text, "Fully autonomous");
     assert.match(look.title, /takes the recommended option of each decision without you/);
     assert.match(look.title, /A refused permission still waits for you\./);
+    // Ticket fully-autonomous-answers-every-question.
+    for (const text of ["a question without options", "needs a decision but asks nothing", "asks again what has an answer", "the merge of a task that cannot finish", "the worker then decides by itself"]) assert.ok(look.title.includes(text), text);
     assert.doesNotMatch(look.title, /nothing (at all )?waits/i);
   }
   assert.match(autonomousButton(true).title, /Click to turn it off/);
@@ -120,4 +122,8 @@ test("the Help names the switch and the wait for a refused permission", () => {
   assert.match(section, /<b>Fully autonomous<\/b>, right of Night/);
   assert.match(section, /A refused permission always waits for you/);
   assert.match(section, /after you change the rule and click <b>Continue<\/b>/);
+  // Ticket fully-autonomous-answers-every-question: the four cases, the two replies and what still waits.
+  for (const text of ["a question without options, a report that needs a decision but asks nothing, a question that comes back after its answer, and a wait for the merge of a task that cannot finish", "gets two replies in a row", "end the task as failed", "its card waits for you and gives an alert"]) assert.ok(section.includes(text), text);
+  const leaves = section.slice(section.indexOf("These also wait for you:"));
+  assert.doesNotMatch(leaves.slice(0, leaves.indexOf(".")), /question without options/, "the switch answers it now");
 });

@@ -50,6 +50,71 @@ export function replyText(questions: AnswerQuestion[], choices: ReadonlyMap<numb
   return answers.join(" ");
 }
 
+// The answers of the switch "Fully autonomous" (ticket fully-autonomous-answers-every-question): night
+// mode answers only questions with options; the switch also answers what night mode leaves open.
+
+/** How many replies in a row the switch gives in its own words; the next one orders the end of the task. */
+export const ALONE_REPLIES = 2;
+
+/** What the last report of a task asks, as the switch sees it. */
+export interface AutonomousFacts {
+  /** The report waits and says `needs: permission`. */
+  permission: boolean;
+  /** The questions that wait for a first answer. */
+  open: AnswerQuestion[];
+  /** The answered questions that the report asks again, with their answers, or null. */
+  repeats: (AnswerQuestion & { answer: string })[] | null;
+  /** The report needs a decision but asks nothing. */
+  empty: boolean;
+  /** One line per task that the report waits for and that cannot finish; empty when it names no task; null without such a wait. */
+  wait: string[] | null;
+  /** The count of the last reply (`alone` of its record), 0 without one. */
+  alone: number;
+}
+
+/** The turn of the switch: a reply with the answers and the count for its record, or what stays for the user. */
+export type AutonomousTurn = { reply: string; choices: Map<number, string>; alone?: number } | { leaves: "permission" | "unanswered" };
+
+const NOBODY_ANSWERS = "Nobody answers now: decide yourself, go on with the work, and give your decision and its reason in the report.";
+const END_TASK = "Nobody answers, and the last replies gave no progress. End this task now: write the report with state: failed, needs: nothing and no questions, and say in it what is missing.";
+
+/**
+ * What "Fully autonomous" does with the last report of a task, or null when the report waits for nothing.
+ * `decides` is the answer to a question without options. New questions count as progress; a repeat, a
+ * report that asks nothing and a wait that cannot end do not. A refused permission stays for the user,
+ * except for new questions that all have options, as in night mode. After the order to end the task,
+ * everything stays for the user.
+ */
+export function autonomousReply(facts: AutonomousFacts, decides: string): AutonomousTurn | null {
+  const { permission, open, repeats, empty, wait, alone } = facts;
+  if (!permission && open.length === 0 && !repeats && !empty && !wait) return null;
+  const own = open.some((question) => question.options.length === 0);
+  const ended = alone > ALONE_REPLIES;
+  if (permission && (ended || own || open.length === 0)) return { leaves: "permission" };
+  if (ended) return { leaves: "unanswered" };
+  if (open.length > 0) {
+    const questions = open.map((question) => (question.options.length > 0 ? question : { ...question, options: [decides] }));
+    const choices = new Map(questions.map((question) => [question.number, question.options[0]]));
+    const reply = replyText(questions, choices) ?? "";
+    return own ? { reply, choices, alone: 1 } : { reply, choices };
+  }
+  // A question without options has no answer in the record of night mode or of the user: the worker decides it.
+  const answered = (repeats ?? []).map((question) => ({ number: question.number, answer: question.answer || decides }));
+  const choices = new Map(answered.map((question) => [question.number, question.answer]));
+  const next = alone + 1;
+  if (next > ALONE_REPLIES) return { reply: END_TASK, choices, alone: next };
+  // The answers stand last: a worker reads the text after `Answer to question N:` as the answer.
+  if (repeats) {
+    const answers = answered.map((question) => answerText(question.number, question.answer)).join(" ");
+    return { reply: `Your report asks again what has an answer. ${NOBODY_ANSWERS} ${answers}`, choices, alone: next };
+  }
+  if (wait) {
+    const why = wait.length > 0 ? `The wait for the merge cannot end. ${wait.join(" ")} Go on without it.` : "The report waits for a merge but names no task. Go on without the wait.";
+    return { reply: `${why} ${NOBODY_ANSWERS}`, choices, alone: next };
+  }
+  return { reply: `Your report needs a decision but asks no question. ${NOBODY_ANSWERS}`, choices, alone: next };
+}
+
 /** How many questions have a choice, for the title of the card: `1 of 2 chosen`. */
 export function chosenCount(questions: AnswerQuestion[], choices: ReadonlyMap<number, string>): string {
   const real = answerable(questions);

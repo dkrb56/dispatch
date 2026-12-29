@@ -194,7 +194,7 @@ import { autoContinueLine, countsMerged, isAutoContinue, type MergeWait, mergeWa
 import { HOLD_NOTE, holdWait } from "./holdstep";
 import { chatStarts, paneChat, withoutOldRole } from "./savedlayout";
 import { addToTrail, afterAttach, hostOutput, isTerminalReport, isWindowsPath, liveTerminals, repaintSizes, type Trail } from "./terminalrules";
-import { ANSWERED_MARK, answerCount, approvalChoices, autonomousChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
+import { ANSWERED_MARK, answerCount, approvalChoices, autonomousChoices, ASK_FIRST, type AskDecision, changedAnswers, EARLIER_MARK, type EarlierAnswer, earlierAnswer, earlierLine, OPEN_MARK, windowAnswer, WORKER_DECIDES, askAbout, givenAnswers, questionPending, replanNote, REPLAN_HINT, REPLAN_LABEL, REPLAN_MARK, REPLAN_MARK_TITLE, REPLAN_TITLE, reviseReason, askChatLine, DISCUSS_LABEL, DISCUSS_TITLE, discussLine, FOOTER_HINTS, FOOTER_LABELS } from "./discuss";
 import { adoptMarks, answerFolderNote, type BusyFacts, changesOfRun, foldersFull, folderUse, folderUseLabel, ticketFileSign, watchSignLabel, guessedDefaults, mergeGroupOf, mergeHolder, nextStep, nightPlan, pipelineHolders, type PipelineCap, projectBusy, type ReadTimes, runWaitHolds, startingText, type StepFacts, ticketFolder, StartLeases, takeOrder, userOrdered, type WorkRun } from "./workstart";
 import { pauseOf, waitOf, withoutMark } from "./waitmark";
 import { mergePlaces, type MergePlace, type MergeTask } from "./mergeorder";
@@ -250,7 +250,7 @@ import { SendOnce } from "./sendonce";
 import { KEY_DOWN, KEY_ENTER, KEY_ESC, rcCommand, rcMenuFocus, rcSettled, rcView, type RcView, type RcWish } from "./remotecontrol";
 import { holdLine, holdsMerge, MESSAGE_PLACEHOLDER, MESSAGE_TIP, MESSAGE_WAIT_TIP, messageLines, type MessagePlace, messagePlace, messageRefusal, messageWaits, RUN_ENDED, withWords } from "./workmessage";
 import { approvalOrder, type BoardPatch, DRIVER_CLAIM_MS, firstPatch, firstTask, fullOrder, mergePatch, nextPlace, numberChanges, parseShared, patchedBoard, type ProjectBoard, queuePlaces, readConflict, readFirst, readPlace, type SharedAnswer, type SharedApproval, type SharedBoard, type SharedConflict, type SharedFirst, type SharedMessage, type SharedNumber, type SharedPlace, type SharedRank, type SharedRecheck, type SharedRegate, type SharedSent, type SharedState, unsavedPatch } from "./shared";
-import { answerable, chosenCount, hasOwnWords, holdReason, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsReply } from "./answers";
+import { answerable, type AutonomousTurn, autonomousReply, chosenCount, hasOwnWords, holdReason, ownAnswer, questionWaitToOpen, replySending, replyText, replyWithWords, SENDING_STATUS, windowChoices, windowTitle, WORDS_ONLY_TIP, WORDS_PLACEHOLDER, wordsReply } from "./answers";
 import type { SendingReply } from "./answers";
 import { CONFIRM_PLACEHOLDER, CONFIRM_TIP, CONFIRM_TITLE, confirmChoice, confirmQuestion, RESULT_LABEL, RESULT_TIP } from "./confirm";
 import { ANSWERED_KEY, type AnsweredQuestion, type AnsweredReport, answeredRecord, answerKept, answerStands, type KeptReply, keptToQueue, parseAnswered, parseQueuedReplies, QUEUED_REPLIES_KEY, type QueuedReply, repeatCardText, repeatedQuestions, sentRecord, serializeAnswered, serializeQueuedReplies } from "./repeat";
@@ -2985,7 +2985,9 @@ function approvePlans(): void {
     }
     const night = nightOf(project.host, project.cwd);
     const tasks = projectTaskList(project);
-    if (night) nightDefaults(project, tasks);
+    // "Fully autonomous" also answers what night mode leaves open (ticket fully-autonomous-answers-every-question).
+    if (autonomousOf(project.host, project.cwd)) autonomousAnswers(project, tasks);
+    else if (night) nightDefaults(project, tasks);
     // "Confirm check results automatically" (ticket confirm-a-check-step-s-result-on-the): a check
     // result that still arrives gets its first option, once per report.
     if (project.confirmResults) confirmDefaults(project, tasks);
@@ -3673,6 +3675,47 @@ function nightDefaults(project: ProjectTasks, tasks: Task[]): void {
     // The answers join the queue behind the older ones; `nextStep` in the same check sends the oldest one that
     // can go (ticket a-waiting-answer-gets-the-next-free-work). A send that failed goes out again (`sendQueuedReply`).
     queueReply(task, answeredRecord(report.modified, questions, choices, answers), answers, nightAnswerLine(task.name));
+  }
+}
+
+/**
+ * What "Fully autonomous" does with the last report of a task (ticket
+ * fully-autonomous-answers-every-question): the rule `autonomousReply` of src/answers.ts, or null when
+ * the report waits for nothing. `autonomousAnswers` sends the reply, and `currentWaits` alerts for the rest.
+ */
+function autonomousTurn(task: Task): AutonomousTurn | null {
+  const wait = mergeWaitOf(task);
+  let stuck: string[] | null = null;
+  if (wait?.kind === "problem") {
+    // A task that stopped at a connection error counts as failed, but Dispatch still sends it Continue.
+    const named = new Set(wait.problems.map((problem) => problem.task.name));
+    const others = task.project ? projectTaskList(task.project, false) : [];
+    if (!others.some((other) => named.has(other.name) && errorHeld(other))) stuck = wait.problems.map((problem) => `${problem.task.name}: ${problem.reason}`);
+  }
+  return autonomousReply({
+    permission: reportWaits(task) && task.info?.header?.needs === "permission",
+    open: openQuestions(task),
+    repeats: repeatedQuestionsOf(task),
+    empty: emptyDecisionWaits(task),
+    wait: stuck,
+    alone: answeredReports.get(queueKey(task))?.alone ?? 0,
+  }, WORKER_DECIDES);
+}
+
+/** The answers of "Fully autonomous", in place of `nightDefaults`: one reply per report, with the same key, queue and retry. */
+function autonomousAnswers(project: ProjectTasks, tasks: Task[]): void {
+  const folder = projectKey(project.host, project.cwd);
+  for (const task of tasks) {
+    if (busyTasks.has(task)) continue;
+    const report = task.info?.report;
+    const turn = autonomousTurn(task);
+    if (!report || !turn || !("reply" in turn)) continue;
+    const key = nightAnswerKey(queueKey(task), report.modified);
+    if (!sendOnce.due(key, Date.now(), leaseReads(project.host, folder))) continue;
+    sendOnce.mark(key);
+    const record = answeredRecord(report.modified, repeatedQuestionsOf(task) ?? openQuestions(task), turn.choices, turn.reply);
+    if (turn.alone !== undefined) record.alone = turn.alone;
+    queueReply(task, record, turn.reply, nightAnswerLine(task.name));
   }
 }
 
@@ -8139,6 +8182,7 @@ function permissionCard(task: Task): HTMLElement {
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
+    userAnswers(task, modified);
     void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue").then((result) => {
       if (result) renderChats();
     });
@@ -8172,6 +8216,7 @@ function emptyDecisionCard(task: Task): HTMLElement {
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
+    userAnswers(task, modified);
     void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue").then((result) => {
       if (result) renderChats();
     });
@@ -8268,6 +8313,7 @@ function mergeWaitCard(task: Task, wait: MergeWait): HTMLElement {
   button.addEventListener("click", () => {
     permissionStopArmed.delete(task.name);
     const modified = task.info?.report?.modified ?? 0;
+    userAnswers(task, modified);
     void replyOrQueue(task, answeredRecord(modified, [], new Map(), "Continue"), "Continue").then((result) => {
       if (result) renderChats();
     });
@@ -8501,8 +8547,11 @@ function repeatCard(task: Task, repeats: AnsweredQuestion[]): HTMLElement {
   const record = answeredReports.get(queueKey(task));
   const send = (text: string) => {
     if (!record) return;
+    userAnswers(task, modified);
     // The same answers for this report: a third report with the same questions is a repeat again.
-    void replyOrQueue(task, { ...record, modified }, text).then((result) => {
+    // The user answers, so the count of "Fully autonomous" starts again.
+    const { alone: _, ...answers } = record;
+    void replyOrQueue(task, { ...answers, modified }, text).then((result) => {
       if (result) renderChats();
     });
   };
@@ -16289,13 +16338,18 @@ function currentWaits(): { waits: Wait[]; scopes: string[] } {
     const key = projectKey(project.host, project.cwd);
     const scope = `tasks|${key}`;
     scopes.push(scope);
+    const autonomous = autonomousOf(project.host, project.cwd);
     for (const task of projectTaskList(project)) {
       const info = task.info;
+      // What "Fully autonomous" leaves to the user alerts also at night; the kind "question" does not.
+      const turn = autonomous ? autonomousTurn(task) : null;
       const base = { key: `${key}|${task.name}`, scope, name: task.name, title: ticketTitle(project.tickets, task.name), project: projectName({ host: project.host, root: project.cwd }), text: taskStatus(task).text };
       if (planReady(task) && !approvalQueued(task) && info?.plan && !nightPlanOf(task)?.approves && !busyTasks.has(task) && startHolder(project.host, project.cwd) !== task.name) {
         // A part without the night box waits for the click of the user at night (ticket subtickets).
         const holds = info.hold || (!!info.nightHold && nightOf(project.host, project.cwd));
         waits.push({ ...base, kind: holds ? "hold" : "plan", stamp: String(info.plan.modified) });
+      } else if (turn && "leaves" in turn && info?.report) {
+        waits.push({ ...base, kind: turn.leaves, stamp: String(info.report.modified) });
       } else if (openQuestions(task).length > 0 && info?.report) {
         waits.push({ ...base, kind: "question", stamp: String(info.report.modified) });
         questionWaitTasks.set(base.key, task);

@@ -57,6 +57,9 @@ test("the board: an answered report keeps its questions, reply and workers", () 
   const kept = { ...full, given: ["w-0"] };
   assert.deepEqual(boardOf("answered", { kept })?.answered, { kept });
   assert.deepEqual(boardOf("answered", { kept: { ...kept, given: [1] } })?.answered, { kept: full }, "a broken list goes");
+  // Ticket fully-autonomous-answers-every-question: the count of the replies in the words of Dispatch.
+  assert.deepEqual(boardOf("answered", { kept: { ...kept, alone: 2 } })?.answered, { kept: { ...kept, alone: 2 } });
+  assert.deepEqual(boardOf("answered", { kept: { ...kept, alone: "2" } })?.answered, { kept }, "a broken count goes");
 });
 
 test("the board: a waiting reply needs its record, its texts and its time", () => {

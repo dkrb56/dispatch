@@ -348,6 +348,22 @@ test("the stored record keeps the workers from before the answer and drops a bro
   assert.equal("given" in (parseAnswered(broken).get("t") ?? {}), false);
 });
 
+// Ticket fully-autonomous-answers-every-question.
+test("the count of the replies of Fully autonomous survives a Continue and a restart, and a new answer drops it", () => {
+  const asked: AnsweredReport = { ...given(), alone: 2 };
+  const nothingAsked: AnsweredReport = { ...answeredRecord(FIRST_REPORT, [], new Map(), "Decide yourself"), alone: 1, workers: ["w1"] };
+  // The connection stopped the run of the reply, and Continue goes out for the same report.
+  assert.equal(sentRecord(asked, CONTINUE_RECORD, "Continue", ["w1", "a1"]).alone, 2);
+  assert.deepEqual(sentRecord(nothingAsked, CONTINUE_RECORD, "Continue", ["w1", "a1"]), { ...CONTINUE_RECORD, alone: 1, workers: ["w1", "a1"] });
+  assert.equal("alone" in sentRecord(nothingAsked, { ...CONTINUE_RECORD, modified: REWRITTEN_REPORT }, "Continue", ["w1"]), false, "a Continue of the user for a newer report starts the count again");
+  assert.equal(sentRecord(asked, { ...asked, modified: REWRITTEN_REPORT, alone: 3 }, "End the task", ["w1"]).alone, 3, "the count of the new reply");
+  assert.equal("alone" in sentRecord(asked, answered(), answered().reply, ["w1"]), false, "an answer of the user");
+  assert.deepEqual(parseAnswered(serializeAnswered(new Map([["t", asked]]))).get("t"), asked);
+  assert.equal("alone" in (parseAnswered(JSON.stringify({ t: { ...asked, alone: "2" } })).get("t") ?? {}), false, "a broken count goes");
+  const waiting: QueuedReply = { key: "k", record: nothingAsked, text: "Decide yourself", line: "", at: 5 };
+  assert.deepEqual(parseQueuedReplies(serializeQueuedReplies([waiting])), [waiting], "a waiting reply keeps it too");
+});
+
 test("the page asks the stop before the answered rule, and Continue sends the answer that the session does not have", () => {
   const waits = mainFunction("reportWaits");
   assert.ok(waits.indexOf("if (workLostOf(task)) return false;") >= 0);

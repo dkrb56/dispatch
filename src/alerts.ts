@@ -19,10 +19,11 @@ export const DEFAULT_ALERT_OPTIONS: AlertOptions = { notify: true, chime: true, 
 
 /**
  * What a task waits for: a plan without a HOLD decision, a plan with one, a question in the report,
- * a permission in the report, a worker at a prompt, or picked checks that wait for the click "Run
- * checks" (ticket test-picker-an-agent-picks-the-checks).
+ * a permission in the report, a worker at a prompt, picked checks that wait for the click "Run
+ * checks" (ticket test-picker-an-agent-picks-the-checks), or a report that "Fully autonomous" does not
+ * answer any more (ticket fully-autonomous-answers-every-question).
  */
-export type WaitKind = "plan" | "hold" | "question" | "permission" | "prompt" | "checks";
+export type WaitKind = "plan" | "hold" | "question" | "permission" | "prompt" | "checks" | "unanswered";
 
 /** A task that waits for the user now. */
 export interface Wait {
@@ -69,11 +70,11 @@ export function parseAlertOptions(stored: string | null | undefined): AlertOptio
 /**
  * Whether a wait still waits for the user while night mode is on. Night mode approves a plan
  * without a HOLD decision, answers a question and runs the picked checks itself; a HOLD plan, a
- * permission and a prompt stay for the user.
+ * permission, a prompt and a report that "Fully autonomous" gave up stay for the user.
  */
 export function waitsForUser(kind: WaitKind, night: boolean): boolean {
   if (!night) return true;
-  return kind === "hold" || kind === "permission" || kind === "prompt";
+  return kind === "hold" || kind === "permission" || kind === "prompt" || kind === "unanswered";
 }
 
 function mark(wait: Wait): string {
@@ -216,6 +217,7 @@ export const SPOKEN: Record<AlertEvent, string> = {
   permission: "It needs a permission",
   prompt: "It waits at a permission prompt",
   checks: "The checks wait for your click",
+  unanswered: "The worker asks again and needs you",
   done: "The task is done",
   "plan-empty": "The plan run ended without a plan",
   "work-empty": "The work run ended without a report",

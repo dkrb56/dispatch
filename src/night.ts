@@ -14,6 +14,7 @@ export const AUTONOMOUS_LABEL = "Fully autonomous";
 export function autonomousButton(on: boolean): { text: string; title: string } {
   const takes =
     "Dispatch starts every ready plan by itself and takes the recommended option of each decision without you, also of the decisions that Night leaves to you. " +
+    "It also answers a worker that asks a question without options, needs a decision but asks nothing, asks again what has an answer, or waits for the merge of a task that cannot finish: the worker then decides by itself and gives its reason in the report. " +
     "A refused permission still waits for you. ";
   return {
     text: AUTONOMOUS_LABEL,

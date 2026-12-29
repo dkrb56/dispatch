@@ -95,17 +95,18 @@ test("night mode alerts only for what it leaves to the user", () => {
   assert.equal(waitsForUser("hold", true), true);
   assert.equal(waitsForUser("permission", true), true);
   assert.equal(waitsForUser("prompt", true), true);
-  for (const kind of ["plan", "hold", "question", "permission", "prompt", "checks"] as WaitKind[]) assert.equal(waitsForUser(kind, false), true, kind);
+  assert.equal(waitsForUser("unanswered", true), true, "Fully autonomous gave its replies, and the worker asks again");
+  for (const kind of ["plan", "hold", "question", "permission", "prompt", "checks", "unanswered"] as WaitKind[]) assert.equal(waitsForUser(kind, false), true, kind);
 
   const state = alertState();
   newWaits([], ["tasks|d:/p"], state, true);
   const found = newWaits(
-    [wait("a", "plan", "1"), wait("b", "question", "2"), wait("c", "hold", "3"), wait("d", "permission", "4"), wait("e", "prompt", "w1")],
+    [wait("a", "plan", "1"), wait("b", "question", "2"), wait("c", "hold", "3"), wait("d", "permission", "4"), wait("e", "prompt", "w1"), wait("f", "unanswered", "5")],
     ["tasks|d:/p"],
     state,
     true,
   );
-  assert.deepEqual(found.map((one) => one.name), ["c", "d", "e"]);
+  assert.deepEqual(found.map((one) => one.name), ["c", "d", "e", "f"]);
   // A plan that night mode left alone and that still waits after night mode alerts then.
   assert.deepEqual(newWaits([wait("a", "plan", "1")], ["tasks|d:/p"], state, false).map((one) => one.name), ["a"]);
 });
@@ -164,8 +165,8 @@ test("an action run that ends gives one notice, once, and none at night", () => 
 // Ticket the-voice-alert-says-the-ticket-title: one spoken line per alert, with title, project and event.
 test("the voice says the title, the project and one phrase for each event", () => {
   const events = Object.keys(SPOKEN) as AlertEvent[];
-  assert.equal(events.length, 14);
-  assert.equal(new Set(Object.values(SPOKEN)).size, 14,"each event has its own phrase");
+  assert.equal(events.length, 15);
+  assert.equal(new Set(Object.values(SPOKEN)).size, 15,"each event has its own phrase");
   for (const event of events) {
     assert.deepEqual(speechLines([{ name: "t", project: "starminer", text: "x", title: "Fix the login", event }]), [`starminer. Fix the login. ${SPOKEN[event]}.`]);
   }

@@ -35,6 +35,12 @@ export interface AnsweredReport {
    * the session of a run in it does not have the answer. Absent until the first Continue.
    */
   given?: string[];
+  /**
+   * How many replies in a row "Fully autonomous" gave in its own words, this one included (ticket
+   * fully-autonomous-answers-every-question): `autonomousReply` of src/answers.ts counts them. Absent
+   * after every other reply, so an answer of the user starts the count again.
+   */
+  alone?: number;
 }
 
 /** The key of the store in localStorage (decision 1 of the plan). */
@@ -118,13 +124,17 @@ export function answerStands(
  * The record that a send keeps (ticket an-answer-stays-given-when-its-run-loses). `before` is the record
  * until now, `next` the one of this send, `workers` the worker ids at the send. A `Continue` for the
  * same report keeps the questions, the answers and the reply of `before`; each other text replaces them.
+ * A `Continue` for the same report also keeps the count `alone` of a record without questions.
  */
 export function sentRecord(before: AnsweredReport | undefined, next: AnsweredReport, text: string, workers: readonly string[]): AnsweredReport {
   const { given: _, ...fresh } = next;
   if (text !== "Continue") return { ...fresh, workers: [...workers] };
   // The Continue of the repeat card has the old record in `next`, with the time of the new report.
   const from = before && before.modified === next.modified && before.questions.length > 0 ? before : next;
-  if (from.questions.length === 0) return { ...fresh, workers: [...workers] };
+  if (from.questions.length === 0) {
+    const alone = before && before.modified === next.modified ? before.alone : undefined;
+    return { ...fresh, ...(alone === undefined ? {} : { alone }), workers: [...workers] };
+  }
   // A record of an older version has no list: its answer counts as received, so it never goes out twice.
   return { ...from, given: [...(from.given ?? from.workers ?? [])], workers: [...workers] };
 }
@@ -184,6 +194,7 @@ export function parseAnswered(stored: string | null | undefined): Map<string, An
     const kept: AnsweredReport = { modified: record.modified, questions, reply: typeof record.reply === "string" ? record.reply : "" };
     if (Array.isArray(record.workers) && record.workers.every((id: unknown) => typeof id === "string")) kept.workers = [...record.workers];
     if (Array.isArray(record.given) && record.given.every((id: unknown) => typeof id === "string")) kept.given = [...record.given];
+    if (typeof record.alone === "number") kept.alone = record.alone;
     records.set(task, kept);
   }
   return records;
