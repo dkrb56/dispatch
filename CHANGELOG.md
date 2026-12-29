@@ -2,6 +2,12 @@
 
 What each update of Dispatch brought, in plain words. The newest version comes first. After an update, Dispatch shows the entries since the version you had before; **?** → **What's new** shows them all. The versions before 0.1.46 are in the git history of the repository.
 
+## 0.2.35 (2026-12-29)
+- A switch Fully autonomous per project beside Night; it starts every ready plan with the recommended options, HOLD decisions too; a refused permission still waits for the user.
+- Fully autonomous also answers a question without options, a report that asks nothing, a repeated question and a wait for a task that cannot finish; after two replies without progress it orders the end of the task; a refused permission still waits with an alert.
+- Fully autonomous merges every finished task without a click, also without a merge test and with a guarded file; a failed merge test goes back to the worker three times at most; a merge that stopped halfway gets one new try; uncommitted changes of the user still hold the merge.
+- Fully autonomous starts a stopped run again: a plan run without a plan, a work run without a report, a run at a usage limit after the reset, an idle or hanging run, and a start that failed; three tries at most with three minutes between them, then the task counts as failed and frees its work folder; a permission prompt still waits with an alert.
+
 ## 0.2.34 (2026-12-28)
 - The switch back to the base and Setup pipeline treat a blocked or done work run as running while its own background command runs, with the rule of the window.
 - An error of the watcher that names folders of known projects marks only these projects; an error with no path or an unknown path still marks each project.
